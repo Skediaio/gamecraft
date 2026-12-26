@@ -33,6 +33,11 @@ const TILE_BIT: u64 = 1 << 61;
 /// Most tiles of the ground along one side of the reach of a body: past it the ground there is
 /// not in this world (cells of a few centimetres).
 const MAX_TILES_ACROSS: i64 = 8;
+/// How a body feels what it stands on: a box of these half extents (metres) about its sole.
+const UNDER_FOOT_HALF: [f64; 3] = [0.05, 0.07, 0.05];
+/// How far the middle of that box is under the sole: from 12 cm under it to 2 cm over it, so
+/// that a body held a little above what it stands on is felt too.
+const UNDER_FOOT_BELOW_M: f64 = 0.05;
 
 /// What the falling bodies read of the running world.
 #[derive(Clone, Copy)]
@@ -215,6 +220,51 @@ impl FallWorld {
         near.iter()
             .copied()
             .find(|id| physics.overlaps(*id, &probe, pose, groups) == Ok(true))
+    }
+
+    /// The first of `near` that stands in the way of a box of `half` extents at `pose`
+    /// ([`Self::met`]), but not the solid a body whose sole is `sole` stands on
+    /// ([`Self::under_foot`]): to the choice of a fall, what is under its feet is the ground,
+    /// and the edge of that ground is for the settling to find. The swing itself asks
+    /// [`Self::met`].
+    pub(crate) fn blocked(
+        &self,
+        near: &[EntityId],
+        half: [f64; 3],
+        pose: Pose,
+        sole: [f64; 3],
+        groups: Groups,
+    ) -> Option<EntityId> {
+        let physics = self.physics.as_ref()?;
+        let probe = Probe::Box { half };
+        near.iter().copied().find(|id| {
+            physics.overlaps(*id, &probe, pose, groups) == Ok(true)
+                && !self.under_foot(*id, sole, groups)
+        })
+    }
+
+    /// Whether the solid `id` is right under the sole `sole` of a body: the one it stands on.
+    pub(crate) fn under_foot(&self, id: EntityId, sole: [f64; 3], groups: Groups) -> bool {
+        if !sole.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let Some(physics) = self.physics.as_ref() else {
+            return false;
+        };
+        let pose = Pose {
+            position: [sole[0], sole[1] - UNDER_FOOT_BELOW_M, sole[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        physics
+            .overlaps(
+                id,
+                &Probe::Box {
+                    half: UNDER_FOOT_HALF,
+                },
+                pose,
+                groups,
+            )
+            .unwrap_or(false)
     }
 
     /// Puts the body of `id` here as a dynamic box.

@@ -6676,11 +6676,23 @@ impl Sim {
                 let stood = [state.position[0], state.position[1], state.position[2]];
                 let height = state.body.posture.collider_height(character);
                 let radius_m = character.radius_m;
+                // One that is down and falls goes on at the speed it had before this step
+                // ([`collapse`]): a step without input stops a body at once, and whether it
+                // moved, and how it carries on, is read at the end of the tick, when its fall
+                // is chosen. It stood still this tick; from the next the fall carries it.
+                let falls_now = entity.is_down()
+                    && character.collapse.is_some()
+                    && !self.fallen.contains_key(&id);
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
-                self.bodies.insert(id, next.body);
+                let mut body = next.body;
+                if falls_now {
+                    [body.velocity[0], body.velocity[2]] =
+                        [state.body.velocity[0], state.body.velocity[2]];
+                }
+                self.bodies.insert(id, body);
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read after its place moved and after every character did.
                 // A character that walks the mesh this tick set out along the course

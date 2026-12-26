@@ -17,6 +17,7 @@ use common::{add_shape, flat_world, noise_world, pos, walk};
 use gamecraft_math::{DQuat, DVec3, Rng, yaw_forward};
 use gamecraft_sim::collapse::{FALL_PROBES_A_TICK, FallStage, Fallen, SETTLING_MAX};
 use gamecraft_sim::{BrainState, DT, EventKind, Sim};
+use gamecraft_world::limits::{COLLAPSE_MASS_MAX_KG, COLLAPSE_MASS_MIN_KG, COLLAPSE_PUSH_MAX};
 use gamecraft_world::{
     Behaviour, BehaviourMode, BodySide, Character, ClipFall, Collapse, Component, Door, DoorWant,
     EntityDraft, EntityId, FallStance, Health, HitZone, HitZones, Launcher, LiesOn, Model,
@@ -235,7 +236,7 @@ fn the_falls_of_a_model_are_chosen_by_stance_side_and_movement() {
     sim.set_input(
         who,
         gamecraft_sim::Input {
-            crouch: true,
+            stance: gamecraft_sim::Stance::Crouch,
             ..Default::default()
         },
     )
@@ -846,8 +847,8 @@ fn a_kept_world_has_its_dead_where_they_lay() {
         .map(|id| sim.fallen(*id).unwrap().clone())
         .collect();
     let kept = sim.into_world();
-    let text = serde_json::to_string(&kept).unwrap();
-    let kept: World = serde_json::from_str(&text).unwrap();
+    let text = kept.to_json().unwrap();
+    let kept: World = World::from_json(&text).unwrap();
     let mut again = Sim::new(kept).unwrap();
     again.step(30);
     for (id, was) in men.iter().zip(&lay) {
@@ -1062,4 +1063,193 @@ fn a_squad_goes_on_to_its_next_target_as_fast_when_bodies_fall() {
     assert_eq!(on.downs, off.downs, "at the same ticks");
     assert_eq!(on.targets, off.targets);
     assert_eq!(on.shots, off.shots);
+}
+
+#[test]
+fn a_body_at_an_edge_has_room_to_fall_over_it() {
+    // The ledge is what it stands on: not in its way, whatever its end carves of its edge.
+    let mut world = flat_world(0.0);
+    add_shape(
+        &mut world,
+        ShapeKind::Box,
+        [6.0, 3.0, 6.0],
+        [0.0, 0.0, 3.0],
+        0.0,
+        true,
+    );
+    let who = man(&mut world, [0.0, 3.0, 0.2], 0.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    let plan = sim.inspect_collapse(who, Some(180.0)).unwrap();
+    assert_eq!(
+        (plan.fall.as_str(), plan.to_deg),
+        ("fall_front", 0.0),
+        "{plan:#?}"
+    );
+    // Onto the ledge, away from the edge, there is room too; the railing of the deck test
+    // is not what anybody stands on, and stays in the way.
+    let plan = sim.inspect_collapse(who, Some(0.0)).unwrap();
+    assert_eq!(plan.fall, "fall_back", "{plan:#?}");
+}
+
+// ---------------------------------------------------------------- hostile input
+
+/// Whether every number of a record is a number.
+fn sound(f: &Fallen) -> bool {
+    f.size
+        .iter()
+        .chain(&f.pose.position)
+        .chain(&f.pose.rotation)
+        .chain(&f.velocity.linear)
+        .chain(&f.velocity.angular)
+        .all(|v| v.is_finite())
+}
+
+#[test]
+fn a_body_of_its_lightest_and_of_its_heaviest_falls_and_rests() {
+    for (mass_kg, push) in [
+        (COLLAPSE_MASS_MIN_KG, COLLAPSE_PUSH_MAX),
+        (COLLAPSE_MASS_MAX_KG, 0.0),
+    ] {
+        let mut world = flat_world(0.0);
+        let who = man(&mut world, [0.0; 3], 0.0);
+        world
+            .entity_mut(who)
+            .unwrap()
+            .character_mut()
+            .unwrap()
+            .collapse = Some(Collapse {
+            mass_kg,
+            push,
+            ..Collapse::default()
+        });
+        let mut sim = hit_from(world, who, 0.0);
+        let ticks = until_rest(&mut sim, who, 600, |_, f| assert!(sound(f), "{f:?}"));
+        assert!(ticks < 600, "{mass_kg} kg");
+        assert!(
+            sim.world()
+                .entity(who)
+                .is_some_and(|e| e.position.iter().all(|v| v.is_finite()))
+        );
+    }
+}
+
+#[test]
+fn a_mass_or_a_push_outside_its_limits_is_refused() {
+    for (collapse, field) in [
+        (
+            Collapse {
+                mass_kg: COLLAPSE_MASS_MIN_KG - 0.5,
+                ..Collapse::default()
+            },
+            "character.collapse.mass_kg",
+        ),
+        (
+            Collapse {
+                mass_kg: COLLAPSE_MASS_MAX_KG + 0.5,
+                ..Collapse::default()
+            },
+            "character.collapse.mass_kg",
+        ),
+        (
+            Collapse {
+                mass_kg: f64::NAN,
+                ..Collapse::default()
+            },
+            "character.collapse.mass_kg",
+        ),
+        (
+            Collapse {
+                mass_kg: 0.0,
+                ..Collapse::default()
+            },
+            "character.collapse.mass_kg",
+        ),
+        (
+            Collapse {
+                push: -0.1,
+                ..Collapse::default()
+            },
+            "character.collapse.push",
+        ),
+        (
+            Collapse {
+                push: COLLAPSE_PUSH_MAX + 0.5,
+                ..Collapse::default()
+            },
+            "character.collapse.push",
+        ),
+    ] {
+        let mut world = flat_world(0.0);
+        let mut character = Character::falling();
+        character.collapse = Some(collapse);
+        let error = world
+            .add_entity(EntityDraft {
+                name: "man".into(),
+                position: [0.0; 3],
+                components: vec![Component::Character(character)],
+                ..EntityDraft::default()
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+    }
+}
+
+#[test]
+fn a_body_nearly_without_height_falls_and_rests() {
+    for height_m in [0.001, 1e-6] {
+        let mut world = flat_world(0.0);
+        let mut character = Character::falling();
+        character.height_m = height_m;
+        character.radius_m = 0.5 * height_m;
+        character.eye_height_m = height_m;
+        let who = world
+            .add_entity(EntityDraft {
+                name: "man".into(),
+                position: [0.0; 3],
+                components: vec![Component::Character(character), health(100.0)],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        kill(&mut sim, who);
+        sim.step(1);
+        assert!(sound(sim.fallen(who).unwrap()), "{height_m} m");
+        let ticks = until_rest(&mut sim, who, 600, |_, f| assert!(sound(f), "{f:?}"));
+        assert!(ticks < 600, "{height_m} m");
+        assert!(
+            sim.world()
+                .entity(who)
+                .is_some_and(|e| e.position.iter().all(|v| v.is_finite()))
+        );
+    }
+}
+
+#[test]
+fn a_body_removed_while_it_falls_leaves_nothing_behind() {
+    for stage in [FallStage::Falling, FallStage::Settling, FallStage::Resting] {
+        let mut world = flat_world(0.0);
+        let who = man(&mut world, [0.0; 3], 0.0);
+        let other = man(&mut world, [3.0, 0.0, 3.0], 0.0);
+        let mut sim = hit_from(world, who, 0.0);
+        kill(&mut sim, other);
+        let mut seen = 0;
+        while sim.fallen(who).unwrap().stage != stage {
+            seen += 1;
+            assert!(seen < 900, "never {stage:?}: {:?}", sim.fallen(who));
+            sim.step(1);
+        }
+        let mut next = sim.world().clone();
+        next.remove_entity(who).unwrap();
+        sim.replace_world(next).unwrap();
+        assert!(sim.fallen(who).is_none(), "{stage:?}");
+        for _ in 0..300 {
+            sim.step(1);
+            assert!(sim.fallen(who).is_none(), "{stage:?}");
+            assert!(sim.world().entity(who).is_none());
+        }
+        assert!(sim.fallen(other).is_some(), "the other one is left lying");
+        assert!(sim.all_fallen().keys().all(|id| *id != who));
+    }
 }

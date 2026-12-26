@@ -135,6 +135,10 @@ struct Placed {
     size: [f64; 3],
 }
 
+/// Where a solid stood when the body came to rest on it, and how it was turned
+/// ([`crate::fall_world::stood`]).
+type Stood = ([f64; 3], [f64; 3]);
+
 /// The record of a character that has fallen ([module docs](self)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fallen {
@@ -161,7 +165,7 @@ pub struct Fallen {
     /// Whether it was said to have come to rest: once for a fall.
     pub rested: bool,
     /// What it rests on, at most four, with where each stood.
-    supports: Vec<(EntityId, ([f64; 3], [f64; 3]))>,
+    supports: Vec<(EntityId, Stood)>,
     /// The ground under the middle and the corners of the box when it came to rest.
     ground: [f64; 5],
     swing: Swing,
@@ -455,7 +459,18 @@ fn own_falls(length_m: f64, radius_m: f64) -> Vec<Candidate> {
 }
 
 fn own_box(length_m: f64, radius_m: f64) -> [f64; 3] {
-    [2.0 * radius_m, length_m, CORPSE_THICKNESS_M]
+    let length = length_m.max(FALL_BOX_MIN_M);
+    [
+        (2.0 * radius_m).max(FALL_BOX_MIN_M),
+        length,
+        CORPSE_THICKNESS_M.min(length),
+    ]
+}
+
+/// A box of the engine's own, no way of it under [`FALL_BOX_MIN_M`]: a smaller one the physics
+/// could not hold on the ground.
+fn held(size: [f64; 3]) -> [f64; 3] {
+    size.map(|v| v.max(FALL_BOX_MIN_M))
 }
 
 /// The falls the model of `entity` names, else the engine's own; for a body that lies prone
@@ -592,7 +607,7 @@ impl Room<'_> {
             return Some(Blocked { by: None, at_deg });
         }
         fall_world
-            .met(near, inside(placed.size), placed.pose(), groups)
+            .blocked(near, inside(placed.size), placed.pose(), swing.sole, groups)
             .map(|by| Blocked {
                 by: Some(by),
                 at_deg,
@@ -663,7 +678,7 @@ impl Room<'_> {
 
     /// No room: the body sinks together where it stands, inside its own disc.
     fn slump(&self, going: &Going, plan: Plan) -> (Plan, Swing, LiesOn) {
-        let side = going.radius_m * std::f64::consts::SQRT_2;
+        let side = (going.radius_m * std::f64::consts::SQRT_2).max(FALL_BOX_MIN_M);
         let swing = Swing {
             sole: going.sole,
             yaw_deg: going.yaw_deg,
@@ -672,7 +687,7 @@ impl Room<'_> {
             tilt_deg: [0.0; 2],
             size: [
                 own_box(going.height_m, going.radius_m),
-                [side, (0.5 * going.length_m).min(going.height_m), side],
+                held([side, (0.5 * going.length_m).min(going.height_m), side]),
             ],
             drift: [0.0; 2],
             down_s: SLUMP_DOWN_S,
@@ -810,10 +825,16 @@ impl Sim {
         };
         let drift = [vx + push[0], vz + push[2]];
         let speed = (drift[0] * drift[0] + drift[1] * drift[1]).sqrt();
-        let share = if speed.is_finite() && speed > 0.0 {
-            (DRIFT_MAX_MPS / speed).min(1.0)
+        // A speed that is not a number carries nobody on.
+        let drift = if drift.iter().all(|v| v.is_finite()) {
+            let share = if speed > 0.0 {
+                (DRIFT_MAX_MPS / speed).min(1.0)
+            } else {
+                0.0
+            };
+            drift.map(|v| v * share)
         } else {
-            0.0
+            [0.0; 2]
         };
         let stance = match body.posture.stance() {
             Stance::Stand => FallStance::Stand,
@@ -830,7 +851,7 @@ impl Sim {
             length_m: character.height_m,
             from,
             moving,
-            drift: drift.map(|v| v * share),
+            drift,
             groups: self.groups_of(entity),
         })
     }
@@ -985,6 +1006,10 @@ impl Sim {
             record.put(placed);
             if begun {
                 record.stage = FallStage::Settling;
+            } else {
+                // It goes on at the speed it had ([`Swing::went`]), said from this tick on:
+                // the swing itself has not moved yet, and shows it from the next.
+                record.velocity.linear = [going.drift[0], 0.0, going.drift[1]];
             }
         }
         Some((record, plan.probes))
@@ -1158,7 +1183,9 @@ impl Sim {
                     record.swing.drift = [0.0; 2];
                     record.swing.sole = [here[0], sole[1], here[2]];
                 }
-                record.velocity = moved(&before, &placed);
+                if at_s > 0.0 {
+                    record.velocity = moved(&before, &placed);
+                }
                 record.put(placed);
                 if share >= 1.0 {
                     // The ground took what speed it had.
@@ -1469,7 +1496,9 @@ impl Sim {
             }
             if let Some(character) = self.world.entity_mut(*id).and_then(Entity::character_mut) {
                 character.lies = Some(Lies {
-                    fall: (!record.own).then(|| record.fall.clone()),
+                    // The engine's own is named too: where the head lies may be another way
+                    // than the one it went, once the body settled.
+                    fall: Some(record.fall.clone()),
                     on: record.lies,
                     at: record.pose.position,
                     rotation: record.pose.rotation,
@@ -1494,7 +1523,11 @@ impl Sim {
                 turn: DQuat::from_array(lies.rotation),
                 size: lies.size,
             };
-            let own = lies.fall.is_none();
+            let own = match lies.fall.as_deref() {
+                // A file that keeps no name: the engine's own, by where its head lies.
+                None => true,
+                Some(name) => !names_a_fall(&self.world, entity, name),
+            };
             let mut record = Fallen {
                 since_tick: self.tick,
                 fall: lies
@@ -1575,7 +1608,8 @@ impl Sim {
     }
 }
 
-/// The engine's own fall that ends as `placed` lies: a kept world keeps no name of one.
+/// The engine's own fall that ends as `placed` lies, by where its head lies: for a kept world
+/// that keeps no name of one.
 fn own_name(placed: &Placed, entity: &Entity, character: &Character) -> String {
     let up = placed.up();
     if up.y.abs() > ON_END && placed.size[1] < character.height_m {
@@ -1583,6 +1617,18 @@ fn own_name(placed: &Placed, entity: &Entity, character: &Character) -> String {
     }
     let side = side_of(entity.rotation_y_deg, up.x, up.z).unwrap_or(BodySide::Back);
     format!("fall_{}", side.name())
+}
+
+/// Whether the model of `entity` names a fall called `name`: a clip with a `fall` block.
+fn names_a_fall(world: &World, entity: &Entity, name: &str) -> bool {
+    entity
+        .model()
+        .and_then(|model| world.model_clips(&model.asset))
+        .is_some_and(|clips| {
+            clips
+                .iter()
+                .any(|clip| clip.name == name && clip.fall.is_some())
+        })
 }
 
 /// The distance from `eye` to the nearest point of the axis of a fallen body whose character is
@@ -1597,4 +1643,116 @@ pub(crate) fn reach_to(posture: &Posture, position: [f64; 3], eye: [f64; 3]) -> 
     let nearest = DVec3::from_array(laid.at(position, along.clamp(0.0, laid.size[1])));
     let far = (eye - nearest).length();
     far.is_finite().then_some(far)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_world::{Component, EntityDraft, Health, Terrain, TerrainSource};
+
+    /// A flat world with one character that has `collapse`, on its feet, one tick in.
+    fn live_man(collapse: Collapse) -> (Sim, EntityId) {
+        let mut world = World::new("hostile", 5);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let mut character = Character::falling();
+        character.collapse = Some(collapse);
+        let id = world
+            .add_entity(EntityDraft {
+                name: "man".into(),
+                position: [0.0; 3],
+                components: vec![
+                    Component::Character(character),
+                    Component::Health(Health {
+                        max: 100.0,
+                        current: 100.0,
+                        armor: 0.0,
+                        blood_volume_ml: None,
+                        bleed_down_share: None,
+                        incapacitation: None,
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        (sim, id)
+    }
+
+    /// Downs it by a command, as `entity.set_component` does.
+    fn kill(sim: &mut Sim, id: EntityId) {
+        let mut next = sim.world().clone();
+        next.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(next).unwrap();
+    }
+
+    /// Whether every number of a record is a number.
+    fn sound(f: &Fallen) -> bool {
+        let mut numbers: Vec<f64> = Vec::new();
+        numbers.extend(f.size);
+        numbers.extend(f.pose.position);
+        numbers.extend(f.pose.rotation);
+        numbers.extend(f.velocity.linear);
+        numbers.extend(f.velocity.angular);
+        numbers.extend(f.position);
+        numbers.extend(f.swing.sole);
+        numbers.extend(f.swing.tilt_deg);
+        numbers.extend(f.swing.drift);
+        numbers.extend(f.swing.size.iter().flatten().copied());
+        numbers.extend([
+            f.to_deg,
+            f.swing.yaw_deg,
+            f.swing.end_yaw_deg,
+            f.swing.down_s,
+        ]);
+        numbers.iter().all(|v| v.is_finite())
+    }
+
+    #[test]
+    fn a_momentum_that_is_not_a_number_carries_nobody_on() {
+        let (mut sim, id) = live_man(Collapse::default());
+        sim.note_struck(id, [f64::NAN, f64::INFINITY, -f64::NAN]);
+        kill(&mut sim, id);
+        sim.step(600);
+        let f = sim.fallen(id).expect("it fell");
+        assert!(sound(f), "{f:?}");
+        assert_eq!(f.stage, FallStage::Resting);
+        assert!(
+            sim.world()
+                .entity(id)
+                .is_some_and(|e| e.position.iter().all(|v| v.is_finite()))
+        );
+    }
+
+    #[test]
+    fn a_velocity_that_is_not_a_number_is_nobodys_drift() {
+        let (mut sim, id) = live_man(Collapse::default());
+        for body in sim.bodies.values_mut() {
+            body.velocity = [f64::NAN; 3];
+        }
+        let going = sim
+            .going(
+                sim.world().entity(id).unwrap(),
+                Some(DVec3::new(1.0, 0.0, 0.0)),
+                [0.0; 3],
+            )
+            .expect("it has the block and stands on its feet");
+        assert!(!going.moving);
+        assert!(going.drift.iter().all(|v| v.is_finite()), "{going:?}");
+        assert!(going.sole.iter().all(|v| v.is_finite()));
+    }
 }

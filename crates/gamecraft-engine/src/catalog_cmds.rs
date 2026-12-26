@@ -429,7 +429,9 @@ const CHARACTER_FIELDS: &[Field] = &[
         None,
         "Where a kept world has the body of a character that is down lie: sim.stop with `keep: \
          true` writes it and sim.start lays the body there again, at rest. `fall` is the clip \
-         whose last pose it lies in (left out: the engine's own fall), `on` what it lies on \
+         whose last pose it lies in, or the engine's own fall by name (`fall_back`, \
+         `fall_front`, `fall_left`, `fall_right`, `slump`; a file that keeps no name has the \
+         engine's own), `on` what it lies on \
          (`prone`, `supine` or `side`), `at` the middle of the box around it, `rotation` that \
          box as a quaternion [x, y, z, w] (its y from sole to crown, its -z out of the chest) \
          and `size` across the body, sole to crown and back to chest. Nothing without \
@@ -2509,7 +2511,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "collapse": {"style": "clip", "mass_kg": 85, "push": 2}, "lies": {"fall": "fall_back", "on": "supine", "at": [0, 0.13, 0.9], "rotation": [0.7071067811865476, 0, 0, 0.7071067811865476], "size": [0.6, 1.8, 0.25]}, "visible": false}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "collapse": {"style": "clip", "mass_kg": 85, "push": 2}, "lies": {"fall": "fall_left", "on": "side", "at": [0, 0.3, 0.9], "rotation": [0.5, 0.5, 0.5, 0.5], "size": [0.6, 1.8, 0.25]}, "visible": false}),
     },
     Kind {
         kind: "zone",

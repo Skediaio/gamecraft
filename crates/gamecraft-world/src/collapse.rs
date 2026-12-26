@@ -108,7 +108,9 @@ impl LiesOn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lies {
-    /// The clip whose last key is the pose it lies in; left out: the engine's own fall.
+    /// The fall: the name of the clip whose last key is the pose it lies in, or of the
+    /// engine's own (`fall_back`, `fall_front`, `fall_left`, `fall_right`, `slump`). A file
+    /// that keeps no name has the engine's own, named again by where its head lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fall: Option<String>,
     /// What it lies on.
