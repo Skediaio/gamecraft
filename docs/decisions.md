@@ -15259,3 +15259,26 @@ Why: rule 4 (everything can be asked for, and an error says how).
   stops loading.
 
 Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds what cannot be derived).
+
+### 2026-12-26: A hit zone says which node of a mount it hangs under, and turns with it
+
+- **Chosen.** A zone of a vehicle gets `on`, the name of the node it hangs under: the `ring` or
+  the `cradle` of a seat's mount, as the mount already names them. The zone's shape is as the model
+  rests and turns as that node does while the mount is served: with the ring's bearing, and with
+  the cradle's elevation under `cradle`; then as the entity is, pitch and roll included. A round
+  meets it there at the pose of the tick it flies. `vehicle.inspect` and `sim.state` show `on`.
+- **By the node, not by the seat.** The picture turns whatever hangs under the ring's node and
+  under the cradle's (`part_poses`), and a shield drawn under the ring must be met where it is
+  drawn: naming the node says exactly that, and nothing new is kept in the state (where the mount
+  stands is in the hash already).
+- **Refused.** `on` on a tyre, on a node no mount of the vehicle names, on a vehicle without a
+  mount, and where two seats' mounts name the same node; and a change that leaves a zone under a
+  node no mount names. A mount is never taken away from under a zone while it plays.
+- **Not chosen.** A zone that names the seat and a part (`{seat: "gunner", on: "ring"}`): the
+  node is what the model and the mount share. Nor a zone with its own angles: a zone is not a
+  second mount.
+- **A world without `on`** meets its zones as before, to the bit: no pinned hash moves.
+
+Why: rule 2 (the world document holds the recipe, and a zone follows the mount it hangs under),
+rule 4 (what a round meets is what the picture draws), rule 11 (the same bits natively and as wasm:
+the scene `ring-zones`).

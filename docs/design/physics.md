@@ -1558,7 +1558,7 @@ them: off they are nothing, on they are refused, by name, where there is nothing
 ### Vehicle damage (2026-12-08)
 
 A vehicle takes hits by zone: the `vehicle` component lists `zones: [{name, wheel | box: {at,
-size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, torque_at_health?,
+size} | node, on?, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, torque_at_health?,
 puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, fuel_l?,
 tyre_pressure_kpa?}]`,
 at most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A
@@ -1587,6 +1587,24 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   another is not inside that one yet, and meets it there as it would a millimetre on; so is an
   armoured zone flush with the face of a hollow one around it, whichever is first in the list
   (`vehicle_damage::next`).
+- **A zone under a mount's node (2026-12-26).** `on` hangs a box or a node zone under the node
+  of a seat's mount it names, the `ring` or the `cradle` ([`RingMount`], *A ring mount*): the
+  zone's shape is as the model rests, and it turns as that node does while the mount is served.
+  The ring carries it with its bearing about its axis ([`RingMount::on_ring`]), and under the
+  `cradle` the elevation raises it about the trunnion first ([`RingMount::carried`], the
+  products of `muzzle_at`); then the entity's own orientation and position place it, so the
+  vehicle's pitch and roll are in it. A gunner's shield on the ring's pintle hangs under `ring`
+  and does not tip with the gun; the gun's receiver hangs under `cradle`. The mount stands
+  where the last step left it (`mounts.rs`), and a round flies after the vehicles moved and
+  the mounts turned (`Sim::step`): it meets the zone where the picture drew its node that
+  tick, the face's armour read in the zone's own frame as it rests ([`vehicle_damage::meet`]).
+  One node of one mount of the vehicle, never with `wheel`: refused naming
+  `vehicle.zones[i].on` with the nodes the mounts name, without any mount, or where two seats'
+  mounts name the same node; and a change that leaves a zone under a node no mount names (a
+  mount taken away by `vehicle.set`) is refused, so the running world keeps it. A document
+  that slipped through meets the zone at its rest, as the hull's (`vehicle_damage::turned_of`
+  gives nothing). A zone without `on` is the hull's and every path of it is the old one, to
+  the bit: no pinned hash moves. `vehicle.inspect` and `sim.state` show `on` where it is set.
 - **The rule of the armour.** A round meets the armour of the face it enters: `armour_mm`
   (0), or what `faces_mm` says of that face ({front, back, right, left, top, bottom}; front is
   -z, right +x). Along its path the armour is thicker as the path is more oblique:
