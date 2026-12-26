@@ -21,7 +21,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use common::skinned::{BODY, body, gpu};
+use common::skinned::{BODY, body, differing, gpu, gpu_pair};
 use gamecraft_render::collapse_pose::{Fall, OUTSIDE_OK_M};
 use gamecraft_render::downpose::Life;
 use gamecraft_render::model;
@@ -31,7 +31,9 @@ use gamecraft_render::rig::CharacterRig;
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer};
 use gamecraft_sim::collapse::{FallStage, Fallen};
 use gamecraft_sim::{DT, Sim};
-use gamecraft_world::{Component, EntityDraft, EntityId, Health, Launcher, Terrain, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Terrain, World,
+};
 use glam::Vec3;
 
 /// How far a joint may be out of the record's box at rest, metres: the card's oracle.
@@ -187,6 +189,15 @@ fn motions(sim: &Sim) -> BTreeMap<EntityId, BodyMotion> {
         .collect()
 }
 
+/// The ground of the simulation's world, as the renderer takes it.
+fn hf_of(sim: &Sim) -> gamecraft_world::HeightField {
+    sim.world()
+        .terrain
+        .as_ref()
+        .and_then(|t| t.build().ok())
+        .expect("the ground builds")
+}
+
 /// The time of the simulation's last tick, seconds on the picture's clock.
 fn clock(sim: &Sim) -> f64 {
     f64::from(u32::try_from(sim.tick()).unwrap_or(u32::MAX)) * DT
@@ -205,7 +216,7 @@ fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64, name: &str) -> Pict
             exposure: None,
         })
         .unwrap();
-    if let Some(dir) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+    if let Some(dir) = std::env::var_os("GAMECRAFT_OUT_DIR").filter(|_| !name.is_empty()) {
         let dir = PathBuf::from(dir).join("fall-picture");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
@@ -308,7 +319,7 @@ fn a_fallen_body_is_drawn_inside_the_box_the_simulation_laid() {
     let sk = rig.skeleton;
     still(
         &mut r,
-        camera([7.5, 5.0, -7.0], [7.5, 0.0, 0.0]),
+        camera([7.5, 9.0, -9.5], [7.5, 0.0, 0.6]),
         clock(&sim),
         "fall-six-resting.png",
     );
@@ -331,4 +342,215 @@ fn a_fallen_body_is_drawn_inside_the_box_the_simulation_laid() {
             "{id:?}: {worst} is {out} m out of its box (of_own says {pure:?})"
         );
     }
+}
+
+/// A body that rests stays where it is: the same picture half a second of breath later, and no
+/// instance written in its place in between, though the bodies are handed over every frame as a
+/// host does.
+#[test]
+fn a_body_that_rests_does_not_move_and_costs_no_instance_writes() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let (world, _) = falling([([0.0, 0.0, 0.0], 20.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let sim = downed(world, &[who], &[350.0]);
+    r.provide_asset(BODY, body());
+    let world = sim.world().clone();
+    let hf = hf_of(&sim);
+    r.sync(&world, Some(&hf));
+    r.set_bodies(motions(&sim));
+    let camera = camera([-2.2, 2.4, -3.6], [0.3, 0.2, 0.4]);
+    let time = clock(&sim);
+    let a = still(&mut r, camera, time, "fall-rest-0.png");
+    let before = r.instance_writes();
+    for _ in 0..10 {
+        r.set_bodies(motions(&sim));
+        let _ = still(&mut r, camera, time, "fall-rest-1.png");
+    }
+    let b = still(&mut r, camera, time, "fall-rest-1.png");
+    assert_eq!(differing(&a, &b), 0, "a resting body does not move");
+    assert_eq!(
+        r.instance_writes(),
+        before,
+        "a resting body costs no instance writes"
+    );
+}
+
+/// A host that comes fresh, with the world, the record and nothing else, draws what a host that
+/// watched every tick of the fall draws: to the pixel.
+#[test]
+fn a_fresh_host_draws_what_a_watching_host_draws() {
+    let Some((_guard, mut watching, mut fresh)) = gpu_pair() else {
+        return;
+    };
+    let (mut world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let gun = gun(&mut world, who, 30.0);
+    let mut sim = Sim::new(world).unwrap();
+    let hf = hf_of(&sim);
+    watching.provide_asset(BODY, body());
+    fresh.provide_asset(BODY, body());
+    let camera = camera([-2.6, 2.6, -4.2], [0.2, 0.2, 0.4]);
+    let mut watched = None;
+    for tick in 0..200 {
+        if tick == 1 {
+            sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
+        }
+        sim.step(1);
+        let world = sim.world().clone();
+        watching.sync(&world, Some(&hf));
+        watching.set_bodies(motions(&sim));
+        // No still of the ticks along the way: the one at rest is compared.
+        let _ = still(&mut watching, camera, clock(&sim), "");
+        if sim
+            .fallen(who)
+            .is_some_and(|f| f.stage == FallStage::Resting)
+        {
+            // The picture that is compared, after the tick it came to rest in.
+            watched = Some(still(
+                &mut watching,
+                camera,
+                clock(&sim),
+                "fall-watched.png",
+            ));
+            break;
+        }
+    }
+    let watched = watched.expect("pictures were taken");
+    assert!(
+        sim.fallen(who)
+            .is_some_and(|f| f.stage == FallStage::Resting),
+        "it came to rest while watched"
+    );
+    let world = sim.world().clone();
+    assert_eq!(
+        fresh.sync(&world, Some(&hf)),
+        Vec::<String>::new(),
+        "nothing is said"
+    );
+    fresh.set_bodies(motions(&sim));
+    let came_fresh = still(&mut fresh, camera, clock(&sim), "fall-fresh.png");
+    // Where they differ, as a picture: red where the watching host's differs from the fresh one.
+    let mut diff = came_fresh.clone();
+    for (d, (a, b)) in diff.rgba.as_chunks_mut::<4>().0.iter_mut().zip(
+        watched
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(came_fresh.rgba.as_chunks::<4>().0.iter()),
+    ) {
+        let apart = a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 2);
+        d.fill(if apart { 255 } else { 0 });
+        if apart {
+            d[1] = 0;
+            d[2] = 0;
+            d[3] = 255;
+        }
+    }
+    diff.problems = Vec::new();
+    if let Some(dir) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let dir = PathBuf::from(dir).join("fall-picture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("fall-fresh-diff.png"),
+            gamecraft_render::encode_png(&diff.rgba, diff.width, diff.height).unwrap(),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        differing(&watched, &came_fresh),
+        0,
+        "the same picture, to the pixel"
+    );
+}
+
+/// A character whose block has no `collapse` is drawn as it always was: it never gets a record
+/// ([`gamecraft_sim::Sim::fallen`] is `None` for it), so the renderer has no fall for it and
+/// takes the path it took before the card (`character_pose`, `lying`), which `get_up`,
+/// `down_pose` and `body_models` draw unchanged. Here: it lies with its pelvis on the ground,
+/// as before, and the same body given a record would be drawn otherwise, so the card is not
+/// drawing nothing.
+#[test]
+fn a_character_without_the_block_is_drawn_as_before() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let (mut world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    // Without the block.
+    world
+        .entity_mut(who)
+        .unwrap()
+        .set_component(Component::Character(Character::default()));
+    let gun = gun(&mut world, who, 30.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
+    sim.step(60);
+    assert!(
+        sim.world().entity(who).is_some_and(|e| e.is_down()),
+        "it went down"
+    );
+    assert!(sim.fallen(who).is_none(), "but nobody falls: no record");
+    r.provide_asset(BODY, body());
+    let world = sim.world().clone();
+    r.sync(&world, Some(&hf));
+    let lying = BodyMotion {
+        upright: 0.0,
+        reach_m: 1.5,
+        life: Life::of(
+            sim.downed(who).is_some_and(|d| !d.is_dead()),
+            true,
+            sim.up_since_tick(who),
+        ),
+        ..BodyMotion::default()
+    };
+    r.set_bodies(BTreeMap::from([(who, lying)]));
+    let camera = camera([-2.6, 2.6, -4.2], [0.2, 0.2, 0.4]);
+    let before = still(&mut r, camera, 1.0, "fall-no-block.png");
+    assert!(r.character_fall(who).is_none(), "no record, no box");
+    let pelvis_low = {
+        let palette = r.character_palette(who).expect("posed");
+        let rig = mannequin();
+        let rest = rig.skeleton.rig.rest_space();
+        let joint = rig.skeleton.joint("pelvis").expect("the joint");
+        let bind = rest[rig.skeleton.joints[joint].node].transform_point3(Vec3::ZERO);
+        palette[joint].transform_point3(bind).y
+    };
+    assert!(
+        pelvis_low < 0.6,
+        "lying as before: the pelvis near the ground ({pelvis_low})"
+    );
+    // The same body, down, with a record handed over as a falling character's would be: the
+    // picture is another, or the card drew nothing.
+    let (other, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let falling_who = other
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let other = downed(other, &[falling_who], &[30.0]);
+    let mut with_record = motions(&other);
+    let motion = with_record.remove(&falling_who).expect("its motion");
+    with_record.insert(who, motion);
+    r.set_bodies(with_record);
+    let after = still(&mut r, camera, 1.0, "fall-with-record.png");
+    assert!(
+        differing(&before, &after) > 200,
+        "a body with a record is drawn in its box, not as it lay before"
+    );
 }

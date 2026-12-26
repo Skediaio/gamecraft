@@ -408,13 +408,33 @@ pub fn parse(bytes: &[u8]) -> ModelData {
 }
 
 static SERIAL: Mutex<()> = Mutex::new(());
+static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
 
 pub fn gpu() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
-    static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
         Ok((device, queue)) => Some((
             guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
+        )),
+        Err(e) => {
+            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
+            }
+            println!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// Two renderers on one GPU under the one lock, for a test that compares what two hosts draw
+/// of the same world: a fresh one and one that has been watching.
+pub fn gpu_pair() -> Option<(MutexGuard<'static, ()>, WorldRenderer, WorldRenderer)> {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+        Ok((device, queue)) => Some((
+            guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
             WorldRenderer::new_for_stills(device.clone(), queue.clone()),
         )),
         Err(e) => {

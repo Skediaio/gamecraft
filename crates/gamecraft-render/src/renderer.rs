@@ -7193,6 +7193,7 @@ impl WorldRenderer {
         self.place_held(camera, time_s);
         parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
+        self.place_fallen();
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
         parts.skin_ms = lap();
         self.pose(time_s);
@@ -7478,6 +7479,24 @@ impl WorldRenderer {
                 heap.at = now;
             }
         }
+    }
+
+    /// Places the characters again from the bodies the host handed over for this picture
+    /// ([`Self::set_bodies`]), when one of them has fallen: a fallen body is drawn in the box
+    /// of its fall ([`collapse_pose`]), and that box comes with the motion, after the sync
+    /// that places the instances. Without this a host that hands the bodies over after the
+    /// sync, as the docs say, would draw the body in the frame of the sync and the palette of
+    /// the motion: two frames. Writes nothing while every body rests where it did
+    /// ([`Self::move_characters`]).
+    fn place_fallen(&mut self) {
+        if !self.bodies.values().any(|body| body.fall.is_some()) {
+            return;
+        }
+        let Some(world) = self.last_world.take() else {
+            return;
+        };
+        self.move_characters(&world);
+        self.last_world = Some(world);
     }
 
     /// Moves every character item's instances to where its characters are now: the list
@@ -7852,6 +7871,7 @@ impl WorldRenderer {
         // or picture before is nobody's: the viewer's body is posed as it is, not left out of
         // a magnified picture that is not being drawn.
         self.scope = None;
+        self.place_fallen();
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.restore_bone_frames(bone_frames);
         Ok(())
@@ -10842,6 +10862,7 @@ impl WorldRenderer {
         self.restore_poses();
         self.place_held(&camera.camera, time_s);
         let lod_distance = LodDistance::for_projection(proj, eye);
+        self.place_fallen();
         let bone_frames = self.skin(time_s, lod_distance, field);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
@@ -10903,6 +10924,7 @@ impl WorldRenderer {
         self.restore_poses();
         self.place_held(&camera.camera, request.time_s);
         let lod_distance = LodDistance::for_projection(proj, eye);
+        self.place_fallen();
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         // Where the weapons are drawn: before the lists have their own frames back.
