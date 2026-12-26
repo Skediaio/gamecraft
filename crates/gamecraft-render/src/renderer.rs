@@ -1349,11 +1349,7 @@ fn upload_level(
 /// Makes the one item of a far level's uploaded meshes, once: false when it stands already or
 /// no mesh could be uploaded. It has no instance: a frame gives it one where the level takes
 /// over ([`WorldRenderer::place_far_cells`]).
-fn stand_up(
-    r: &mut vc::Renderer,
-    first_cascade: Option<u8>,
-    level: &mut HlodBuilt,
-) -> bool {
+fn stand_up(r: &mut vc::Renderer, first_cascade: Option<u8>, level: &mut HlodBuilt) -> bool {
     if level.parts.is_empty() {
         return false;
     }
