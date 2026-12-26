@@ -632,15 +632,28 @@ window did both on the frame that first showed it. Now its frames do neither.
   (`WorldRenderer::provide_decoded_ahead`); otherwise the build decodes, bakes or reads the
   thing itself, by the same functions over the same bytes, so the picture is the same. A
   hostile file is the same error ahead as on the spot (the decode's size limits hold on the
-  thread too), and a job that panics is done again where it was asked, as ever.
-- **What waits is bounded** (`ImagesAhead::MAX_BYTES`, 256 MiB of encoded and decoded
-  bytes): an image waits decoded until its frame takes it, and a large game's models alone
-  decode to more. At the bound the smallest results waiting are dropped first, since they
-  are the cheapest to make again on the spot; a result dearer than the whole bound is not
-  kept. So the road materials and the layers (the dearest steps of a loading screen) wait,
-  and what does not fit is as before. Counted, not timed: `WorldRenderer::image_decodes`
-  says how many images, surfaces and layers a build took from a result ahead and how many it
-  made itself, what was dropped at the bound and what waits.
+  thread too; a file whose header cannot be read has no cost to reserve and is left to the
+  frame), and a job that panics is done again where it was asked, as ever.
+- **One budget for all that waits decoded, wherever it waits** (`DecodeBudget`, 256 MiB,
+  shared by the threads and the renderer as an `Arc`): on the thread that decodes, in the
+  hand-over on its way, in the window until a frame takes it, in the renderer's store. A
+  thread **reserves an image's cost before it decodes it**, from the size in its header (the
+  pixels times four, and the bytes); a surface reserves its peak and keeps only what it
+  bakes. No room: the image is not decoded ahead, the frame decodes it as it always did, and
+  the job is **asked again as room comes free** (`Game::ask_deferred`, a few at a time) —
+  but never for a file the view uploaded already (`WorldRenderer::uploaded_images`), so no
+  image is decoded twice. The room comes back when the frame takes the result, when the
+  result is dropped, forgotten with its file, or unwound by a job that panicked. Nothing
+  decoded is thrown away for something bigger. Who gets room first: road surfaces and
+  layers (the dearest steps of a loading screen), then the images decals and sheets show,
+  then the models' in the order the loading uploads them (`AssetJob::priority`); the
+  hand-over is given out in the order asked, whatever order the threads work in. The
+  files a surface or a layer is made of are not decoded by themselves (the surface is baked
+  and the layer read of them as a whole), unless a decal or a sheet shows the file. A
+  result that comes after its frame decoded the image on the spot is dropped when it comes.
+  Counted, not timed: `WorldRenderer::image_decodes` says how many images, surfaces and
+  layers the builds took from a result ahead and how many they made themselves, how many
+  results had no room, and what waits.
 - **Not moved:** the mip chains of the textures the build uploads, which VisionCraft draws
   on the GPU inside the upload (out of this card: uploads); the mip chains the processor
   makes for the interface's sprite images (`sprites.rs`: icons, held views), which are

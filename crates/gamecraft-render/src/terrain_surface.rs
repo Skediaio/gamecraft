@@ -171,7 +171,7 @@ pub fn upload_read(
 
 /// Reads the images of a layer's `material` from the asset files the host handed over
 /// (`files`, by path inside `assets/`) and uploads them: from a result made ahead
-/// ([`crate::images_ahead::read_layer_ahead`]) when `ahead` holds one that saw these files,
+/// ([`crate::images_ahead::DecodeBudget::read_layer`]) when `ahead` holds one that saw these files,
 /// and else read here, as before; each image decoded ahead when `ahead` holds its bytes. A
 /// picture is the same either way. An error says why and which files it needs.
 pub fn upload_with(
@@ -183,7 +183,7 @@ pub fn upload_with(
     let (base, normal) = match ahead.take_layer(&images(material), files) {
         Some(made) => made.map_err(|why| FailedDetail::of(material, why)),
         None => {
-            ahead.layer_made();
+            ahead.layer_made(&images(material));
             read(
                 material,
                 &|path: &str| files.get(path),

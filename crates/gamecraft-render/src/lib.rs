@@ -182,8 +182,8 @@ pub use held_view::{
 pub use hold::Down;
 pub use image::encode_png;
 pub use images_ahead::{
-    DecodeCount, DecodedAhead, ImageAhead, ImageDecodes, ImagesAhead, LayerAhead, LayerRead, Make,
-    SurfaceAhead, bake_surface_ahead, decode_image_ahead, makes_of, read_layer_ahead,
+    DecodeBudget, DecodeCount, DecodedAhead, ImageAhead, ImageDecodes, ImagesAhead, LayerAhead,
+    LayerRead, Make, SharedBudget, SurfaceAhead, makes_of,
 };
 pub use light::wind_towards;
 pub use map::{

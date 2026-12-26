@@ -496,7 +496,7 @@ pub fn upload_baked(
 
 /// Reads and bakes the images of `surface` from the asset files the host handed over
 /// (`files`, by path inside `assets/`) and uploads them: from a result made ahead
-/// ([`crate::images_ahead::bake_surface_ahead`]) when `ahead` holds one that saw these files,
+/// ([`crate::images_ahead::DecodeBudget::bake_surface`]) when `ahead` holds one that saw these files,
 /// and else read and baked here, as before; each image decoded ahead when `ahead` holds its
 /// bytes. A picture is the same either way. An error says why and which files it needs.
 pub fn upload_with(
@@ -508,7 +508,7 @@ pub fn upload_with(
     let baked = match ahead.take_surface(surface, files) {
         Some(baked) => baked.map_err(|why| FailedSurface::of(surface, why)),
         None => {
-            ahead.surface_made();
+            ahead.surface_made(surface);
             read(
                 surface,
                 &|path: &str| files.get(path),

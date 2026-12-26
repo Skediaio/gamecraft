@@ -15,7 +15,7 @@ use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::hold::{self, HeldPose, HoldKit};
-use crate::images_ahead::{DecodedAhead, ImageDecodes, ImagesAhead};
+use crate::images_ahead::{DecodedAhead, ImageDecodes, ImagesAhead, SharedBudget};
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::{LocomotionReport, LocomotionState};
@@ -6934,7 +6934,8 @@ impl WorldRenderer {
         // result made without it is not taken, by its content); an image made ahead is known
         // by its bytes, which a new version does not match.
         if changed {
-            self.images_ahead.forget(path);
+            let now = self.asset_files.get(path).map(Vec::as_slice);
+            self.images_ahead.forget(path, now);
         }
         self.ui.forget(path);
         self.forget_map_file(path);
@@ -6977,10 +6978,60 @@ impl WorldRenderer {
     }
 
     /// How the builds came by the images they needed, so far: how many were taken from a
-    /// result made ahead and how many a build decoded, baked or read itself, what was dropped
-    /// at the bound, and what waits. A count of work for tests; the clock is not looked at.
+    /// result made ahead and how many a build decoded, baked or read itself, how many results
+    /// a thread did not make for lack of room, and what waits. A count of work for tests; the
+    /// clock is not looked at.
     pub fn image_decodes(&self) -> ImageDecodes {
         self.images_ahead.counts()
+    }
+
+    /// The files whose images the builds uploaded already, by their paths inside `assets/`:
+    /// models (their asset), road materials (their files), terrain layers' images, decals'
+    /// and sheets' images. A host that asks its threads to decode ahead again as room comes
+    /// free leaves these out: their images were decoded on the spot, and a result for them
+    /// that came later would be dropped ([`crate::images_ahead::ImagesAhead::keep_image`]).
+    pub fn uploaded_images(&self) -> BTreeSet<String> {
+        let mut paths: BTreeSet<String> = self
+            .models
+            .iter()
+            .filter(|(_, made)| made.is_ok())
+            .map(|(asset, _)| asset.clone())
+            .collect();
+        paths.extend(
+            self.surfaces
+                .iter()
+                .filter(|(_, made)| made.is_ok())
+                .flat_map(|(surface, _)| surface.files().map(str::to_string)),
+        );
+        paths.extend(
+            self.layer_details
+                .iter()
+                .filter(|(_, made)| made.is_ok())
+                .flat_map(|(images, _)| images.0.iter().chain(images.1.iter()).cloned()),
+        );
+        for images in [&self.decal_images, &self.sheet_images] {
+            paths.extend(
+                images
+                    .iter()
+                    .filter(|(_, made)| made.is_ok())
+                    .map(|(path, _)| path.clone()),
+            );
+        }
+        paths
+    }
+
+    /// The budget of all that waits decoded, shared with the threads that decode ahead of
+    /// the frames ([`crate::images_ahead::DecodeBudget`]): what a host's reader reserves
+    /// from before it decodes.
+    pub fn decode_budget(&self) -> SharedBudget {
+        std::sync::Arc::clone(self.images_ahead.budget())
+    }
+
+    /// Decodes ahead under another budget ([`Self::decode_budget`]): what waited under the
+    /// old one is dropped, its room given back. For a host that makes its own budget, as the
+    /// window does for a game.
+    pub fn set_decode_budget(&mut self, budget: SharedBudget) {
+        self.images_ahead = ImagesAhead::over(budget);
     }
 
     /// How the builds came by the models they needed, so far: (the reads taken from a read
@@ -14010,20 +14061,49 @@ impl ModelAhead {
         &self.path
     }
 
-    /// The model's own images, decoded ahead on plain data
-    /// ([`crate::images_ahead::decode_image_ahead`]): one per image the read names, for the
-    /// upload's textures, which take them by their bytes. None of a model that could not be
-    /// read, and none twice: two of the same bytes are one image. For a host's thread.
-    pub fn decode_images_ahead(&self) -> Vec<crate::images_ahead::ImageAhead> {
+    /// What the model's distinct images cost decoded, by their headers
+    /// ([`crate::images_ahead::DecodeBudget::image_cost`]): `None` when the model could not
+    /// be read or an image's header cannot be.
+    pub fn images_cost(&self) -> Option<u64> {
         let Ok((data, _)) = &self.read else {
-            return Vec::new();
+            return None;
         };
         let mut seen = BTreeSet::new();
         data.images
             .iter()
             .filter(|bytes| seen.insert(gamecraft_project::textures::content_hash(bytes)))
-            .map(|bytes| crate::images_ahead::decode_image_ahead(bytes.clone()))
-            .collect()
+            .map(|bytes| crate::images_ahead::DecodeBudget::image_cost(bytes))
+            .try_fold(0u64, |sum, cost| Some(sum.saturating_add(cost?)))
+    }
+
+    /// The model's own images, decoded ahead on plain data for a host's thread
+    /// ([`crate::images_ahead::DecodeBudget::decode_image`]): one per distinct image the read
+    /// names (two of the same bytes are one image), for the upload's textures, which take
+    /// them by their bytes. All of them or none: the budget has room for the model's images
+    /// together (`None` when it has not, or for a model that could not be read), as a build
+    /// uploads a model whole.
+    pub fn decode_images_ahead(
+        &self,
+        budget: &crate::images_ahead::SharedBudget,
+    ) -> Option<Vec<crate::images_ahead::ImageAhead>> {
+        let Ok((data, _)) = &self.read else {
+            return None;
+        };
+        let mut seen = BTreeSet::new();
+        let images: Vec<&Vec<u8>> = data
+            .images
+            .iter()
+            .filter(|bytes| seen.insert(gamecraft_project::textures::content_hash(bytes)))
+            .collect();
+        let cost = self.images_cost()?;
+        if !budget.room_for(cost) {
+            return None;
+        }
+        let decoded: Vec<_> = images
+            .iter()
+            .filter_map(|bytes| budget.decode_image(&self.path, (*bytes).clone()))
+            .collect();
+        (decoded.len() == images.len()).then_some(decoded)
     }
 
     /// Whether `files` holds every file the read asked for as the read saw it.

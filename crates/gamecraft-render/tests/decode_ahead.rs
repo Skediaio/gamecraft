@@ -16,9 +16,8 @@
 )]
 
 use gamecraft_render::{
-    Camera, DecodedAhead, Make, Picture, PictureRequest, WorldRenderer, bake_surface_ahead,
-    decode_image_ahead, encode_png, headless_gpu, makes_of, read_layer_ahead, read_model_ahead,
-    read_model_ahead_with_parts,
+    Camera, DecodedAhead, Make, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
+    makes_of, read_model_ahead, read_model_ahead_with_parts,
 };
 use gamecraft_world::named::Looks;
 use gamecraft_world::{
@@ -26,7 +25,7 @@ use gamecraft_world::{
     Terrain, TerrainLayer, TerrainLayerMaterial, TerrainSource, Vehicle, Wheel, World,
 };
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -213,26 +212,35 @@ fn shots(r: &mut WorldRenderer) -> Picture {
 
 /// What a host's threads make of the world's files, as the window's reader does
 /// (`apps/gamecraft/src/asset_reader.rs`): every image file decoded, the model's own images
-/// with its read, the road's surface baked and the layer's images read.
-fn decoded_ahead(files: &BTreeMap<String, Vec<u8>>) -> DecodedAhead {
+/// with its read, the road's surface baked and the layer's images read, within `budget`.
+fn decoded_ahead(
+    budget: &gamecraft_render::SharedBudget,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> DecodedAhead {
     let mut decoded = DecodedAhead::default();
     for (path, bytes) in files {
         if gamecraft_world::is_image_path(path) {
-            decoded.images.push(decode_image_ahead(bytes.clone()));
+            decoded
+                .images
+                .extend(budget.decode_image(path, bytes.clone()));
         }
     }
     let model = read_model_ahead("models/crate.glb", files);
-    decoded.images.extend(model.decode_images_ahead());
+    decoded
+        .images
+        .extend(model.decode_images_ahead(budget).unwrap_or_default());
     let (world, _) = world();
     let mut looks = gamecraft_world::named::Looks::default();
     let look = looks.look(&world);
     for make in makes_of(&look) {
         match make {
             gamecraft_render::Make::Surface(surface) => {
-                decoded.surfaces.push(bake_surface_ahead(&surface, files));
+                decoded
+                    .surfaces
+                    .extend(budget.bake_surface(&surface, files));
             }
             gamecraft_render::Make::Layer(material) => {
-                decoded.layers.push(read_layer_ahead(&material, files));
+                decoded.layers.extend(budget.read_layer(&material, files));
             }
             gamecraft_render::Make::Read { .. } => {}
         }
@@ -296,7 +304,8 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
     assert_eq!(counts.waiting, 0);
 
     // With what the threads made ahead, handed over before the files.
-    let decoded = decoded_ahead(&files);
+    let budget = gamecraft_render::DecodeBudget::shared();
+    let decoded = decoded_ahead(&budget, &files);
     assert_eq!(decoded.images.len(), 7);
     assert_eq!(decoded.surfaces.len(), 1);
     assert_eq!(decoded.layers.len(), 1);
@@ -323,6 +332,7 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
         .sum();
     assert!(unused > 0);
     let Some((made_ahead, counts)) = with_renderer(|r| {
+        r.set_decode_budget(Arc::clone(&budget));
         r.provide_decoded_ahead(decoded);
         provide(r, &files);
         let picture = shots(r);
@@ -353,8 +363,12 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
         gamecraft_render::DecodeCount { taken: 1, made: 0 },
         "the layer read ahead"
     );
+    // The four images the surface and the layer were made of wait for nothing here: with
+    // them taken ahead, no build decodes those one by one, so the window's reader does not
+    // decode them by itself (it skips the files a make names unless a decal or a sheet
+    // shows them); this test's host made everything, as a reader without that rule would.
     assert_eq!(counts.waiting, unused, "what was not taken waits");
-    assert_eq!(counts.dropped, 0);
+    assert_eq!(counts.refused, 0);
 
     // A result made from other bytes than the renderer holds (an older version of the decal's
     // image and of the road's base) is not used: the frame decodes and bakes those itself,
@@ -362,8 +376,10 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
     let mut older = files.clone();
     older.insert("decals/d.png".to_string(), png(8, 8, 10));
     older.insert("roads/a.png".to_string(), png(64, 64, 10));
+    let older_budget = gamecraft_render::DecodeBudget::shared();
     let Some((stale_shot, counts)) = with_renderer(|r| {
-        r.provide_decoded_ahead(decoded_ahead(&older));
+        r.set_decode_budget(Arc::clone(&older_budget));
+        r.provide_decoded_ahead(decoded_ahead(&older_budget, &older));
         provide(r, &files);
         let picture = shots(r);
         (picture, r.image_decodes())
@@ -414,8 +430,10 @@ fn a_broken_image_ahead_is_the_error_of_the_spot() {
         problems.iter().any(|p| p.contains("decals/d.png")),
         "the decal is said: {problems:?}"
     );
+    let broken_budget = gamecraft_render::DecodeBudget::shared();
     let Some((problems, made_ahead, counts)) = with_renderer(|r| {
-        r.provide_decoded_ahead(decoded_ahead(&broken));
+        r.set_decode_budget(Arc::clone(&broken_budget));
+        r.provide_decoded_ahead(decoded_ahead(&broken_budget, &broken));
         for (path, bytes) in &broken {
             r.provide_asset(path, bytes.clone());
         }
@@ -432,9 +450,12 @@ fn a_broken_image_ahead_is_the_error_of_the_spot() {
         &on_the_spot,
         &made_ahead,
     );
+    // A file whose header cannot be read has no cost to reserve: it is not decoded ahead
+    // (its cost is unknown), and the frame makes it and says the same sentence. The sheet's
+    // and the crate's images were taken ahead.
     assert_eq!(
-        counts.images.made, 0,
-        "the broken image was decoded ahead too, and its error taken"
+        counts.images,
+        gamecraft_render::DecodeCount { taken: 2, made: 1 }
     );
 }
 
@@ -472,12 +493,15 @@ fn a_model_with_parts_is_read_on_the_thread_as_its_build_reads_it() {
     };
     // Read once on the frame, for the room and the upload: both taken from that one read.
     assert_eq!(shot_reads, (2, 1), "one read made on the frame");
+    let budget = gamecraft_render::DecodeBudget::shared();
     let Some((made_ahead, read_ahead)) = with_renderer(|r| {
         let (asset, parts) = &reads[0];
         let read = read_model_ahead_with_parts(asset, &files, parts);
-        let mut decoded = decoded_ahead(&files);
+        let mut decoded = decoded_ahead(&budget, &files);
         decoded.images.clear();
-        decoded.images.extend(read.decode_images_ahead());
+        decoded
+            .images
+            .extend(read.decode_images_ahead(&budget).unwrap_or_default());
         decoded.surfaces.clear();
         decoded.layers.clear();
         r.provide_decoded_ahead(decoded);

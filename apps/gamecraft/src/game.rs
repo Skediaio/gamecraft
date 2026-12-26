@@ -51,7 +51,7 @@ use gamecraft_world::{
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use web_time::Instant;
@@ -533,6 +533,12 @@ fn vec3_of(v: Option<&Value>) -> Option<[f64; 3]> {
     it.next().is_none().then_some(out)
 }
 
+/// How many jobs that had no room before are asked again at a frame
+/// ([`Game::ask_deferred`]): enough that the threads stay busy as the loading uploads, few
+/// enough that a frame's ask is small.
+#[cfg(not(target_arch = "wasm32"))]
+const DEFERRED_BATCH: usize = 4;
+
 /// A world being played in a window.
 pub struct Game {
     host: Host,
@@ -669,6 +675,18 @@ pub struct Game {
     /// What the reader's threads decoded and baked ahead, waiting for the view
     /// ([`Game::take_decoded_ahead`]): images, road surfaces, terrain layers' images.
     decoded_ahead: gamecraft_render::DecodedAhead,
+    /// The budget of all that waits decoded, shared with the view's renderer
+    /// ([`Game::decode_budget`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    decode_budget: gamecraft_render::SharedBudget,
+    /// What the reader's threads could not make ahead for lack of room in the budget
+    /// ([`crate::asset_reader::Deferred`]), asked again as the frames take results and room
+    /// comes free ([`Game::ask_deferred`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    deferred: Vec<crate::asset_reader::Deferred>,
+    /// The files whose images the view uploaded already ([`Game::note_uploaded`]): a
+    /// deferred job for one of them is not asked again, its images were decoded on the spot.
+    uploaded: BTreeSet<String>,
     /// The player as the last search found it (`seek_player`): the first character in id order
     /// of the world shown. Kept, so that a frame does not walk every entity of a large world
     /// to find it again; [`Game::player`] only checks that it is still a character.
@@ -1033,6 +1051,11 @@ impl Game {
             graphs: std::sync::Arc::new(BTreeMap::new()),
             models_ahead: Vec::new(),
             decoded_ahead: gamecraft_render::DecodedAhead::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            decode_budget: gamecraft_render::DecodeBudget::shared(),
+            #[cfg(not(target_arch = "wasm32"))]
+            deferred: Vec::new(),
+            uploaded: BTreeSet::new(),
             player: None,
             net,
             own: None,
@@ -1206,6 +1229,9 @@ impl Game {
             self.ask_reader(&mut files);
             let read = self.reader.wait();
             self.keep_read(read, &mut files);
+            // What had no room before the wait is asked now that results were taken; it is
+            // not waited for (a picture on demand does not need it).
+            self.ask_deferred();
             files
         }
         #[cfg(target_arch = "wasm32")]
@@ -1226,6 +1252,7 @@ impl Game {
             self.ask_reader(&mut files);
             let read = self.reader.poll();
             self.keep_read(read, &mut files);
+            self.ask_deferred();
             if self.reader.done_here() > before {
                 self.frames_reading = self.frames_reading.saturating_add(1);
             }
@@ -1309,12 +1336,79 @@ impl Game {
             self.graphs = std::sync::Arc::new(graphs);
         }
         let host = &self.host;
-        self.reader.ask(crate::asset_reader::jobs_of(
+        let jobs = crate::asset_reader::jobs_of(
             wants,
             &self.graphs,
+            &self.decode_budget(),
             &makes,
             &|path: &str| host.asset_want(path),
-        ));
+        );
+        // The surfaces and the layers first (the dearest steps of a loading screen), then the
+        // images decals and sheets show, then the models'; the order asked within each.
+        self.reader.ask_first(jobs, |job| job.priority());
+    }
+
+    /// The budget of all that waits decoded, made when a game opens and given to the view
+    /// with the world (`gamecraft_render::WorldRenderer::set_decode_budget`), so the reader's
+    /// threads and the renderer share one: what waits, wherever it waits, never passes it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn decode_budget(&self) -> gamecraft_render::SharedBudget {
+        std::sync::Arc::clone(&self.decode_budget)
+    }
+
+    /// Says which files the view uploaded already
+    /// ([`gamecraft_render::WorldRenderer::uploaded_images`]): what was to be decoded
+    /// ahead for one of them and is still deferred is dropped, since the frame decoded it
+    /// on the spot and nothing would take the result.
+    pub fn note_uploaded(&mut self, paths: BTreeSet<String>) {
+        self.uploaded = paths;
+        self.deferred.retain(|deferred| {
+            !deferred
+                .job
+                .wants
+                .iter()
+                .all(|want| self.uploaded.contains(&want.path))
+        });
+    }
+
+    /// Whether anything the threads could not make ahead for lack of room waits to be
+    /// asked again ([`Game::note_uploaded`], [`Game::ask_deferred`]); never in the browser.
+    pub fn has_deferred(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return !self.deferred.is_empty();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Asks the reader again for what had no room before, now that the frames took results:
+    /// each whose cost fits beside what waits now, whose files the host can name (a file of
+    /// a pack, read again for the making), at most a batch of [`DEFERRED_BATCH`] so one
+    /// frame does not ask for the rest of a large game at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_deferred(&mut self) {
+        let budget = self.decode_budget();
+        let mut asked = Vec::new();
+        let mut left = Vec::new();
+        for deferred in std::mem::take(&mut self.deferred) {
+            // The host can name where each of its files lies (a file of a pack, read again
+            // for the making): asked; a file the hand-over has not come to yet is left for
+            // the frame, as before.
+            let files_there = deferred
+                .job
+                .wants
+                .iter()
+                .all(|want| self.host.asset_want(&want.path).is_some());
+            if asked.len() < DEFERRED_BATCH && files_there && budget.room_for(deferred.cost) {
+                asked.push(deferred.job);
+            } else {
+                left.push(deferred);
+            }
+        }
+        self.deferred = left;
+        if asked.is_empty() {
+            return;
+        }
+        self.reader.ask_ahead(asked, |job| job.priority());
     }
 
     /// Takes what the reader read: the files into `files`, the models read ahead aside for
@@ -1329,6 +1423,8 @@ impl Game {
             files.extend(asset.files);
             self.models_ahead.extend(asset.model);
             self.decoded_ahead.extend(asset.decoded);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.deferred.extend(asset.deferred);
         }
     }
 

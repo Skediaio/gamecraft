@@ -31,13 +31,17 @@ the models' reads of 2026-12-16:
   or reads the thing itself, by the same functions over the same bytes. A picture made ahead
   is one made on the spot to the pixel. Not chosen: trusting the order of arrival; a hash of
   the files alone.
-- **What waits is bounded**: 256 MiB of encoded and decoded bytes. An image waits decoded
-  until its frame takes it, and a large game's models alone decode to more than that. At
-  the bound the smallest results go first (the cheapest to make again on the spot), so the
-  road materials and the layers wait and the rest is as before; a result dearer than the
-  whole bound is not kept. Not chosen: refusing the new (the road materials come last in a
-  hand-over, by path, and would never be made ahead); dropping the oldest (the models' images
-  fill a hand-over first and the frame would decode them again anyway).
+- **One budget for all that waits decoded, wherever it waits**: 256 MiB, shared by the
+  threads and the renderer. A thread reserves an image's cost from its header before it
+  decodes; what has no room is not decoded ahead, the frame decodes it, and it is asked
+  again as the uploads free room, never for a file the view uploaded already (so no image
+  is decoded twice). The room comes back when a frame takes the result, when it is dropped
+  or forgotten, or when a job panics. Room first for the road surfaces and the layers, then
+  for the images decals and sheets show, then for the models'. Not chosen: bounding only
+  what the renderer keeps (the first cut, refused on review: the reader decoded a whole
+  batch, 2.6 GB for the big game's models, and nine tenths of it was dropped and decoded
+  again by the frames); dropping the smallest waiting to make room (nothing decoded is
+  thrown away for something bigger); refusing the new.
 - **Hostile files stay errors**: the decode's size limits hold on the thread, and a broken
   image ahead is the same sentence as on the spot; a job that panics is done again where it
   was asked, as ever.
