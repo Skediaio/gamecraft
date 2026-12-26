@@ -16,6 +16,7 @@
 //! ([`gamecraft_sim::BodySpot`]: how far up it, and which way and how far off its axis), so
 //! that it follows the body through a move, a turn, a change of stance and lying down; any
 //! other entity's from its base in its own axes, so that a tumbling crate carries its holes.
+//! What is gone takes its marks with it, and a tree that is felled takes those of its trunk down.
 //! [`anchored`] reads the frame at the hit from the simulation, and a host asks
 //! [`ImpactMark::in_world`] where each mark is now, every frame, with the entity as the world
 //! has it and the body as it stands.
@@ -192,6 +193,7 @@ impl ImpactMark {
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
+                let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
                 on.on(e, e.position, e.rotation_y_deg, posture(e.id))
             }
@@ -210,6 +212,7 @@ impl ImpactMark {
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
+                let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
                 match pose(e.id) {
                     Some(shown) => on.on(e, shown.position, shown.yaw_deg, shown.posture.as_ref()),
@@ -242,6 +245,39 @@ impl Anchor {
         match *self {
             Anchor::Entity { entity, .. } | Anchor::Body { entity, .. } => entity,
         }
+    }
+
+    /// The anchor as the world stands: a mark over the stump of a tree that was felled since is
+    /// on its trunk, which is an entity of its own and leans or lies; any other is as it was.
+    /// `None` when that trunk is gone.
+    fn after_felling<'a>(&self, entity: impl Fn(EntityId) -> Option<&'a Entity>) -> Option<Anchor> {
+        let Anchor::Entity {
+            entity: id,
+            point,
+            normal,
+            along,
+        } = *self
+        else {
+            return Some(*self);
+        };
+        let plant = entity(id)?;
+        let Some(felled) = plant.plant().and_then(|p| p.felled) else {
+            return Some(*self);
+        };
+        let stump_m = plant.shape().map_or(0.0, |s| s.size[1] * plant.scale.y);
+        // The trunk was made upright in the axes of the world, on the stump, and leaned from
+        // there (`gamecraft_sim::felling::fell`): its own axes were the world's while it stood.
+        let stood = plant.orientation();
+        let [x, y, z] = stood.turn(point);
+        if y <= stump_m + FRAME_TOLERANCE_M {
+            return Some(*self);
+        }
+        Some(Anchor::Entity {
+            entity: felled.trunk?,
+            point: [x, y - stump_m, z],
+            normal: stood.turn(normal),
+            along: along.map(|way| stood.turn(way)),
+        })
     }
 
     /// Where the mark is now ([`Placed`]) on `e`, the entity as the world that is drawn has
@@ -280,7 +316,8 @@ impl Anchor {
             Anchor::Body { spot, along, .. } => {
                 let character = e.character()?;
                 let standing = Posture::default();
-                let frame = Frame::of(position, yaw_deg, character, posture.unwrap_or(&standing))?;
+                let posture = posture.unwrap_or(&standing);
+                let frame = Frame::of_body(position, yaw_deg, character, posture, e.is_down())?;
                 let (point, normal) = frame.place(&spot)?;
                 let along = along.map(|way| frame.to_world(way));
                 if along.is_some_and(|way| way.is_none()) {
@@ -314,7 +351,9 @@ fn placed(point: [f64; 3], normal: [f64; 3], along: Option<[f64; 3]>) -> Option<
 /// the end of the tick of the hit: [`Anchor::Body`] for a character, in the frame of the
 /// capsule that holds the point as it stands now or as it stood before the tick
 /// ([`FRAME_TOLERANCE_M`]; `before`: a leg the round broke in the tick put the body on the
-/// ground after the round met it), or else in the frame as it stands now; [`Anchor::Entity`]
+/// ground after the round met it), or else in the frame as it stands now; a body that is down
+/// lies on its side, unless it `fell` in the tick of the hit: then the round met it standing;
+/// [`Anchor::Entity`]
 /// for anything else, the frame of the entity it hit. A round that met a zone of the body
 /// under the skin (the point of a hit is where it entered the zone) leaves its mark on the
 /// skin over it: nothing under the surface can be seen. `None` when the target is gone, the
@@ -322,6 +361,7 @@ fn placed(point: [f64; 3], normal: [f64; 3], along: Option<[f64; 3]>) -> Option<
 pub fn anchored(
     sim: &Sim,
     before: impl Fn(EntityId) -> Option<Posture>,
+    fell: bool,
     target: EntityId,
     point: [f64; 3],
     normal: [f64; 3],
@@ -333,9 +373,13 @@ pub fn anchored(
     }
     if let Some(character) = e.character() {
         let now = sim.posture(target).copied().unwrap_or_default();
-        let standing = Frame::of(e.position, e.rotation_y_deg, character, &now);
-        let earlier = before(target)
-            .and_then(|posture| Frame::of(e.position, e.rotation_y_deg, character, &posture));
+        // A character that went down in the tick stood for every round of it.
+        let down = e.is_down() && !fell;
+        let frame_of = |posture: &Posture| {
+            Frame::of_body(e.position, e.rotation_y_deg, character, posture, down)
+        };
+        let standing = frame_of(&now);
+        let earlier = before(target).and_then(|posture| frame_of(&posture));
         // The frame whose capsule holds the point, as the body stands or as it stood; a
         // point under the skin (a zone's) is in neither: the body as it stands.
         let frame = standing
@@ -1069,7 +1113,7 @@ mod tests {
         // A round met the front of the chest.
         let point = [0.0, 1.4, -0.3];
         let normal = [0.0, 0.0, -1.0];
-        let anchor = anchored(&sim, |_| None, id, point, normal, None).expect("it stays on");
+        let anchor = anchored(&sim, |_| None, false, id, point, normal, None).expect("it stays on");
         assert!(
             matches!(anchor, Anchor::Body { entity, .. } if entity == id),
             "{anchor:?}"
@@ -1132,13 +1176,22 @@ mod tests {
     fn the_anchor_of_a_hit_is_the_frame_at_the_hit() {
         let (sim, id) = soldier();
         // On the capsule of the standing body: its own frame.
-        let chest = anchored(&sim, |_| None, id, [0.0, 1.4, -0.3], [0.0, 0.0, -1.0], None)
-            .expect("it stays on");
+        let chest = anchored(
+            &sim,
+            |_| None,
+            false,
+            id,
+            [0.0, 1.4, -0.3],
+            [0.0, 0.0, -1.0],
+            None,
+        )
+        .expect("it stays on");
         assert!(matches!(chest, Anchor::Body { .. }), "{chest:?}");
         // Within the tolerance of it (the capsule is what a round reports, to a rounding).
         let near = anchored(
             &sim,
             |_| None,
+            false,
             id,
             [0.0, 1.4, -0.315],
             [0.0, 0.0, -1.0],
@@ -1148,16 +1201,32 @@ mod tests {
         assert!(matches!(near, Anchor::Body { .. }), "{near:?}");
         // Ahead of the body (the collider of what it wears): still the body's frame, the mark
         // where the round stopped, 20 cm ahead of the skin.
-        let worn = anchored(&sim, |_| None, id, [0.0, 1.4, -0.5], [0.0, 0.0, -1.0], None)
-            .expect("it stays on");
+        let worn = anchored(
+            &sim,
+            |_| None,
+            false,
+            id,
+            [0.0, 1.4, -0.5],
+            [0.0, 0.0, -1.0],
+            None,
+        )
+        .expect("it stays on");
         assert!(matches!(worn, Anchor::Body { .. }), "{worn:?}");
         let standing = soldier_entity(&sim, id);
         let worn_at = at(&worn, &standing, None).expect("placed");
         assert!((worn_at.point[2] + 0.5).abs() < 1e-9, "{:?}", worn_at.point);
         // Under the skin (where a round entered a zone inside the body): the body's frame, and
         // the mark brought out to the skin over it, the way it lies off the axis.
-        let under = anchored(&sim, |_| None, id, [0.0, 1.4, -0.1], [0.0, 0.5, -0.5], None)
-            .expect("it stays on");
+        let under = anchored(
+            &sim,
+            |_| None,
+            false,
+            id,
+            [0.0, 1.4, -0.1],
+            [0.0, 0.5, -0.5],
+            None,
+        )
+        .expect("it stays on");
         assert!(matches!(under, Anchor::Body { .. }), "{under:?}");
         let under_at = at(&under, &standing, None).expect("placed");
         assert!(
@@ -1172,6 +1241,7 @@ mod tests {
         let scuff = anchored(
             &sim,
             |_| None,
+            false,
             id,
             [0.0, 1.4, -0.3],
             [0.0, 0.0, -1.0],
@@ -1193,6 +1263,7 @@ mod tests {
             anchored(
                 &sim,
                 |_| None,
+                false,
                 EntityId(99),
                 [0.0; 3],
                 [0.0, 1.0, 0.0],
@@ -1204,6 +1275,7 @@ mod tests {
             anchored(
                 &sim,
                 |_| None,
+                false,
                 id,
                 [f64::NAN, 1.4, -0.3],
                 [0.0, 0.0, -1.0],
@@ -1215,6 +1287,7 @@ mod tests {
             anchored(
                 &sim,
                 |_| None,
+                false,
                 id,
                 [0.0, 1.4, -0.3],
                 [f64::NAN, 0.0, 0.0],
@@ -1241,6 +1314,7 @@ mod tests {
         let dropped = anchored(
             &sim,
             |_| Some(was),
+            false,
             id,
             [0.0, 1.4, -0.3],
             [0.0, 0.0, -1.0],
@@ -1253,8 +1327,16 @@ mod tests {
         );
         // With nothing known of the body before the tick, the body as it lies keeps it: near
         // it, never further than a mark may float ahead of a skin.
-        let unknown = anchored(&sim, |_| None, id, [0.0, 1.4, -0.3], [0.0, 0.0, -1.0], None)
-            .expect("it stays on");
+        let unknown = anchored(
+            &sim,
+            |_| None,
+            false,
+            id,
+            [0.0, 1.4, -0.3],
+            [0.0, 0.0, -1.0],
+            None,
+        )
+        .expect("it stays on");
         assert!(matches!(unknown, Anchor::Body { .. }), "{unknown:?}");
         let lying = sim.world().entity(id).expect("the soldier").clone();
         let shown = at(&unknown, &lying, sim.posture(id)).expect("placed");
@@ -1263,6 +1345,53 @@ mod tests {
             shown.point[1] > 0.3 && shown.point[1] < 0.7,
             "{:?}",
             shown.point
+        );
+    }
+
+    #[test]
+    fn a_mark_on_a_body_that_is_down_lies_with_it() {
+        let (sim, id) = soldier();
+        let standing = soldier_entity(&sim, id);
+        let mut world = sim.world().clone();
+        world
+            .entity_mut(id)
+            .expect("the soldier")
+            .set_component(Component::Health(gamecraft_world::Health {
+                current: 0.0,
+                ..gamecraft_world::Health::default()
+            }));
+        let sim = Sim::new(world).expect("a simulation");
+        let fallen = soldier_entity(&sim, id);
+        assert!(fallen.is_down());
+        let (chest, ahead) = ([0.0, 1.4, -0.3], [0.0, 0.0, -1.0]);
+        // The round that downed it met it standing, under the skin too (a zone's entry): the
+        // hole is on the chest, and the chest is 1.4 m to the left of the feet now.
+        for point in [chest, [0.0, 1.4, -0.1]] {
+            let anchor = anchored(&sim, |_| None, true, id, point, ahead, None).expect("it stays");
+            let up = at(&anchor, &standing, None).expect("placed");
+            assert!((up.point[1] - 1.4).abs() < 1e-9 && (up.point[2] + 0.3).abs() < 1e-9);
+            let now = at(&anchor, &fallen, None).expect("placed");
+            let [x, y, z] = now.point;
+            assert!(
+                (x + 1.4).abs() < 1e-9 && (y - 0.3).abs() < 1e-9 && (z + 0.3).abs() < 1e-9,
+                "{now:?}"
+            );
+            assert!((now.normal[2] + 1.0).abs() < 1e-9, "{now:?}");
+        }
+        // A round that met it where it lies: the mark is where it hit, and goes along when the
+        // body gets up (its right side was the upper one).
+        let top = [-1.4, 0.6, 0.0];
+        let anchor =
+            anchored(&sim, |_| None, false, id, top, [0.0, 1.0, 0.0], None).expect("it stays");
+        let now = at(&anchor, &fallen, None).expect("placed");
+        assert!(
+            now.point.iter().zip(top).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{now:?}"
+        );
+        let up = at(&anchor, &standing, None).expect("placed");
+        assert!(
+            (up.point[0] - 0.3).abs() < 1e-9 && (up.point[1] - 1.4).abs() < 1e-9,
+            "{up:?}"
         );
     }
 

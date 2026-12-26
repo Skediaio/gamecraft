@@ -15,7 +15,7 @@ use crate::Sim;
 use crate::SimError;
 use crate::colliders::{self, Fixed};
 use crate::events::EventKind;
-use crate::physics::{self, Groups, Pose, Probe, Standing, Strike, on_layers};
+use crate::physics::{self, CharacterCapsule, Groups, Pose, Probe, Standing, Strike, on_layers};
 use gamecraft_world::layers::LayerTable;
 use gamecraft_world::{Body, Entity, EntityId};
 use std::collections::BTreeSet;
@@ -92,16 +92,13 @@ pub struct Contact {
     pub normal: [f64; 3],
 }
 
-/// A character's capsule as the queries see it: its feet (the entity's position in the
-/// running world), its radius and the height its posture gives it; `None` for an entity that
-/// is not a character the simulation has a body for, or at a place that is not finite.
-fn capsule_of(sim: &Sim, id: EntityId) -> Option<([f64; 3], f64, f64)> {
+/// A character's capsule as the queries see it ([`CharacterCapsule::of`]): over its feet (the
+/// entity's position in the running world) as its posture has it, and on its side when it is
+/// down; `None` for an entity that is not a character the simulation has a body for, or at a
+/// place that is not finite.
+fn capsule_of(sim: &Sim, id: EntityId) -> Option<CharacterCapsule> {
     let entity = sim.world().entity(id)?;
-    let character = entity.character()?;
-    let body = sim.body(id)?;
-    let height = body.posture.collider_height(character);
-    (entity.position.iter().all(|v| v.is_finite()) && height.is_finite() && height > 0.0)
-        .then_some((entity.position, character.radius_m, height))
+    CharacterCapsule::of(entity, entity.character()?, &sim.body(id)?.posture)
 }
 
 /// The box a query looks in, as the index wants it: a centre on the ground plane and the
@@ -257,10 +254,9 @@ impl Sim {
             if let Some(entity) = self.world.entity(id) {
                 let groups = self.groups_of(entity);
                 if !self.physics.character_has_groups(id, groups)
-                    && let Some((feet, radius, height)) = capsule_of(self, id)
+                    && let Some(capsule) = capsule_of(self, id)
                 {
-                    self.physics
-                        .place_character(id, feet, radius, height, groups);
+                    self.physics.place_character(id, Some(capsule), groups);
                 }
             }
         }
@@ -290,9 +286,7 @@ impl Sim {
                     .map(|strike| (Met::Body(id), strike))
             } else if self.on_layers(id, groups) {
                 capsule_of(self, id)
-                    .and_then(|(feet, radius, height)| {
-                        physics::ray_character(feet, radius, height, origin, dir, max_m)
-                    })
+                    .and_then(|capsule| physics::ray_character(&capsule, origin, dir, max_m))
                     .map(|strike| (Met::Character(id), strike))
             } else {
                 None
@@ -354,9 +348,7 @@ impl Sim {
                 .sweep_solid(id, probe, pose, to, groups)?
                 .map(|strike| (met, strike)),
             Some(met @ Met::Character(_)) if self.on_layers(id, groups) => capsule_of(self, id)
-                .map(|(feet, radius, height)| {
-                    physics::sweep_character(feet, radius, height, probe, pose, to)
-                })
+                .map(|capsule| physics::sweep_character(&capsule, probe, pose, to))
                 .transpose()?
                 .flatten()
                 .map(|strike| (met, strike)),
@@ -382,9 +374,7 @@ impl Sim {
                     self.overlaps_solid(id, probe, pose, groups)?
                 }
                 Some(Met::Character(_)) if self.on_layers(id, groups) => capsule_of(self, id)
-                    .map(|(feet, radius, height)| {
-                        physics::overlaps_character(feet, radius, height, probe, pose)
-                    })
+                    .map(|capsule| physics::overlaps_character(&capsule, probe, pose))
                     .transpose()?
                     .unwrap_or(false),
                 _ => false,

@@ -14,7 +14,9 @@
 //!   character is in the list as it stands, and again as it lies where a broken leg puts it,
 //!   when that is another capsule. Each is in each cell of a uniform grid over the ground
 //!   plane (cells of [`CELL_M`]) that the ground footprint of the capsule touches, grown by
-//!   [`MARGIN_M`].
+//!   [`MARGIN_M`]. A character that is down when the tick's rounds set out is in it as it lies
+//!   on its side ([`Posture::body_capsule`]); one that a round downs in the tick stands to the
+//!   end of it ([`crate::combat::Field::down`]).
 //! - **A segment visits only the cells its ground projection crosses**
 //!   ([`CharacterCells::near`]): a grid walk, first to last. A point of a capsule lies within
 //!   its footprint, so a hit lies in a cell the segment crosses. Each capsule also knows the
@@ -55,7 +57,7 @@ pub const MAX_CHARACTER_CELLS: usize = 64;
 const CELLS_PER_CHARACTER: usize = 4;
 
 /// A capsule a substep of a projectile may test this tick: a character's, as a posture puts
-/// it ([`Posture::capsule`]).
+/// it ([`Posture::body_capsule`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Capsule {
     /// The character.
@@ -69,9 +71,14 @@ pub(crate) struct Capsule {
 }
 
 impl Capsule {
-    /// The capsule of the character `entity` as `posture` puts it where it stands.
+    /// The capsule of the character `entity` as `posture` puts it where it stands, or lies.
     fn of(id: EntityId, entity: &Entity, posture: Posture, character: &Character) -> Capsule {
-        let (a, b, radius) = posture.capsule(entity.position, entity.rotation_y_deg, character);
+        let (a, b, radius) = posture.body_capsule(
+            entity.position,
+            entity.rotation_y_deg,
+            character,
+            entity.is_down(),
+        );
         Capsule { id, a, b, radius }
     }
 

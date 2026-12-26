@@ -2647,6 +2647,10 @@ picture's (rule 2), and nothing of it is in the world document.
   a character wears ahead of its capsule leaves its mark there, at most `MAX_AHEAD_M` = 0.25 m
   off the skin. A body that cannot be measured keeps the mark in the entity's frame. A target
   that is gone, or a number that is not finite, leaves nothing, as before.
+- **Nothing stays in the air** (2026-12-26). What is taken out of the world takes its marks with
+  it. A character that is down stops no round where it stood, so none is left there. A tree that
+  is felled takes the marks on its trunk down (`Anchor::after_felling`): the plant is its stump
+  from then on, and the trunk an entity of its own.
 - **Placed at every picture** (`ImpactMark::in_world`, `in_world_shown`, `picture`). A host asks
   where each mark is now, with the entity as the world it draws has it and the body as it
   stands; the window (`Game::effects`) asks with its poses between two ticks, so a hole rides a
@@ -3005,6 +3009,35 @@ random scenes (72,000 segments, a shooter left out of one in three, a character 
 world in one scene in three), with a share of the bodies dropped where they stand between one
 round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
 every character but the one left out.
+
+## As built: a body that is down is hit where it lies (2026-12-25)
+
+The picture has always drawn a character at health 0 on its left side, its feet at its position
+(`animation.md`, *Down and alive, and getting up*); a round met the capsule of its last posture,
+upright.
+
+- **One turn** (`gamecraft-sim/src/stance.rs`, `on_its_side`): the capsule the posture gives
+  (standing, crouched, prone, leaning; a character that is down keeps the posture it had), turned
+  a quarter about the way the body faces and lifted by `radius_m`. It is the transform of the
+  picture; a test of the renderer holds the two together for every stance. A body of 1.8 m lies
+  from its feet to 1.8 m to the left of where it faced, 0.6 m high.
+- **Who reads it.** The rounds (`combat::impact`, the cells of the tick), the walk through the
+  zones and plates (`Frame::of_body`: the axes turn with the body, so the right leg is the upper
+  one), the marks on a body, `query.raycast`, `query.shape_cast` and `query.overlap`, and the
+  capsule the rigid bodies meet (`physics::CharacterCapsule`).
+- **A character falls at the end of the tick** (`Field::down`): the rounds of the tick that downs
+  it meet it standing, all of them, so the order of the rounds decides nothing. A broken leg still
+  puts the body on the ground at once (above).
+- **A mark of the round that downed it** is read in the frame of the standing body (`anchored`,
+  `fell`: the tick's events hold its `down`), and lies with the body from then on.
+- **Not asked.** Whether a wall, a slope or a door leaves the body room: it lies through them, as
+  it is drawn.
+
+Tests, red before green: `crates/gamecraft-sim/tests/it/down_capsule.rs`; engine
+`marks::tests::a_mark_on_a_body_that_is_down_lies_with_it`; renderer
+`a_body_that_is_down_is_met_where_it_is_drawn`. The property of the cells
+(`the_cells_give_the_first_hit_the_walk_gives_over_a_whole_tick`) has bodies that are down in
+its scenes.
 
 ## As built: an item is got out of its slot before it is used (2026-12-09)
 

@@ -796,6 +796,10 @@ pub(crate) struct Field<'a> {
     /// a round meets of a standing plant that has one, health or no health ([`standing_trunk`]).
     /// Empty for a simulation on its own, whose rounds then pass through every plant.
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The characters that were down when the tick's rounds set out, in id order: they lie on
+    /// their side ([`Posture::body_capsule`]). One that a round downs falls at the end of the
+    /// tick, so the other rounds of that tick meet it standing.
+    pub(crate) down: &'a [EntityId],
 }
 
 /// The trunk a round meets the entity `e` as, where it meets one at all: [`trunk_of`] for a
@@ -823,6 +827,12 @@ impl<'a> Field<'a> {
         self.bodies
             .get(&id)
             .map_or_else(Posture::default, |b| b.posture)
+    }
+
+    /// Whether the character `id` lies on its side for the rounds of this tick
+    /// ([`Field::down`]).
+    pub(crate) fn is_down(&self, id: EntityId) -> bool {
+        self.down.binary_search(&id).is_ok()
     }
 
     /// Where the character `e` hears from, its ear: where its posture puts its eye, over
@@ -1030,7 +1040,10 @@ pub(crate) fn impact<'f, 'c>(
             return;
         }
         *tests = tests.saturating_add(1);
-        let (a, b, radius) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
+        let (a, b, radius) =
+            field
+                .posture(id)
+                .body_capsule(e.position, e.rotation_y_deg, c, field.is_down(id));
         let Some(hit) = ray::ray_capsule(from, dir, a, b, radius) else {
             return;
         };
@@ -1236,7 +1249,8 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and,
 /// dead at once, the bleeding it had, or keeps it down and alive in `downs`
 /// ([`crate::incapacity`]); a hit on one that is down and alive finishes it when it hurts
-/// more than its block says. `bodies` are the characters' (their postures), `wear` the damage of
+/// more than its block says. `down` are the characters that lie on their side for this tick's
+/// rounds ([`Field::down`]), `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]). The characters are
@@ -1258,6 +1272,7 @@ pub(crate) fn fly(
     index: &SpatialIndex,
     plants: &BTreeMap<String, PlantSpecies>,
     characters: &[EntityId],
+    down: &[EntityId],
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
@@ -1397,6 +1412,7 @@ pub(crate) fn fly(
                     bodies: &*bodies,
                     zoned,
                     plants,
+                    down,
                 },
                 cast,
                 p,
@@ -1753,7 +1769,7 @@ mod cells_tests {
     use crate::{Body, Posture};
     use gamecraft_math::{Portable, Rng, deg_to_rad};
     use gamecraft_world::{
-        Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World,
+        Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, World,
     };
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -1804,6 +1820,16 @@ mod cells_tests {
                     ..EntityDraft::default()
                 })
                 .unwrap();
+            // One in five was down before the tick: it lies on its side.
+            if rng.below(5) == 0 {
+                world
+                    .entity_mut(id)
+                    .unwrap()
+                    .set_component(Component::Health(Health {
+                        current: 0.0,
+                        ..Health::default()
+                    }));
+            }
             characters.push(id);
             bodies.insert(
                 id,
@@ -1859,6 +1885,11 @@ mod cells_tests {
             }
             let mut cells = CharacterCells::default();
             cells.rebuild(&world, &characters, &bodies);
+            let down: Vec<EntityId> = characters
+                .iter()
+                .copied()
+                .filter(|id| world.entity(*id).unwrap().is_down())
+                .collect();
             let mut on_the_ground_now = BTreeSet::new();
             for round in 0..3 {
                 // The tick goes on: between one round and the next, some of the bodies are
@@ -1914,6 +1945,7 @@ mod cells_tests {
                         bodies: &bodies,
                         zoned: &zoned,
                         plants: &no_plants,
+                        down: &down,
                     };
                     let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
                     let hit = impact(

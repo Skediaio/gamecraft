@@ -405,10 +405,10 @@ pub use mounts::{HASH_MARK_MOUNTS, MountAim, MountAt, MountState};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use patrol::{Noise, Patrol, PatrolMode};
 pub use physics::{
-    Actuator, AntiRollSpec, Cast, Drive, DrivetrainSpec, Dynamic, Frames, Groups, Impulse,
-    JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape, Strike, Touch,
-    VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet, on_layers,
-    pedals,
+    Actuator, AntiRollSpec, Cast, CharacterCapsule, Drive, DrivetrainSpec, Dynamic, Frames, Groups,
+    Impulse, JointSpec, JointState, Kind, Link, Material, PEDAL_STOP_MPS, Pose, Probe, Shape,
+    Strike, Touch, VehicleInput, VehicleSpec, VehicleState, Velocity, WheelSpec, WheelState, meet,
+    on_layers, pedals,
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
@@ -4280,6 +4280,7 @@ impl Sim {
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
             plants: &self.plants,
+            down: &[],
         }
     }
 
@@ -5822,6 +5823,13 @@ impl Sim {
         let mut tests = 0u64;
         // The vehicles with hit zones, once for every round of the tick.
         let zoned: Vec<EntityId> = self.physics.zoned().collect();
+        // Who lies on the ground for every round of the tick.
+        let down: Vec<EntityId> = self
+            .characters
+            .iter()
+            .copied()
+            .filter(|id| self.world.entity(*id).is_some_and(|e| e.is_down()))
+            .collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
@@ -5836,6 +5844,7 @@ impl Sim {
                 &self.index,
                 &self.plants,
                 &self.characters,
+                &down,
                 &mut self.bodies,
                 &mut self.pending_downs,
                 &mut self.bleeds,
@@ -9263,9 +9272,7 @@ impl Sim {
             let groups = self.groups_of(entity);
             self.physics.place_character(
                 id,
-                entity.position,
-                character.radius_m,
-                body.posture.collider_height(character),
+                CharacterCapsule::of(entity, character, &body.posture),
                 groups,
             );
             // A body the layers keep from this character cannot be what it stands on.

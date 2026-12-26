@@ -41,6 +41,7 @@ mod determinism;
 mod dive;
 mod doors;
 mod down_after;
+mod down_capsule;
 mod drive;
 mod drivetrain;
 mod dump_body;

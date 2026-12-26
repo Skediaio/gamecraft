@@ -8,6 +8,25 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-25: A character that is down is met where it lies
+
+The picture lays a character that is down on its left side; the simulation kept its capsule
+upright over its feet. So a round through the body on the ground met nothing, and a round where
+nobody stood any more met a man nobody saw; `query.raycast` and the physics did the same.
+
+- **Chosen.** The body of the posture it had, turned a quarter on to its left side as the picture
+  turns it (`Posture::body_capsule`): what a round, its zones, plates and marks, the queries and
+  the rigid bodies meet. For every world, not behind a component: it was a fault.
+- **At the end of the tick.** A round that downs a character does not lay it down for the other
+  rounds of that tick: they meet it standing, whichever flies first.
+- **Not chosen.** Moving the picture to the capsule: nobody falls and stays upright. Asking the
+  ground, a wall or a door where the body can lie: that is the work of the falling body, and
+  replaces this pose (roadmap, M6).
+- **Unchanged.** Where a walker goes round a body, what a door closes on, where its eyes are and
+  what a blast reaches still read the upright body over its feet.
+
+Why: rule 4 (what is met is what is seen), rule 11 (red before green).
+
 ### 2026-12-26: A running world's water is walked a bounded part at a frame, and made again only where it shows
 
 *The water on the ground is drawn tile by tile* (2026-12-25) made the tiles again a part at a
