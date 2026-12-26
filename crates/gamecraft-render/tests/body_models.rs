@@ -1019,12 +1019,17 @@ fn a_parked_vehicle_s_parts_are_posed_at_once_whatever_else_moved() {
         "it is another eye's picture"
     );
 
-    // Out of the view for thirty frames and back: nothing is written meanwhile, and the
-    // vehicle comes back with its wheels turned and sprung and its mount trained.
+    // Out of the view for thirty frames and back: nothing is written meanwhile (the eye
+    // stays where it is, turned away from the vehicle, so no decal's lift changes either),
+    // and the vehicle comes back with its wheels turned and sprung and its mount trained.
     let away = Camera {
-        position: [beside[0] - 60.0, 20.0, beside[1] - 60.0],
-        target: [beside[0] - 120.0, 20.0, beside[1] - 120.0],
-        fov_y_deg: 55.0,
+        position: camera.position,
+        target: [
+            2.0 * camera.position[0] - camera.target[0],
+            2.0 * camera.position[1] - camera.target[1],
+            2.0 * camera.position[2] - camera.target[2],
+        ],
+        fov_y_deg: camera.fov_y_deg,
     };
     assert_eq!(
         frames(&mut r, 200, 30, away),
@@ -1084,17 +1089,20 @@ fn a_parked_vehicle_s_parts_are_posed_at_once_whatever_else_moved() {
     for renderer in [&mut r, &mut whole] {
         renderer.set_view_point(there);
     }
-    let written = r.instance_writes();
+    // Out of the scene with the eye in other cells: its cell is not resident, so nothing of
+    // it is written; the scene is built in parts again for the cells round the eye.
+    let builds = r.rebuild_count();
     assert_eq!(r.sync(&world, field), Vec::<String>::new());
     r.advance(far, 310.0 / 60.0).unwrap();
     assert!(
-        r.instance_writes() - written >= 10,
-        "the eye in other cells: the vehicle's parts are new, and written at once: {}",
-        r.instance_writes() - written
+        r.rebuild_count() == builds + 1,
+        "the eye in other cells: the scene is built in parts again: {} builds",
+        r.rebuild_count() - builds
     );
     for renderer in [&mut r, &mut whole] {
         renderer.set_view_point(camera.position);
     }
+    // And back into view: its items are new, and its parts are written at once.
     let written = r.instance_writes();
     let back = same_as_a_whole_build(
         &mut r,
