@@ -1389,6 +1389,7 @@ impl Game {
     /// on the spot and nothing would take the result.
     pub fn note_uploaded(&mut self, paths: BTreeSet<String>) {
         self.uploaded = paths;
+        #[cfg(not(target_arch = "wasm32"))]
         self.deferred.retain(|deferred| {
             !deferred
                 .job
