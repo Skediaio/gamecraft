@@ -356,8 +356,15 @@ pub(crate) enum Reach {
     Within([f64; 3], [f64; 3]),
     /// Not known, or not kept: any ray through its cells may meet it.
     Anywhere,
-    /// A plant and nothing else: leaves, which no line of sight stops at.
+    /// A plant of a hedge kind and nothing else: leaves, which no line of sight stops at, read
+    /// with those of its neighbours in the hedge, from each plant half way to the next
+    /// ([`crate::vegetation`]). Any ray through its cells may pass that slab, so it is looked
+    /// at wherever its cells are crossed.
     Leaves,
+    /// A plant that stands on its own, in this box from the ground it stands on to the top of
+    /// its crown: looked at for its leaves and its trunk by a ray that passes through the box,
+    /// and no line of sight stops at it.
+    Plant([f64; 3], [f64; 3]),
 }
 
 /// How much wider than the member its box is, metres: far more than the rounding of a hit.
@@ -367,8 +374,10 @@ impl Reach {
     /// The box of `e`. Kept only for what the index is told of whenever it moves: a door
     /// swings, an item is picked up and laid down and a character walks without it, so any ray
     /// may meet those; so it may a rigid body, which a query of what moves meets by the
-    /// collider of the physics, a road, whose ground the terrain says, and a plant, whose
-    /// leaves are read with those of its neighbours in a hedge.
+    /// collider of the physics, and a road, whose ground the terrain says. A plant of a
+    /// hedge kind is [`Reach::Leaves`]: its leaves are read with those of its neighbours. A
+    /// plant that stands on its own gets the box of [`Reach::plant`] where it is put in
+    /// ([`SpatialIndex::insert`]), which says no line of sight stops at it.
     fn of(world: &World, e: &Entity, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
         if e.plant().is_some() && e.shape().is_none() && e.model().is_none() && e.road().is_none() {
             return Reach::Leaves;
@@ -403,10 +412,55 @@ impl Reach {
         }
     }
 
+    /// The box a ray must pass through to meet the plant `e`, of the species `species`, where
+    /// it stands: its `footprint` on the ground, from the ground it stands on to the top of
+    /// its crown ([`crate::vegetation::crown`]) or of its trunk
+    /// ([`crate::felling::trunk_of`]), the plant's growth and the entity's scale applied.
+    /// Everything a ray reads of the plant lies in it: its crown, its trunk, the cylinder a
+    /// query hits a whole plant as. `Anywhere` where that is not so: a trunk wider than the
+    /// footprint, or a number that is not one.
+    fn plant(e: &Entity, species: &PlantSpecies, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
+        let (Some(plant), Some((lo, hi))) = (e.plant(), footprint) else {
+            return Reach::Anywhere;
+        };
+        let [x, y, z] = e.position;
+        let size = plant.growth * e.scale.middle();
+        let reach = |of: f64| of * size;
+        let [width, height] = species.size_m;
+        // The trunk of a species that has one; the footprint is the crown's width.
+        let trunk = reach(species.trunk_radius_m.unwrap_or(0.0));
+        let top = reach(height).max(reach(species.crown_base_m));
+        // The trunk stands within the footprint, on both axes.
+        let holds = |from: f64, at: f64, to: f64| at - from >= trunk && to - at >= trunk;
+        let m = BOX_MARGIN_M;
+        let inside = y.is_finite()
+            && top.is_finite()
+            && top >= 0.0
+            && trunk.is_finite()
+            && trunk >= 0.0
+            && reach(width).is_finite()
+            && holds(lo[0], x, hi[0])
+            && holds(lo[1], z, hi[1]);
+        if !inside {
+            return Reach::Anywhere;
+        }
+        Reach::Plant(
+            [lo[0] - m, y - m, lo[1] - m],
+            [hi[0] + m, y + top + m, hi[1] + m],
+        )
+    }
+
+    /// Whether a line of sight may stop at it: every member but a plant, whose leaves no line
+    /// stops at ([`Reach::Leaves`], [`Reach::Plant`]).
+    fn stops_a_line(&self) -> bool {
+        !matches!(self, Reach::Leaves | Reach::Plant(..))
+    }
+
     /// Whether the upright box from the corner `lo` to the corner `hi` may meet it.
     fn meets(&self, lo: [f64; 3], hi: [f64; 3]) -> bool {
-        let Reach::Within(low, high) = self else {
-            return true;
+        let (low, high) = match self {
+            Reach::Within(low, high) | Reach::Plant(low, high) => (low, high),
+            _ => return true,
         };
         // Apart on one axis; a corner that is no number is apart from nothing.
         !(lo.iter().zip(high).any(|(lo, high)| lo > high)
@@ -415,8 +469,9 @@ impl Reach {
 
     /// Whether the segment from `origin` along `dir` up to `max_m` may meet it.
     pub(crate) fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
-        let Reach::Within(lo, hi) = self else {
-            return true;
+        let (lo, hi) = match self {
+            Reach::Within(lo, hi) | Reach::Plant(lo, hi) => (lo, hi),
+            _ => return true,
         };
         let (mut from, mut to) = (0.0f64, max_m);
         for ((o, d), (lo, hi)) in origin.iter().zip(&dir).zip(lo.iter().zip(hi)) {
@@ -645,7 +700,20 @@ impl SpatialIndex {
             Placed::Everywhere => (Place::Everywhere, Vec::new()),
             Placed::Cells(cells) => (Place::Cells, cells),
         };
-        let reach = Reach::of(world, e, footprint);
+        // A plant and nothing else: of a hedge kind its leaves are one slab with those of its
+        // neighbours, so any ray through its cells may read it; on its own it is met through
+        // the box around its crown, as a shape is through its box, so a leaf line looks at
+        // the plants whose box it passes only (2026-12-26: before, every plant of every cell
+        // it crossed).
+        let alone = e
+            .plant()
+            .filter(|_| e.shape().is_none() && e.model().is_none() && e.road().is_none())
+            .and_then(|plant| self.plants.get(&plant.species))
+            .filter(|species| !species.hedge);
+        let reach = match alone {
+            Some(species) => Reach::plant(e, species, footprint),
+            None => Reach::of(world, e, footprint),
+        };
         // The world holds at most a million entities: a member always fits.
         let Some(slot) = self
             .free
@@ -858,7 +926,7 @@ impl SpatialIndex {
         let walked = self.walk(origin, dir, max_m, |slots| {
             self.members_of(slots)
                 .filter(|m| {
-                    m.reach != Reach::Leaves && {
+                    m.reach.stops_a_line() && {
                         boxed += 1;
                         m.reach.met_by(origin, dir, max_m)
                     }
@@ -1348,6 +1416,113 @@ mod tests {
             })
             .unwrap();
         assert!(footprint(&world, world.entity(other).unwrap()).is_none());
+    }
+
+    /// A plant that stands on its own is met through the box around its crown: a line for the
+    /// leaves looks at the plants whose box it passes, not at every plant of the cells it
+    /// crosses (2026-12-26: before, every plant of every 32 m cell it crossed, 23 where 3 were
+    /// on the line), and reads what a walk over every plant reads, to the bit. A plant of a
+    /// hedge kind is looked at wherever its cells are crossed still: its leaves are one slab
+    /// with those of its neighbours, and a line between two of them is read the same.
+    #[test]
+    fn a_line_for_the_leaves_looks_at_the_plants_whose_box_it_passes() {
+        let bush = PlantSpecies {
+            size_m: [3.0, 3.0],
+            crown_base_m: 0.0,
+            trunk_radius_m: None,
+            density_per_m: 4.0,
+            deciduous: false,
+            hedge: false,
+        };
+        let hedge = PlantSpecies {
+            size_m: [0.6, 1.8],
+            crown_base_m: 0.0,
+            trunk_radius_m: None,
+            density_per_m: 6.0,
+            deciduous: false,
+            hedge: true,
+        };
+        let mut species = BTreeMap::from([("bush".to_string(), bush)]);
+        let mut world = World::new("wood", 3);
+        let plant = |world: &mut World, species: &str, at: [f64; 3]| {
+            world
+                .add_entity(EntityDraft {
+                    position: at,
+                    components: vec![Component::Plant(Plant {
+                        species: species.to_string(),
+                        seed: 0,
+                        growth: 1.0,
+                        leaf_density_per_m: None,
+                        felled: None,
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap()
+        };
+        // Twenty bushes over the three cells the line crosses, in rows clear of it, and three
+        // on it.
+        for i in 0..5 {
+            for z in [3.0, 8.0, 23.0, 28.0] {
+                plant(&mut world, "bush", [-8.0 + 10.0 * f64::from(i), 0.0, z]);
+            }
+        }
+        for x in [-4.0, 9.0, 25.0] {
+            plant(&mut world, "bush", [x, 0.0, 16.0]);
+        }
+        let index = SpatialIndex::build_with_plants(&world, Arc::new(species.clone()));
+        let (from, to) = ([-10.0, 1.2, 16.0], [42.0, 1.2, 16.0]);
+        let (seen, looked) =
+            crate::vegetation::visibility_counted(&world, Some(&index), &species, from, to);
+        assert_eq!(
+            looked.tested, 3,
+            "the bushes on the line, not those around it"
+        );
+        assert_eq!(looked.met, 3, "and the line goes into each of the three");
+        assert_eq!(
+            seen,
+            crate::vegetation::visibility(&world, None, &species, from, to)
+        );
+        // A line over the rows beside it: no bush at all.
+        let beside = ([-10.0, 1.2, 13.5], [42.0, 1.2, 13.5]);
+        let (seen, looked) = crate::vegetation::visibility_counted(
+            &world,
+            Some(&index),
+            &species,
+            beside.0,
+            beside.1,
+        );
+        assert_eq!((looked.tested, seen), (0, 1.0));
+        // A hedge of segments 0.8 m apart with one missing (a gap of 1.6 m: one hedge still,
+        // [`crate::vegetation::HEDGE_GAP_M`]), and a line that crosses it aslant, one through
+        // the gap and one along it.
+        species.insert("hedge".to_string(), hedge);
+        for k in 0..24 {
+            if k == 10 {
+                continue;
+            }
+            plant(&mut world, "hedge", [-6.0 + 0.8 * f64::from(k), 0.0, 24.0]);
+        }
+        let index = SpatialIndex::build_with_plants(&world, Arc::new(species.clone()));
+        for (from, to) in [
+            ([-10.0, 1.0, 20.0], [42.0, 1.0, 27.0]),
+            ([2.0, 1.0, 27.0], [2.0, 1.0, 20.0]),
+            ([-10.0, 1.0, 24.0], [42.0, 1.0, 24.0]),
+        ] {
+            let seen = crate::vegetation::visibility(&world, Some(&index), &species, from, to);
+            assert_eq!(
+                seen,
+                crate::vegetation::visibility(&world, None, &species, from, to),
+                "{from:?} to {to:?}"
+            );
+        }
+        let seen = crate::vegetation::visibility(
+            &world,
+            Some(&index),
+            &species,
+            [-10.0, 1.0, 24.0],
+            [42.0, 1.0, 24.0],
+        );
+        assert!(seen < 0.5, "along a hedge little is seen: {seen}");
     }
 
     #[test]
