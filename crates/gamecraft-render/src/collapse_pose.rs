@@ -2166,8 +2166,14 @@ mod tests {
         let name = ClipName::new("fall_front_left").expect("short enough");
         assert_eq!(name.as_str(), "fall_front_left");
         let longest = "x".repeat(CLIP_NAME_MAX);
-        assert_eq!(ClipName::new(&longest).map(|n| n.as_str().len()), Some(CLIP_NAME_MAX));
-        assert!(ClipName::new(&(longest + "x")).is_none(), "too long to carry");
+        assert_eq!(
+            ClipName::new(&longest).map(|n| n.as_str().len()),
+            Some(CLIP_NAME_MAX)
+        );
+        assert!(
+            ClipName::new(&(longest + "x")).is_none(),
+            "too long to carry"
+        );
         let empty = ClipName::new("").expect("a name of nothing");
         assert_eq!(empty.as_str(), "");
     }
