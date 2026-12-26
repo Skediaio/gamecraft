@@ -10,7 +10,6 @@
 //! so does one that starts for a session of peers, whose command follows at once.
 
 use super::Game;
-use crate::loading::SLICE_MS;
 use gamecraft_automation::PressBegun;
 use gamecraft_project::menu::{MenuCommand, Target};
 use serde_json::{Map, Value};
@@ -118,11 +117,16 @@ impl Game {
         self.held = on;
     }
 
-    /// One frame of a start under way: [`SLICE_MS`] of it.
+    /// How long a slice of a start is, milliseconds ([`crate::view::GameView::slice_ms`]).
+    pub fn slice_for(&mut self, ms: f64) {
+        self.slice_ms = ms;
+    }
+
+    /// One frame of a start under way: a slice of it.
     pub(super) fn starting_frame(&mut self) {
         match &mut self.beginning {
             Some(beginning) if beginning.unseen => beginning.unseen = false,
-            Some(_) => self.go_on_starting(SLICE_MS),
+            Some(_) => self.go_on_starting(self.slice_ms),
             None => {}
         }
     }

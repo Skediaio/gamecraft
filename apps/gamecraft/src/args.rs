@@ -364,6 +364,23 @@ pub fn parse_lang(text: &str) -> Result<Option<String>, String> {
 }
 
 impl Args {
+    /// Gives `game` the player's own controls, volumes and settings, and lays what the flags
+    /// ask for this run over them: `--volume` over the saved Master volume, `--quality` over
+    /// the player's own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn dress(&self, game: &mut crate::game::Game) {
+        game.load_user_controls();
+        game.load_player_mix(self.volume);
+        game.load_user_settings();
+        match self.settings_over(game.session().settings()) {
+            Ok(settings) => game.session_mut().set_settings(settings),
+            Err(e) => crate::app::tell(&e),
+        }
+        if self.quality_asked {
+            game.set_quality_over(self.quality);
+        }
+    }
+
     /// The settings the flags ask for, over `settings`; what no flag names stays. The error
     /// names the setting.
     pub fn settings_over(&self, settings: &Settings) -> Result<Settings, String> {

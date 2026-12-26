@@ -19,6 +19,8 @@ use crate::display::{FrameLimiter, WindowMode};
 use crate::game::{Follows, Game};
 use crate::gamepads::Pads;
 use crate::input::Action;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::opening::{News, Opening};
 use crate::pad::PadConfig;
 use crate::view::GameView;
 #[cfg(not(target_arch = "wasm32"))]
@@ -233,10 +235,16 @@ impl Gpu {
     fn draw(&mut self, game: &mut Game, started: Instant) -> bool {
         // The world's loading, a slice of it, before the frame ([`crate::loading`]): the
         // loading screen is drawn in the frame's place while it shows.
+        game.slice_for(self.view.slice_ms());
         let joining = game.joining();
         let files = game.assets_progress();
         let step = self.view.load_step(game, joining, files);
         game.hold_ticks(self.view.starting());
+        self.show(game, step, started)
+    }
+
+    /// Draws what `step` says of `game` into the surface and presents it ([`Self::draw`]).
+    fn show(&mut self, game: &mut Game, step: crate::loading::LoadStep, started: Instant) -> bool {
         let wait_clock = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -278,6 +286,9 @@ impl Gpu {
         let present_clock = Instant::now();
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        if step == crate::loading::LoadStep::Screen {
+            self.view.screen_took(ms_since(wait_clock));
+        }
         self.view
             .frame_over(ms_since(present_clock), ms_since(started));
         true
@@ -672,6 +683,15 @@ struct App {
     show_stats: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
+    /// The game being read, while the window shows its loading screen
+    /// ([`crate::opening`]); `None` once it is there.
+    #[cfg(not(target_arch = "wasm32"))]
+    opening: Option<Opening>,
+    /// What the command line asks of the game that comes.
+    #[cfg(not(target_arch = "wasm32"))]
+    args: crate::args::Args,
+    /// Whether the game was told what this window can change of its settings.
+    host_told: bool,
     /// The game asked the window to close (the pause menu's Quit): the loop ends before the
     /// next frame.
     closing: bool,
@@ -718,6 +738,11 @@ impl App {
             first_frame_told: false,
             show_stats: false,
             failure: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            opening: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            args: crate::args::Args::default(),
+            host_told: false,
             closing: false,
             #[cfg(not(target_arch = "wasm32"))]
             control: None,
@@ -728,8 +753,14 @@ impl App {
         }
     }
 
-    /// Back on a failed loading ([`crate::loading`]): true when the window left one.
+    /// Back on a failed loading ([`crate::loading`]): true when the window left one. A window
+    /// whose game cannot be opened has nothing to go back to: it closes.
     fn loading_back(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.opening.as_ref().is_some_and(Opening::failed) {
+            self.closing = true;
+            return true;
+        }
         let (Some(game), Some(gpu)) = (&mut self.game, self.screen.gpu()) else {
             return false;
         };
@@ -746,15 +777,22 @@ impl App {
     /// Takes up what the player's settings ask of the window and its picture, when it changed
     /// since the last frame, and tells the session what this window can change.
     fn follow_settings(&mut self) {
-        let (Some(game), Some(gpu), Some(window)) =
-            (&mut self.game, self.screen.gpu(), &self.window)
-        else {
+        #[cfg(not(target_arch = "wasm32"))]
+        let opening = self.opening.as_mut().map(Opening::shown);
+        #[cfg(target_arch = "wasm32")]
+        let opening = None;
+        let (Some(game), Some(gpu), Some(window)) = (
+            self.game.as_mut().or(opening),
+            self.screen.gpu(),
+            &self.window,
+        ) else {
             return;
         };
         let asked = Display::of(game.session());
-        if self.display == Some(asked) {
+        if self.display == Some(asked) && self.host_told {
             return;
         }
+        self.host_told = true;
         let before = self.display.replace(asked);
         gpu.view.set_live(asked.quality, asked.tuning);
         if before.map_or(!asked.vsync, |b| b.vsync != asked.vsync) {
@@ -815,6 +853,11 @@ impl App {
     fn frame(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.adopt();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.opening.is_some() {
+            self.opening_frame();
+            return;
+        }
         self.settling = self.settling.saturating_sub(1);
         let now = Instant::now();
         let frame_s = self
@@ -970,6 +1013,99 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// One frame of a window whose game is being read ([`crate::opening`]): the loading screen
+    /// with how far that is, the pack's own as soon as its small files are read. When the game
+    /// is there it is the window's, and its first frame follows; when it cannot be opened the
+    /// screen says why, until the window is closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn opening_frame(&mut self) {
+        let now = Instant::now();
+        self.last_frame = Some(now);
+        let Some(opening) = &mut self.opening else {
+            return;
+        };
+        match opening.news() {
+            News::Nothing => {}
+            News::Cover => {
+                self.args.dress(opening.shown());
+                self.host_told = false;
+                if let (Some(window), Some(title)) = (&self.window, opening.title()) {
+                    window.set_title(&title);
+                    self.title = title;
+                }
+            }
+            News::Refused(why) => {
+                tell(&format!("gamecraft: {why}"));
+                self.release();
+                // Whoever drives the window through its control channel sees no screen.
+                if self.control.as_ref().is_some_and(Control::is_driven) {
+                    self.closing = true;
+                }
+            }
+            News::Game(game) => {
+                self.opening = None;
+                self.take_game(*game);
+                self.frame();
+                return;
+            }
+        }
+        self.follow_settings();
+        let size = self.window.as_ref().map(|window| window.inner_size());
+        if let Some(size) = size {
+            self.screen.resized(size.width, size.height);
+        }
+        let (Some(gpu), Some(opening)) = (self.screen.gpu(), &mut self.opening) else {
+            return;
+        };
+        let step = gpu.view.open_step(opening.progress(), opening.why());
+        let shown = opening.shown();
+        gpu.view.provide_assets(shown.poll_assets());
+        gpu.show(shown, step, now);
+    }
+
+    /// The game was read: it is the window's from now on, with the player's own settings and
+    /// what the command line asks of it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn take_game(&mut self, mut game: Game) {
+        // Said before the scene is there, which a large world takes long to build: a person
+        // then knows whom the window will follow, or why it frames the whole world.
+        let follows = game.follows();
+        tell(&follows.to_string());
+        self.follows = Some(follows);
+        if let Some(control) = &self.control {
+            // The window's frame for `view.screenshot`, kept by the control and read by the host.
+            game.set_frame(Box::new(control.frame().clone()));
+        }
+        // The user's own controls, settings and volumes are kept whenever they change.
+        self.args.dress(&mut game);
+        game.persist_controls(true);
+        game.persist_quick_saves();
+        game.persist_settings(true);
+        // `--net URL`: the window joins the session a server serves there, as a client, and
+        // plays the character the server gives its seat; it returns to the seat when the server
+        // lets it go.
+        if let Some(url) = &self.args.net
+            && let Err(e) = game.join_returning(url)
+        {
+            tell(&format!("--net {e}"));
+        }
+        // `--plan FILE`: with `--net`, the seat's plan the window follows once it is seated.
+        if let Some(path) = &self.args.plan {
+            follow_plan(&mut game, path);
+        }
+        // How long the open took, phase by phase.
+        tell(&game.open_line());
+        // The pointer may have come to rest while the game was read.
+        if let (Some([x, y]), Some(window)) = (self.cursor_px, &self.window) {
+            let scale = window.scale_factor();
+            let at = winit::dpi::PhysicalPosition::new(x, y).to_logical::<f64>(scale);
+            let size = window.inner_size().to_logical::<f64>(scale);
+            game.cursor(at.x, at.y, size.width, size.height);
+        }
+        self.host_told = false;
+        self.game = Some(game);
     }
 
     /// Goes on with a loading while the browser gives no frame, and says whether there is more to
@@ -1492,7 +1628,8 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                let free = self.game.as_ref().is_some_and(Game::pointer_is_free);
+                // Before there is a game the pointer is nobody's.
+                let free = self.game.as_ref().is_none_or(Game::pointer_is_free);
                 if pressed && !self.captured && !free {
                     // The click that locks the pointer does nothing else.
                     self.capture();
@@ -1563,6 +1700,18 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.serve_control();
+        // The game is read beside these pictures, which leave it the machine: as few of them as
+        // of a loading's slices.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.opening.is_some()
+            && let (Some(last), Some(gpu)) = (self.last_frame, self.screen.gpu())
+        {
+            let next = last + Duration::from_secs_f64(gpu.view.slice_ms() / 1000.0);
+            if Instant::now() < next {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+                return;
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let limit = self.display.and_then(|display| display.frame_limit);
@@ -1584,11 +1733,24 @@ impl ApplicationHandler for App {
     }
 }
 
-/// Opens the window natively on `world` and runs until it is closed. With `--stdin`, a thread
-/// reads control lines; with `--control`, a socket takes them: the frames run them between
-/// two of them, and a reader wakes the window for each line.
+/// How a window that ran came to its end.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It was closed.
+    Closed,
+    /// Its game could not be opened, which it said.
+    Refused,
+}
+
+/// Opens the window natively on what `ask` names and runs until it is closed. The game is read
+/// on a thread of its own while the window shows its loading screen ([`crate::opening`]). With
+/// `--stdin`, a thread reads control lines; with `--control`, a socket takes them: the frames
+/// run them between two of them once the game is there, and a reader wakes the window for each
+/// line. `args` say how the window is, and what the game is asked for when it is there.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_native(ask: crate::opening::Ask, args: crate::args::Args) -> Result<Ended, String> {
+    let started = Instant::now();
     let event_loop = EventLoop::new()
         .map_err(|e| format!("no window can be opened here ({e}); GameCraft needs a display"))?;
     // A control line wakes the window, which answers it between two frames
@@ -1597,80 +1759,13 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     let waker = move || {
         let _ = wake.send_event(());
     };
-    // Said before the first frame, which a large world takes minutes to draw: a person then
-    // knows whom the window will follow, or why it frames the whole world. Remembered, so
-    // the first frame does not say it twice.
-    let follows = game.follows();
-    tell(&follows.to_string());
-    // The window's frame for `view.screenshot`, kept by the control and read by the host.
-    let frame = crate::control::LatestFrame::new();
-    game.set_frame(Box::new(frame.clone()));
-    // The user's own controls, settings and volumes, read now and kept whenever they change;
-    // the settings the command line asks for lay over the file for this run, `--volume` over
-    // the saved Master volume.
-    game.load_user_controls();
-    game.load_player_mix(args.volume);
-    game.persist_controls(true);
-    game.persist_quick_saves();
-    game.load_user_settings();
-    game.persist_settings(true);
-    match args.settings_over(game.session().settings()) {
-        Ok(settings) => game.session_mut().set_settings(settings),
-        Err(e) => tell(&e),
-    }
-    // `--quality` over the player's own, for this run too.
-    if args.quality_asked {
-        game.set_quality_over(args.quality);
-    }
-    // `--net URL`: the window joins the session a server serves there, as a client, and
-    // plays the character the server gives its seat; it returns to the seat when the server
-    // lets it go.
-    if let Some(url) = &args.net
-        && let Err(e) = game.join_returning(url)
-    {
-        tell(&format!("--net {e}"));
-    }
-    // `--plan FILE`: with `--net`, the seat's plan the window follows once it is seated.
-    if let Some(path) = &args.plan {
-        match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-                Ok(plan) => {
-                    if let Err(e) = game.follow_plan(&plan) {
-                        tell(&format!("--plan {}: {e}", path.display()));
-                    } else {
-                        tell(&format!(
-                            "GameCraft: following the plan {} once the server gives this \
-                             window a seat",
-                            path.display()
-                        ));
-                    }
-                }
-                Err(e) => tell(&format!("--plan {}: it is not JSON: {e}", path.display())),
-            },
-            Err(e) => tell(&format!(
-                "--plan {}: it cannot be read: {e}",
-                path.display()
-            )),
-        }
-    }
-    let mut app = App::new(
-        args.quality,
-        args.shadow_filter,
-        Some(game),
-        PadConfig {
-            invert_look: args.invert_look,
-            ..PadConfig::default()
-        },
-    );
-    app.follows = Some(follows);
-    app.started = Some(Instant::now());
-    let mut control = Control::new(frame);
+    let mut control = Control::new(crate::control::LatestFrame::new());
     if args.stdin {
         control = control.with_stdin(Control::read_stdin(waker.clone()));
     }
     #[cfg(unix)]
     if let Some(path) = &args.control {
-        let socket = gamecraft_automation::ControlSocket::listen(path, waker.clone())?;
+        let socket = gamecraft_automation::ControlSocket::listen(path, waker)?;
         tell(&format!(
             "GameCraft: the control socket is {} (an agent attaches with `gamecraft-cli mcp \
              --bridge {}`)",
@@ -1687,15 +1782,47 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
                 .to_string(),
         );
     }
+    let mut opening = Opening::begin(ask)?;
+    args.dress(opening.shown());
+    let mut app = App::new(
+        args.quality,
+        args.shadow_filter,
+        None,
+        PadConfig {
+            invert_look: args.invert_look,
+            ..PadConfig::default()
+        },
+    );
+    app.opening = Some(opening);
+    app.args = args;
+    app.started = Some(started);
     app.control = Some(control);
-    // How long the open took, phase by phase: said before the window opens.
-    tell(&game_open_line(&app));
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the window stopped: {e}"))?;
     match app.failure {
         Some(why) => Err(why),
-        None => Ok(()),
+        None if app.opening.as_ref().is_some_and(Opening::failed) => Ok(Ended::Refused),
+        None => Ok(Ended::Closed),
+    }
+}
+
+/// Gives `game` the plan in the file `path` to follow, or tells why not.
+#[cfg(not(target_arch = "wasm32"))]
+fn follow_plan(game: &mut Game, path: &std::path::Path) {
+    let followed = std::fs::read_to_string(path)
+        .map_err(|e| format!("it cannot be read: {e}"))
+        .and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| format!("it is not JSON: {e}"))
+        })
+        .and_then(|plan| game.follow_plan(&plan));
+    match followed {
+        Ok(()) => tell(&format!(
+            "GameCraft: following the plan {} once the server gives this window a seat",
+            path.display()
+        )),
+        Err(e) => tell(&format!("--plan {}: {e}", path.display())),
     }
 }
 
@@ -1903,14 +2030,6 @@ fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
             "time_s": game.time_s(),
         }),
     })
-}
-
-/// The line about the game's open, from the game the app holds.
-#[cfg(not(target_arch = "wasm32"))]
-fn game_open_line(app: &App) -> String {
-    app.game
-        .as_ref()
-        .map_or_else(|| "GameCraft: no game".to_string(), |g| g.open_line())
 }
 
 /// Reads a `.gamecraft` file; the error names the file and what is wrong.

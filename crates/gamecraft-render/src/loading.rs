@@ -55,6 +55,8 @@ impl LoadingFrame {
 /// a share of its height.
 const PANEL_W: f32 = 0.6;
 const PANEL_CAPS: f32 = 0.024;
+/// How small a long sentence is written for the panel to hold it, as a share of that.
+const LEAST_CAPS: f32 = 0.6;
 /// The Back button: its size and its words' capitals, as shares of the picture's height.
 const BACK_W: f32 = 0.22;
 const BACK_H: f32 = 0.07;
@@ -77,6 +79,21 @@ pub fn back_button(size: [f32; 2], theme: &Theme) -> [f32; 4] {
 pub fn on_back(at: [f32; 2], size: [f32; 2], theme: &Theme) -> bool {
     let [x0, y0, x1, y1] = back_button(size, theme);
     at[0] >= x0 && at[0] <= x1 && at[1] >= y0 && at[1] <= y1
+}
+
+/// The capitals in which `text`, wrapped, fits a box of `width` by `height`: `caps`, else
+/// smaller, down to [`LEAST_CAPS`] of it.
+fn fitting(painter: &egui::Painter, text: &str, caps: f32, (width, height): (f32, f32)) -> f32 {
+    let mut fits = caps;
+    while fits * 0.92 >= caps * LEAST_CAPS {
+        let font = crate::ui::font_id(crate::ui::Face::Body, fits);
+        let laid = painter.layout(text.to_owned(), font, Color32::WHITE, width);
+        if laid.size().y <= height {
+            break;
+        }
+        fits *= 0.92;
+    }
+    fits
 }
 
 /// Paints `frame` on `painter` over a picture of `size` pixels, under the palette and the text
@@ -137,14 +154,15 @@ pub fn paint(
             Stroke::new(2.0, color32(warning, 1.0)),
             StrokeKind::Inside,
         );
+        let room = (pw - 2.0 * pad, (by0 - pad - (top + pad)).max(caps));
         text_wrapped(
             painter,
             error,
             (x0 + pad, top + pad),
-            caps,
+            fitting(painter, error, caps, room),
             Color32::from_gray(235),
-            pw - 2.0 * pad,
-            (by0 - pad - (top + pad)).max(caps),
+            room.0,
+            room.1,
         );
         let button = Rect::from_min_max(Pos2::new(bx0, by0), Pos2::new(bx1, by1));
         painter.rect_filled(button, CornerRadius::same(4), Color32::from_gray(60));

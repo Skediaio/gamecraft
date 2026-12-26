@@ -544,13 +544,12 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 /// (`assets/fonts/*.ttf`, `docs/design/ui.md`, *Fonts*) (the terrain's tile cache is read
 /// when the world is built); a file or folder that is a link leading out of the pack is
 /// refused.
-/// Without `worlds` the prefabs and worlds are left out: a world file inside the pack needs
-/// its assets, its sounds and its languages only.
+/// How much of that is read is `what`'s to say ([`What`]).
 fn read_pack(
     dir: &Path,
     budget: &mut u64,
     cap: u64,
-    worlds: bool,
+    what: What,
     list: Option<&mut Vec<CellFile>>,
 ) -> Result<(PackSource, Manifest), String> {
     if !dir.join("pack.json").exists() {
@@ -572,6 +571,17 @@ fn read_pack(
         &format!("{}/pack.json", dir.display()),
     )
     .map_err(|e| e.to_string())?;
+    if what == What::Cover {
+        read_languages(dir, &mut source, budget, cap)?;
+        read_loading(dir, &mut source, budget, cap)?;
+        for world in &manifest.worlds {
+            let path = gamecraft_project::world_path(world);
+            if dir.join(&path).is_file() {
+                read_pack_text(dir, cap, &path, &mut source, budget)?;
+            }
+        }
+        return Ok((source, manifest));
+    }
     for (index, sheet) in manifest.maps.iter().enumerate() {
         if let Some(path) = sheet.vector_path()
             && !source.files.contains_key(path)
@@ -611,7 +621,7 @@ fn read_pack(
     // The menus the pack gives (`docs/design/ui.md`): `menus/<id>.json`, the same way.
     read_menus(dir, &mut source, budget, cap)?;
     read_loading(dir, &mut source, budget, cap)?;
-    read_pack_rest(dir, &mut source, budget, cap, worlds, list)?;
+    read_pack_rest(dir, &mut source, budget, cap, what == What::Worlds, list)?;
     Ok((source, manifest))
 }
 
@@ -1175,7 +1185,7 @@ fn folders_of(packs: &BTreeMap<String, PackSource>) -> Vec<(String, PathBuf)> {
 /// depends on: the host's catalog, the models measured, as for an open project. Only the
 /// packs' manifests, assets and controls are read ([`PackAssets`]).
 pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets, String> {
-    let Read { root, packs, .. } = read_packs(access, dir, false, false)?;
+    let Read { root, packs, .. } = read_packs(access, dir, What::Assets, false)?;
     let layered = gamecraft_project::pack_layer(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
@@ -1251,9 +1261,26 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     })
 }
 
-/// Reads the root pack in `dir` and every pack it depends on, directly or not; without
-/// `worlds`, the manifests and assets only.
-fn read_packs(access: &Access, dir: &Path, worlds: bool, list_cells: bool) -> Result<Read, String> {
+/// How much of a pack is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum What {
+    /// What a window shows while the rest is read ([`crate::cover`]): the manifest, the
+    /// languages, the loading screens and each world's `world.json`.
+    Cover,
+    /// Everything but the prefabs and worlds: a world file inside the pack needs its assets,
+    /// its sounds and its languages only.
+    Assets,
+    /// Everything.
+    Worlds,
+}
+
+/// Reads `what` of the root pack in `dir` and of every pack it depends on, directly or not.
+pub(crate) fn read_packs(
+    access: &Access,
+    dir: &Path,
+    what: What,
+    list_cells: bool,
+) -> Result<Read, String> {
     let real_root = access
         .read_root
         .as_ref()
@@ -1266,7 +1293,7 @@ fn read_packs(access: &Access, dir: &Path, worlds: bool, list_cells: bool) -> Re
         dir,
         &mut budget,
         cap,
-        worlds,
+        what,
         list_cells.then_some(&mut listed),
     )?;
     let root_id = root_manifest.id.clone();
@@ -1308,7 +1335,7 @@ fn read_packs(access: &Access, dir: &Path, worlds: bool, list_cells: bool) -> Re
                 &real,
                 &mut budget,
                 cap,
-                worlds,
+                what,
                 list_cells.then_some(&mut listed),
             )?;
             if manifest.id == dep.id {
@@ -1435,11 +1462,11 @@ fn read_cell_file(
 }
 
 /// What [`read_packs`] read.
-struct Read {
+pub(crate) struct Read {
     /// The root pack's id.
-    root: String,
+    pub(crate) root: String,
     /// The packs by id.
-    packs: BTreeMap<String, PackSource>,
+    pub(crate) packs: BTreeMap<String, PackSource>,
     /// What may still be read of the project, in bytes.
     budget: u64,
     /// With `list_cells`, the cell files of every pack (by id) that were listed and not read;
@@ -2134,7 +2161,7 @@ impl Host {
                 cache_beside_files: self.access.cache_beside_files,
             },
             &dir,
-            true,
+            What::Worlds,
             false,
         )?
         .packs;
@@ -2203,7 +2230,20 @@ impl Host {
             mut packs,
             budget,
             cells: listed,
-        } = read_packs(&self.access, &dir, true, two_steps)?;
+        } = read_packs(&self.access, &dir, What::Worlds, two_steps)?;
+        // What is still to be done, for a window that counts it: the files to parse and the
+        // models to measure.
+        let count = |source: &PackSource| {
+            let models = source
+                .assets
+                .keys()
+                .filter(|path| path.ends_with(".glb") || path.ends_with(".gltf"))
+                .count();
+            source.files.len().saturating_add(models)
+        };
+        let whole_count = packs.values().map(count).sum::<usize>();
+        let cells_count = listed.values().map(Vec::len).sum::<usize>();
+        gamecraft_project::steps::expect(whole_count.saturating_add(cells_count) as u64);
         // The controls of the packs, before anything else can fail: a bad file is a warning.
         let mut warnings = self.take_pack_controls(&packs);
         timings.insert("packs".into(), lap(&mut clock));
@@ -2891,7 +2931,7 @@ impl Host {
             .map_err(|e| e.to_string())?;
         let text = manifest.to_text().map_err(|e| e.to_string())?;
         write_whole(&manifest_path, text.as_bytes())?;
-        let reopened = read_packs(&self.access, &dir, true, false).and_then(|read| {
+        let reopened = read_packs(&self.access, &dir, What::Worlds, false).and_then(|read| {
             let Read { root, packs, .. } = read;
             // The controls of the packs as they are now (the new one may bring some).
             let (controls, _) = crate::controls::of_packs(&packs);

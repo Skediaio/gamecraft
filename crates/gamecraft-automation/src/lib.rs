@@ -34,6 +34,10 @@ mod anim;
 mod assets;
 mod commands;
 pub mod controls;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cover;
+#[cfg(not(target_arch = "wasm32"))]
+mod detached;
 pub mod docs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod far_cache;
@@ -80,6 +84,8 @@ pub mod saves;
 pub use saves::{data_dir, key as save_key};
 mod settings;
 pub use commands::{BatchOptions, ListQuery, Step};
+#[cfg(not(target_arch = "wasm32"))]
+pub use detached::Detached;
 pub use docs::{CommandDoc, ParamDoc};
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{read_save_json, write_save_json};
