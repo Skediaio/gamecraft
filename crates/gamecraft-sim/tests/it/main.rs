@@ -96,6 +96,7 @@ mod reperfusion;
 mod reports;
 mod revive;
 mod ring;
+mod ring_zones;
 mod river;
 mod river_bed;
 mod roads;
