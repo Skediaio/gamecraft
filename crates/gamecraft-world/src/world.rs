@@ -446,7 +446,7 @@ impl EntityFile {
                 let overrides = self.overrides.unwrap_or_default();
                 check_components(&overrides, "overrides").map_err(|e| in_entity(e, self.id))?;
                 let removed = self.removed_components.unwrap_or_default();
-                check_removed(&removed, &overrides, prefab, "removed_components")
+                check_removed(&removed, &overrides, "removed_components")
                     .map_err(|e| in_entity(e, self.id))?;
                 prefab.without(&overrides, &removed)
             }

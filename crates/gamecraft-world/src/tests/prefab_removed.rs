@@ -320,13 +320,15 @@ fn the_file_refuses_what_it_cannot_hold() {
             .map(|e| e.to_string())
             .unwrap_or_default()
     };
-    // A type the prefab has not.
+    // A type the prefab has not is nothing to take off (a later pack may replace the
+    // prefab without it): the world loads, and the next save leaves it out.
     edit(&mut file, &|e| e["removed_components"] = json!(["glow"]));
-    let said = refused(&file);
-    assert!(
-        said.contains("removed_components") && said.contains("\"glow\"") && said.contains("health"),
-        "{said}"
-    );
+    let loaded = World::from_json(&file.to_string()).unwrap();
+    assert_eq!(kinds(&loaded, EntityId(1)), ["shape", "health", "tags"]);
+    assert!(loaded.removed_components_of(EntityId(1)).is_empty());
+    let again = loaded.to_json().unwrap();
+    assert!(!again.contains("removed_components"), "{again}");
+    edit(&mut file, &|e| e["removed_components"] = json!(["tags"]));
     // Not a component type.
     edit(&mut file, &|e| e["removed_components"] = json!(["wings"]));
     let said = refused(&file);
@@ -376,4 +378,46 @@ fn the_file_refuses_what_it_cannot_hold() {
     });
     let back = World::from_json(&file.to_string()).unwrap();
     assert_eq!(kinds(&back, EntityId(1)), ["shape", "health"]);
+}
+
+#[test]
+fn a_type_the_prefab_has_not_is_nothing_to_take_off_whichever_pack_says_so() {
+    // The base pack places a crate that lost its health; a later pack replaces the prefab
+    // without a health (or somebody edited the prefabs). The world still loads, the
+    // instance is as the prefab, and a save drops the stale key. When a still later pack
+    // brings the health back, the instance is whole again, as a new placement would be.
+    let mut w = creatures(1);
+    remove(&mut w, EntityId(1), "health");
+    let text = w.to_json().unwrap();
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    let prefab = file["prefabs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == json!("creature"))
+        .unwrap();
+    prefab["components"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| c["type"] != json!("health"));
+    let loaded = World::from_json(&file.to_string()).unwrap();
+    assert_eq!(kinds(&loaded, EntityId(1)), ["shape", "tags"]);
+    assert!(loaded.removed_components_of(EntityId(1)).is_empty());
+    let saved = loaded.to_json().unwrap();
+    assert!(!saved.contains("removed_components"), "{saved}");
+    let back = World::from_json(&saved).unwrap();
+    assert_eq!(&back, &loaded, "the world reads back the same");
+    // The health returns to the prefab by hand: the instance is whole, as `prefab.set`
+    // would make it, since nothing says it should stay lost.
+    let mut file: Value = serde_json::from_str(&saved).unwrap();
+    let prefab = file["prefabs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == json!("creature"))
+        .unwrap();
+    let components = prefab["components"].as_array_mut().unwrap();
+    components.insert(1, json!({"type": "health", "max": 100, "current": 100}));
+    let back = World::from_json(&file.to_string()).unwrap();
+    assert_eq!(kinds(&back, EntityId(1)), ["shape", "health", "tags"]);
 }

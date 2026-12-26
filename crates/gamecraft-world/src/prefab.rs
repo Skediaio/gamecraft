@@ -219,12 +219,13 @@ impl Prefab {
 }
 
 /// The `removed_components` of an instance of `prefab` (`overrides` are the instance's): each
-/// a component type, one the prefab has, named once and not also overridden; errors name
-/// `field` and the place in the list.
+/// a component type, named once and not also overridden; errors name `field` and the place
+/// in the list. A type the prefab has not is nothing to take off, not an error: a later pack
+/// may replace the prefab without it, and the world is to load as it did before the key was
+/// written (`Prefab::without` leaves it out, and the next save drops it).
 pub(crate) fn check_removed(
     removed: &[String],
     overrides: &[Component],
-    prefab: &Prefab,
     field: &str,
 ) -> Result<(), WorldError> {
     let ctx = Ctx::WORLD;
@@ -235,23 +236,6 @@ pub(crate) fn check_removed(
                 at(),
                 format!("{kind:?}"),
                 format!("a component type, one of: {}", Component::KINDS.join(", ")),
-            ));
-        }
-        if prefab.component(kind).is_none() {
-            let has: Vec<&str> = prefab.components.iter().map(Component::kind).collect();
-            return Err(ctx.invalid(
-                at(),
-                format!("{kind:?}"),
-                format!(
-                    "a component type of prefab \"{}\": it has {}; leave `{field}` out for a \
-                     type the prefab has not",
-                    prefab.id,
-                    if has.is_empty() {
-                        "no components".to_owned()
-                    } else {
-                        has.join(", ")
-                    }
-                ),
             ));
         }
         if removed.iter().take(i).any(|other| other == kind) {
