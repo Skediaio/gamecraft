@@ -75,6 +75,7 @@ binary_id(=gamecraft-render::gear_poses) |
 binary_id(=gamecraft-render::helmet_look) |
 binary_id(=gamecraft-render::reticle) |
 binary_id(=gamecraft-render::rig_check) |
+binary_id(=gamecraft-render::road_bend) |
 binary_id(=gamecraft-render::ruts) |
 binary_id(=gamecraft-render::rain_cost) |
 binary_id(=gamecraft-render::runoff) |

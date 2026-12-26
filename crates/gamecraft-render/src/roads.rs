@@ -916,8 +916,9 @@ mod tests {
             }
             // On the south side the road runs from z = (x + 100) / 50 - 3 to that minus 0.
             let (x, z) = (f64::from(p[0]) + 100.0, f64::from(p[2]));
-            // Before the first point (the round start) u is 0.
-            let along = (x * (200.0 / length) + z * (4.0 / length)).max(0.0);
+            // Before the first point (the round start) u goes on, negative: the road is cut
+            // round, not stopped (docs/decisions.md, 2026-12-26).
+            let along = x * (200.0 / length) + z * (4.0 / length);
             assert!(
                 (f64::from(uv[0]) - along / 2.0).abs() < 0.01,
                 "{p:?} {uv:?}"
@@ -943,7 +944,7 @@ mod tests {
             let (x, z) = (f64::from(p[0]) + 60.0, 60.0 - f64::from(p[2]));
             let along = (x + z) / 2f64.sqrt();
             assert!(
-                (f64::from(uv[0]) - (along / 4.0).max(0.0)).abs() < 0.01,
+                (f64::from(uv[0]) - along / 4.0).abs() < 0.01,
                 "{p:?} {uv:?}"
             );
         }
