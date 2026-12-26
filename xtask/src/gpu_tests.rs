@@ -310,6 +310,10 @@ const GPU: &[Gpu] = &[
     // The start of a game a slice at a time, two pictures of 640x360 of its loading screen
     // (2026-12-24, an estimate).
     gpu("gamecraft", "start_window", 120),
+    // A window whose game is still being read: seven renderers made with `new` over four tests
+    // (140 s), four pictures of 640x360 of its loading screen (4 s), and 30 s for the rest:
+    // counted (2026-12-26), until its first gate reports.
+    gpu("gamecraft", "window_first", 175),
     gpu("gamecraft", "frame_bench", 0),
     gpu("gamecraft", "sbframe_bench", 0),
     gpu("gamecraft", "frameasks_bench", 0),
