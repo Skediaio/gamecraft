@@ -5,8 +5,10 @@
 //! whole at every frame (`tests/body_shapes.rs` did the same for the plain shapes).
 //!
 //! By count: 300 frames of driving build nothing, make no item, upload no triangle, and a
-//! sync of them does not walk the world. By picture: a frame in which the bodies moved is, to
-//! the pixel, the picture of a whole build of the same document: near with shadows, with the
+//! sync of them does not walk the world; parked, the vehicle writes nothing, and a part the
+//! simulation moves (a wheel, a hub, a mount's ring and cradle) is written only where its
+//! place changed. By picture: a frame in which the bodies moved is, to the pixel, the
+//! picture of a whole build of the same document: near with shadows, with the
 //! wheels turned and the mount trained, far past the cells' far levels, from the driver's
 //! seat in the first person, and with cells streamed. The pictures are written to
 //! `out/body-models-*.png`.
@@ -280,8 +282,12 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
 
     // After the drive: the driver gets out and stands beside the car, and the car is parked.
     // Nothing is built in the frame he gets out, nor in the 120 frames after: with the world
-    // at rest no list is given, and a car whose body never quite comes to rest (it settles by
-    // a millimetre a frame) has its instances written, no more. (A play test saw a build a
+    // at rest no list is given and nothing is written. The parts the simulation moves stand
+    // away from the file's rest here (the springs are pressed in, the ring is turned, the
+    // cradle raised): each is written where its place changed and nowhere else, as the car's
+    // own model is (since 2026-12-26). Before, every frame put the ten back at the rest and
+    // wrote them where they were, moved or not: 600 instances in 60 frames, a fault that was
+    // recorded here as it was (`docs/decisions.md`, 2026-12-25). (A play test saw a build a
     // frame for 25 s after a drive, when a body that moved was a build.)
     let (at, yaw) = ring(300);
     let parked = (r.rebuild_count(), held(&r));
@@ -304,46 +310,83 @@ fn a_driving_vehicle_builds_nothing_over_300_frames() {
         assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
         r.advance(camera, i as f64 / 60.0).unwrap();
     }
-    // A known fault, recorded here and not wanted: with everything at rest nothing should be
-    // written either. Since 30f0b1d a part the simulation moves is an item of the car's own
-    // row, which every frame puts back at the file's rest and then writes where it is, moved
-    // or not. These ten stand away from their rest here (the springs are pressed in, the ring
-    // is turned, the cradle raised). When that is repaired the number must become 0.
-    let parts_away_from_rest = [
-        "wheel_0", "wheel_1", "wheel_2", "wheel_3", "hub_0", "hub_1", "hub_2", "hub_3", "ring",
-        "cradle",
-    ];
-    let written_at_rest = parts_away_from_rest.len() as u64 * 60;
     let parked_60 = given(&r);
     assert_eq!(
-        parked_60,
-        (rest.0, rest.1, rest.2, rest.3 + written_at_rest),
+        parked_60, rest,
         "60 frames at rest: builds, lists whole, lists as a move, instances written"
     );
-    for i in 362..=421 {
+    println!(
+        "COUNT parked after the drive, the driver out: 60 frames at rest built nothing, gave no \
+         list and wrote {} instances",
+        parked_60.3 - rest.3
+    );
+
+    // A part that starts to move is written at once, and only the parts whose place changed:
+    // the wheels roll on (four: a hub is turned with its wheel and never spun), then the
+    // mount trains (the ring and the cradle: two), and the same said again writes nothing.
+    let (rolled, trained) = (
+        moving::wheels(&yard, 600.0 * 20.0 + 40.0, 8.0),
+        moving::mounts(&yard, 305.0),
+    );
+    let said = |r: &mut WorldRenderer, i: usize| {
+        let before = r.instance_writes();
+        assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
+        r.advance(camera, (362 + i) as f64 / 60.0).unwrap();
+        r.instance_writes() - before
+    };
+    r.set_wheels(rolled.clone());
+    assert_eq!(
+        said(&mut r, 0),
+        4,
+        "the wheels that roll on are written where they are; the hubs, the ring and the cradle \
+         stand"
+    );
+    r.set_mounts(trained.clone());
+    assert_eq!(
+        said(&mut r, 1),
+        2,
+        "the ring and the cradle that train are written where they are; the wheels and the \
+         hubs stand"
+    );
+    r.set_wheels(rolled);
+    r.set_mounts(trained);
+    assert_eq!(said(&mut r, 2), 0, "the same said again writes nothing");
+    assert_eq!(held(&r), parked.1, "and nothing was built or uploaded");
+    let posed = given(&r);
+
+    // A body that never quite comes to rest (it settles by a millimetre a frame) has its
+    // instances written, and its ten parts with them at once where it stands now: the car
+    // put elsewhere is drawn with its wheels turned and sprung and its mount trained.
+    let mut per_frame = Vec::new();
+    for i in 365..=424 {
         let settle = 0.001 * (i % 2) as f64;
         moving::drive_empty(&mut world, &yard, [at[0] + settle, at[1]], yaw, 0.0);
+        let before = r.instance_writes();
         assert_eq!(r.sync(&world, Some(&field)), Vec::<String>::new());
         r.advance(camera, i as f64 / 60.0).unwrap();
+        per_frame.push(r.instance_writes() - before);
     }
     let settling = given(&r);
     println!(
-        "COUNT parked after the drive, the driver out: 60 frames at rest built nothing, gave no \
-         list and wrote {written_at_rest} instances; 60 frames of a body settling by 1 mm: \
-         builds {}, lists whole {}, as a move {}, instances written {}",
-        settling.0 - parked_60.0,
-        settling.1 - parked_60.1,
-        settling.2 - parked_60.2,
-        settling.3 - parked_60.3,
+        "COUNT parked after the drive, the driver out: a part that starts to move wrote 4, then \
+         2, then 0 instances; 60 frames of a body settling by 1 mm: builds {}, lists whole {}, \
+         as a move {}, instances written {} ({} to {} a frame)",
+        settling.0 - posed.0,
+        settling.1 - posed.1,
+        settling.2 - posed.2,
+        settling.3 - posed.3,
+        per_frame.iter().min().unwrap(),
+        per_frame.iter().max().unwrap(),
     );
     assert_eq!(
         (settling.0, settling.1, settling.2),
-        (rest.0, rest.1, rest.2),
+        (posed.0, posed.1, posed.2),
         "a body that settles builds nothing and gives no list"
     );
     assert!(
-        settling.3 > parked_60.3 + written_at_rest,
-        "its instances are written where they are, beside what a car at rest writes"
+        per_frame.iter().all(|n| *n >= 10),
+        "the car that settles takes its ten parts with it at every frame, beside its own \
+         instances: {per_frame:?}"
     );
     assert_eq!(held(&r), parked.1, "and nothing was built or uploaded");
 
@@ -774,4 +817,516 @@ fn a_model_that_arrives_late_follows_a_moving_body() {
         "the car, its late rack, the late crate and its lid"
     );
     assert!(differing(&came, &on) > 200);
+}
+
+/// A vehicle that drives, stops and drives on: at every step the picture is a whole build's,
+/// to the pixel. The pictures are written to `out/parked-wheels-<step>.png`, so that the
+/// pictures of two versions of the renderer are compared by them.
+#[test]
+fn a_vehicle_that_drives_stops_and_drives_on_is_a_whole_build_s_picture_at_every_step() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = moving::earth(512.0, 8.0);
+    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = Some(&*ground.field);
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    for renderer in [&mut r, &mut whole] {
+        moving::provide(renderer);
+    }
+    let camera = near([0.0, 0.0]);
+    // Step `i` of the way round the ring: the car, its wheels rolled and steered, its mount
+    // trained, on both renderers; the car of `r` synced, the frame posed at the step's time.
+    let step = |r: &mut WorldRenderer, whole: &mut WorldRenderer, world: &mut World, i: usize| {
+        let (at, yaw) = ring(i);
+        moving::drive(world, &yard, at, yaw, 0.0);
+        for renderer in [&mut *r, &mut *whole] {
+            renderer.set_wheels(moving::wheels(&yard, i as f64 * 20.0, 8.0));
+            renderer.set_mounts(moving::mounts(&yard, i as f64));
+        }
+        assert_eq!(r.sync(world, field), Vec::<String>::new());
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    };
+    let at = |r: &mut WorldRenderer,
+              whole: &mut WorldRenderer,
+              world: &mut World,
+              name: &str,
+              i: usize| {
+        step(r, whole, world, i);
+        same_as_a_whole_build(
+            r,
+            whole,
+            world,
+            field,
+            camera,
+            &format!("parked-wheels-{name}"),
+        );
+    };
+    // It drives.
+    for (name, i) in [("drive-10", 10), ("drive-40", 40), ("drive-60", 60)] {
+        at(&mut r, &mut whole, &mut world, name, i);
+    }
+    // It stops: the first frame at rest, and the sixtieth.
+    r.advance(camera, 61.0 / 60.0).unwrap();
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-wheels-stop-first",
+    );
+    for i in 62..=121 {
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    }
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-wheels-stop-60",
+    );
+    // And drives on.
+    for (name, i) in [("on-first", 61), ("on-10", 70), ("on-60", 120)] {
+        at(&mut r, &mut whole, &mut world, name, i);
+    }
+}
+
+/// A parked vehicle's parts, its wheels and hubs, its ring and its cradle, stand where the
+/// simulation last said of them, and are drawn there at once when something else moved: a
+/// part that starts to move, the vehicle put elsewhere in its ground cell and in the cell
+/// beside, a picture from another eye, frames in which the vehicle is out of the view and
+/// back, and with the cells streamed the eye gone to other cells and back. Every picture is
+/// a whole build's, to the pixel, and a part is written only where its place changed. The
+/// pictures are written to `out/body-models-parked-*.png`.
+#[test]
+fn a_parked_vehicle_s_parts_are_posed_at_once_whatever_else_moved() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = moving::earth(512.0, 8.0);
+    // In the middle of a ground cell of the renderer (8 m), where a move of a few metres
+    // stays within it.
+    let middle = [4.0, -12.0];
+    let yard = moving::yard(&mut world, middle);
+    world.remove_entity(yard.driver).unwrap();
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = Some(&*ground.field);
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    for renderer in [&mut r, &mut whole] {
+        moving::provide(renderer);
+    }
+    let camera = near(middle);
+    // `n` frames from `eye` with the world as it is: how many instances they wrote.
+    let frames = |r: &mut WorldRenderer, from: usize, n: usize, eye: Camera| -> u64 {
+        let before = r.instance_writes();
+        for i in 0..n {
+            r.advance(eye, (from + i) as f64 / 60.0).unwrap();
+        }
+        r.instance_writes() - before
+    };
+    let said = |renderer: &mut WorldRenderer, wheels: f64, mounts: f64| {
+        renderer.set_wheels(moving::wheels(&yard, wheels, 12.0));
+        renderer.set_mounts(moving::mounts(&yard, mounts));
+    };
+
+    // Driven into the middle of its cell: its wheels turned and sprung, its mount trained.
+    moving::drive_empty(&mut world, &yard, middle, 90.0, 0.0);
+    said(&mut r, 150.0, 80.0);
+    said(&mut whole, 150.0, 80.0);
+    let posed = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "parked-posed");
+    let before = held(&r);
+
+    // At rest: nothing is written, frame after frame.
+    assert_eq!(
+        frames(&mut r, 1, 30, camera),
+        0,
+        "30 frames at rest write nothing"
+    );
+
+    // A part that starts to move: the wheels roll on. Four are written where they are, and
+    // the picture is a whole build's.
+    said(&mut r, 190.0, 80.0);
+    said(&mut whole, 190.0, 80.0);
+    let written = r.instance_writes();
+    let rolled = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "parked-rolled");
+    assert_eq!(
+        r.instance_writes() - written,
+        4,
+        "the wheels that roll on are written where they are: the hubs, the ring and the cradle \
+         stand"
+    );
+    assert!(
+        differing(&posed, &rolled) > 0,
+        "the wheels are drawn rolled on"
+    );
+    assert_eq!(
+        frames(&mut r, 40, 10, camera),
+        0,
+        "and nothing after, while they stand"
+    );
+
+    // The vehicle put elsewhere, its wheels and its mount as they were: within its ground
+    // cell, then in the cell beside. Its ten parts are written at once where it stands now,
+    // and the picture is a whole build's; nothing is written after, while it stands.
+    let beside = [middle[0] + 5.0, middle[1] + 2.0];
+    for (name, to, yaw, eye) in [
+        (
+            "parked-elsewhere",
+            [middle[0] + 2.5, middle[1] - 1.0],
+            120.0,
+            camera,
+        ),
+        ("parked-other-cell", beside, 60.0, near(beside)),
+    ] {
+        moving::drive_empty(&mut world, &yard, to, yaw, 0.0);
+        let written = r.instance_writes();
+        same_as_a_whole_build(&mut r, &mut whole, &world, field, eye, name);
+        let parts = r.instance_writes() - written;
+        assert!(
+            parts >= 10,
+            "{name}: the ten parts are written at once, beside the car's own instances: {parts}"
+        );
+        assert_eq!(
+            frames(&mut r, 100, 10, eye),
+            0,
+            "{name}: and nothing after, while it stands"
+        );
+    }
+    let camera = near(beside);
+
+    // A picture from another eye, with no sync between: the parts stay where they were
+    // written, and nothing is written.
+    let other = Camera {
+        position: [beside[0] - 5.0, 1.5, beside[1] + 5.0],
+        target: [beside[0], 1.0, beside[1]],
+        fov_y_deg: 50.0,
+    };
+    let written = r.instance_writes();
+    let from_other =
+        same_as_a_whole_build(&mut r, &mut whole, &world, field, other, "parked-other-eye");
+    assert_eq!(
+        r.instance_writes() - written,
+        0,
+        "a picture from another eye writes nothing"
+    );
+    assert!(
+        differing(&rolled, &from_other) > 400,
+        "it is another eye's picture"
+    );
+
+    // Out of the view for thirty frames and back: nothing is written meanwhile (the eye
+    // stays where it is, turned away from the vehicle, so no decal's lift changes either),
+    // and the vehicle comes back with its wheels turned and sprung and its mount trained.
+    let away = Camera {
+        position: camera.position,
+        target: [
+            2.0 * camera.position[0] - camera.target[0],
+            2.0 * camera.position[1] - camera.target[1],
+            2.0 * camera.position[2] - camera.target[2],
+        ],
+        fov_y_deg: camera.fov_y_deg,
+    };
+    assert_eq!(
+        frames(&mut r, 200, 30, away),
+        0,
+        "frames in which the vehicle is out of the view write nothing"
+    );
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-back-in-view",
+    );
+    assert_eq!(
+        held(&r),
+        before,
+        "nothing was built or uploaded since it was posed"
+    );
+
+    // With the cells streamed: the scene is in parts and the vehicle whole over the view.
+    // The eye gone to other cells builds the scene in parts again (its items are new, and
+    // its parts are written at once), and back the same: it is drawn posed, to the pixel.
+    let settings = StreamingSettings {
+        radius_m: 120.0,
+        band_m: 0.0,
+        cells_per_frame: 4,
+        budget_bytes: DEFAULT_BUDGET_BYTES,
+        cell_m: 64.0,
+        memory_bytes: None,
+        frustum_far_m: None,
+    };
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_streaming(settings).unwrap();
+        renderer.set_view_point(camera.position);
+    }
+    let written = r.instance_writes();
+    let streamed =
+        same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "parked-streamed");
+    assert!(streamed.stats.streaming.on, "the cells are streamed");
+    assert!(
+        r.instance_writes() - written >= 10,
+        "built in parts, its ten parts are written at once: {}",
+        r.instance_writes() - written
+    );
+    assert_eq!(
+        frames(&mut r, 300, 10, camera),
+        0,
+        "and nothing after, while it stands"
+    );
+    let there = [beside[0] - 200.0, 0.0, beside[1] - 200.0];
+    let far = Camera {
+        position: there,
+        target: [there[0] + 20.0, 1.0, there[2] - 20.0],
+        fov_y_deg: 55.0,
+    };
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_view_point(there);
+    }
+    // Out of the scene with the eye in other cells: its cell is not resident, so nothing of
+    // it is written; the scene is built in parts again for the cells round the eye.
+    let builds = r.rebuild_count();
+    assert_eq!(r.sync(&world, field), Vec::<String>::new());
+    r.advance(far, 310.0 / 60.0).unwrap();
+    assert!(
+        r.rebuild_count() == builds + 1,
+        "the eye in other cells: the scene is built in parts again: {} builds",
+        r.rebuild_count() - builds
+    );
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_view_point(camera.position);
+    }
+    // And back into view: its items are new, and its parts are written at once.
+    let written = r.instance_writes();
+    let back = same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-streamed-back",
+    );
+    assert!(
+        r.instance_writes() - written >= 10,
+        "the eye back: the vehicle is drawn posed at once: {}",
+        r.instance_writes() - written
+    );
+    assert_eq!(
+        differing(&streamed, &back),
+        0,
+        "coming back into view, it is the picture it was"
+    );
+    assert_eq!(
+        frames(&mut r, 400, 10, camera),
+        0,
+        "and nothing after, while it stands"
+    );
+}
+
+/// The yard's car without its driver, driven into the middle of a ground cell, with both
+/// renderers: what the tests of a play over a posed part start from.
+struct Posed {
+    world: World,
+    yard: Yard,
+    field: std::sync::Arc<HeightField>,
+    r: WorldRenderer,
+    whole: WorldRenderer,
+    camera: Camera,
+}
+
+fn posed_yard(device: &wgpu::Device, queue: &wgpu::Queue) -> Posed {
+    let mut world = moving::earth(512.0, 8.0);
+    let middle = [4.0, -12.0];
+    let yard = moving::yard(&mut world, middle);
+    world.remove_entity(yard.driver).unwrap();
+    let ground = world.build_ground().unwrap().unwrap();
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    for renderer in [&mut r, &mut whole] {
+        moving::provide(renderer);
+    }
+    moving::drive_empty(&mut world, &yard, middle, 90.0, 0.0);
+    Posed {
+        world,
+        yard,
+        field: ground.field,
+        r,
+        whole,
+        camera: near(middle),
+    }
+}
+
+/// `n` frames from `eye` with the world as it is: how many instances they wrote.
+fn written_in(r: &mut WorldRenderer, from: usize, n: usize, eye: Camera) -> u64 {
+    let before = r.instance_writes();
+    for i in 0..n {
+        r.advance(eye, (from + i) as f64 / 60.0).unwrap();
+    }
+    r.instance_writes() - before
+}
+
+/// The cradle's nodes out in the world, for the car.
+fn cradle_out(car: gamecraft_world::EntityId) -> BTreeMap<gamecraft_world::EntityId, Vec<String>> {
+    BTreeMap::from([(car, vec!["cradle".to_owned()])])
+}
+
+/// A part at its rest that a play hides is not drawn again by the posing: of a part at its
+/// rest the posing holds nothing, so what another posed over it stays, as before 2026-12-26.
+/// In the first round of that change a part at its rest was written at its rest again as soon
+/// as any other part was held (here the wheels, turned and sprung), by a pass over the list of
+/// what to put back: the cradle, out in the world, was drawn from the second frame on.
+#[test]
+fn a_part_at_its_rest_that_a_play_hides_is_not_drawn_again() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    // The mount at its rest; the wheels turned and sprung, so their parts are held.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_wheels(moving::wheels(&yard, 150.0, 12.0));
+        renderer.set_out_nodes(cradle_out(yard.car));
+    }
+    let hidden = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-out");
+    assert_eq!(
+        written_in(&mut r, 1, 30, camera),
+        0,
+        "the cradle at its rest is not written again while the wheels are held"
+    );
+    let still = picture(&mut r, camera);
+    assert_eq!(
+        differing(&hidden, &still),
+        0,
+        "and it is still not drawn after thirty frames"
+    );
+    // The node in: the cradle is drawn, and the picture is another one.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_out_nodes(BTreeMap::new());
+    }
+    let shown = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-in");
+    assert!(
+        differing(&hidden, &shown) > 20,
+        "the cradle is drawn when its node is in: {}",
+        differing(&hidden, &shown)
+    );
+}
+
+/// A play that poses a mount's part in the very frame the mount's pose is first written (the
+/// cradle is out as the mount trains), and lets go after: the part keeps the pose the
+/// simulation says. In the first round of 2026-12-26 the next frame's putting back at the rest
+/// wrote over the pose the record still held as written, and the cradle stayed at its rest
+/// until the mount moved.
+#[test]
+fn a_part_a_play_poses_as_its_pose_is_first_held_keeps_it_when_the_play_lets_go() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    // The mount trains, and the cradle is out, before the first sync: the first frame is the
+    // one that writes the mount's pose.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_mounts(moving::mounts(&yard, 80.0));
+        renderer.set_out_nodes(cradle_out(yard.car));
+    }
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "cradle-out-trained",
+    );
+    // The play lets go: the cradle is where the simulation has the mount.
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_out_nodes(BTreeMap::new());
+    }
+    let let_go = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "cradle-let-go");
+    // The mount really is trained: not the picture of the mount at its rest.
+    whole.set_mounts(BTreeMap::new());
+    whole.release_world();
+    assert_eq!(whole.sync(&world, field), Vec::<String>::new());
+    let at_rest = picture(&mut whole, camera);
+    assert!(
+        differing(&let_go, &at_rest) > 20,
+        "the mount is trained: {}",
+        differing(&let_go, &at_rest)
+    );
+    assert_eq!(
+        written_in(&mut r, 20, 10, camera),
+        0,
+        "and nothing after, while it stands"
+    );
+}
+
+/// A mount taken away of a vehicle in a running world: the vehicle is of the scene's key, so
+/// the scene is built again and the ring and the cradle stand at their rest as a whole build
+/// draws them. The document cannot leave a part posed without a build (its wheels and mounts,
+/// its model and its vehicle component are all of the key, `DrawnEntity`); what the record
+/// holds and no frame places any more it puts back itself (`renderer/part_poses.rs`).
+#[test]
+fn a_mount_taken_away_in_a_running_world_builds_and_stands_at_its_rest() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let Posed {
+        mut world,
+        yard,
+        field,
+        mut r,
+        mut whole,
+        camera,
+    } = posed_yard(&device, &queue);
+    let field = Some(&*field);
+    for renderer in [&mut r, &mut whole] {
+        renderer.set_mounts(moving::mounts(&yard, 80.0));
+    }
+    let trained = same_as_a_whole_build(&mut r, &mut whole, &world, field, camera, "mount-trained");
+    // The gunner's mount is taken away.
+    for component in &mut world.entity_mut(yard.car).unwrap().components {
+        if let Component::Vehicle(vehicle) = component {
+            for seat in &mut vehicle.seats {
+                seat.mount = None;
+            }
+        }
+    }
+    let builds = r.rebuild_count();
+    let taken = same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "mount-taken-away",
+    );
+    assert_eq!(
+        r.rebuild_count(),
+        builds + 1,
+        "a vehicle changed is a build"
+    );
+    assert!(
+        differing(&trained, &taken) > 20,
+        "the ring and the cradle stand at their rest: {}",
+        differing(&trained, &taken)
+    );
 }
