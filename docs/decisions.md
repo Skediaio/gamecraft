@@ -21,15 +21,31 @@ stale the shadow maps its shadow reaches.
   (`renderer/part_poses.rs`, the way of `renderer/move_models.rs`): by item and place in its
   list, where the posing last wrote an instance that stands away from its rest. A frame writes
   a part only where its place differs from that, or where nothing is held and it stands away
-  from its rest. Nothing puts the parts back any more.
+  from its rest. Nothing puts the parts back any more. Of a part at its rest nothing is held
+  and nothing is written: what a play posed over it in the frame (a node that is out, a clip,
+  a held part) stays, as before.
 - **Everything else that writes one of them says so.** A sync that writes the instance or
   gives its list (`WorldRenderer::move_models`) forgets it: a vehicle put elsewhere has its
-  parts written again at once, within its ground cell and in the cell beside. A build, a
-  scene built in parts again (the eye in other cells, with the cells streamed) and a world
-  let go clear all: the items are new, and their numbers are used again. A play that poses
-  the same instance in a frame (a clip that turns a wheel) is found in the list of what to
-  put back: the part is written after it, and the play's entry leaves that list, so the next
-  frame puts nothing back over it.
+  parts written again at once, within its ground cell and in the cell beside. A play that puts
+  the instance on the list of what to put back (`part_poses::PutBack`, what `pose_row`,
+  `hide_out` and `hold_parts` push on) forgets it, and the next frame's putting back
+  (`WorldRenderer::restore_poses`) forgets it too: a part a play wrote over is written again
+  at once, in that frame and in the one after. A build, a scene built in parts again (the eye
+  in other cells, with the cells streamed) and a world let go clear all: the items are new,
+  and their numbers are used again.
+- **What is held and no frame places any more goes back to its rest, once, and is forgotten**
+  (`PartPoses::end_frame`): a part whose vehicle has no place for it now. A change of the
+  document cannot be that without a build (the vehicle with its wheels and mounts, its model
+  and its nodes are of the scene's key, `DrawnEntity`; `tests/body_models.rs`, a mount taken
+  away in a running world, builds), and a build clears the record: the rule is for what does
+  not build. An item a build let go of is never written.
+- **Second round (review of the first).** The first version looked for the parts a play posed
+  in the frame in the whole list of what to put back, and wrote a part at its rest at its rest
+  again when any other part was held: a cradle that was out in the world was drawn from the
+  second frame on. And the next frame's putting back wrote the rest over a pose the record
+  still held as written, when a play had posed the part in the frame its pose was first held:
+  the part stayed at its rest until it moved. Both red in `tests/body_models.rs` before the
+  repair (30 writes in 30 frames; 1933 pixels against a whole build), green after.
 - **The eye is nothing to it.** A picture from another eye and frames in which the vehicle is
   out of the view write nothing: the renderer keeps an instance whatever the view, and writes
   it to the card when a frame is drawn.

@@ -3865,7 +3865,7 @@ pub struct WorldRenderer {
     /// What the renderer holds of the parts posed from what the simulation says of the
     /// vehicles: their wheels, hubs, rings and cradles, written where their place changed
     /// and nowhere else ([`part_poses`]).
-    part_poses: part_poses::PartPoses,
+    part_poses: part_poses::PartPoses<vc::ItemId>,
     /// The item of the flashes' glowing quads and its material, when the quad could be
     /// uploaded (kept for the renderer's life).
     flash_quad: Option<(vc::ItemId, vc::MaterialId)>,
@@ -9390,6 +9390,9 @@ impl WorldRenderer {
     fn restore_poses(&mut self) {
         for (item, index, rest) in std::mem::take(&mut self.posed) {
             self.renderer.set_instance(item, index as usize, rest);
+            // The rest is written over it: what the posing of the parts held of that place
+            // is no longer what the renderer holds ([`part_poses`]).
+            self.part_poses.forget((item.index(), index));
         }
     }
 
@@ -9410,11 +9413,18 @@ impl WorldRenderer {
             models,
             playback,
             posed,
+            part_poses,
             held,
             hands,
             last_world,
             ..
         } = self;
+        // What the plays pose is put on the list of what the next frame puts back, and
+        // tells the record of the posed parts ([`part_poses::PutBack`]).
+        let mut put_back = part_poses::PutBack {
+            list: posed,
+            parts: part_poses,
+        };
         // The plays by entity, in the order of the list.
         let mut of_entity: BTreeMap<EntityId, Vec<usize>> = BTreeMap::new();
         for (pi, play) in playback.plays().iter().enumerate() {
@@ -9459,7 +9469,7 @@ impl WorldRenderer {
                 let sorted: Vec<NodePlay> = plays.iter().map(|(play, _)| *play).collect();
                 let locals = playback::nodes(&animation.rig, &sorted, time_s);
                 let space = animation.rig.space(&locals);
-                pose_row_in_space(renderer, row, &m.movers, &space, posed);
+                pose_row_in_space(renderer, row, &m.movers, &space, &mut put_back);
                 for (k, (_, of)) in plays.iter().enumerate() {
                     if let Some(at) = of
                         && playback::wanted(&sorted, k, time_s)
@@ -9497,7 +9507,7 @@ impl WorldRenderer {
                     Some(Ok(m)) => &m.movers,
                     _ => &[],
                 };
-                pose_row(renderer, row, movers, None, Some(kick), posed);
+                pose_row(renderer, row, movers, None, Some(kick), &mut put_back);
             }
         }
         for group in &built.characters {
@@ -9541,7 +9551,7 @@ impl WorldRenderer {
                         false,
                     )),
                     None,
-                    posed,
+                    &mut put_back,
                 );
             }
         }
@@ -9562,17 +9572,22 @@ impl WorldRenderer {
     /// in the entity's own row as a clip moves a door's node: where the wheel is, turned by
     /// its steer and spun by its rolling, at the level of detail of the rest of the vehicle;
     /// its hub (`hub_<i>`) is turned with it and not spun. A part under both goes with the
-    /// nearer one. A part is written where it is only when its place changed since it was
-    /// written there last ([`part_poses`]): nothing puts it back, so a parked vehicle is
-    /// written nowhere. A wheel without a node is a plain cylinder, unless the model has the
-    /// node and cannot part with it: then what it draws at rest stays. The ring mounts of the
-    /// seats, their `ring` and `cradle` nodes, and the steering wheels the seats name are
-    /// moved the same way (`crate::mounts`).
+    /// nearer one. A part is written where it is only when its place differs from what the
+    /// renderer holds ([`part_poses`]): nothing puts it back, so a parked vehicle is written
+    /// nowhere; of a part at its rest nothing is held, so what a play posed over it in the
+    /// frame stays; and what is held and has no place now goes back to its rest, once. A
+    /// wheel without a node is a plain cylinder, unless the model has the node and cannot part
+    /// with it: then what it draws at rest stays. The ring mounts of the seats, their `ring`
+    /// and `cradle` nodes, and the steering wheels the seats name are moved the same way
+    /// (`crate::mounts`).
     fn place_wheels(&mut self) {
         let Some(world) = self.last_world.take() else {
             return;
         };
         let count = self.instance_lists.clone();
+        // From now on, what is held and is not placed before the end of the frame goes back
+        // to its rest there.
+        self.part_poses.begin_frame();
         // The vehicles of the world: those the syncs know of ([`update_vehicles`]), looked up
         // one by one; the world walked only when no sync listed them.
         let vehicles: Vec<&Entity> = match &self.vehicles {
@@ -9591,22 +9606,9 @@ impl WorldRenderer {
             built,
             wheels,
             mounts,
-            posed,
             hands,
-            part_poses,
             ..
         } = self;
-        // Whether a play posed one of the parts this frame (a clip that turns a wheel): then
-        // the part is written after the play, and the play's entry leaves the list of what
-        // to put back, which would put the part at its rest over its place next frame.
-        let by_plays: Option<HashSet<part_poses::Place>> =
-            (!part_poses.is_empty() && !posed.is_empty()).then(|| {
-                posed
-                    .iter()
-                    .map(|(item, index, _)| (item.index(), *index))
-                    .collect()
-            });
-        let mut over_plays: Vec<part_poses::Place> = Vec::new();
         let mut cylinders: Vec<Mat4> = Vec::new();
         // Per vehicle whose model has a node the simulation moves: the model's carrier, and
         // where each of its nodes puts what hangs under it, the world from model space.
@@ -9758,26 +9760,25 @@ impl WorldRenderer {
                         continue;
                     };
                     let place = (item.item.index(), index);
-                    let by_play = by_plays
-                        .as_ref()
-                        .is_some_and(|plays| plays.contains(&place));
-                    // Written where it is only where its place changed since the posing wrote
-                    // it there last, or where a play wrote over it this frame.
-                    if !by_play && part_poses.holds(place, &now, &rest) {
+                    // Where the renderer holds it is where it stands: the pose the posing
+                    // wrote there last, or its rest while nothing is held (what a play posed
+                    // over a part at its rest stays). A play that wrote over a held part, or
+                    // the frame's putting back, forgot it: it is written again here.
+                    if self.part_poses.holds(place, &now, &rest) {
+                        self.part_poses.placed(place);
                         continue;
                     }
                     renderer.set_instance(item.item, index as usize, now);
                     count.writes.fetch_add(1, Ordering::Relaxed);
-                    part_poses.written(place, now, &rest);
-                    if by_play {
-                        over_plays.push(place);
-                    }
+                    self.part_poses.written(place, item.item, index, now, &rest);
                 }
             }
         }
-        if !over_plays.is_empty() {
-            // Placed afresh: the plays' poses of this frame have nothing to put back.
-            posed.retain(|(item, index, _)| !over_plays.contains(&(item.index(), *index)));
+        // What is held and was not placed in this frame, its vehicle having no place for it
+        // now, goes back to its rest, once, and is forgotten.
+        for (_, held) in self.part_poses.end_frame() {
+            renderer.set_instance(held.item, held.index as usize, held.rest);
+            count.writes.fetch_add(1, Ordering::Relaxed);
         }
         // The cylinders: one item, every wheel without a node.
         let wanted = if cylinders.is_empty() {
@@ -9808,6 +9809,7 @@ impl WorldRenderer {
             models,
             playback: _,
             posed,
+            part_poses,
             reloads,
             reloaded,
             reload_offsets,
@@ -9815,6 +9817,10 @@ impl WorldRenderer {
             last_world,
             ..
         } = self;
+        let mut put_back = part_poses::PutBack {
+            list: posed,
+            parts: part_poses,
+        };
         reload_offsets.clear();
         for (entity, reload) in reloads {
             // What the body's own clip has the parts do, when it plays the reload.
@@ -9852,7 +9858,7 @@ impl WorldRenderer {
                                 &m.movers,
                                 Some((&animation.rig, clip, at, false)),
                                 None,
-                                posed,
+                                &mut put_back,
                             );
                         }
                     }
@@ -9874,7 +9880,7 @@ impl WorldRenderer {
                             let Some(node) = animation.node_of(base) else {
                                 continue;
                             };
-                            if pose_row_node(renderer, row, node, moved, posed) {
+                            if pose_row_node(renderer, row, node, moved, &mut put_back) {
                                 reload_offsets
                                     .insert((*entity, base.to_owned()), moved.w_axis.truncate());
                             }
@@ -9901,11 +9907,16 @@ impl WorldRenderer {
             models,
             playback,
             posed,
+            part_poses,
             held_parts,
             hands,
             last_world,
             ..
         } = self;
+        let mut put_back = part_poses::PutBack {
+            list: posed,
+            parts: part_poses,
+        };
         for (entity, parts) in held_parts {
             for row in built.rows_of(
                 *entity,
@@ -9992,7 +10003,7 @@ impl WorldRenderer {
                         let matrix = rest * mover.motion(&space);
                         if matrix != rest {
                             renderer.set_instance(item.item, index as usize, matrix);
-                            posed.push((item.item, index, rest));
+                            put_back.push(item.item, index, rest);
                         }
                     }
                 }
@@ -10012,11 +10023,16 @@ impl WorldRenderer {
             built,
             models,
             posed,
+            part_poses,
             out,
             hands,
             last_world,
             ..
         } = self;
+        let mut put_back = part_poses::PutBack {
+            list: posed,
+            parts: part_poses,
+        };
         for (entity, nodes) in out {
             for row in built.rows_of(
                 *entity,
@@ -10046,7 +10062,7 @@ impl WorldRenderer {
                         index as usize,
                         rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
                     );
-                    posed.push((item.item, index, rest));
+                    put_back.push(item.item, index, rest);
                 }
             }
         }
@@ -13093,14 +13109,14 @@ type Playing<'a> = (&'a keyframes::Rig, &'a keyframes::Clip, f64, bool);
 
 /// Moves instance `at` of a row ([`RowRef`]): by the kick, and, where a clip plays, the parts
 /// of every mover by how far the play turned its node. An instance put anywhere but where its
-/// list has it is remembered in `posed`, with where that is.
+/// list has it is remembered in `put_back`, with where that is ([`part_poses::PutBack::push`]).
 fn pose_row(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
     movers: &[Mover],
     playing: Option<Playing<'_>>,
     kick: Option<Mat4>,
-    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+    put_back: &mut part_poses::PutBack<'_, vc::ItemId>,
 ) {
     let RowRef {
         items,
@@ -13129,7 +13145,7 @@ fn pose_row(
         };
         if matrix != rest {
             r.set_instance(item.item, index as usize, matrix);
-            posed.push((item.item, index, rest));
+            put_back.push(item.item, index, rest);
         }
     }
 }
@@ -13137,13 +13153,13 @@ fn pose_row(
 /// Puts every item of `row` that moves with an animated node where the rig's nodes at
 /// `space` have them (the rest with the nodes moved, as [`Mover::motion`] turns them); the
 /// other items as they are. An instance put anywhere but where its list has it is remembered
-/// in `posed`.
+/// in `put_back`.
 fn pose_row_in_space(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
     movers: &[Mover],
     space: &[Mat4],
-    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+    put_back: &mut part_poses::PutBack<'_, vc::ItemId>,
 ) {
     let Some(&rest) = row.instances.get(row.at) else {
         return;
@@ -13161,20 +13177,20 @@ fn pose_row_in_space(
         let matrix = rest * mover.motion(space);
         if matrix.is_finite() && matrix != rest {
             r.set_instance(item.item, index as usize, matrix);
-            posed.push((item.item, index, rest));
+            put_back.push(item.item, index, rest);
         }
     }
 }
 
 /// Puts the parts of the row that move with the animated node `node` where `moved`, a
 /// displacement in the model's own axes, takes them from their rest. Whether any was put
-/// elsewhere: what the picture then shows.
+/// elsewhere (`put_back`): what the picture then shows.
 fn pose_row_node(
     r: &mut vc::Renderer,
     row: RowRef<'_>,
     node: usize,
     moved: Mat4,
-    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+    put_back: &mut part_poses::PutBack<'_, vc::ItemId>,
 ) -> bool {
     let Some(&rest) = row.instances.get(row.at) else {
         return false;
@@ -13192,7 +13208,7 @@ fn pose_row_node(
             continue;
         };
         r.set_instance(item.item, index as usize, matrix);
-        posed.push((item.item, index, rest));
+        put_back.push(item.item, index, rest);
         any = true;
     }
     any
