@@ -639,7 +639,8 @@ meant, so it is not forbidden, and it is never made unseen. When a press of the 
 act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is
 bound yet: the confirm dialog names the key and the other actions, "C is also the key of:
 Crouch. One press then does both.", under the name of the action the key was chosen for, with
-three answers. **Keep both** binds it.
+three answers. **Keep both** binds it as `shared`: without that a pack's or the engine's binding of
+the key gives way to the player's (2026-12-25, `design/controls.md`).
 **Only** with the action's name binds it and takes the key off the others (`input.unbind` after the
 `input.bind`; their other keys stay). **Another key**, and Escape, binds nothing and waits again.
 `ui.state` has the question as `confirm`, with `only`, the words of the second answer, and `clash:
@@ -649,6 +650,8 @@ it at once: `{op: "rebind", action, key, take}`, `take` true for only, false for
 **The list names every clash there is**, whoever made it: a pack's file, the player's own, or
 `input.bind`. The key's text says so on both rows, `C (also: Crouch)`, in the colour of an error
 (a name over 44 characters is cut at a word there, the question gives it whole), and the row has `clash: true` in `ui.state`; a row of `actions` there has `clashes: [{key, with}]`.
+A key that gave way to the player's choice is named on the row that lost it, `C went to: Crouch`,
+and in `gave_way: [{key, with}]` of its row of `actions`; it is no clash.
 These are the pairs `input.conflicts` lists, without those a mode of the engine makes on purpose
 (in a driver's seat W is the engine and walks nowhere): only a pack's or the player's own key on
 one of a mode's is marked.

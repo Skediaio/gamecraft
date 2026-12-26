@@ -1798,6 +1798,17 @@ impl Menu {
                         MARK_NAME_CHARS,
                     )
                 };
+                // A key that went to another action names it too.
+                let went = |gone: &KeyClash| {
+                    clash_words(
+                        &values.words,
+                        "menu.key_went",
+                        &gone.key,
+                        &gone.with,
+                        known,
+                        MARK_NAME_CHARS,
+                    )
+                };
                 let row_of = |action: &ActionRow| ElementRow {
                     id: action.id.clone(),
                     text: action.label_in(&values.words),
@@ -1809,6 +1820,7 @@ impl Menu {
                             let clash = action.clashes.iter().find(|c| c.key == *key);
                             clash.map_or_else(|| key.clone(), also)
                         })
+                        .chain(action.gave_way.iter().map(went))
                         .collect(),
                     act: Some(if waiting == Some(action.id.as_str()) {
                         json!({"op": "cancel_rebind"})
@@ -1838,6 +1850,8 @@ impl Menu {
                                 row.keys = keys_together(&of);
                                 let shared = of.iter().flat_map(|a| &a.clashes);
                                 row.keys.extend(shared.map(also));
+                                let gone = of.iter().flat_map(|a| &a.gave_way);
+                                row.keys.extend(gone.map(went));
                                 row.clash = of.iter().any(|a| !a.clashes.is_empty());
                                 row.act = None;
                             }
@@ -4312,6 +4326,10 @@ pub struct ActionRow {
     /// list says beside the key, and what `input.conflicts` lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clashes: Vec<KeyClash>,
+    /// The keys a pack, a mode or the engine gives it that do nothing for it now, because the
+    /// player chose them for the actions of `with` (2026-12-25).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gave_way: Vec<KeyClash>,
 }
 
 /// A key of an action that other actions have too.

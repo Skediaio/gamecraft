@@ -303,6 +303,47 @@ fn stance_cycle_reaches_sim_input_through_the_game_loop() {
     assert_eq!(stored_input(&mut game)["stance"], "prone");
 }
 
+/// The stances four presses of C lead to, each held 0.1 s and let go: while it is down and
+/// after, with the pack's stance cycle on C and the player's own `crouch` bound as `crouch` says.
+fn four_presses_of_c(crouch: &str) -> Vec<(String, String)> {
+    let mut game = Game::new(example_world());
+    let pack = r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#;
+    let controls = game.host_mut().controls_mut();
+    controls.set_pack(Layer::parse(pack).unwrap());
+    game.read_user_controls(Some(format!(
+        r#"{{"gamecraft_controls": 1, "bindings": {{"crouch": [{crouch}]}}}}"#
+    )));
+    game.frame(DT);
+    let stance_after = |game: &mut Game, down: bool| {
+        game.input(Input::KeyC, down);
+        for _ in 0..6 {
+            game.frame(DT);
+        }
+        let stored = stored_input(game)["stance"].clone();
+        stored.as_str().unwrap_or("stand").to_string()
+    };
+    (0..4)
+        .map(|_| {
+            (
+                stance_after(&mut game, true),
+                stance_after(&mut game, false),
+            )
+        })
+        .collect()
+}
+
+/// The case of the play test: the pack cycles the stance with C, the player chose C to crouch.
+/// The key is the crouch's alone: a toggle turns it on and off, a plain key holds it.
+#[test]
+fn the_player_s_crouch_on_the_pack_s_stance_key_is_no_fight() {
+    let both = |down: &str, up: &str| (down.to_string(), up.to_string());
+    let (on, off) = (both("crouch", "crouch"), both("stand", "stand"));
+    let toggled = four_presses_of_c(r#"{"input": "KeyC", "trigger": "toggle"}"#);
+    assert_eq!(toggled, [on.clone(), off.clone(), on, off]);
+    let held = four_presses_of_c(r#""KeyC""#);
+    assert_eq!(held, vec![both("crouch", "stand"); 4]);
+}
+
 #[test]
 fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
     let mut map = ActionMap::defaults();
@@ -310,7 +351,7 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
         Layer::parse(
             r#"{"gamecraft_controls": 1, "bindings": {
                 "stance_adjust": ["ctrl+WheelUp"],
-                "reload": ["WheelUp"],
+                "reload": [{"input": "WheelUp", "shared": true}],
                 "crouch": [{"input": "KeyC", "trigger": "toggle"}],
                 "release": [{"input": "KeyX", "trigger": "hold"}]}}"#,
         )
