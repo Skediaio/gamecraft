@@ -3687,11 +3687,16 @@ fn the_reader_decodes_every_image_the_world_names_and_hands_the_files_over_as_be
     let paths: Vec<String> = given.iter().map(|(path, _)| path.clone()).collect();
     assert_eq!(paths, expected, "the same files, in the same order");
     assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
-    // What the threads decoded: the six image files and the crate's own image (the layer's
-    // base is read ahead averaged down to 512), the road's surface baked with its wear, and
+    // What the threads decoded: the decal's image, the sheet's and the crate's own (the
+    // road's and the layer's four files are not decoded one by one: their surface is baked
+    // and their images read ahead as a whole), the road's surface baked with its wear, and
     // the layer's images read.
     let decoded = game.take_decoded_ahead();
-    assert_eq!(decoded.images.len(), 7, "six files and the crate's texture");
+    assert_eq!(
+        decoded.images.len(),
+        3,
+        "the decal's, the sheet's and the crate's"
+    );
     let mut sizes: Vec<(u32, u32)> = decoded
         .images
         .iter()
@@ -3701,18 +3706,7 @@ fn the_reader_decodes_every_image_the_world_names_and_hands_the_files_over_as_be
         })
         .collect();
     sizes.sort_unstable();
-    assert_eq!(
-        sizes,
-        [
-            (2, 2),
-            (4, 4),
-            (8, 8),
-            (8, 8),
-            (16, 16),
-            (64, 64),
-            (600, 600)
-        ]
-    );
+    assert_eq!(sizes, [(2, 2), (4, 4), (64, 64)]);
     assert_eq!(decoded.surfaces.len(), 1);
     let baked = decoded.surfaces[0].baked().unwrap();
     assert!(baked.orm.is_some(), "baked with its wear");

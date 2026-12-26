@@ -1341,6 +1341,7 @@ impl Game {
             &self.graphs,
             &self.decode_budget(),
             &makes,
+            &self.shown_images(),
             &|path: &str| host.asset_want(path),
         );
         // The surfaces and the layers first (the dearest steps of a loading screen), then the
@@ -1354,6 +1355,32 @@ impl Game {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn decode_budget(&self) -> gamecraft_render::SharedBudget {
         std::sync::Arc::clone(&self.decode_budget)
+    }
+
+    /// The image files a decal or a sheet shows, of the world shown: their files are decoded
+    /// by themselves ahead; the files a road surface or a terrain layer is made of are not,
+    /// unless one of these names them too (they are baked or read ahead as a whole, and a
+    /// build would not decode them one by one). A road marking names no file (its kind does).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shown_images(&self) -> BTreeSet<String> {
+        let mut shown = BTreeSet::new();
+        let world = self.host.session().current_world();
+        for entity in world.entities() {
+            for component in &entity.components {
+                match component {
+                    gamecraft_world::Component::Decal(decal) => {
+                        shown.insert(decal.image.clone());
+                    }
+                    gamecraft_world::Component::Sprite(sprite) => {
+                        if let Some(sheet) = world.sheets.get(&sprite.sheet) {
+                            shown.insert(sheet.image.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        shown
     }
 
     /// Says which files the view uploaded already

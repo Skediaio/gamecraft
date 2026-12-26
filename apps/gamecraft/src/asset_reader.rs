@@ -361,6 +361,10 @@ pub struct AssetJob {
     /// reads that this job's `wants` does not hold: read again for the making, and handed
     /// over by their own job, as ever.
     pub makes: Vec<(Make, Vec<AssetWant>)>,
+    /// The image files not to decode by themselves: a surface or a layer is made of them and
+    /// nothing shows them as a decal, a sheet or an icon, so the build would not decode
+    /// them by themselves either.
+    pub skip: BTreeSet<String>,
     /// Asked only for what it decodes ahead: its files were handed over before, so its
     /// result carries none, and the loading's bar does not wait for it.
     pub ahead_only: bool,
@@ -452,6 +456,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
                     graphs: Arc::clone(&job.graphs),
                     budget: Arc::clone(&budget),
                     makes: vec![(make, Vec::new())],
+                    skip: BTreeSet::new(),
                     ahead_only: true,
                 },
             }),
@@ -460,7 +465,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
     // The images decals and sheets show, and the icons: each decoded once by its bytes.
     let mut seen = BTreeSet::new();
     for (path, bytes) in &files {
-        if !gamecraft_world::is_image_path(path) {
+        if !gamecraft_world::is_image_path(path) || job.skip.contains(path) {
             continue;
         }
         if !seen.insert(content_hash(bytes)) {
@@ -481,6 +486,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
                     graphs: Arc::clone(&job.graphs),
                     budget: Arc::clone(&budget),
                     makes: Vec::new(),
+                    skip: BTreeSet::new(),
                     ahead_only: true,
                 },
             }),
@@ -523,6 +529,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
                             graphs: Arc::clone(&job.graphs),
                             budget: Arc::clone(&budget),
                             makes: Vec::new(),
+                            skip: BTreeSet::new(),
                             ahead_only: true,
                         },
                     });
@@ -566,12 +573,14 @@ fn wants_of<'a>(make: &Make, wants: impl Iterator<Item = &'a AssetWant>) -> Vec<
 /// that reads the first of its files among `wants`, with wants for the files it reads that
 /// that job does not carry: from `wants` (their own job hands them over) or from `want_of` (a
 /// file handed over before). A make none of whose files is in `wants` is not made ahead: the
-/// build makes it, as before.
+/// build makes it, as before. A file a make is made of is not decoded by itself unless
+/// `shown` names it (a decal's, a sheet's or an icon's image).
 pub fn jobs_of(
     wants: Vec<AssetWant>,
     graphs: &Arc<BTreeMap<String, Vec<u8>>>,
     budget: &SharedBudget,
     makes: &[Make],
+    shown: &BTreeSet<String>,
     want_of: &dyn Fn(&str) -> Option<AssetWant>,
 ) -> Vec<AssetJob> {
     let mut jobs: Vec<AssetJob> = Vec::new();
@@ -590,13 +599,21 @@ pub fn jobs_of(
                 graphs: Arc::clone(graphs),
                 budget: Arc::clone(budget),
                 makes: Vec::new(),
+                skip: BTreeSet::new(),
                 ahead_only: false,
             }),
         }
         job_of.insert(path, jobs.len().saturating_sub(1));
     }
+    // The files a surface or a layer is made of are not decoded by themselves: in the job
+    // that reads each of them (the making job gets the others as wants, read again there and
+    // not decoded either), unless a decal or a sheet shows the file.
+    let mut skip: BTreeSet<String> = BTreeSet::new();
     for make in makes {
         let files = make.files();
+        if !matches!(make, Make::Read { .. }) {
+            skip.extend(files.iter().filter(|file| !shown.contains(*file)).cloned());
+        }
         let Some(at) = files.iter().find_map(|file| job_of.get(file)) else {
             continue;
         };
@@ -609,6 +626,9 @@ pub fn jobs_of(
             .filter_map(|file| by_path.get(file).cloned().or_else(|| want_of(file)))
             .collect();
         job.makes.push((make.clone(), extra));
+    }
+    for job in &mut jobs {
+        job.skip = skip.clone();
     }
     jobs
 }
@@ -806,6 +826,7 @@ mod tests {
             &graphs,
             &gamecraft_render::DecodeBudget::shared(),
             &[],
+            &BTreeSet::new(),
             &|_| None,
         );
         let sizes: Vec<usize> = jobs.iter().map(|job| job.wants.len()).collect();
@@ -877,15 +898,18 @@ mod tests {
         }
     }
 
-    /// Every image file a job reads is decoded on the thread, a model's own images with its
-    /// read, and the same bytes once; what was decoded is what the spot decodes.
+    /// Every image file a job reads is decoded on the thread (a road's and a layer's not by
+    /// itself: its surface or its images are made ahead as a whole, unless a decal or a sheet
+    /// shows the file), a model's own images with its read, and the same bytes once; what was
+    /// decoded is what the spot decodes.
     #[test]
     fn a_job_decodes_its_images_and_its_model_s_and_makes_the_surface_it_was_given() {
         let (dir, a, b) = pack_with_roads("images");
         let graphs = Arc::new(BTreeMap::new());
         let budget = gamecraft_render::DecodeBudget::shared();
         // The road's two images are two assets; the surface goes to the job of the first,
-        // with a want for the second.
+        // with a want for the second. Neither is decoded by itself: the surface is baked of
+        // them, and nothing shows them as a decal or a sheet.
         let jobs = jobs_of(
             vec![
                 road_file(&dir, "roads/a.png", "roads/a.png"),
@@ -894,17 +918,27 @@ mod tests {
             &graphs,
             &budget,
             std::slice::from_ref(&surface()),
+            &BTreeSet::new(),
             &|_| None,
         );
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].makes.len(), 1, "the surface goes to its base's job");
         assert_eq!(jobs[0].makes[0].1.len(), 1, "with the normal map's want");
         assert_eq!(jobs[0].makes[0].1[0].path, "roads/b_n.png");
+        let both: BTreeSet<String> = ["roads/a.png", "roads/b_n.png"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            jobs[0].skip, both,
+            "every job skips both: the surface is made of them"
+        );
+        assert_eq!(jobs[1].skip, both);
         assert!(jobs[1].makes.is_empty());
         let read: Vec<ReadAsset> = jobs.into_iter().map(read_asset).collect();
-        // Each job decodes its own image file; the files are handed over as ever.
-        assert_eq!(read[0].decoded.images.len(), 1);
-        assert_eq!(read[1].decoded.images.len(), 1);
+        // The files are handed over as ever; the images are in the surface, not one by one.
+        assert_eq!(read[0].decoded.images.len(), 0);
+        assert_eq!(read[1].decoded.images.len(), 0);
         assert_eq!(read[0].files, vec![("roads/a.png".to_string(), a.clone())]);
         assert_eq!(
             read[1].files,
@@ -920,6 +954,23 @@ mod tests {
             "the normal map's job makes nothing"
         );
         assert!(read.iter().all(|asset| asset.deferred.is_empty()));
+        // The same road, with its base image shown by a decal: that file is decoded by itself
+        // too, once.
+        let jobs = jobs_of(
+            vec![road_file(&dir, "roads/a.png", "roads/a.png")],
+            &graphs,
+            &budget,
+            std::slice::from_ref(&surface()),
+            &["roads/a.png".into()].into_iter().collect(),
+            &|path: &str| Some(road_file(&dir, path, path)),
+        );
+        let read = read_asset(jobs.into_iter().next().unwrap());
+        assert_eq!(read.decoded.images.len(), 1, "the decal's image");
+        assert_eq!(
+            read.decoded.surfaces.len(),
+            1,
+            "and the surface, of the same file"
+        );
         // A model's job: its own images decoded with its read (the crate's texture is 64 x 64).
         let demo = std::fs::canonicalize(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo"),
@@ -930,6 +981,7 @@ mod tests {
             graphs,
             budget: Arc::clone(&budget),
             makes: Vec::new(),
+            skip: BTreeSet::new(),
             ahead_only: false,
         };
         let read = read_asset(job);
@@ -946,6 +998,7 @@ mod tests {
             graphs: Arc::new(BTreeMap::new()),
             budget: Arc::clone(&budget),
             makes: Vec::new(),
+            skip: BTreeSet::new(),
             ahead_only: false,
         };
         let read = read_asset(job);
@@ -973,7 +1026,7 @@ mod tests {
             want(2),
             road_file(&dir, "roads/b_n.png", "roads/b_n.png"),
         ];
-        for job in jobs_of(wants, &graphs, &budget, &[], &|_| None) {
+        for job in jobs_of(wants, &graphs, &budget, &[], &BTreeSet::new(), &|_| None) {
             reader.ask(vec![job]);
         }
         let read = reader.wait();
@@ -1050,7 +1103,16 @@ mod tests {
                 )
             })
             .collect();
-        let jobs = jobs_of(wants, &graphs, &budget, &[], &|_| None);
+        let jobs = jobs_of(
+            wants,
+            &graphs,
+            &budget,
+            &[],
+            &(0..N)
+                .map(|at| format!("decals/{at}.png"))
+                .collect::<BTreeSet<_>>(),
+            &|_| None,
+        );
         reader.ask_first(jobs, |job| job.priority());
 
         // The frames: what the view does. The store is the renderer's; a frame uploads a
@@ -1179,6 +1241,7 @@ mod tests {
             graphs: Arc::new(BTreeMap::new()),
             budget: Arc::clone(&budget),
             makes,
+            skip: BTreeSet::new(),
             ahead_only: false,
         };
         assert_eq!(job("roads/a.png", vec![(surface(), vec![])]).priority(), 0);
@@ -1272,6 +1335,7 @@ mod tests {
             graphs: Arc::new(BTreeMap::new()),
             budget: Arc::clone(&budget),
             makes: Vec::new(),
+            skip: BTreeSet::new(),
             ahead_only: false,
         };
         reader.ask(vec![job]);
@@ -1294,6 +1358,7 @@ mod tests {
             &graphs,
             &budget,
             std::slice::from_ref(&surface()),
+            &BTreeSet::new(),
             &|path: &str| Some(road_file(&dir, path, path)),
         );
         assert_eq!(jobs[0].makes.len(), 1);
@@ -1310,6 +1375,7 @@ mod tests {
             &graphs,
             &budget,
             std::slice::from_ref(&surface()),
+            &BTreeSet::new(),
             &|path: &str| Some(road_file(&dir, path, path)),
         );
         assert!(jobs[0].makes.is_empty());
@@ -1320,6 +1386,7 @@ mod tests {
             &graphs,
             &budget,
             std::slice::from_ref(&surface()),
+            &BTreeSet::new(),
             &|_| None,
         );
         let read = read_asset(jobs.into_iter().next().unwrap());
