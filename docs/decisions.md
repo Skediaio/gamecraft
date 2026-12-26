@@ -9024,7 +9024,11 @@ Decisions:
   overlap: at most the half width times the sine of the turn. A strip mesh with mitred
   cross-sections (what most road tools build) stretches the outside of a bend instead and never
   steps, but it is another footprint than the trapezoids, sectors and caps that rays and overlap
-  tests share: that is for when a road is drawn from a spline of its own.
+  tests share: that is for when a road is drawn from a spline of its own. **Superseded
+  2026-12-26 for a road with an image:** over a round join `u` goes on with the angle and a
+  round end goes straight on, so the image is no longer smeared out of the node (*A road's image
+  runs on through a bend and straight over a round end*); a road without an image keeps these
+  coordinates.
 - **Wear is baked, not shaded.** `wear` darkens and smooths two bands a quarter of the width from
   each edge, patchy (value noise of `scale_m` features under one seed: the same on every run),
   and nothing at the edges. At the pinned rev VisionCraft has no second map in coordinates other
@@ -15259,3 +15263,57 @@ Why: rule 4 (everything can be asked for, and an error says how).
   stops loading.
 
 Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds what cannot be derived).
+
+### 2026-12-26: A road's image runs on through a bend and straight over a round end
+
+Reported by a game: on the outer sector of a bend and on the round cap of a road's end the
+material was drawn as stripes. The cause was the rule above: `u` was the distance along at the
+foot of the perpendicular, and in a sector and in a cap every point has the node as its foot, so
+`u` stood still over the whole fan and one column of the image was smeared out of the node (arcs
+of one colour round a bend, rays out of a round end). Decisions:
+
+- **Over a round join `u` goes on with the angle**, true at two thirds of the half width (the
+  mean radius of the sector by area), and the road after the bend goes on from the join's end, so
+  nothing jumps at the join's edges. `v` stays the distance to the node over the half width, as
+  it was, so the image's bands, and the wear's, go round the bend. Along the arc the image is
+  1.5 times stretched at the rim, a third more compressed at the wheel tracks and at most twice
+  compressed a third of the half width from the node; at the node itself the map is singular.
+  Every node's station is unrolled once per road (`Node::u`). What else reads the distance
+  along: the markings' dashes and images are laid out by the distance walked, not by the
+  station, and do not move; the ruts sink by the place across and by the distance to the node;
+  the wear is baked into the image's tile; the same road over two terrain chunks is draped in
+  one piece, so its station does not depend on the chunk. The one step on the inside of a bend
+  (two trapezoids overlapping) grows by the join's arc: a mitred strip remains the way out.
+- **A round end takes the plane of its segment**, as if the road went on and were cut round:
+  `u` runs on past the end (before the start it is negative), `v` is the lateral offset. There
+  is no seam to weigh, the road simply ends; the image repeats, so a negative `u` shows the
+  same tiles. A turn-back's half disc does the same.
+- **Weighed on the pictures, not chosen: the join in the plane of the segment before it** (`u`
+  and `v` straight on). Its seam is the turn itself: at a 90-degree bend the second leg's
+  columns meet the join's at an angle along the whole cross-section, and a wear band runs
+  straight into the join and stops (the tracks round the bend 1 lighter than the edges, where
+  they are 11 darker on a straight leg). The arc mapping has no seam, and its shear is smooth and
+  bounded: 1.5 at the rim.
+- **Every join of a textured road is cut into its wedges**, one per straight edge of its rim
+  (at most 22.5 degrees), each with the node's `u` at its own middle angle. A fan has one `u`
+  for its tip, and the tip's `u` stands for the whole piece it is the tip of: with the join as
+  one fan the image's columns curved over the whole sector. The wedges are the fan's own
+  triangles, so nothing is added before the clipping; after it, on the oracle road (four bends,
+  1 m cells), 8438 triangles against 8236 (2.5 percent more) and 223 pieces against 208. A
+  road without an image is not cut: its mesh is the one it always was.
+- **Nothing else moves.** The footprint, the heights, the ruts, what a wheel, a ray or an
+  overlap meet and the state hash do not read `u`. The coordinates of a road without an image
+  (`Road::drape`) are the ones they were. Markings have a map of their own and are bit for bit
+  as they were. The retaining walls and the junction patches are planar maps and do not
+  change.
+- **The oracle** (`gamecraft-world`, `the_texture_of_a_textured_road_is_within_a_factor_of_its_
+  tile_on_every_triangle`): per triangle of a textured mesh, the singular values of the map from
+  ground metres to tiles, against the tile's own scales. Before: 0 in one direction in every
+  fan. After: within a factor of two, to the ten percent a flat triangle's interpolation of the
+  curved map costs, everywhere but within a third of the half width of a bend's node (measured
+  0.57 to 1.98 over 8220 triangles). A picture test (`gamecraft-render/tests/road_bend.rs`)
+  counts the checker's changes along the arc round each bend and along a cap's axis: one run of
+  one colour before, 7 and 10 along the 90- and 150-degree arcs and 6 along the cap after.
+
+Why: rule 4 (what is hidden is a bug: the stripes hid the image), rule 18 (the triangles are
+counted), rule 2 (nothing of it is stored).
