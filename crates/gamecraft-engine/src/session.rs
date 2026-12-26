@@ -286,6 +286,7 @@ const MODULES: &[&[Registration]] = &[
     crate::save_cmds::SPECS,
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
+    crate::gm_characters_cmds::SPECS,
     crate::plan_cmds::SPECS,
     crate::order_queue::SPECS,
     crate::gm_group_cmds::SPECS,
@@ -309,6 +310,7 @@ const MODULES: &[&[Registration]] = &[
     crate::actuator_cmds::SPECS,
     crate::vehicle_cmds::SPECS,
     crate::park_cmds::SPECS,
+    crate::right_cmds::SPECS,
     crate::mount_cmds::SPECS,
     crate::seat_cmds::SPECS,
     crate::door_cmds::SPECS,
@@ -668,7 +670,8 @@ pub struct Session {
     /// a host's, outside the world, the hash and the journal (`loading`).
     pub(crate) loading: gamecraft_project::loading::Catalog,
     /// The state machines the packs give, beside the engine's own locomotion and behaviour
-    /// graphs: a host's, outside the world, the hash and the journal (`graph_cmds`).
+    /// graphs: a host's, outside the world and the hash; a run's journal keeps those it began
+    /// with (`graph_cmds`).
     pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
@@ -1681,14 +1684,16 @@ impl Session {
     pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
         self.live = Some(sim);
         self.play = PlayLog::new();
+        self.play.graphs = self.pack_graphs();
         self.turns = Arc::default();
         self.rollback = None;
         self.view_revision += 1;
         // The simulation kept of the document for the questions while editing is not needed
         // while a world plays.
         self.perception_stale();
-        let journal = Some(Journal::new(world));
-        let old = std::mem::replace(&mut self.journal, journal);
+        let mut journal = Journal::new(world);
+        journal.graphs = self.pack_graphs();
+        let old = self.journal.replace(journal);
         if self.in_transaction && self.journal_stash.is_none() {
             self.journal_stash = Some(old);
         }
@@ -2082,10 +2087,16 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
-            .tools
-            .tool_state(self.live.as_ref(), listener, only, now)
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer.tools.tool_state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
     }
 
     /// `audio.actuator.state` for the `listener`: the loops of the actuators' sounds (the
@@ -2098,10 +2109,16 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
-            .tools
-            .actuator_state(self.live.as_ref(), listener, only, now)
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer.tools.actuator_state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
     }
 
     /// `audio.vehicle.state` for the `listener`: the loops of the vehicles' `sound` blocks
@@ -2115,10 +2132,45 @@ impl Session {
         only: Option<gamecraft_world::EntityId>,
     ) -> Value {
         let now = self.mixer.borrow().now();
-        self.mixer
-            .borrow_mut()
-            .engines
-            .state(self.live.as_ref(), listener, only, now)
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        mixer.engines.state(
+            self.live.as_ref(),
+            &mut mixer.ways,
+            listener,
+            only,
+            now,
+            true,
+        )
+    }
+
+    /// What a window mixes by every frame: `audio.vehicle.state`, `audio.tool.state` and
+    /// `audio.actuator.state` of everything for the `listener`, in that order, with `solids`
+    /// null. The count of the solids of a way is what a command tells; a mix has no use for
+    /// it, and counting it would cast a line each frame to every machine out of earshot in a
+    /// world that moves. Everything else is the commands' answer.
+    pub fn sounds_to_mix(&self, listener: crate::engine_sound::VehicleListener) -> [Value; 3] {
+        let now = self.mixer.borrow().now();
+        let mut mixer = self.mixer.borrow_mut();
+        let mixer = &mut *mixer;
+        let (sim, ways) = (self.live.as_ref(), &mut mixer.ways);
+        [
+            mixer.engines.state(sim, ways, listener, None, now, false),
+            mixer
+                .tools
+                .tool_state(sim, ways, listener, None, now, false),
+            mixer
+                .tools
+                .actuator_state(sim, ways, listener, None, now, false),
+        ]
+    }
+
+    /// Forgets the ways of the lasting sounds to the ear that were kept while the world stayed
+    /// the same (`sound_ways`): the next `audio.vehicle.state`, `audio.tool.state` and
+    /// `audio.actuator.state` measure every way again. It changes no answer; a test compares
+    /// what is kept with what is measured anew by it.
+    pub fn forget_sound_ways(&self) {
+        self.mixer.borrow_mut().ways.clear();
     }
 
     /// Advances timed annotations and the mixer's music and fades on the window's edit
@@ -2244,6 +2296,24 @@ impl Session {
     /// same shot. Empty while nothing plays and after a start. Never hashed.
     pub fn take_shots(&mut self) -> Vec<gamecraft_sim::Shots> {
         self.play_mut().take_shots()
+    }
+
+    /// The messages showing now, as `sim.state` answers them in its `messages` (the same
+    /// JSON, made by the same code): all of them, or with `only` those for that character.
+    /// An empty list while nothing plays. For a host that tells its player what the scenario
+    /// shows at every frame: it reads this, and not the whole of `sim.state`, which says
+    /// every character, vehicle and body besides. It changes no state and no hash.
+    pub fn messages_showing(&self, only: Option<gamecraft_world::EntityId>) -> Value {
+        if self.live.is_none() {
+            return Value::Array(Vec::new());
+        }
+        crate::scenario_cmds::messages_json(self, only)
+    }
+
+    /// How many commands this session ran so far, the outermost and the nested: a count for
+    /// tests and measurements of what a host asks of it (AGENTS.md rule 18).
+    pub fn commands_run(&self) -> u64 {
+        self.runs
     }
 
     /// The messages shown since the host last asked: those numbered above `after`, oldest

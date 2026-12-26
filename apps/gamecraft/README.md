@@ -289,8 +289,8 @@ not the window's size, or a walk that changes nothing. A file the page asked for
 has not is a console error too (a 404), and the check names the file. It writes
 `out/window-browser.png` and `out/window-browser-walked.png`.
 
-`--software-gpu` is for a machine without a GPU, as in CI (the `browser-smoke` job of
-`.github/workflows/ci.yml`): Chromium then draws everything with SwiftShader, a frame every
+`--software-gpu` is for a machine without a GPU, as in CI (the `page` job of
+`.github/workflows/release.yml`): Chromium then draws everything with SwiftShader, a frame every
 second or two, so CI asks for 640x360, low quality, 20 frames and a walk of 60 seconds. Without
 a GPU Chrome offers WebGPU on SwiftShader only, never on lavapipe, and it shows a WebGPU canvas
 only when compositing and GL run on SwiftShader too; but it needs one Vulkan device to start

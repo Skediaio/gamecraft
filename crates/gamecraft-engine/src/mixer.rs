@@ -49,6 +49,9 @@ pub(crate) struct Mixer {
     pub(crate) engines: crate::engine_sound::Engines,
     /// The tools and the actuators of the running world (`tool_sound`).
     pub(crate) tools: crate::tool_sound::ToolSounds,
+    /// The ways of their sounds to the ear, while the world is the one they were measured
+    /// in (`sound_ways`).
+    pub(crate) ways: crate::sound_ways::Ways,
 }
 
 /// An ambience layer the host handed over, and how far and how it sounds: its share moves
@@ -317,6 +320,7 @@ impl Mixer {
         self.bus_fades.clear();
         self.engines.clear();
         self.tools.clear();
+        self.ways.clear();
     }
 
     /// The ambience layers the host's pack names (`sounds.ambience`): what

@@ -12,7 +12,7 @@
 use crate::common;
 
 use common::{example, playing, refuse};
-use gamecraft_engine::{CommandError, Recipient};
+use gamecraft_engine::{CommandError, Recipient, Session};
 use gamecraft_world::{ObjectiveStatus, VarValue};
 use serde_json::json;
 
@@ -354,6 +354,57 @@ fn messages_show_while_playing_and_expire() {
     s.run("sim.step", &json!({"seconds": 0.5})).unwrap();
     let state = s.run("sim.state", &json!({})).unwrap();
     assert_eq!(state["messages"], json!([]), "expired at 1 s");
+}
+
+/// What a host reads at every frame for its player ([`Session::messages_showing`]) is what
+/// `sim.state` answers in `messages`, after every way the messages change: none playing, a
+/// start, two shown in one tick, one for a character, one that expired, a stop and a new
+/// start. And reading it runs no command.
+#[test]
+fn the_messages_showing_are_sim_state_s_after_every_change_and_cost_no_command() {
+    fn level(s: &mut Session, what: &str) {
+        let scout = s.current_world().find("Scout").unwrap();
+        for only in [None, Some(scout)] {
+            let ran = s.commands_run();
+            let showing = s.messages_showing(only);
+            assert_eq!(s.commands_run(), ran, "{what}: reading ran a command");
+            let params = match only {
+                Some(id) => json!({"hash": false, "for": id.0}),
+                None => json!({"hash": false}),
+            };
+            let state = s.run("sim.state", &params).unwrap();
+            let expected = state.get("messages").cloned().unwrap_or(json!([]));
+            assert_eq!(showing, expected, "{what}, for {only:?}");
+        }
+    }
+    let mut s = example();
+    level(&mut s, "nothing plays");
+    s.run("sim.start", &json!({})).unwrap();
+    level(&mut s, "a start");
+    s.run("message.show", &json!({"text": "One", "seconds": 1}))
+        .unwrap();
+    s.run(
+        "message.show",
+        &json!({"text": "Two", "to": "Scout", "seconds": 60, "role": "objective"}),
+    )
+    .unwrap();
+    level(&mut s, "two in one tick, one for a character");
+    assert_eq!(s.messages_showing(None).as_array().unwrap().len(), 2);
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    s.run("message.show", &json!({"text": "Three", "seconds": 60}))
+        .unwrap();
+    level(&mut s, "a third the tick after");
+    s.run("sim.step", &json!({"seconds": 1.0})).unwrap();
+    level(&mut s, "the first expired");
+    assert_eq!(s.messages_showing(None).as_array().unwrap().len(), 2);
+    s.run("sim.stop", &json!({})).unwrap();
+    level(&mut s, "a stop");
+    assert_eq!(s.messages_showing(None), json!([]));
+    s.run("sim.start", &json!({})).unwrap();
+    level(&mut s, "a new start");
+    s.run("message.show", &json!({"text": "Again", "seconds": 5}))
+        .unwrap();
+    level(&mut s, "a message after the new start");
 }
 
 /// The messages are numbered from one, never again (also not over a `sim.start`), so a host

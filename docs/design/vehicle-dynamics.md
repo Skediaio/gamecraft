@@ -421,7 +421,9 @@ our own measurements, never from another engine's code, files or numbers.
     the wheels' model has them at the start of the substep: within its capacity it is locked and
     carries exactly the torque that keeps the engine and the gearbox at one speed, else it slips
     at its capacity from the faster side to the slower, never taking the engine under its idle
-    nor over its limiter. What holds a driven wheel back is the tyre and the brake together:
+    nor over its limiter. That last bound only eases the clutch: past the limiter already, the
+    engine comes back by itself and the clutch never drives the wheels (2026-12-24: it threw
+    a machine that rolled down a slope through a shift). What holds a driven wheel back is the tyre and the brake together:
     the brake's torque counts in the lock, so a stop in gear is 5 % longer than one with the
     clutch down (the flywheel is mass) and a handbrake in gear meets the flywheel's resistance.
     Over a launch the engagement is 0.3 at a standstill and all of it once the wheels turn as
@@ -1216,6 +1218,28 @@ stands, the frame hands it on to the springs, and each axle takes its share by t
   12.9 against 12.8), and the load, on a deck with a friction of 0.8, slides 1.6 cm under
   3 m/s². Within a tick the copy now leans into the stop with the load's friction on the
   deck as the body does.
+
+## Righting
+
+Built 2026-12-24 (`gamecraft-sim`'s `righting.rs`, the command `vehicle.right`). A machine that
+goes over stays over: no pedal and no actuator of an excavator on its back gets it on its tracks
+again. A person calls a crane; a game says what that costs (AGENTS.md rule 16), and the engine
+sets the machine down.
+
+- **Why a command of its own.** `body.teleport` with `still` is the reset of a car
+  (`examples/ridgeback-run`). It moves one body, so an arm or a trailer on a joint stays where it
+  was and is torn after it, and the caller must know the ground's height and slope. Both are the
+  same for every machine.
+- **Where.** Over its centre of mass, or on the nearest of eight places on rings 1.5 m apart, up
+  to 6 m off. A place will do when every wheel has ground under it (the terrain, or a fixed solid
+  under the machine), the slope is at most 20 degrees, and neither the vehicle nor what hangs from
+  it overlaps anything it collides with.
+- **How it stands.** Along the plane that fits the ground under its wheels best, every wheel just
+  over its ground with its spring at full length: it settles on its springs by its own sag.
+- **What hangs from it** stands as its joint was made, 0 of its angle or its offset, and its
+  actuator holds it there: a pose the world's author gave it, where the pose it fell in may be
+  under the ground.
+- **At rest**, as after a `still` teleport, and on its parking brake when it has one.
 
 ## Tracks: a band over road wheels
 

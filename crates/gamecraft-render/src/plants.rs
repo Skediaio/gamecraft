@@ -28,7 +28,7 @@ use visioncraft_flora as flora;
 /// not the library's: raise it whenever the VisionCraft pin moves to a commit whose
 /// `visioncraft-flora` generates other meshes for the same plant (`docs/development.md`), so
 /// every far level with plants merges again and no cooked file of the old recipe is loaded.
-pub(crate) const GENERATOR_VERSION: u64 = 1;
+pub const GENERATOR_VERSION: u64 = 1;
 
 /// What a plant part is drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -309,11 +309,26 @@ fn generator_threads() -> usize {
         .min(GENERATOR_THREADS)
 }
 
-/// One recipe a [`Generators`] thread made: what was asked, its levels, and which thread.
+/// What a [`Generators`] thread is asked to make.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Asked {
+    /// The levels of a recipe.
+    Levels(Wanted),
+    /// The textures of a species.
+    Textures(String),
+}
+
+/// What it made of that.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum Grown {
+    Levels(Wanted, Levels),
+    Textures(String, Option<SpeciesTextures>),
+}
+
+/// One thing a [`Generators`] thread made, and which thread.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Made {
-    pub wanted: Wanted,
-    pub levels: Levels,
+    pub grown: Grown,
     /// Which of the threads made it, counted from 0.
     pub thread: usize,
 }
@@ -338,7 +353,7 @@ pub(crate) enum Next {
 #[derive(Debug)]
 pub(crate) struct Generators {
     /// Where recipes are handed over; `None` once every one was ([`Generators::asked_all`]).
-    asks: Option<std::sync::mpsc::Sender<Wanted>>,
+    asks: Option<std::sync::mpsc::Sender<Asked>>,
     made: std::sync::mpsc::Receiver<Made>,
     /// Set when it is dropped: the threads leave what is not begun.
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -356,7 +371,7 @@ impl Generators {
         if count <= 1 {
             return None;
         }
-        let (asks, asked) = mpsc::channel::<Wanted>();
+        let (asks, asked) = mpsc::channel::<Asked>();
         let asked = Arc::new(Mutex::new(asked));
         let (send, made) = mpsc::channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -369,18 +384,23 @@ impl Generators {
                         loop {
                             // The lock is held for the taking only, not while it generates.
                             let next = asked.lock().unwrap_or_else(PoisonError::into_inner).recv();
-                            let Ok(wanted) = next else {
+                            let Ok(asked) = next else {
                                 break;
                             };
                             if stop.load(Ordering::Relaxed) {
                                 break;
                             }
-                            let levels = generate_wanted(&wanted);
-                            let done = Made {
-                                wanted,
-                                levels,
-                                thread,
+                            let grown = match asked {
+                                Asked::Levels(wanted) => {
+                                    let levels = generate_wanted(&wanted);
+                                    Grown::Levels(wanted, levels)
+                                }
+                                Asked::Textures(species) => {
+                                    let drawn = textures(&species);
+                                    Grown::Textures(species, drawn)
+                                }
                             };
+                            let done = Made { grown, thread };
                             if send.send(done).is_err() {
                                 break;
                             }
@@ -399,9 +419,9 @@ impl Generators {
 
     /// Hands a recipe to the threads. One they cannot take (each of them ended) is left to
     /// whoever needs it.
-    pub(crate) fn ask(&self, wanted: Wanted) {
+    pub(crate) fn ask(&self, asked: Asked) {
         if let Some(asks) = &self.asks {
-            let _ = asks.send(wanted);
+            let _ = asks.send(asked);
         }
     }
 

@@ -282,19 +282,34 @@ made, the next frame's sync builds the scene from the caches: it generates no pl
 draws is a whole build's to the pixel, because the caches hold the same plants from the same
 recipes and the build asks for each again in its own order (`tests/loading_screen.rs` compares
 the counts and the bytes of the picture). Models, the ground and the rest of the build stay in
-the build itself: they are a small part of it. While cells are streamed nothing is prepared: a
-live frame brings cells in by its own budgets (`design/streaming.md`). On the first open the
-window does not wait for the world's model files either: the `files` stage counts them in, and
-the scene is built when they are all there, so a window still opens on the whole picture.
+the build itself: they are a small part of it. On the first open the `files` stage counts the
+world's model files in, and the scene is built when they are all there, so a window opens on the
+whole picture.
 The count moves with each file that was read, though the view is given a batch whole, and a later
 loading counts its own files alone (2026-12-25; it stood at 0 until the last file was in).
+
+**While cells are streamed** (2026-12-25; `design/streaming.md`; a page always does), the screen
+stays until what the player sees at the start is there: the ground and what stands in the cells
+round the camera. The view is placed there first and the preparation makes the plants of those
+cells alone. When a world opens they are every cell of the round, as the first picture always had
+them; before, that build held the page in one frame, with no screen. When a game starts, and the
+player may be far from where its menu looked, they are the cells within `START_NEAR_M` (500 m on
+the ground, `apps/gamecraft/src/loading.rs`; a smaller radius or a memory budget holds); what is
+farther comes in while the game is played, by the frames' budgets. A loading waits for the files
+the world names, on a page also those a start came to name, but not for ever: when none came in for
+`FILES_PATIENCE_MS` (20 s) the game goes on without the missing ones, says so, and shows them when
+they come. A page counts a file as missing when the server has not begun to answer after 30 s.
+A page also loads between its frames: after the first one the browser gives none for seconds, while
+its graphics process compiles the pipelines, and the plants are made meanwhile.
 
 A page has fetched most of its files before there is a window to draw a loading screen in. Its
 card shows them meanwhile (2026-12-25; `apps/gamecraft/src/files_bar.rs`): the words of the `files`
 stage in the player's language, the count and a bar, a step for each file, had or not. The world
 and the game's marker name most files at once; a model names its textures when it is there, which
 makes the total grow. So a step moves the bar by an even share of what it has left: more files make
-it slower, and never move it back.
+it slower, and never move it back. The card's title is the game's name, as the loading screen's is.
+Until the files are counted its bar has no end and there are no words. The files fill the bar to
+`files_bar::SHARE` (a half), and the loading screen's bar goes on from there.
 
 **Start** (2026-12-24; `apps/gamecraft/src/game/starting.rs`). Play on the start menu, `--play` and
 a restart show the same screen. `sim.start` runs every trigger that waits for the start, and in a
@@ -304,18 +319,41 @@ the triggers' commands at a time, so one command is the longest a frame waits. T
 press shows the screen with the stage `start`, which counts those commands. What starts is what
 `sim.start` makes in one go, to the bit, and any command that comes in between finishes the start
 first. Then the scene is prepared as at an opening, and no tick runs before the player sees the
-world. A restart that takes less than 80 ms shows no screen. Keys and the pointer do nothing
-meanwhile; a start has no Back, as an opening has none. The window that hosts or joins a session
-starts in one go. The screen's own picture and the pack's fonts are read ahead of every other file,
-so its first frame has them.
+world. A restart that takes less than 80 ms shows no screen. Keys, the pointer and the pads do
+nothing until the screen is gone (`Game::behind_the_start`), so none opens a menu behind it; a
+start has no Back, as an opening has none. The window that hosts or joins a session starts in one
+go. The screen's own picture and the pack's fonts are read ahead of every other file, so its first
+frame has them.
+
+**The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
+seen the scene's shaders compiles them, a minute of one core on a small machine at the first start
+of a game. The window makes none of them before its first picture: the screen itself needs one
+small pipeline of the interface. The others are compiled from the first frame on, beside the other
+stages, on every thread of the machine but one; in a browser one at a time, the next
+when the browser's graphics process is through with the one before. The list is what the world can
+**come to need**, not what its first scene shows: what stands in it, and what its model files (those
+of prefabs that are not placed too), its water, the weather, effects and blended marks can bring.
+The scene that is built gets one more frame under the screen, for what characters hold and how
+they stand, and a menu that comes from under it is whole at once, without its fade.
+When the scene is built the stage `pipelines` counts how many of the list are compiled, and the
+world is drawn when the last one is there. A change of quality shows the same stage: the scene
+draws with other pipelines then. What a played world turns out to lack all
+the same (a model file, or the first water, that nothing named at the start) is counted in
+`view.stats` (`pipelines.late`): what stands in the world is never left out of the picture, so its
+frame compiles what it needs and comes late, and only smoke, rain and other particles wait for a
+thread to do it. A picture (`view.render`) is always whole.
 
 **The stages**, in order: `connect` and `snapshot` (a session is joined: the connection, then
 the server's first state), `start` (what waits for the start of a game runs), `files` (the world's files read), `plan` (the plants of which
 only the farthest level is wanted: those that do not stand; left out of the bar where there are
-none), `plants` (those that stand, at both levels), `scene` (the build), `done`. Each weighs a share of the
+none), `plants` (those that stand, at both levels, and the textures of
+every species), `scene` (the models, the terrain layers, the road materials and the images uploaded and
+the far levels merged and uploaded, one after another and counted, then the build), `pipelines` (below), `done`. Each weighs a share of the
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back
-(`Tracker`). A first open or a join shows the screen at once; a whole rebuild of a world that is
-shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
+(`Tracker`). A game that starts in a world that is built has the start's commands alone for its
+bar (`Loader::start_alone`), which says what the count says; when a build follows all the same, it
+goes on from where that bar was and fills the rest. A first open or a join shows the screen at
+once; a whole rebuild of a world that is shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
 longer. A failure (a join refused, a bug while the plants are made) shows its sentence on the
 screen with a **Back** button: a click on it, Escape or Enter, or `view.loading {back: true}`.
 Back leaves a failed join, and builds a failed preparation's scene at once, as before.

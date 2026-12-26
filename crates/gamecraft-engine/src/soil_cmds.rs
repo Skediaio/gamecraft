@@ -18,7 +18,8 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::settle_soil;
 use gamecraft_world::soil::{Amount, Footprint, Put, Soil, SoilEntry, SoilLayer, SoilSample, Take};
 use gamecraft_world::{
-    Component, EntityId, HeightField, SoftGround, SoftGroundEntry, SoilLoad, World, WorldError,
+    Component, Effect, EntityId, HeightField, SoftGround, SoftGroundEntry, SoilLoad, World,
+    WorldError,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -256,6 +257,15 @@ fn settle_spec() -> CommandSpec {
     )
 }
 
+const FALLS_PARAM_DOC: &str = "How the soil looks as it falls from a tool, as the file format \
+     writes an effect: a `preset` and any field of the emitter over it (design/effects.md, \
+     Falling soil); {\"preset\": \"none\"} for nothing. Left out, clods in the colour of the \
+     ground it is. Its rate, its speed, its way and how long a clod lives follow from how much \
+     falls and how far, unless they are given here.";
+const DUST_PARAM_DOC: &str = "The dust it raises where it lands, the same way: {\"preset\": \
+     \"none\"} for a soil that raises none (wet clay, snow). Left out, a low cloud a shade \
+     lighter than the soil.";
+
 fn define_spec() -> CommandSpec {
     spec(
         "soil.define",
@@ -304,9 +314,11 @@ fn define_spec() -> CommandSpec {
             ),
             param("soft", T::Object, SOFT_PARAM_DOC),
             param("packed_volume_share", T::Number, SHARE_PARAM_DOC),
+            param("falls", T::Object, FALLS_PARAM_DOC),
+            param("dust", T::Object, DUST_PARAM_DOC),
         ],
         "{name, soil: {density_kg_m3, repose_deg, cut_resistance_mpa, layer, \
-         packed_volume_share}, soils, tiles_rebuilt, tiles_total, tiles, min_height_m, \
+         packed_volume_share, falls?, dust?}, soils, tiles_rebuilt, tiles_total, tiles, min_height_m, \
          max_height_m}",
         json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
     )
@@ -349,7 +361,7 @@ fn inspect_spec() -> CommandSpec {
             .default(json!(false)),
         ],
         "{samples, cut_m3, fill_m3, packed_m3, tiles: [[x, z]], soils: {name: {density_kg_m3, \
-         repose_deg, cut_resistance_mpa, layer, packed_volume_share, soft?}}}",
+         repose_deg, cut_resistance_mpa, layer, packed_volume_share, soft?, falls?, dust?}}}",
         json!({}),
     )
     .query()
@@ -808,10 +820,31 @@ fn soils_json(world: &World, soft: bool) -> Value {
             if soft {
                 fields.insert("soft".to_owned(), soft_json(soil.soft));
             }
+            // How it falls, only where the world says it.
+            let own = world.soils.get(name);
+            for (field, effect) in [
+                ("falls", own.and_then(|e| e.falls.as_ref())),
+                ("dust", own.and_then(|e| e.dust.as_ref())),
+            ] {
+                if let Some(effect) = effect {
+                    fields.insert(field.to_owned(), json!(effect));
+                }
+            }
         }
         out.insert(name.to_owned(), entry);
     }
     Value::Object(out)
+}
+
+/// The effect a parameter gives, as the file format writes it; its ranges and its preset are
+/// checked with the document.
+fn effect_of(p: &Params<'_>, field: &str) -> Result<Option<Effect>, CommandError> {
+    p.value(field)
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|e| bad(format!("`{field}` is not an effect: {e}")))
+        })
+        .transpose()
 }
 
 fn define(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
@@ -830,6 +863,8 @@ fn define(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         layer: p.str("layer")?.map(str::to_owned),
         soft,
         packed_volume_share: p.f64("packed_volume_share")?,
+        falls: effect_of(&p, "falls")?,
+        dust: effect_of(&p, "dust")?,
     };
     edit.world.soils.insert(name.clone(), entry);
     let mut result = rebuild(edit)?;

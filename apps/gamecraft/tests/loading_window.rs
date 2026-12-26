@@ -14,9 +14,9 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft::game::Game;
+use gamecraft::game::{Game, Start};
 use gamecraft::input::Key;
-use gamecraft::loading::{Joining, LoadStep, SLICE_MS};
+use gamecraft::loading::{Joining, LoadStep, SLICE_MS, START_NEAR_M};
 use gamecraft::view::GameView;
 use gamecraft_project::menu::Target;
 use gamecraft_render::{Quality, headless_gpu};
@@ -86,24 +86,20 @@ fn forest() -> World {
     world
 }
 
-#[test]
-fn a_world_with_many_plants_opens_without_holding_the_loop() {
-    let Some((_guard, device, queue)) = gpu() else {
-        return;
-    };
-    let mut game = Game::new(forest());
-    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+/// Frames of a first open until its scene is built: every one of them returns soon enough, the
+/// fraction only goes forward, and the plants are made over several of them.
+fn watch_an_open(game: &mut Game, view: &mut GameView) {
     let mut frames = 0_u32;
     let mut longest = 0.0_f64;
     let mut last_fraction = 0.0_f64;
     let mut screens = 0_u32;
     loop {
         let clock = Instant::now();
-        let step = view.load_step(&game, None, (0, 0));
+        let step = view.load_step(game, None, (0, 0));
         let ms = clock.elapsed().as_secs_f64() * 1000.0;
         longest = longest.max(ms);
         frames += 1;
-        let state = view.loading_state(&game);
+        let state = view.loading_state(game);
         let fraction = state["fraction"].as_f64().unwrap();
         assert!(
             fraction >= last_fraction,
@@ -119,7 +115,7 @@ fn a_world_with_many_plants_opens_without_holding_the_loop() {
             LoadStep::Hold => panic!("a first open shows the screen at once: {state}"),
             LoadStep::Idle => {
                 // The preparation is over: this frame builds the scene.
-                view.advance(&mut game).unwrap();
+                view.advance(game).unwrap();
                 break;
             }
         }
@@ -139,14 +135,123 @@ fn a_world_with_many_plants_opens_without_holding_the_loop() {
         1,
         "the scene was built once, after the preparation"
     );
-    let after = view.loading_state(&game);
+    let after = view.loading_state(game);
     assert_eq!(after["loading"], false);
     assert_eq!(after["fraction"], 1.0, "{after}");
     assert_eq!(after["stage"], "done");
     assert!(after["slices"].as_u64().unwrap() > 1, "{after}");
 
     // Nothing loads now: the next frame is a frame.
-    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    assert_eq!(view.load_step(game, None, (0, 0)), LoadStep::Idle);
+}
+
+#[test]
+fn a_world_with_many_plants_opens_without_holding_the_loop() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut game = Game::new(forest());
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    watch_an_open(&mut game, &mut view);
+}
+
+/// Seen in a browser, where the cells are streamed: the first picture came after seconds in
+/// which nothing moved, and the game's own loading screen was never drawn.
+#[test]
+fn a_streamed_world_opens_behind_its_loading_screen_too() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut game = Game::new(forest());
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    view.stream_within_memory(1 << 30).unwrap();
+    watch_an_open(&mut game, &mut view);
+}
+
+/// The trees stand where the player is put as the game starts, a kilometre and a half from
+/// where its menu looks: they and the ground under them are there when the screen goes.
+#[test]
+fn a_streamed_start_far_from_the_menu_is_whole_near_the_player() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    const FAR_M: f64 = 1500.0;
+    let text = forest().to_json().unwrap();
+    let mut world: serde_json::Value = serde_json::from_str(&text).unwrap();
+    world["terrain"]["size_m"] = json!(4096.0);
+    for entity in world["entities"].as_array_mut().unwrap() {
+        let x = entity["position"][0].as_f64().unwrap();
+        entity["position"][0] = json!(x + FAR_M);
+    }
+    world["triggers"] = json!([{
+        "id": "place", "when": {"event": "start"}, "once": true,
+        "do": [{"command": "entity.set",
+                "params": {"id": "Player", "position": [FAR_M, 0.0, -10.0]}}],
+    }]);
+    let mut world = World::from_json(&world.to_string()).unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Player".into(),
+            components: vec![Component::Character(Default::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let start = Start {
+        menu: false,
+        slices: true,
+        ..Start::default()
+    };
+    let mut game = Game::open(world, &start).unwrap();
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    view.streaming(
+        &game,
+        gamecraft_automation::StreamingAsk {
+            on: Some(true),
+            radius_m: Some(700.0),
+            band_m: Some(50.0),
+            cells_per_frame: Some(1),
+            cell_m: Some(100.0),
+            eye: Some([0.0, 2.0, 0.0]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut screens = 0;
+    loop {
+        game.frame(1.0 / 60.0);
+        let step = view.load_step(&game, None, (0, 0));
+        game.hold_ticks(view.starting());
+        if step == LoadStep::Idle {
+            break;
+        }
+        assert_eq!(step, LoadStep::Screen);
+        screens += 1;
+        assert!(screens < 100_000, "the start does not end");
+    }
+    assert!(screens > 1);
+    let after = view.loading_state(&game);
+    assert_eq!(after["cause"], "start", "{after}");
+    view.advance(&mut game).unwrap();
+    let report = view.streaming_report().unwrap();
+    let [x, _, z] = report.point.unwrap();
+    assert!((x - FAR_M).abs() < 20.0, "the view stands at {x}, {z}");
+    let waiting: Vec<_> = report
+        .pending
+        .iter()
+        .filter(|cell| {
+            let near = |c: i32, at: f64| {
+                let low = f64::from(c) * 100.0;
+                (low - at).max(at - low - 100.0).max(0.0)
+            };
+            let (dx, dz) = (near(cell.x, x), near(cell.z, z));
+            dx * dx + dz * dz <= START_NEAR_M * START_NEAR_M
+        })
+        .collect();
+    assert!(waiting.is_empty(), "not there yet: {waiting:?}");
+    assert!(
+        !report.pending.is_empty(),
+        "what is farther comes in while it is played"
+    );
 }
 
 /// Presses the resume row of the open menu as one that opens the world file `path`, and

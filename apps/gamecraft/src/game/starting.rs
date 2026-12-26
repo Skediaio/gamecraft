@@ -100,9 +100,15 @@ impl Game {
         }
     }
 
-    /// Whether a start is under way: keys, the pointer and the pads are nobody's meanwhile.
+    /// Whether a start is under way: its commands are not all over yet.
     pub(super) fn beginning(&self) -> bool {
         self.beginning.is_some()
+    }
+
+    /// Whether the loading screen is over a game that starts, from the first of its commands to
+    /// the last of its scene: keys, the pointer and the pads are nobody's meanwhile.
+    pub(super) fn behind_the_start(&self) -> bool {
+        self.beginning() || self.held
     }
 
     /// How many of the commands that wait for the start are over, of how many; `None` while no

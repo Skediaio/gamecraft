@@ -4,7 +4,8 @@
 //! four sprung wheels, its tyres at 700 kPa, with 1.5 cubic metres of spoil (2.25 t) in its
 //! bucket. With its arm stretched out level its rear axle carries a tenth of its weight, so a
 //! machine let down onto its wheels tips over its front axle and its bucket meets the
-//! ground: that is honest, and it comes back onto its wheels.
+//! ground: that is honest. There it may lie on its nose and its bucket, until its driver
+//! draws the arm in or a crane (`vehicle.right`) sets it back.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -34,6 +35,9 @@ pub const JOINTS: [EntityId; 4] = [EntityId(2), EntityId(3), EntityId(4), Entity
 /// Where the boom, the stick and the bucket go, degrees: the arm drawn in, and held out.
 pub const ARM_IN: [f64; 3] = [30.0, -60.0, -10.0];
 pub const ARM_OUT: [f64; 3] = [49.0, -49.0, -10.0];
+/// The stick drawn further in, no further than the machine needs to come back on its wheels:
+/// the harder it lands on them, the more the reading below errs (12.7 kJ from -130 degrees).
+const ARM_DRAWN: [f64; 3] = [30.0, -90.0, 0.0];
 /// How much lower than the machine's own its wheels hang in the second case, metres.
 pub const LOWER_M: f64 = 0.17;
 /// How high the machine's hull starts over the ground, metres, beyond what its wheels are
@@ -307,10 +311,72 @@ fn a_machine_on_its_tyres_works_a_full_bucket_and_stands() {
 fn a_machine_that_tips_onto_its_full_bucket_is_not_thrown() {
     for (what, targets) in [("arm in", ARM_IN), ("arm out", ARM_OUT)] {
         let arm = Arm::Goes(targets);
-        let seen = watch(&mut machine(arm, LOWER_M, LET_DOWN_M), arm, 1200);
-        wins_nothing(what, &seen);
-        stands(what, &seen);
+        let mut sim = machine(arm, LOWER_M, LET_DOWN_M);
+        wins_nothing(what, &watch(&mut sim, arm, 1200));
+        // With its arm in, its driver draws the stick further in: the arm answers, the bucket
+        // comes out of the ground and the machine is back on its wheels. With its arm out it
+        // has gone over its nose, and no order to its arm brings it back.
+        if targets == ARM_IN {
+            order(&mut sim, ARM_DRAWN);
+            let drawn = watch(&mut sim, arm, 900);
+            wins_nothing("arm drawn in", &drawn);
+            answers(&sim, ARM_DRAWN);
+            stands("arm drawn in", &drawn);
+        }
+        // A crane empties the bucket and has either back on its wheels, its arm as it was
+        // made: stretched out level, where a full bucket would tip it over again.
+        let mut emptied = sim.world().clone();
+        emptied
+            .entity_mut(EntityId(5))
+            .unwrap()
+            .remove_component("load");
+        sim.replace_world(emptied).unwrap();
+        sim.right_vehicle(MACHINE, None).unwrap();
+        order(&mut sim, ARM_IN);
+        let righted = watch(&mut sim, arm, 600);
+        wins_nothing(&format!("{what}, righted"), &righted);
+        answers(&sim, ARM_IN);
+        stands(&format!("{what}, righted"), &righted);
     }
+}
+
+/// Orders the boom, the stick and the bucket to `targets`, degrees.
+fn order(sim: &mut Sim, targets: [f64; 3]) {
+    let [_, arm @ ..] = JOINTS;
+    sim.set_actuator_targets(MACHINE, arm.into_iter().zip(targets).collect())
+        .unwrap();
+}
+
+/// The arm is where it was ordered, and the bucket out of the ground.
+fn answers(sim: &Sim, targets: [f64; 3]) {
+    let [_, arm @ ..] = JOINTS;
+    for (joint, target) in arm.into_iter().zip(targets) {
+        let at = sim.actuator(joint).unwrap().position;
+        assert!(
+            (at - target).abs() < 2.0,
+            "{joint} is at {at} degrees, ordered to {target}"
+        );
+    }
+    let bucket = sim.tool(EntityId(5)).unwrap();
+    assert!(!bucket.held && bucket.depth_m == 0.0, "{bucket:?}");
+}
+
+/// A driver who has put the bucket too deep into firm ground to cut on lifts it out again
+/// (it stayed there for good, held on its way up as on its way down, until 2026-12-24).
+#[test]
+fn a_bucket_too_deep_to_cut_comes_out_when_its_arm_is_ordered_up() {
+    let arm = Arm::Goes(ARM_IN);
+    let mut sim = machine(arm, LOWER_M, ON_ITS_TYRES_M);
+    sim.step(600);
+    order(&mut sim, [-50.0, -20.0, -10.0]);
+    sim.step(480);
+    let bucket = sim.tool(EntityId(5)).unwrap();
+    assert!(bucket.held && bucket.depth_m > 0.3, "{bucket:?}");
+    order(&mut sim, ARM_IN);
+    let seen = watch(&mut sim, arm, 900);
+    wins_nothing("arm up again", &seen);
+    answers(&sim, ARM_IN);
+    stands("arm up again", &seen);
 }
 
 #[test]

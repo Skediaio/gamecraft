@@ -71,6 +71,7 @@ mod felling_cmds;
 mod find_cmds;
 mod gait;
 mod geometry_cmds;
+mod gm_characters_cmds;
 mod gm_cmds;
 mod gm_group_cmds;
 pub mod graph_cmds;
@@ -107,6 +108,7 @@ mod prefab_picture_cmds;
 mod projectile_cmds;
 mod record_cmds;
 mod report_cmds;
+mod right_cmds;
 pub mod rights;
 mod road_cmds;
 mod road_junction_cmds;
@@ -121,7 +123,9 @@ mod seat_cmds;
 mod session;
 mod side_cmds;
 mod soil_cmds;
+pub mod soil_falls;
 mod sound_cmds;
+mod sound_ways;
 mod span;
 pub mod spec;
 mod sprites_cmds;
@@ -154,6 +158,9 @@ pub use engine_sound::VehicleListener;
 pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
 pub use gait::{GAIT_RELOADS_MAX, GAIT_RUNS_MAX, GaitReload, GaitRun, GaitTick, GaitTrack};
+/// How often a host asked the simulation whether one character sees another, for a test
+/// that counts what an answer cost ([`gamecraft_sim::sees_asked`]).
+pub use gamecraft_sim::sees_asked;
 pub use inspect_cmds::MAX_INSPECT_LIMIT;
 pub use locale_cmds::Texts;
 pub use marks::{

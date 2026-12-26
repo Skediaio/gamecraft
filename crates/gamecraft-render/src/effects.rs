@@ -39,13 +39,25 @@ pub struct Tracer {
     pub look: TracerLook,
 }
 
-/// The two lines a tracer is drawn with: a wide dim glow under a thin bright core, sRGB.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a line of light is drawn: a wide dim glow under a thin bright core, sRGB, the same from
+/// end to end; with a [`Fire`], a burning head whose tail fades away.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TracerLook {
     /// The glow's colour.
     pub glow_rgb: [u8; 3],
     /// The core's colour.
     pub core_rgb: [u8; 3],
+    /// What burns at the head of a round's streak; `None` for a plain line (a marker).
+    pub fire: Option<Fire>,
+}
+
+/// The fire of a round in flight ([`TracerLook::fire`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fire {
+    /// How wide it is, metres.
+    pub width_m: f64,
+    /// How bright, candela.
+    pub brightness_cd: f64,
 }
 
 impl TracerLook {
@@ -55,7 +67,20 @@ impl TracerLook {
     pub const DEFAULT: TracerLook = TracerLook {
         glow_rgb: TRACER_GLOW_RGB,
         core_rgb: TRACER_CORE_RGB,
+        fire: None,
     };
+
+    /// The look of a round in flight: of its tracer's colour, or the warm one of a shot that
+    /// names none, burning `width_m` metres wide with `brightness_cd` candela.
+    pub fn of_round(color: Option<[f64; 3]>, width_m: f64, brightness_cd: f64) -> TracerLook {
+        TracerLook {
+            fire: Some(Fire {
+                width_m,
+                brightness_cd,
+            }),
+            ..color.map_or(TracerLook::DEFAULT, TracerLook::of_color)
+        }
+    }
 
     /// The streak of a round's tracer in its colour (linear RGB, 0 to 1): the glow in the
     /// colour, and the core the same colour lightened halfway to white, so that it reads
@@ -77,6 +102,7 @@ impl TracerLook {
                 byte(mix_white(color[1])),
                 byte(mix_white(color[2])),
             ],
+            fire: None,
         }
     }
 }
@@ -181,23 +207,170 @@ pub struct Segment {
     pub width_px: f32,
 }
 
+/// One straight piece of a fire's streak, as thick at both ends (the shader of the lines cuts
+/// one that is not), whose colour and opacity run evenly from its start to its end. One whose
+/// ends are the same is a round spot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fading {
+    /// The piece, with the colour of its start.
+    pub start: Segment,
+    /// The colour at its end, sRGB with alpha.
+    pub end_rgba: [u8; 4],
+}
+
+/// What a fire's streak is drawn against: where the eye is, how many pixels a metre covers one
+/// metre from it, the picture's height and its exposure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    /// The eye, world metres.
+    pub eye: DVec3,
+    /// Pixels to a metre, one metre away.
+    pub px_per_m: f64,
+    /// The height of the picture, physical pixels.
+    pub height_px: u32,
+    /// The exposure, EV100.
+    pub ev: f64,
+}
+
+/// The thinnest and the thickest the core of a fire is drawn, pixels of a picture
+/// [`FIRE_HEIGHT_PX`] tall: a tracer a kilometre away is still seen, one that passes the eye
+/// is no bar.
+pub const FIRE_CORE_PX: [f64; 2] = [2.0, 6.0];
+/// The widest the glow round a fire's head gets, pixels of such a picture.
+pub const FIRE_GLOW_MAX_PX: f64 = 20.0;
+/// The height of a picture the pixels of a fire are said for; a taller one draws it larger.
+pub const FIRE_HEIGHT_PX: f64 = 720.0;
+/// The share of a streak, from its head, that burns; the rest is the tail that fades away.
+pub const FIRE_HEAD_SHARE: f64 = 0.25;
+/// The opacity where the burning head goes over into the tail, a share of the head's.
+const FIRE_NECK_ALPHA: f64 = 0.35;
+/// The least opacity of a fire's head: by day a tracer burns against a sky brighter than it.
+const FIRE_MIN_ALPHA: f64 = 0.6;
+/// How far the glow reaches out on every side for each doubling of the fire's luminance over
+/// what the exposure shows as white, pixels.
+const FIRE_GLOW_PX_PER_STOP: f64 = 0.7;
+/// The opacity of a full glow at its middle, under the core.
+const FIRE_GLOW_ALPHA: f64 = 0.6;
+/// How many round spots, one over the other, make a glow that falls off softly.
+const FIRE_GLOW_SPOTS: u8 = 6;
+/// How far the core goes towards its lightened colour where the fire is no brighter than the
+/// exposure's white; brighter, it goes there whole.
+const FIRE_LIGHT_SHARE: f64 = 0.25;
+/// The nearest a fire is taken to be, metres: nearer, its width is drawn no larger.
+const FIRE_NEAREST_M: f64 = 0.3;
+
+/// The luminance a picture exposed at `ev` (EV100) shows as white, cd/m2 (ISO 2720's
+/// saturation: 1.2 times two to the exposure).
+fn white_cd_m2(ev: f64) -> f64 {
+    1.2 * 2.0_f64.ppowf(ev.clamp(-20.0, 30.0))
+}
+
+/// How a fire is drawn at `at`: its core's width in pixels, and how many doublings its luminance
+/// is over white (0 for one that is under it).
+fn fire_at(fire: Fire, at: [f64; 3], seen: &Seen) -> (f64, f64) {
+    let distance = (DVec3::from_array(at) - seen.eye)
+        .length()
+        .max(FIRE_NEAREST_M);
+    let scale = (f64::from(seen.height_px) / FIRE_HEIGHT_PX).max(1.0);
+    let [thin, thick] = FIRE_CORE_PX;
+    let px_per_m = (seen.px_per_m / distance).max(1e-6);
+    let core = (fire.width_m * px_per_m).clamp(thin * scale, thick * scale);
+    // The light of the fire over the disc it is drawn as.
+    let drawn_m = core / px_per_m;
+    let luminance = fire.brightness_cd / (core::f64::consts::FRAC_PI_4 * drawn_m * drawn_m);
+    let stops = (1.0 + luminance / white_cd_m2(seen.ev)).plog2();
+    (core, if stops.is_finite() { stops } else { 0.0 })
+}
+
+/// The pieces of a round's streak ([`TracerLook::fire`]), the glow first and the core last: a
+/// short head that burns, a tail that fades to nothing behind it, and round the head a glow,
+/// the wider the brighter the fire is against the picture's exposure: at night a halo, by day
+/// hardly any. Nothing for a plain line and for ends that are not finite.
+pub fn fire_segments(t: &Tracer, seen: &Seen) -> Vec<Fading> {
+    let (tail, head) = (DVec3::from_array(t.from), DVec3::from_array(t.to));
+    let Some(fire) = t.look.fire else {
+        return Vec::new();
+    };
+    if !tail.is_finite() || !head.is_finite() {
+        return Vec::new();
+    }
+    let neck = (head + (tail - head) * FIRE_HEAD_SHARE).to_array();
+    let scale = (f64::from(seen.height_px) / FIRE_HEIGHT_PX).max(1.0);
+    let (core_px, stops) = fire_at(fire, t.to, seen);
+    let over_white = stops.min(1.0);
+    let bright = aged_alpha(t.age_s) * (FIRE_MIN_ALPHA + (1.0 - FIRE_MIN_ALPHA) * over_white);
+    let neck_alpha = bright * FIRE_NECK_ALPHA;
+    let piece = |[from, to]: [[f64; 3]; 2], [start, end]: [[u8; 4]; 2]| Fading {
+        start: Segment {
+            from,
+            to,
+            rgba: start,
+            width_px: core_px as f32,
+        },
+        end_rgba: end,
+    };
+    let colour = |alpha: f64| {
+        let [r, g, b] = t.look.glow_rgb;
+        [r, g, b, alpha_byte(alpha)]
+    };
+    let glow_px = (core_px + 2.0 * FIRE_GLOW_PX_PER_STOP * scale * stops)
+        .min(FIRE_GLOW_MAX_PX * scale)
+        .max(core_px + 1.0);
+    let glow = FIRE_GLOW_ALPHA * bright * (stops / 3.0).clamp(0.3, 1.0);
+    // The widest spot is the faintest: the shares 1, 2, ... of all of them together.
+    let spots = f64::from(FIRE_GLOW_SPOTS);
+    let mut pieces: Vec<Fading> = (1..=FIRE_GLOW_SPOTS)
+        .rev()
+        .map(|k| {
+            let share = f64::from(k) / spots;
+            let alpha = glow * 2.0 * (spots + 1.0 - f64::from(k)) / (spots * (spots + 1.0));
+            let mut spot = piece([t.to, t.to], [colour(alpha); 2]);
+            spot.start.width_px = (core_px + (glow_px - core_px) * share * share) as f32;
+            spot
+        })
+        .collect();
+    let light = FIRE_LIGHT_SHARE + (1.0 - FIRE_LIGHT_SHARE) * over_white;
+    let [r, g, b] = mixed(t.look.glow_rgb, t.look.core_rgb, light);
+    pieces.push(piece([neck, t.from], [colour(neck_alpha), colour(0.0)]));
+    pieces.push(piece(
+        [t.to, neck],
+        [[r, g, b, alpha_byte(bright)], colour(neck_alpha)],
+    ));
+    pieces
+}
+
+/// The colour `share` (0 to 1) of the way from `a` to `b`.
+fn mixed(a: [u8; 3], b: [u8; 3], share: f64) -> [u8; 3] {
+    let channel = |a: u8, b: u8| {
+        let value = f64::from(a) + (f64::from(b) - f64::from(a)) * share;
+        value.round().clamp(0.0, 255.0) as u8
+    };
+    let ([ar, ag, ab], [br, bg, bb]) = (a, b);
+    [channel(ar, br), channel(ag, bg), channel(ab, bb)]
+}
+
+/// The opacity of a streak `age_s` old: a tracer dims a little as it flies.
+fn aged_alpha(age_s: f64) -> f64 {
+    let age = if age_s.is_finite() {
+        age_s.max(0.0)
+    } else {
+        0.0
+    };
+    1.0 - (1.0 - TRACER_MIN_ALPHA) * (age / TRACER_DIM_S).min(1.0)
+}
+
 fn alpha_byte(alpha: f64) -> u8 {
     (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// The segments of a tracer: a wide dim glow under a thin bright core, in its look. A
-/// tracer with a non-finite end is left out.
+/// The segments of a plain line: a wide dim glow under a thin bright core, in its look. One
+/// with a non-finite end is left out, and so is a round's streak ([`fire_segments`]).
 pub fn tracer_segments(t: &Tracer) -> Vec<Segment> {
     let finite = t.from.iter().chain(&t.to).all(|v| v.is_finite());
-    if !finite {
+    if !finite || t.look.fire.is_some() {
         return Vec::new();
     }
-    let age = if t.age_s.is_finite() {
-        t.age_s.max(0.0)
-    } else {
-        0.0
-    };
-    let alpha = 1.0 - (1.0 - TRACER_MIN_ALPHA) * (age / TRACER_DIM_S).min(1.0);
+    let alpha = aged_alpha(t.age_s);
     let [gr, gg, gb] = t.look.glow_rgb;
     let [cr, cg, cb] = t.look.core_rgb;
     vec![

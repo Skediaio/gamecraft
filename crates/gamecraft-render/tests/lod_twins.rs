@@ -374,9 +374,15 @@ fn the_far_level_of_a_cell_merges_the_coarsest_level_with_nothing_of_a_lone_fine
         );
     }
     add(&mut w, "Hidden", ASSET, [50.0, 0.0, 4.0], false);
+    // Drawn to where their cell's merged mesh takes over: one that ends sooner is in none.
+    let ids: Vec<_> = w.entities().map(|e| e.id).collect();
+    for id in ids {
+        let model = w.entity_mut(id).unwrap().model_mut().unwrap();
+        model.draw_distance_m = Some(300.0);
+    }
     r.provide_asset(ASSET, lone());
     assert_eq!(r.hlod_builds(), 0);
-    // The cell 500 m away, beyond the buildings' own end (150 m): its merged mesh draws the
+    // The cell 500 m away, beyond the buildings' own end (300 m): its merged mesh draws the
     // coarsest level of each building, the roof's coarse level and the slab (24), not the
     // body; the one that is not visible adds nothing.
     let camera = view([20.0, 40.0, 500.0], [20.0, 0.0, 4.0]);

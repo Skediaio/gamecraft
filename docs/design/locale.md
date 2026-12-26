@@ -121,14 +121,15 @@ A language none of the files has falls back to `en` for every key.
 | `reduce_motion` | on or off: a shot does not kick the camera for effect (the simulation's aim is unchanged) | `ui.setting`, the pause menu, `--reduce-motion`, `?reduce_motion=` |
 
 And since 2026-12-23 those of the view, the mouse and the picture, by `ui.setting` and by a menu's
-`choice` and `slider` (`ui.md`, *The player's settings in a menu*); null is the default:
+`choice` and `slider` (`ui.md`, *The player's settings in a menu*); null is the default (the
+game's own when its pack gives one, *A game's own defaults* below; else the one here):
 
 | Setting | Values | What it does |
 |---|---|---|
 | `fov` | 30 to 120 degrees, by 1; the world's | The vertical field of view of a player's view, unless the world's camera has its own (`--fov`, `?fov=`) |
 | `view` | `first`, `third`; the world's | The person, unless the world decides it (`--view`); the key that switches the view does not change it |
 | `mouse_sensitivity` | 0.1 to 5, by 0.05; 1 | Times the mouse's way |
-| `aim_sensitivity`, `optic_sensitivity` | 0.1 to 2, by 0.05; 1 | Times it again while aiming, or while aiming through what magnifies, as far as the weapon is at the eye |
+| `aim_sensitivity`, `optic_sensitivity` | 0.1 to 2, by 0.05; 1 | Times it again while aiming, or while aiming through what magnifies (over the slowing of *Through a sight that magnifies*), as far as the weapon is at the eye |
 | `invert_look` | on, off; off | Up is down, for the mouse and the pads (`--invert-look` is the pads' alone) |
 | `window_mode` | `windowed`, `borderless`, `fullscreen` | How the window lies on the display |
 | `resolution` | `"1920x1080"`; as the display | The window's size, or the display mode's in full screen |
@@ -146,6 +147,42 @@ without them. A flag or a page's address lies over the kept setting for the run 
 changing the setting takes it away. What a host cannot change (a page: `window_mode`,
 `resolution`, `vsync`, `frame_limit`) it says to the session (`Session::set_host_settings`), and
 `ui.setting` refuses it with the reason.
+
+### Through a sight that magnifies
+
+Through a sight that magnifies (a lens's `magnification` or `field_of_view_deg`, a mount's
+`aim_zoom`) the mouse turns the view by what the picture shows (2026-12-26). The way of the mouse
+is first multiplied by `tan(half the field seen) / tan(half the plain aimed field)`
+(`gamecraft_render::held::turn_share`), so a pixel of the mouse moves the middle of the picture by
+the same share of the screen as aimed over plain sights: 0.12 degrees at 1x, 0.08 through 1.5x,
+0.03 through 4x. `optic_sensitivity` is a factor over that, 1 when nobody chose. The slowing
+comes in as the weapon comes to the eye, and the focus held through the sight narrows the picture
+and slows the mouse with it. The hip, plain sights and the third person magnify nothing and are as
+they were.
+
+What the player carries and raises to look through (`held-weapon.md`, *Held view*) and the
+first-person camera of a seat (`camera.md`, *A camera per seat*) count as a sight too when their
+field is narrower than the plain aimed view: the same share, `optic_sensitivity` over it, coming
+in as the view is raised, and all of it at the seat. Binoculars of 8 degrees over a view of 70
+turn 0.014 degrees a pixel. A compass held up, a seat's wide view, and a seat's camera that looks
+on from behind or stands fixed slow nothing.
+
+### A game's own defaults
+
+A pack may say what a setting is in its game until the player chooses (2026-12-26), in its
+`pack.json`:
+
+```json
+"settings": {"optic_sensitivity": 0.8, "vsync": false}
+```
+
+It takes every setting of the second table, by name and with the values there, but `fov` and
+`view`, which each world gives itself (`view.set`). A wrong name or value is refused when the pack
+is read. A later pack in the load order has the last word on a setting, setting by setting. The
+order is: what the command line asked for this run, what the player chose, what the packs say,
+what the host says it is, the engine's own. A pack's default is no choice of the player's: it is
+not written in the player's file, `ui.setting` with null returns to it, and another game does not
+see it. An export carries it. A menu says whose the value is (`ui.md`).
 
 Each language file names itself (`language.name`: English, Nederlands (België)); the menu's
 list of languages shows those names, and a language without one its tag.

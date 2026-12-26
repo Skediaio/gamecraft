@@ -102,7 +102,7 @@ use crate::penetrate::{
     upset,
 };
 use crate::ray::{self, Cut, RayHit};
-use crate::stance::Posture;
+use crate::stance::{Posture, on_its_side, turned_on_its_side};
 use crate::wear::WornPlates;
 
 /// The share of its damage a round that a plate stops still does to the body behind it (the
@@ -824,6 +824,28 @@ impl Frame {
         })
     }
 
+    /// The frame of the body as it is in the world: [`Frame::of`], and of a character that is
+    /// `down` that frame where the body lies on its side ([`Posture::body_capsule`]), its axes
+    /// turned with it, so a zone, a plate and a mark stay the same place on the body.
+    pub fn of_body(
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+        posture: &Posture,
+        down: bool,
+    ) -> Option<Frame> {
+        let mut frame = Frame::of(position, yaw_deg, character, posture)?;
+        if down {
+            for point in [&mut frame.a, &mut frame.b, &mut frame.foot] {
+                *point = on_its_side(position, yaw_deg, character.radius_m, *point);
+            }
+            for way in [&mut frame.u, &mut frame.right, &mut frame.front] {
+                *way = turned_on_its_side(yaw_deg, *way);
+            }
+        }
+        Some(frame)
+    }
+
     /// The body's length, sole to crown, metres, as its posture puts it now.
     pub fn length(&self) -> f64 {
         self.length
@@ -1418,7 +1440,13 @@ pub(crate) fn meet(
     wear: &mut std::collections::BTreeMap<EntityId, WornPlates>,
 ) -> Option<Met> {
     let character = entity.character()?;
-    let frame = Frame::of(entity.position, entity.rotation_y_deg, character, posture)?;
+    let frame = Frame::of_body(
+        entity.position,
+        entity.rotation_y_deg,
+        character,
+        posture,
+        field.is_down(entity.id),
+    )?;
     let zones = entity.zones();
     let mut shapes: Vec<ZoneShape<'_>> = zones
         .iter()

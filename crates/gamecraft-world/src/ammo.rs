@@ -224,7 +224,20 @@ fn is_one(value: &f64) -> bool {
     value.to_bits() == 1.0f64.to_bits()
 }
 
-/// Tracer colour and the distances at which it ignites and burns out.
+/// The least and the most a tracer's `length_m` may be, metres.
+pub const TRACER_LENGTH_M: [f64; 2] = [0.1, 200.0];
+/// The least and the most a tracer's `width_m` may be, metres.
+pub const TRACER_WIDTH_M: [f64; 2] = [0.001, 1.0];
+/// The width of a tracer's fire that says none, metres: a flame a few calibres wide.
+pub const TRACER_WIDTH_DEFAULT_M: f64 = 0.03;
+/// The least and the most a tracer's `brightness_cd` may be, candela.
+pub const TRACER_BRIGHTNESS_CD: [f64; 2] = [0.1, 1.0e6];
+/// The brightness of a tracer that says none, candela: an estimate of its order, not a
+/// measurement (no public figure was found).
+pub const TRACER_BRIGHTNESS_DEFAULT_CD: f64 = 500.0;
+
+/// The colour of a tracer, the distances at which it ignites and burns out, and how it looks
+/// (`docs/design/ballistics.md`, *How a tracer looks*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tracer {
@@ -234,6 +247,20 @@ pub struct Tracer {
     pub ignite_m: f64,
     /// Burnout distance, metres, greater than ignition.
     pub burnout_m: f64,
+    /// The length of its streak, metres, from the burning head to where the tail has faded
+    /// away ([`TRACER_LENGTH_M`]). Left out: what the round flies in a tick of the simulation
+    /// (a sixtieth of a second: 14 m at 850 m/s), so that a flight seen from the side has no gaps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_m: Option<f64>,
+    /// How wide its fire is, metres ([`TRACER_WIDTH_M`]). A picture draws it no thinner and no
+    /// wider than a few pixels: it stays a point far off and is no bar close by. Left out:
+    /// [`TRACER_WIDTH_DEFAULT_M`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_m: Option<f64>,
+    /// How bright it burns, candela ([`TRACER_BRIGHTNESS_CD`]): against a dark scene it glows
+    /// round its head, by day it is a point. Left out: [`TRACER_BRIGHTNESS_DEFAULT_CD`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness_cd: Option<f64>,
 }
 
 /// The asset and optional node of a spent case.
@@ -419,6 +446,31 @@ impl Ammo {
                         self.field("tracer.ignite_m")
                     ),
                 ));
+            }
+            for (field, value, [least, most], unit) in [
+                (
+                    "tracer.length_m",
+                    tracer.length_m,
+                    TRACER_LENGTH_M,
+                    "metres",
+                ),
+                ("tracer.width_m", tracer.width_m, TRACER_WIDTH_M, "metres"),
+                (
+                    "tracer.brightness_cd",
+                    tracer.brightness_cd,
+                    TRACER_BRIGHTNESS_CD,
+                    "candela",
+                ),
+            ] {
+                if let Some(value) = value
+                    && !(least..=most).contains(&value)
+                {
+                    return Err(ctx.invalid(
+                        self.field(field),
+                        value,
+                        format!("it must be from {least} to {most} {unit}"),
+                    ));
+                }
             }
         }
         if let Some(tip) = self.tip_color {

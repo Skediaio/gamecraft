@@ -245,14 +245,21 @@ fn handle_line_capped(runner: &mut impl Runner, line: &str, max_reply: usize) ->
             id,
             INTERNAL_ERROR,
             &format!(
-                "{}: the reply is {} bytes, over the limit of {max_reply} bytes; ask for less at \
-                 a time (a filter, a smaller limit, fewer batch steps, a smaller picture)",
+                "{}: the reply is {} bytes, over the limit of {max_reply} bytes; {}",
                 shorten(method),
-                reply.len()
+                reply.len(),
+                crate::commands::ask_for_less(command_run(message.get("params")))
             ),
         ));
     }
     Some(reply)
+}
+
+/// The command a `tools/call` of `command_run` runs.
+fn command_run(params: Option<&Value>) -> Option<&str> {
+    let params = params.filter(|p| p.get("name").and_then(Value::as_str) == Some("command_run"))?;
+    let given = params.get("arguments")?;
+    given.get("id").or_else(|| given.get("command"))?.as_str()
 }
 
 /// What the tools run on: the host in this process ([`serve`]), a window's session over the
@@ -793,5 +800,22 @@ mod tests {
                 "doc_render_preview"
             ]
         );
+    }
+
+    #[test]
+    fn a_command_s_reply_over_the_limit_names_the_command_s_own_parameters() {
+        let world = gamecraft_world::World::new("x", 0);
+        let mut host = crate::Host::new(world, crate::Access::default());
+        host.path = Some("x.gamecraft".into());
+        for key in ["id", "command"] {
+            let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "command_run", "arguments": {key: "asset.list"}}});
+            let reply = super::handle_line_capped(&mut host, &call.to_string(), 20).unwrap();
+            assert!(reply.contains("over the limit of 20 bytes"), "{reply}");
+            assert!(
+                reply.contains("`after`") && reply.contains("`short`"),
+                "{reply}"
+            );
+        }
     }
 }

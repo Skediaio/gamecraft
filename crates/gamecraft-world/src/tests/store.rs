@@ -319,3 +319,190 @@ fn a_copy_of_a_grid_terrain_shares_its_heights_and_writes_a_plain_list() {
     let back: Terrain = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
     assert_eq!(back, t);
 }
+
+/// `World::find` as it was before the names were kept: by a walk over every entity.
+fn find_by_walk(w: &World, reference: &str) -> Result<EntityId, crate::WorldError> {
+    let wanted = reference.trim();
+    if let Ok(n) = wanted.parse::<u64>()
+        && w.entity(EntityId(n)).is_some()
+    {
+        return Ok(EntityId(n));
+    }
+    let lower = wanted.to_lowercase();
+    let describe = |e: &Entity| format!("{} \"{}\"", e.id, e.name);
+    let matches: Vec<&Entity> = w
+        .entities
+        .iter_uncounted()
+        .map(|(_, e)| e)
+        .filter(|e| e.name.trim().to_lowercase() == lower)
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one.id),
+        [] => {
+            let close: Vec<String> = w
+                .entities
+                .iter_uncounted()
+                .map(|(_, e)| e)
+                .filter(|e| !lower.is_empty() && e.name.to_lowercase().contains(&lower))
+                .take(10)
+                .map(describe)
+                .collect();
+            let candidates = if close.is_empty() {
+                w.entities
+                    .iter_uncounted()
+                    .map(|(_, e)| e)
+                    .take(10)
+                    .map(describe)
+                    .collect()
+            } else {
+                close
+            };
+            Err(crate::WorldError::NotFound {
+                reference: reference.to_string(),
+                candidates,
+            })
+        }
+        many => Err(crate::WorldError::Ambiguous {
+            reference: reference.to_string(),
+            candidates: many.iter().take(10).map(|e| describe(e)).collect(),
+        }),
+    }
+}
+
+#[test]
+fn a_name_is_found_without_a_walk_once_the_names_are_read() {
+    let mut w = World::new("names", 1);
+    for i in 1..=5000 {
+        let mut e = entity(i);
+        e.name = format!("b-{i}");
+        w.entities.insert(EntityId(i), e);
+    }
+    // The first look-up reads every name: one walk. Those after it walk nothing, whichever
+    // name they ask for, however it is written.
+    let walks = crate::entity_walks();
+    assert_eq!(w.find("b-77"), Ok(EntityId(77)));
+    assert_eq!(crate::entity_walks() - walks, 1, "the names are read once");
+    let (walks, diffs) = (crate::entity_walks(), crate::entity_diffs());
+    for i in [1_u64, 2, 500, 4999, 5000] {
+        assert_eq!(w.find(&format!("  B-{i} ")), Ok(EntityId(i)));
+    }
+    assert_eq!(crate::entity_walks() - walks, 0);
+    assert_eq!(
+        crate::entity_diffs() - diffs,
+        0,
+        "nothing changed: nothing compared"
+    );
+    // Changes through every door, none of which tells the names: an entity renamed in
+    // place, one moved (not renamed), one removed, one added, one replaced whole.
+    w.entity_mut(EntityId(5)).unwrap().name = "Renamed".into();
+    w.entity_mut(EntityId(6)).unwrap().position = [9.0, 9.0, 9.0];
+    w.entities.remove(EntityId(7));
+    let mut new = entity(6001);
+    new.name = "Newcomer".into();
+    w.entities.insert(EntityId(6001), new);
+    let mut other = entity(8);
+    other.name = "b-9".into();
+    w.entities.insert(EntityId(8), other);
+    let (walks, diffs) = (crate::entity_walks(), crate::entity_diffs());
+    assert_eq!(w.find("renamed"), Ok(EntityId(5)));
+    assert_eq!(w.find("b-6"), Ok(EntityId(6)));
+    assert_eq!(w.find("NEWCOMER"), Ok(EntityId(6001)));
+    assert!(matches!(
+        w.find("b-9"),
+        Err(crate::WorldError::Ambiguous { candidates, .. })
+            if candidates == ["8 \"b-9\"", "9 \"b-9\""]
+    ));
+    assert_eq!(crate::entity_walks() - walks, 0, "a change costs no walk");
+    assert!(
+        crate::entity_diffs() - diffs <= 5 * 32,
+        "what is compared is the leaves the changes touched: {}",
+        crate::entity_diffs() - diffs
+    );
+    // A name nothing bears any more: the refusal lists what comes close, by a walk, as
+    // before.
+    for gone in ["b-5", "b-7", "b-8"] {
+        assert_eq!(w.find(gone), find_by_walk(&w, gone), "{gone}");
+        assert!(matches!(
+            w.find(gone),
+            Err(crate::WorldError::NotFound { .. })
+        ));
+    }
+    // A copy that goes its own way and the world it was copied from each find their own.
+    let mut copy = w.clone();
+    copy.entity_mut(EntityId(100)).unwrap().name = "Only in the copy".into();
+    let walks = crate::entity_walks();
+    assert_eq!(copy.find("only in the copy"), Ok(EntityId(100)));
+    assert_eq!(w.find("b-100"), Ok(EntityId(100)));
+    assert_eq!(copy.find("b-101"), Ok(EntityId(101)));
+    assert_eq!(w.find("b-101"), Ok(EntityId(101)));
+    assert_eq!(crate::entity_walks() - walks, 0);
+    assert!(matches!(
+        w.find("only in the copy"),
+        Err(crate::WorldError::NotFound { .. })
+    ));
+    assert!(matches!(
+        copy.find("b-100"),
+        Err(crate::WorldError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn a_name_found_by_the_names_kept_is_the_one_a_walk_finds_through_any_changes() {
+    // Two worlds, one a copy of the other, changed at random through the doors that tell
+    // the names nothing, with names that differ in case and spaces only, blank names and
+    // names several bear: after every change both answer every reference as a walk does.
+    let pool = [
+        "Crate", "crate ", " CRATE", "Barrel", "barrel", "Wall", "", "  ", "Straße", "STRASSE",
+        "12", "7", "Door", "door 2", "Élan", "élan",
+    ];
+    let asks = [
+        "crate", "Barrel", "wall", "", " ", "straße", "strasse", "12", "7", "9999", "door",
+        "DOOR 2", "élan", "nothing", "a",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut worlds = [World::new("a", 1), World::new("b", 2)];
+    for step in 0..1500 {
+        let which = next(2) as usize;
+        let id = EntityId(1 + next(80));
+        let name = pool[next(pool.len() as u64) as usize];
+        match next(6) {
+            0 | 1 => {
+                let mut e = entity(id.0);
+                e.name = name.into();
+                worlds[which].entities.insert(id, e);
+            }
+            2 => {
+                worlds[which].entities.remove(id);
+            }
+            3 => {
+                if let Some(e) = worlds[which].entity_mut(id) {
+                    e.name = name.into();
+                }
+            }
+            4 => {
+                if let Some(e) = worlds[which].entity_mut(id) {
+                    e.position = [step as f64, 0.0, 0.0];
+                }
+            }
+            _ => worlds[which] = worlds[1 - which].clone(),
+        }
+        // A high id now and then, which makes the map taller than the other's.
+        if step % 400 == 399 {
+            let high = EntityId(40_000 + step as u64);
+            let mut e = entity(high.0);
+            e.name = name.into();
+            worlds[which].entities.insert(high, e);
+        }
+        for w in &worlds {
+            for ask in asks {
+                assert_eq!(w.find(ask), find_by_walk(w, ask), "step {step}, {ask:?}");
+            }
+        }
+    }
+}

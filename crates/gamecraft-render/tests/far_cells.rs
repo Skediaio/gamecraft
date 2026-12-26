@@ -107,6 +107,9 @@ fn baseline(r: &mut WorldRenderer, camera: Camera) -> u64 {
     picture(r, camera).stats.forward_triangles
 }
 
+/// Frames after which nothing of a hand-over dissolves any more.
+const DISSOLVED: usize = 20;
+
 /// One live frame from `camera`; its counts.
 fn frame(
     r: &mut WorldRenderer,
@@ -219,39 +222,43 @@ fn a_live_frame_shows_a_far_cell_only_where_its_own_items_have_ended() {
     // cell's box, whose top is 3 m up, so 303 m is just beyond the take-over and 302.5 m just
     // inside it.
     let down = |height: f64| view([64.0, height, 64.0], [64.0, 0.0, 64.0]);
-    let far = frame(&mut r, &device, &queue, &target, &down(310.0));
-    let kept_far = frame(&mut r, &device, &queue, &target, &down(302.5));
-    let near = frame(&mut r, &device, &queue, &target, &down(298.0));
-    let kept_near = frame(&mut r, &device, &queue, &target, &down(302.5));
-    let again = frame(&mut r, &device, &queue, &target, &down(304.5));
-    // The sixteen boxes draw themselves in every one of these frames (their own item ends 481 m
-    // from each): 192 triangles, and 192 more where the cell's merged meshes show.
-    let merged = far.forward_triangles - near.forward_triangles;
-    assert_eq!(merged, 16 * 12, "{far:?} {near:?}");
-    assert_eq!(
-        kept_far.forward_triangles, far.forward_triangles,
-        "shown the frame before, and within a metre of the take-over: {kept_far:?}"
+    // The counts of the first frame there and of the one in which nothing dissolves any more.
+    let mut at = |height: f64| {
+        let first = frame(&mut r, &device, &queue, &target, &down(height));
+        let mut last = first;
+        for _ in 0..DISSOLVED {
+            last = frame(&mut r, &device, &queue, &target, &down(height));
+        }
+        (first, last)
+    };
+    let (first, far) = at(310.0);
+    assert_eq!(first, far, "nothing dissolves in the first frame of all");
+    let (_, kept_far) = at(302.5);
+    let (back, near) = at(298.0);
+    let (_, kept_near) = at(302.5);
+    let (away, again) = at(304.5);
+    // The same 192 triangles in every one of these: the boxes' own or the merged ones. Instances:
+    // the sixteen boxes', or the far level's one.
+    let settled = [far, kept_far, near, kept_near, again];
+    assert!(
+        settled
+            .iter()
+            .all(|f| f.forward_triangles == far.forward_triangles),
+        "{settled:?}"
     );
     assert_eq!(
-        kept_near.forward_triangles, near.forward_triangles,
-        "hidden the frame before, and within a metre of the take-over: {kept_near:?}"
+        settled.map(|f| f.instances),
+        [1, 1, 16, 16, 1],
+        "the other of the two draws only past a metre of the take-over"
     );
-    assert_eq!(
-        again.forward_triangles, far.forward_triangles,
-        "past the metre: {again:?}"
-    );
-    // Instances: the sixteen boxes, and the far level's one only while it shows.
-    assert_eq!(
-        (
-            far.instances,
-            kept_far.instances,
-            near.instances,
-            kept_near.instances,
-            again.instances
-        ),
-        (17, 17, 16, 16, 17),
-        "a near cell's far level has no instance"
-    );
+    // While the one dissolves into the other both draw, on the way back and away.
+    for both in [back, away] {
+        assert_eq!(
+            (both.instances, both.forward_triangles),
+            (17, far.forward_triangles + 16 * 12),
+            "{both:?}"
+        );
+    }
 }
 
 #[test]

@@ -133,8 +133,8 @@ The defaults are the window's keys of before, unchanged, and one binding added 2
 an input nothing was on: the plain wheel steps the walking pace (`pace_adjust`). So nothing
 moves for anybody who never turns the wheel while walking; a pack or a user who wants the plain
 wheel for something else (reload) takes the pace off it (`input.unbind {action:
-"pace_adjust"}`) or binds the pace elsewhere, and until then both act and `input.conflicts`
-reports the two. The driving keys are the same keys again, but bound only while the
+"pace_adjust"}`) or binds the pace elsewhere. Until then a pack's binding and the pace both act and
+`input.conflicts` reports the two; a user's takes the notch from the pace. The driving keys are the same keys again, but bound only while the
 character sits in a seat (*Driving*).
 
 ### A mode's layer
@@ -269,8 +269,23 @@ frames a second, where short taps of the stance key lay the character down):
   and a click of it that no tick saw held still fires its shot on the next one; a click made on a
   menu, the map or the inventory, or while the game is paused, does not.
 
-When two actions are bound to the same input with the same modifiers, **both act** when it is
-pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action
+**A key does what the player chose for it** (2026-12-25, from a play test: a pack cycled the
+stance with C, the player chose C to crouch, and the two undid each other). Where one press would
+act on two actions, a binding of a pack, a mode or the engine **gives way** to one the player made:
+it does nothing, `input.actions` lists it under `gave_way` with the action it went to, the menu's
+list says "C went to: Crouch", and it is back as soon as the player's is reset or moved. Nothing is
+written over, and a player's file from before is read by the same rule. What counts:
+
+- **A choice** is a binding of the user's layer that the layers below do not give that action
+  already: the first change to an action copies the list below it, and nobody chose those keys.
+- **Both keep it** where the player says so: `"shared": true` in the player's binding, what "Keep
+  both" in the menu writes (*The file*).
+- Only within one part of the game. Driving (`vehicles`) and the game master's mode are parts of
+  their own: a crouch on Space takes the jump, and leaves the handbrake.
+- Two of the player's own choices, or two of a pack's, do not give way to each other.
+
+The two actions of a press that are left on one input with the same modifiers **both act** when it
+is pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action
 on one input (`AltLeft` hold and `AltLeft` double tap) are not a conflict, and neither is a
 `click` of one action beside a `hold` of another on one input: a press is one or the other,
 never both (*A click and a hold on one button*). A third action on a plain press of the same
@@ -376,7 +391,8 @@ both reload and step the pace.)
 - `bindings` is by action; each is a list of bindings, and `[]` binds an action to nothing.
 - A binding is the **short form**, a string whose last item is the input and the ones before it
   are modifiers (`KeyR`, `ctrl+WheelUp`), or an **object** `{input, modifiers: [names],
-  trigger, scale}` with what differs from a plain press. A file is written in the short form
+  trigger, scale, shared}` with what differs from a plain press (`shared` says something in the
+  player's own file alone: the key stays the other action's too). A file is written in the short form
   wherever it can be.
 
 Every entry is checked before anything is taken from a file; an error names it:

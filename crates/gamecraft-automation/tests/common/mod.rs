@@ -189,6 +189,15 @@ impl Pictures for FakePictures {
         }
     }
 
+    /// The pictures drawn so far, in the shape of a renderer's answer with small numbers,
+    /// and whether the command asked to forget them.
+    fn stats(&mut self, reset: bool) -> Result<Value, String> {
+        Ok(
+            json!({"frames": self.seen.borrow().len(), "frames_are": "pictures",
+                  "reset_asked": reset, "left_out": ["fps"]}),
+        )
+    }
+
     fn streaming(&mut self) -> Option<StreamingReport> {
         let streamer = self.streamer.as_ref()?;
         let mut report = streamer.report();
@@ -298,14 +307,17 @@ pub const FAKE_STATS: &str = r#"{
   },
   "work": {"ticks": 2.0, "rebuilds": 0.0, "ground_rebuilds": 0.0, "chunks": 0.0,
            "triangles_uploaded": 0.0, "instance_lists": 0.5, "instances": 900.0,
-           "triangles": 50000.0, "shadow_draws": 300.0, "calls": 120.0},
+           "triangles": 50000.0, "shadow_draws": 300.0, "calls": 120.0,
+           "map_quads_built": 0.0, "map_quads": 0.0, "sheet_bytes": 0.0},
   "work_max": {"ticks": 2, "rebuilds": 0, "ground_rebuilds": 0, "chunks": 0,
                "triangles_uploaded": 0, "instance_lists": 1, "instances": 900,
-               "triangles": 50000, "shadow_draws": 300, "calls": 120},
+               "triangles": 50000, "shadow_draws": 300, "calls": 120,
+               "map_quads_built": 0, "map_quads": 0, "sheet_bytes": 0},
   "size": [320, 180],
   "scene": {"rebuilds": 1, "ground_rebuilds": 0, "chunks_uploaded": 4,
             "triangles_uploaded": 9000, "instance_lists": 40},
   "passes": [{"pass": "shadow", "calls": 8, "draws": 300}, {"pass": "main", "calls": 100, "draws": 600}],
+  "sheet_images": {"there": 0, "coming": 0},
   "gpu_ms": []
 }"#;
 

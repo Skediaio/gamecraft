@@ -102,6 +102,7 @@ fn layer(revision: u64) -> Arc<RunoffView> {
     cells.sort_by_key(|c| c.cell);
     Arc::new(RunoffView {
         cell_m: 4.0,
+        origin: Default::default(),
         revision,
         cells: cells.into_boxed_slice(),
     })
@@ -310,6 +311,7 @@ fn water_and_soaked_ground_are_drawn_and_stay_through_a_rebuild() {
     // An empty layer draws nothing and is not out of date.
     r.set_runoff(Some(Arc::new(RunoffView {
         cell_m: 4.0,
+        origin: Default::default(),
         revision: 3,
         cells: Vec::new().into_boxed_slice(),
     })));

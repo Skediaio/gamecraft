@@ -80,7 +80,7 @@ fn round_mm(v: f64) -> f64 {
 
 /// `v` with every number that is not a whole number rounded to centimetres (two decimals),
 /// but a `visibility` as it is: a share, not a distance.
-fn round_cm(v: Value) -> Value {
+pub(crate) fn round_cm(v: Value) -> Value {
     round_key(v, "")
 }
 
@@ -280,8 +280,15 @@ pub(crate) fn relations_json(world: &World, named: &BTreeMap<String, (u64, u64)>
         .collect()
 }
 
-/// One character of the overview.
-fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
+/// A character's row of `gm.overview` and `gm.characters`. With `sees` it lists the other
+/// characters it sees, which asks the simulation's perception of every one of them: a row
+/// then costs in proportion to the characters of the world.
+pub(crate) fn character_json(
+    session: &Session,
+    sim: Option<&Sim>,
+    e: &Entity,
+    sees: bool,
+) -> Value {
     let mut m = Map::new();
     m.insert("id".into(), json!(e.id.0));
     m.insert("name".into(), json!(e.name));
@@ -324,13 +331,15 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
         m.insert("target".into(), json!(target.0));
     }
     // The other characters from the simulation's bodies: no search of a large world.
-    let sees = sim.map(|s| {
-        characters_of(session)
-            .filter(|o| o.id != e.id && s.sees(e.id, o.id))
-            .map(|o| o.id.0)
-            .collect::<Vec<_>>()
-    });
-    m.insert("sees".into(), json!(sees));
+    if sees {
+        let sees = sim.map(|s| {
+            characters_of(session)
+                .filter(|o| o.id != e.id && s.sees(e.id, o.id))
+                .map(|o| o.id.0)
+                .collect::<Vec<_>>()
+        });
+        m.insert("sees".into(), json!(sees));
+    }
     // The route over the navigation mesh the character was handed, when it has one.
     if let Some(walk) = sim.and_then(|s| s.walk(e.id)) {
         let stretch = walk.current();
@@ -429,7 +438,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             omitted += 1;
             continue;
         }
-        characters.push(character_json(session, sim, e));
+        characters.push(character_json(session, sim, e, true));
     }
     let mut team_list: Vec<Value> = named
         .iter()

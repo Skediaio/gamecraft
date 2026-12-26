@@ -1660,18 +1660,31 @@ pub fn interaction_prompt<'a>(world: &World, target: &'a Entity) -> Option<&'a s
 ///
 /// The distance is from the eye to the nearest point of the target's upright extent: its
 /// position up to the top of its shape (`size[1] * scale`), or its position alone without a
-/// shape (a body that is an interactable only by its container: up to its height). The target is faced when the horizontal direction to it is within 45 degrees of the
-/// character's facing, or when the character stands right over it.
+/// shape (a body that is an interactable only by its container: up to its height). The target
+/// is faced when the horizontal direction to it is within 45 degrees of the character's facing,
+/// or when the character stands right over it.
+///
+/// A vehicle entered by its seats is as far as the seat `interact` takes, which `seat_to_enter`
+/// gives for a vehicle and the place the character stands at (`Sim::seat_to_enter`): along the
+/// ground, as `vehicle.enter` measures it, and no further up or down than it reaches. It is
+/// faced when that seat or its middle is. With no seat to take it is no interactable.
 pub(crate) fn reached(
     world: &World,
     who: &Entity,
     posture: &Posture,
     candidates: &[EntityId],
+    seat_to_enter: impl Fn(&Entity, [f64; 3]) -> Option<[f64; 3]>,
 ) -> Option<EntityId> {
     let character = who.character()?;
     let [x, _, z] = who.position;
     let eye = posture.eye(who.position, who.rotation_y_deg, character)[1];
     let forward = yaw_forward(crate::stance::look_yaw_deg(who.rotation_y_deg, posture));
+    let faces = |[tx, _, tz]: [f64; 3]| {
+        let (dx, dz) = (tx - x, tz - z);
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        horizontal <= MIN_FACING_DISTANCE_M
+            || (forward.x * dx + forward.z * dz) / horizontal >= FACING_COS
+    };
     let mut best: Option<(f64, EntityId)> = None;
     for &id in candidates {
         if id == who.id {
@@ -1683,7 +1696,16 @@ pub(crate) fn reached(
         let Some(reach_m) = interaction_reach_m(world, target) else {
             continue;
         };
-        let [tx, ty, tz] = target.position;
+        // Where it is reached: a vehicle by the seat that would be taken, all else by its middle.
+        let by_seat = target.interactable().is_none() && is_a_seat_holder(world, target);
+        let place = if by_seat {
+            let Some(seat) = seat_to_enter(target, who.position) else {
+                continue;
+            };
+            seat
+        } else {
+            target.position
+        };
         // A character that is an interactable only by its container (a body to search) stands
         // as tall as it is; anything else reaches up to the top of its shape, if it has one.
         let height = match (target.shape(), target.interactable(), target.character()) {
@@ -1691,19 +1713,22 @@ pub(crate) fn reached(
             (None, None, Some(c)) => c.height_m,
             _ => 0.0,
         };
+        let ty = target.position[1];
         let top = ty + height;
         let nearest_y = eye.clamp(ty.min(top), ty.max(top));
-        let (dx, dy, dz) = (tx - x, nearest_y - eye, tz - z);
+        let (dx, dy, dz) = (place[0] - x, nearest_y - eye, place[2] - z);
         let horizontal = (dx * dx + dz * dz).sqrt();
         let distance = (horizontal * horizontal + dy * dy).sqrt();
-        if !(distance.is_finite() && distance <= reach_m) {
+        let in_reach = if by_seat {
+            horizontal <= reach_m && dy.abs() <= reach_m
+        } else {
+            distance <= reach_m
+        };
+        if !(distance.is_finite() && in_reach) {
             continue;
         }
-        if horizontal > MIN_FACING_DISTANCE_M {
-            let cos = (forward.x * dx + forward.z * dz) / horizontal;
-            if cos < FACING_COS {
-                continue;
-            }
+        if !(faces(place) || by_seat && faces(target.position)) {
+            continue;
         }
         if best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, id));

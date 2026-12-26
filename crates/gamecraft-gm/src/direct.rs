@@ -299,9 +299,7 @@ impl Gm {
         {
             self.direct.specs = crate::attributes::specs_of(&list);
         }
-        let world = ctx.session.current_world();
-        self.direct.groups =
-            waypoints::groups(world.entities().filter(|e| e.character().is_some()));
+        self.direct.groups = waypoints::groups(crate::characters_of(ctx.session));
         // The pack's quick moves of the world panel, once: the buttons of its game master
         // menu. A project without one has none; a menu that is not one gives none too.
         if self.direct.moves.is_none() {

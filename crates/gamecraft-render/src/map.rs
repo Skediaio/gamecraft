@@ -22,8 +22,10 @@
 //! protractor's bearing) are drawn in a bitmap font of the pack ([`BitmapFont`], the held
 //! view's): the window draws no text of its own. Without a font nothing is written.
 
+mod kept;
 mod vector;
 
+pub(crate) use kept::{Images, Kept, outside};
 pub(crate) use vector::check_symbol_dimensions;
 
 use crate::held_view::{self, Face, Quad, Transform, Values};
@@ -76,6 +78,17 @@ const READOUT_PAD_PX: [f64; 2] = [5.0, 3.0];
 /// The protractor's ring, pixels from its centre.
 const RING_PX: f64 = 90.0;
 const RING_SEGMENTS: usize = 72;
+
+/// What the map screen built, drew and uploaded: counts for `view.stats` and for tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapCounts {
+    /// Quads worked out since the renderer was made.
+    pub quads_built: u64,
+    /// Quads in the last frame or picture; 0 while no map is shown.
+    pub quads_drawn: u64,
+    /// Bytes of sheets' images uploaded since the renderer was made, their mips included.
+    pub sheet_bytes: u64,
+}
 
 /// How much of a sheet a picture shows: the world point under the middle of the picture and
 /// the zoom, a multiplier of the sheet's own scale (1: one pixel of the image is one pixel of
@@ -364,6 +377,16 @@ impl<'a> Screen<'a> {
         ]
     }
 
+    /// The paper alone at the same zoom, its top left corner at the origin: what is worked
+    /// out on it lies on this screen moved by where that corner falls.
+    fn paper(&self) -> Screen<'a> {
+        Screen {
+            centre: [0.0; 2],
+            size: [0.0; 2],
+            ..*self
+        }
+    }
+
     /// Where the world point `at_m` (`[x, z]` metres) falls on the picture.
     pub fn world_to_screen(&self, at_m: [f64; 2]) -> [f64; 2] {
         self.to_screen(self.sheet.world_to_image(at_m[0], at_m[1]))
@@ -584,118 +607,61 @@ fn laid_frame_at(compass: &CompassOnSheet, laid: [f64; 2], size: [f64; 2]) -> [f
 }
 
 /// Everything the frame draws on a picture of `size` pixels, in the order to draw it: the
-/// table, the sheet, its grid, the notes, the tools, the compass, the cursor and its grid
-/// reference. `size_of` gives an image's pixels, or `None` when it was not handed over: the
-/// sheet's image missing, only the table is drawn and the second of the pair says so.
+/// table, the sheet, its features, its grid, the notes, the tools, the compass, the cursor and
+/// its grid reference; a feature that lies outside the picture is not among it. `size_of` gives an
+/// image's pixels, or `None` when it was not handed over: the sheet's image missing, only the
+/// table is drawn and the second of the pair says so.
 pub fn quads(
     frame: &MapFrame,
     size: [f64; 2],
     size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
 ) -> (Vec<Quad>, Vec<String>) {
-    quads_with_symbol_check(frame, size, size_of, &mut |_| Ok(()))
-}
-
-/// The actual renderer preflights symbol headers before loading their pixel data.
-pub(crate) fn quads_with_symbol_check(
-    frame: &MapFrame,
-    size: [f64; 2],
-    size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
-    check_symbol: &mut dyn FnMut(&str) -> Result<(), String>,
-) -> (Vec<Quad>, Vec<String>) {
     let mut out = Vec::new();
     let mut problems = Vec::new();
-    if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
+    if !has_area(size) {
         return (out, problems);
     }
-    // The table under the paper.
-    out.push(
-        Quad::new(
-            WHITE,
-            [
-                [0.0, 0.0],
-                [size[0], 0.0],
-                [size[0], size[1]],
-                [0.0, size[1]],
-            ],
-            [[0.5, 0.5]; 4],
-            1.0,
-        )
-        .tinted(BACKGROUND),
-    );
-    let sheet = frame.sheet.as_ref();
-    let (pixels, tiles) = if let Some(image) = &sheet.image {
-        match image.layout(size_of) {
-            Ok(layout) => (Some(layout.pixels), layout.tiles),
-            Err(problem) => {
-                problems.push(format!(
-                    "The sheet `{}` is not drawn: {problem}.",
-                    sheet.name
-                ));
-                return (out, problems);
-            }
-        }
-    } else {
-        (None, Vec::new())
+    let mut kept = Kept::default();
+    let mut images = Images {
+        size_of,
+        check_symbol: &mut |_| Ok(()),
+        there: &|_| true,
     };
-    let Some([iw, ih]) = sheet_size(sheet, pixels) else {
-        problems.push(format!(
-            "The sheet `{}` has no available image or vector layer.",
-            sheet.name
-        ));
-        return (out, problems);
-    };
-    let screen = Screen::new(sheet, frame.view, size, pixels);
-    if sheet.image.is_none() {
-        out.push(
-            Quad::new(
-                WHITE,
-                [[0.0, 0.0], [iw, 0.0], [iw, ih], [0.0, ih]].map(|point| screen.to_screen(point)),
-                [[0.5; 2]; 4],
-                1.0,
-            )
-            .tinted(VECTOR_PAPER),
-        );
-    }
-    for tile in tiles {
-        let [left, top] = tile.offset.map(f64::from);
-        let [w, h] = tile.size.map(f64::from);
-        let (right, bottom) = (left + w, top + h);
-        out.push(Quad::new(
-            tile.path,
-            [[left, top], [right, top], [right, bottom], [left, bottom]]
-                .map(|p| screen.to_screen(p)),
-            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-            1.0,
-        ));
-    }
-    if let Some(layer) = sheet.vector_layer() {
-        vector::draw(
-            layer,
-            &screen,
-            size_of,
-            check_symbol,
-            &mut out,
-            &mut problems,
-        );
-    }
-    let body = sheet.body_image_triangles().map(|triangles| {
-        triangles
-            .into_iter()
-            .map(|triangle| triangle.map(|point| screen.to_screen(point)))
-            .collect::<Vec<_>>()
-    });
-    let max_grid_lines = body.as_ref().map_or(MAX_GRID_QUADS, |triangles| {
-        let pieces = triangles.len().saturating_mul(MAX_PIECES_PER_CLIP).max(1);
-        // Spacing is shared by the two grid axes. Their final lines can round up separately.
-        (MAX_CLIPPED_GRID_QUADS / pieces)
-            .saturating_sub(1)
-            .clamp(1, MAX_GRID_QUADS)
-    });
-    clip_grid_quads(
-        grid(&screen, iw, ih, max_grid_lines),
-        body.as_deref(),
-        &mut out,
+    let screen = kept.paper(
+        frame,
+        size,
+        &mut images,
+        &mut problems,
+        &mut |quad, corners| {
+            out.push(Quad {
+                corners,
+                ..quad.clone()
+            });
+        },
     );
+    if let Some(screen) = screen {
+        let body = kept.body_on(&screen);
+        let over = tool_quads(frame, &screen, body.as_deref(), images.size_of);
+        out.extend(over);
+    }
+    (out, problems)
+}
+
+/// Whether a picture of `size` has pixels.
+fn has_area(size: [f64; 2]) -> bool {
+    size.iter().all(|side| *side > 0.0 && side.is_finite())
+}
+
+/// What lies on the paper of `frame`, over its grid: the notes, the tools, the compass, the
+/// cursor and its grid reference. `body` is the sheet's body on the picture.
+pub(crate) fn tool_quads(
+    frame: &MapFrame,
+    screen: &Screen<'_>,
+    body: Option<&[[[f64; 2]; 3]]>,
+    size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
+) -> Vec<Quad> {
+    let mut out = Vec::new();
+    let (sheet, size) = (screen.sheet, screen.size);
     // What is drawn on the paper, in the pack's pencil, grows with the zoom as the paper does.
     let pencil_core = PENCIL_CORE_PX * screen.zoom().max(1.0);
     for stroke in &frame.notes.strokes {
@@ -726,16 +692,16 @@ pub(crate) fn quads_with_symbol_check(
         })
     });
     for marker in &frame.notes.markers {
-        out.extend(marker_quads(marker, &screen, font, size));
+        out.extend(marker_quads(marker, screen, font, size));
     }
     if let Some(marker) = &frame.marker_in_hand {
-        out.extend(marker_quads(marker, &screen, font, size));
+        out.extend(marker_quads(marker, screen, font, size));
     }
     if let Some([from, to]) = frame.ruler_m {
-        ruler_quads(from, to, &screen, font, size, &mut out);
+        ruler_quads(from, to, screen, font, size, &mut out);
     }
     if let Some(protractor) = frame.protractor {
-        protractor_quads(protractor, &screen, font, size, &mut out);
+        protractor_quads(protractor, screen, font, size, &mut out);
     }
     if let Some(compass) = &frame.compass {
         let laid = screen.world_to_screen(compass.at_m);
@@ -776,9 +742,7 @@ pub(crate) fn quads_with_symbol_check(
         let world = screen.screen_to_world(cursor);
         let reference = sheet.grid_reference(world[0], world[1]);
         if screen.on_sheet(cursor)
-            && body
-                .as_ref()
-                .is_none_or(|tris| tris.iter().any(|tri| inside_triangle(cursor, *tri)))
+            && body.is_none_or(|tris| tris.iter().any(|tri| inside_triangle(cursor, *tri)))
             && !reference.is_empty()
             && let Some((width, height)) = font.and_then(|f| text_box(f, size, &reference))
         {
@@ -792,10 +756,10 @@ pub(crate) fn quads_with_symbol_check(
             };
             let mut reference_quads = Vec::new();
             readout(font, size, &reference, centre, &mut reference_quads);
-            clip_grid_quads(reference_quads, body.as_deref(), &mut out);
+            clip_grid_quads(reference_quads, body, &mut out);
         }
     }
-    (out, problems)
+    out
 }
 
 /// The pack's font as the frame draws it: its declaration and its image's pixels.
@@ -977,6 +941,18 @@ fn clip_grid_quads(quads: Vec<Quad>, body: Option<&[[[f64; 2]; 3]]>, out: &mut V
             }
         }
     }
+}
+
+/// The most lines a grid is drawn with on a sheet whose body is cut in `triangles`, or that
+/// has none.
+fn max_grid_lines(triangles: Option<usize>) -> usize {
+    triangles.map_or(MAX_GRID_QUADS, |triangles| {
+        let pieces = triangles.saturating_mul(MAX_PIECES_PER_CLIP).max(1);
+        // Spacing is shared by the two grid axes. Their final lines can round up separately.
+        (MAX_CLIPPED_GRID_QUADS / pieces)
+            .saturating_sub(1)
+            .clamp(1, MAX_GRID_QUADS)
+    })
 }
 
 /// The grid the sheet declares (`grid.square_m` from `grid.origin_m`), drawn over the image

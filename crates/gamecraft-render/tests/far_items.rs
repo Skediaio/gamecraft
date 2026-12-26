@@ -136,7 +136,7 @@ fn a_cell_of_models_and_shapes_has_one_part_per_colour_then_per_material() {
     assert_eq!(r.colour_material_count(), 2);
     // The whole cell is one merged mesh set: seen from 500 m, its crates are in it (coarsest
     // level), the slabs too, and the crates' own item draws nothing.
-    // Beyond the crates' own end (364 m) and a cell's diagonal past it.
+    // Beyond the crates' own end (364 m), where the cell's merged mesh takes over.
     let p = r
         .render(&PictureRequest {
             width: 320,

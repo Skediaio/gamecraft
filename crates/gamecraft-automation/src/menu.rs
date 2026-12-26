@@ -163,15 +163,20 @@ impl Host {
     /// Rebinds `action` to `key` through `input.bind` (replace on): what was sent and, on the
     /// menu, the refusal or its end. A key other actions have too, a press of which would act
     /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
-    /// (`input.unbind`, sent after the bind) or stays with both, and `None` binds nothing yet
-    /// and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
+    /// (`input.unbind`, sent after the bind) or stays with both (the binding is `shared`), and
+    /// `None` binds nothing yet and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
     fn rebind(&mut self, action: &str, key: &str, take: Option<bool>) -> Vec<Value> {
-        let params = json!({"action": action, "binding": key, "replace": true});
         let ask = self.clash_of(action, key);
         if let (Some(ask), None) = (&ask, take) {
             self.ask_clash(ask.clone());
             return Vec::new();
         }
+        // Kept with both, the key is the player's word that the other binding of it stays.
+        let binding = match (&ask, take) {
+            (Some(_), Some(false)) => json!({"input": key, "shared": true}),
+            _ => json!(key),
+        };
+        let params = json!({"action": action, "binding": binding, "replace": true});
         let (entry, mut error) = sent(self, "input.bind", params);
         let mut out = vec![entry];
         if error.is_none() && take == Some(true) {
@@ -224,7 +229,8 @@ impl Host {
         let own = map.action(action)?;
         let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
         let mut after = map.clone();
-        after.bind(action, binding, true).ok()?;
+        // As it would be with both: a binding that would give way is asked about too.
+        after.bind(action, binding.sharing(), true).ok()?;
         let at = (own.id.to_string(), binding.input, binding.modifiers);
         Some(gamecraft_project::menu::ClashAsk {
             action: own.id.to_string(),
@@ -362,6 +368,7 @@ impl Preview {
     pub fn apply(&self, values: &mut gamecraft_project::menu::Values) {
         if self.selected.is_some() {
             values.selected = self.selected.clone();
+            values.follow = true;
         }
         if self.hover.is_some() {
             values.hover = self.hover.clone();
@@ -480,6 +487,7 @@ pub(crate) fn act(host: &mut Host, params: &Value) -> Result<Value, String> {
                         .menu_view()
                         .and_then(|v| Nav::Down.step(&v.targets(), None));
                     host.session_mut().menu_select(first);
+                    host.session_mut().menu_follow();
                 }
             }
         }
@@ -1003,6 +1011,7 @@ fn nav(host: &mut Host, dir: Nav) -> Result<Vec<Value>, String> {
         host.session_mut().menu_cue("hover");
     }
     host.session_mut().menu_select(to);
+    host.session_mut().menu_follow();
     Ok(Vec::new())
 }
 

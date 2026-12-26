@@ -96,6 +96,11 @@ pub struct Manifest {
     /// export copies them (`docs/design/projects.md`, *An export*). Default none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_in_play: Vec<String>,
+    /// What the player's settings are in this game until the player chooses, by name
+    /// (`{"optic_sensitivity": 0.5}`; [`crate::player::read_defaults`],
+    /// `docs/design/locale.md`, *A game's own defaults*). Default none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Value>,
 }
 
 /// Most entries of [`Manifest::named_in_play`]: a folder is one.
@@ -395,6 +400,7 @@ impl Manifest {
             icon: None,
             fonts: None,
             named_in_play: Vec::new(),
+            settings: BTreeMap::new(),
         }
     }
 
@@ -499,6 +505,8 @@ impl Manifest {
                 .validate()
                 .map_err(|what| ProjectError::in_file(file, what))?;
         }
+        crate::player::read_defaults(&self.settings)
+            .map_err(|what| ProjectError::in_file(file, what))?;
         self.sounds
             .validate()
             .map_err(|what| ProjectError::in_file(file, what))?;

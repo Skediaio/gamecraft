@@ -49,7 +49,9 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
             "{revision, hold_ms, actions: [{id, label, group, kind: \"button\" | \"axis\" | \
              \"relative\", output: \"input\" | \"window\", owner: \"engine\" | \"pack\", \
              source: \"default\" | \"pack\" | \
-             \"user\", bindings: [{input, modifiers: [names], trigger, scale, source}]}]}; \
+             \"user\", bindings: [{input, modifiers: [names], trigger, scale, source}], \
+             gave_way: [{input, to: [actions]}]}]}; `gave_way` are its bindings that do \
+             nothing now, the user having chosen their key for the actions of `to`; \
              `hold_ms` is how long a button must be held for a `hold` (and past which a press \
              is no `click`): the top layer that says it, else 200",
             json!({}),
@@ -60,9 +62,14 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
             "Binds a device input to an action in the user's own overrides: added to the \
              action's bindings, or with `replace` as its only one. The list starts as a copy of \
              what the layers below give the first time the action is touched, so one binding \
-             moves nothing else; a binding that is already there changes nothing. The same \
-             input with the same modifiers on another action is a conflict: it is reported in \
-             the answer and by input.conflicts, never overwritten.",
+             moves nothing else; a binding that is already there changes nothing. A key does \
+             what the user chose: a pack's or the engine's binding of the same input and \
+             modifiers to another action gives way (`took_from` names the actions, \
+             input.actions lists it under `gave_way`) and comes back when this one is reset; \
+             with `shared: true` in the binding both keep it. Keys of driving and of the game \
+             master's mode do not give way to those of playing on foot, nor the other way \
+             round. What two actions still share is a conflict, reported in the answer and by \
+             input.conflicts.",
             vec![
                 param_action("The action's id (input.actions lists them).", true),
                 gamecraft_engine::param(
@@ -71,7 +78,7 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                     "`KeyW`, `ctrl+WheelUp` (the last item is the input, the ones before it are \
                      modifiers: ctrl, shift, alt), or an object {input, modifiers: [names], \
                      trigger: press | release | hold | click | toggle | double_tap | \
-                     long_press, scale}: a trigger is for a button (click: a short press flips \
+                     long_press, scale, shared}: a trigger is for a button (click: a short press flips \
                      the action on its release, a longer one is a hold's), a scale (1, -1, 0.5) \
                      for an axis.",
                 )
@@ -84,6 +91,7 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                 .default(json!(false)),
             ],
             "{action, changed, source, bindings: [{input, modifiers, trigger, scale, source}], \
+             gave_way: [{input, to: [actions]}], took_from: [actions], \
              conflicts: [{input, modifiers, actions: [{action, source}]}]}",
             json!({"action": "reload", "binding": "KeyR"}),
         ),
@@ -103,6 +111,7 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                 ),
             ],
             "{action, changed, source, bindings: [{input, modifiers, trigger, scale, source}], \
+             gave_way: [{input, to: [actions]}], took_from: [actions], \
              conflicts: [{input, modifiers, actions: [{action, source}]}]}",
             json!({"action": "interact", "binding": "KeyE"}),
         ),
@@ -116,7 +125,7 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                 false,
             )],
             "{reset: [ids], actions: [{action, source, bindings: [{input, modifiers, trigger, \
-             scale, source}], conflicts}]}",
+             scale, source}], gave_way, took_from, conflicts}]}",
             json!({"action": "interact"}),
         ),
         host_spec(

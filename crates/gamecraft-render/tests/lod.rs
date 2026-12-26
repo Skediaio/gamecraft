@@ -935,15 +935,15 @@ fn a_live_view_counts_at_its_quality_s_distances_and_a_picture_at_the_written_on
     r.set_quality(Quality::High);
     let m = only(&r.count_models(&camera, 4.0 / 3.0));
     assert_eq!((m.drawn, m.culled), (2, 1), "{m:?}");
-    // The crate's own end is the size rule's (364 m); where its cell's merged mesh takes
-    // over, a cell's diagonal past it (545 m) is where the crate's own item ends.
+    // The crate's own end is the size rule's (364 m), and its cell's merged mesh takes over at
+    // the farthest end in the cell: the same.
     let m = only(&r.count_models(&camera, 4.0 / 3.0));
     assert!(
-        close(m.own_until_m[0], 364.5) && close(m.until_m[0], 364.5 + 128.0 * 2f64.sqrt()),
+        close(m.own_until_m[0], 364.5) && close(m.until_m[0], 364.5),
         "{m:?}"
     );
-    // Medium: the renderer halves every distance, the cells' take-over included (the item
-    // ends at 273 m), so the crate at 300 m is beyond its own item: the merged mesh of its
+    // Medium: the renderer halves every distance, the cells' take-over included (at
+    // 182 m), so the crate at 300 m is beyond its own item: the merged mesh of its
     // cell draws it instead.
     r.set_quality(Quality::Medium);
     let m = only(&r.count_models(&camera, 4.0 / 3.0));
@@ -1359,14 +1359,14 @@ fn a_model_is_merged_at_its_coarsest_level_and_a_reupload_builds_its_cells_again
         };
         add(&mut w, &format!("Thing {i}"), ASSET, [x, 0.0, z], |m| {
             m.lod_distances_m = Some(vec![20.0, 60.0]);
-            m.draw_distance_m = Some(150.0);
+            m.draw_distance_m = Some(300.0);
         });
     }
     r.provide_asset(ASSET, named());
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
     assert_eq!(r.hlod_builds(), 2, "one merged mesh per cell");
-    // A model with a draw distance of its own (150 m): the merged mesh takes over at the least
-    // distance, 300 m, beyond it.
+    // A model with a draw distance of its own that reaches the least distance at which a
+    // merged mesh takes over, 300 m (one that ends sooner is in none: `far_band`).
     let near = view([20.0, 40.0, 500.0], [20.0, 0.0, 4.0]);
     let p = picture(&mut r, near);
     // The cell at z = 900 is behind the camera; the cell at z = 4 is 500 m away: drawn.

@@ -40,7 +40,7 @@
 //! merged, as before.
 
 use super::{
-    CellMeshes, FailedModel, FarMount, IdMap, ModelPart, Placed, PlantPart, ResidentModel,
+    CellMeshes, FailedModel, FarModels, ModelPart, Placed, PlantPart, ResidentModel,
     asset_material, cell_meshes, merge, placed,
 };
 use crate::hlod::{Cell, MAX_CELL_VERTICES, Merged};
@@ -771,13 +771,13 @@ impl FarCache {
         members: &[EntityId],
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-        mounts: &IdMap<Vec<FarMount>>,
+        models: &FarModels,
         coarsest: &mut Coarsest,
     ) -> CellMeshes {
         if self.files.is_none() {
-            return cell_meshes(members, world, resident, mounts, coarsest);
+            return cell_meshes(members, world, resident, models, coarsest);
         }
-        let (sources, _) = placed(members, world, resident, mounts, coarsest);
+        let (sources, _) = placed(members, world, resident, models, coarsest);
         self.meshes(cell, false, &sources, resident, coarsest)
     }
 
@@ -916,7 +916,7 @@ mod tests {
             &members,
             w,
             &BTreeMap::new(),
-            &IdMap::default(),
+            &FarModels::default(),
             &mut Coarsest::default(),
         )
         .0

@@ -910,6 +910,34 @@ mod tests {
                 "vars": {"score": 3}
             })
         );
+        // `gm.characters`: the ask that names a character the seat does not hold runs, and its
+        // answer has no row of it and names it nowhere else.
+        let asked = json!({"ids": [1, 3], "sees": true});
+        assert_eq!(
+            knowledge.check_params("gm.characters", 7, &asked, &session()),
+            Ok(())
+        );
+        let (rows, _) = cut(
+            &knowledge,
+            "gm.characters",
+            json!({
+                "playing": true, "tick": 3,
+                "characters": [
+                    {"id": 1, "name": "Crate", "team": null, "position": [0.0, 0.0, 0.0], "sees": [3], "target": 3},
+                    {"id": 3, "name": "Scout", "team": "red", "position": [0.0, 0.0, 0.0], "sees": [1]}
+                ]
+            }),
+            asked,
+        );
+        assert_eq!(
+            rows.unwrap(),
+            json!({
+                "playing": true, "tick": 3,
+                "characters": [
+                    {"id": 1, "name": "Crate", "team": null, "position": [0.0, 0.0, 0.0], "sees": [], "target": null}
+                ]
+            })
+        );
     }
 
     #[test]

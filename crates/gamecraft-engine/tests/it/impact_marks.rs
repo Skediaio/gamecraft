@@ -505,3 +505,66 @@ fn a_round_that_glances_off_the_ground_leaves_one_scuff_along_its_way_and_no_hol
     // Nobody looking at the marks changes nothing of the simulation.
     assert_eq!(hash_of(false), hash_of(true));
 }
+
+#[test]
+fn a_man_shot_dead_stops_nothing_where_he_stood_and_no_mark_stays_in_the_air() {
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    let man = id(run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Man", "position": [0, 0, -3], "components": [
+            {"type": "character"}, {"type": "health"}, {"type": "hit_zones"}]}),
+    ));
+    run(&mut s, "sim.start", json!({}));
+    let fire = |s: &mut Session, times: usize| {
+        for _ in 0..times {
+            run(s, "sim.fire", json!({"entity": gun}));
+            run(s, "sim.step", json!({"ticks": 10}));
+        }
+    };
+    fire(&mut s, 3);
+    assert!(
+        s.live()
+            .unwrap()
+            .world()
+            .entity(eid(man))
+            .unwrap()
+            .is_down()
+    );
+    run(&mut s, "sim.step", json!({"ticks": 200}));
+    let on_him = s.placed_marks().len();
+    assert!(on_him >= 1);
+    for up in [0.8, 0.9, 1.2, 1.5, 1.65, 1.75] {
+        let hit = run(
+            &mut s,
+            "query.raycast",
+            json!({"origin": [0, up, 0], "direction": [0, 0, -1], "max_m": 10}),
+        );
+        assert_eq!(hit["hit"], false, "{up} m over his place: {hit}");
+    }
+    fire(&mut s, 4);
+    let marks = s.placed_marks();
+    assert_eq!(
+        marks.len(),
+        on_him,
+        "four rounds over him left a mark: {marks:?}"
+    );
+    assert!(marks.iter().all(|m| m.point[1] < 0.75), "{marks:?}");
+    // He is taken out of the world, and his marks go with him.
+    run(&mut s, "entity.remove", json!({"id": man}));
+    assert!(s.placed_marks().is_empty());
+}
+
+#[test]
+fn a_wall_that_is_taken_away_takes_its_marks_with_it() {
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s);
+    add_wall(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"ticks": 30}));
+    assert_eq!(s.placed_marks().len(), 2);
+    run(&mut s, "entity.remove", json!({"id": "Wall"}));
+    assert!(s.placed_marks().is_empty());
+}

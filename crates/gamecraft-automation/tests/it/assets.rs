@@ -2931,3 +2931,132 @@ fn asset_list_says_how_hands_hold_a_weapon_and_what_a_body_reloads_it_by() {
     let plain = held("models/crate.glb");
     assert!(plain.get("fingers").is_none() && plain.get("reload_clip").is_none());
 }
+
+/// The paths of a listing's assets and textures together, in the order of the listing.
+fn listed(list: &Value) -> Vec<String> {
+    let of = |key: &str| {
+        let rows = list[key].as_array().unwrap();
+        rows.iter()
+            .map(|a| a["path"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut out = of("assets");
+    out.extend(of("textures"));
+    out.sort();
+    out
+}
+
+#[test]
+fn asset_list_gives_a_part_by_pack_kind_path_and_use() {
+    let (_dir, mut h) = rifle_and_sight("asset-list-parts");
+    let whole = ok(&mut h, "asset.list", json!({}));
+    let all = listed(&whole);
+    assert!(all.len() > 3, "{all:?}");
+    assert_eq!(whole["total"], json!(all.len()));
+    assert_eq!(whole["next"], Value::Null);
+    let models = ok(&mut h, "asset.list", json!({"kind": "model"}));
+    let rows = models["assets"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() < all.len());
+    assert!(rows.iter().all(|a| a["kind"] == json!("model")));
+    // A filter leaves the rows as they are in the whole.
+    for row in rows {
+        assert!(whole["assets"].as_array().unwrap().contains(row));
+    }
+    let start = ok(&mut h, "asset.list", json!({"path": "models/ri"}));
+    assert_eq!(listed(&start), ["models/rifle.glb"]);
+    let pack = rows[0]["pack"].as_str().unwrap().to_string();
+    assert_eq!(
+        listed(&ok(&mut h, "asset.list", json!({"pack": pack}))),
+        all
+    );
+    // The rifle is placed, and both textures are of a model of the store.
+    let unused = ok(&mut h, "asset.list", json!({"unused": true}));
+    assert_eq!(listed(&unused), ["models/lens.glb", "models/sight.glb"]);
+    let both = ok(
+        &mut h,
+        "asset.list",
+        json!({"unused": true, "kind": "model", "path": "models/s", "short": true}),
+    );
+    assert_eq!(listed(&both), ["models/sight.glb"]);
+    assert_eq!(both["total"], json!(1));
+    let textures = ok(&mut h, "asset.list", json!({"kind": "texture"}));
+    assert_eq!(textures["assets"], json!([]));
+    assert_eq!(textures["textures"], whole["textures"]);
+}
+
+#[test]
+fn asset_list_s_pages_are_the_whole_once_in_one_order_and_the_short_form_is_small() {
+    let (_dir, mut h) = rifle_and_sight("asset-list-pages");
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Ghost", "position": [5, 0, 0],
+               "components": [{"type": "model", "asset": "models/gone.glb"}]}),
+    );
+    let whole = ok(&mut h, "asset.list", json!({}));
+    let all = listed(&whole);
+    let mut seen = Vec::new();
+    let mut after = Value::Null;
+    loop {
+        let mut asked = json!({"limit": 2});
+        if !after.is_null() {
+            asked["after"] = after.clone();
+        }
+        let page = ok(&mut h, "asset.list", asked);
+        let paths = listed(&page);
+        assert!(paths.len() <= 2, "{paths:?}");
+        assert_eq!(page["total"], json!(all.len()), "of all the pages");
+        let missing = page["missing"].as_array().unwrap().len();
+        assert_eq!(missing, usize::from(after.is_null()), "the first page's");
+        seen.extend(paths);
+        after = page["next"].clone();
+        if after.is_null() {
+            break;
+        }
+        assert_eq!(after.as_str(), seen.last().map(String::as_str));
+        assert!(seen.len() <= all.len());
+    }
+    assert_eq!(seen, all);
+    let short = ok(&mut h, "asset.list", json!({"short": true}));
+    assert_eq!(listed(&short), all);
+    for (row, of) in short["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(whole["assets"].as_array().unwrap())
+    {
+        for gone in ["collider", "animations", "skeleton", "nodes", "lods"] {
+            assert!(row.get(gone).is_none(), "{gone}: {row}");
+        }
+        for (key, value) in row.as_object().unwrap() {
+            assert_eq!(value, &of[key], "{key}");
+        }
+        assert!(row.get("problem").is_some() && row.get("bytes").is_some());
+    }
+    assert!(short.to_string().len() * 2 < whole.to_string().len());
+}
+
+#[test]
+fn asset_list_refuses_a_wrong_filter_naming_it() {
+    let (_dir, mut h) = rifle_and_sight("asset-list-bad");
+    for (params, says) in [
+        (
+            json!({"kind": "modle"}),
+            ["`kind`", "the nearest is \"model\""],
+        ),
+        (json!({"kind": 3}), ["kind", "string"]),
+        (json!({"pack": "nobody"}), ["`pack`", "packs with assets"]),
+        (json!({"limit": 0}), ["`limit`", "1 to 10000"]),
+        (json!({"limit": 2.5}), ["`limit`", "integer"]),
+        (json!({"limit": -1}), ["`limit`", "1 to 10000"]),
+        (json!({"after": 7}), ["after", "string"]),
+        (json!({"unused": "yes"}), ["unused", "boolean"]),
+        (json!({"short": 1}), ["short", "boolean"]),
+        (json!({"prefix": "models/"}), ["prefix", "path"]),
+    ] {
+        let e = err(&mut h, "asset.list", params.clone());
+        for part in says {
+            assert!(e.contains(part), "{params}: {e} lacks {part}");
+        }
+    }
+}

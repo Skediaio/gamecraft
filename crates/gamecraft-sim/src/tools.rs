@@ -50,10 +50,15 @@
 //!   ground ahead of it is cut, and every tool hangs from its machine through joints.
 //! - **Cut or hold.** Resistance within the capacity: the way is cut. Above it: nothing is
 //!   cut, the actuators of the chain are commanded to hold where they are, and the tool is
-//!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. The
-//!   ground holds the edge back in two cases: a tool that is held (stalled, or full), and one
-//!   that something else than its own drives carries in (a blade on a body that falls or is
-//!   driven, a bucket whose machine tips over). It is dry resistance, against the way the
+//!   **stalled** ([`ToolRead::stalled`]): rock stalls a bucket that sand lets pass. A way
+//!   that comes out of the ground is never held: steeper than the plane the ground breaks
+//!   along up to its surface (45 degrees less half its angle of repose), it lifts what lies
+//!   on the tool; pressed down against its drives, the ground still carries it
+//!   ([`crate::physics::Physics::bear_at`]). Held by the depth it stood at (until
+//!   2026-12-24), a bucket sunk in firm ground stayed there for good, whatever its boom was
+//!   asked. The ground holds the edge back in two cases: a tool that is held (stalled, or
+//!   full), and one that something else than its own drives carries in (a blade on a body
+//!   that falls or is driven, a bucket whose machine tips over). It is dry resistance, against the way the
 //!   edge really moves, with the resistance or what stops the edge, whichever is less, and
 //!   the solver works it out with the joints
 //!   ([`crate::physics::Physics::resist_at`]).
@@ -169,6 +174,14 @@ pub const TOOL_DRIVE_ARRIVED_DEG: f64 = 0.5;
 
 /// [`TOOL_DRIVE_ARRIVED_DEG`] for a slider, metres.
 pub const TOOL_DRIVE_ARRIVED_M: f64 = 0.005;
+
+/// How far from its target an actuator of a hinge is at least, degrees, for a tool in the
+/// ground to count as ordered out of it: a held arm gives about one under a machine that
+/// leans on it.
+pub const TOOL_ORDER_DEG: f64 = 2.0;
+
+/// [`TOOL_ORDER_DEG`] for a slider, metres.
+pub const TOOL_ORDER_M: f64 = 0.02;
 
 /// How much lower than the edge a moving tool cuts the ground before it, metres: soil fails
 /// a little under a cutting edge, and an edge that scrapes the very floor it cut drags on
@@ -289,6 +302,55 @@ pub struct ToolRead {
     /// The side the load presses on most: `tail`, `front`, `left` or `right`; empty for a
     /// blade or a tool whose edge gives no way to a side.
     pub presses_on: &'static str,
+}
+
+/// Soil that left a tool in the last tick ([`Sim::soil_falls`]): how much, over which line,
+/// where it lands and which soil. A reading for who shows it (`docs/design/effects.md`,
+/// *Falling soil*): the soil itself is already where it goes, in the ground or in a load, and
+/// nothing of this is hashed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoilFall {
+    /// The entity whose tool let it go.
+    pub entity: EntityId,
+    /// How it left.
+    pub how: FallKind,
+    /// The line it leaves over, its two ends in the world, metres: a bucket's lip, a body's
+    /// tail, the top of a wall, the foot of the ridge before a blade.
+    pub line: [[f64; 3]; 2],
+    /// The middle of where it comes down, in the world, metres.
+    pub lands: [f64; 3],
+    /// How far round `lands` it comes down, metres.
+    pub foot_m: f64,
+    /// What left this tick, cubic metres.
+    pub volume_m3: f64,
+    pub soil: String,
+    /// The body it falls into; `None` where it falls on the ground.
+    pub onto: Option<EntityId>,
+}
+
+/// How soil left a tool ([`SoilFall`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FallKind {
+    /// Let go by a bucket tilted past its dump angle, or through the tail of a body.
+    Dump,
+    /// Let go by a bucket over a body that has no room for it: past the body's tail.
+    Beside,
+    /// Over a wall, from the heap above it.
+    Spill,
+    /// Off the ridge a blade or a full bucket pushes before it.
+    Push,
+}
+
+impl FallKind {
+    /// Its name in an answer.
+    pub fn name(self) -> &'static str {
+        match self {
+            FallKind::Dump => "dump",
+            FallKind::Beside => "beside",
+            FallKind::Spill => "spill",
+            FallKind::Push => "push",
+        }
+    }
 }
 
 /// What the simulation keeps of a tool from one tick to the next: in the state hash under
@@ -472,6 +534,12 @@ impl Sim {
             .into_iter()
     }
 
+    /// The soil that left the tools in the last tick, in the order they let it go; empty in a
+    /// tick in which none did.
+    pub fn soil_falls(&self) -> &[SoilFall] {
+        &self.soil_falls
+    }
+
     /// A tool's reading before its first step: where its edge is, what it may hold, and
     /// nothing done.
     fn at_rest(&self, id: EntityId) -> Option<ToolRead> {
@@ -552,6 +620,7 @@ impl Sim {
     /// dumps, cuts, carries, pushes, receives or is held (the module's docs); then what was
     /// set down is settled and the ground follows.
     pub(crate) fn step_tools(&mut self) {
+        self.soil_falls.clear();
         if self.tool_ids.is_empty() {
             return;
         }
@@ -661,6 +730,16 @@ impl Sim {
                             dumped = out;
                             kept.dumping = Some(rate);
                             ground_moved = true;
+                            self.soil_falls.push(SoilFall {
+                                entity: id,
+                                how: FallKind::Dump,
+                                line: [a, b],
+                                lands: [centre[0], middle[1], centre[1]],
+                                foot_m: reach,
+                                volume_m3: out,
+                                soil: soil.clone(),
+                                onto: None,
+                            });
                             settle_round.push(pour_round(centre, reach, cell));
                             self.let_go_of_load(id, out, load_now);
                             weigh.push(id);
@@ -879,6 +958,20 @@ impl Sim {
                         if rest > 0.0 {
                             ground_moved = true;
                             settle_round.push(pour_round(centre, reach, cell));
+                            self.soil_falls.push(SoilFall {
+                                entity: id,
+                                how: if body.is_some() {
+                                    FallKind::Beside
+                                } else {
+                                    FallKind::Dump
+                                },
+                                line: [a, b],
+                                lands: [centre[0], middle[1], centre[1]],
+                                foot_m: reach,
+                                volume_m3: rest,
+                                soil: soil.clone(),
+                                onto: None,
+                            });
                         }
                         self.let_go_of_load(id, out, load_now);
                         weigh.push(id);
@@ -886,6 +979,16 @@ impl Sim {
                             && into > 0.0
                         {
                             self.receive(body, into, &soil, per_m3 * into, &mut weigh);
+                            self.soil_falls.push(SoilFall {
+                                entity: id,
+                                how: FallKind::Dump,
+                                line: [a, b],
+                                lands: pose.position,
+                                foot_m: heap_reach_m(whole, tan_repose_of(self, &soil)),
+                                volume_m3: into,
+                                soil: soil.clone(),
+                                onto: Some(body),
+                            });
                         }
                     }
                     Err(Some(why)) => {
@@ -1279,18 +1382,17 @@ impl Sim {
             }
 
             let depth_m = deepest.max(0.0);
-            let resistance = if depth_m > 0.0 {
-                let soil = deepest_soil.as_deref().unwrap_or("earth");
-                let pressure = self
-                    .world
-                    .soil(soil)
-                    .unwrap_or(Soil::EARTH)
-                    .cut_resistance_mpa
-                    * 1.0e6;
-                pressure * length * depth_m
-            } else {
-                0.0
-            };
+            let met = self
+                .world
+                .soil(deepest_soil.as_deref().unwrap_or("earth"))
+                .unwrap_or(Soil::EARTH);
+            let resistance = met.cut_resistance_mpa * 1.0e6 * length * depth_m;
+            // Whether its drives bring the tool out of the ground: up a way steeper than the
+            // plane ground breaks along to its surface when it is pushed (45 degrees less half
+            // its angle of repose), it lifts what lies on it and cuts nothing on its way.
+            let breaks_at = deg_to_rad(45.0 - 0.5 * met.repose_deg).max(0.0).psin();
+            let comes_out = way_push.is_some_and(|u| u[1] > breaks_at)
+                && links.iter().any(|link| ordered_up(self, link, middle));
 
             // What the chain can push with along the way, and whether it is the chain's
             // actuators that move the edge along it: the head of the chain (the body no
@@ -1302,19 +1404,27 @@ impl Sim {
             let by_actuators =
                 capacity.is_finite() && of_the_head <= (1.0 - TOOL_DRIVEN_MIN_SHARE) * speed;
             let mut held = false;
+            // Whether the ground carries it from below and leaves its way up free.
+            let mut borne = false;
             // Whether the ground is cut by a chain no drive of its own moves along the way.
             let mut carried_in = false;
             if depth_m > 0.0
                 && resistance > 0.0
                 && let Some(u) = way_push
             {
-                if by_actuators && resistance > capacity {
+                let past_its_drives = by_actuators && resistance > capacity;
+                if past_its_drives && !comes_out {
                     // Held: the actuators are told to hold where they are, and nothing is
                     // cut.
                     held = true;
                     for link in &links {
                         hold_link(self, link, middle, u);
                     }
+                } else if past_its_drives {
+                    // Asked up out of ground it cannot cut: its way up is free, and what
+                    // presses it down (a machine that tips onto its bucket) the ground carries.
+                    held = measured[1] <= TOOL_STILL_MPS;
+                    borne = true;
                 } else if !ways.is_empty() {
                     let layer_was = self.world.soil.clone();
                     let moved_before = ground_moved;
@@ -1465,6 +1575,22 @@ impl Sim {
                                     settle_round.truncate(rounds);
                                     set_down = false;
                                 }
+                                if set_down
+                                    && moving
+                                    && let Some((centre, _)) = ahead
+                                {
+                                    // From before the edge, up on to the ridge.
+                                    self.soil_falls.push(SoilFall {
+                                        entity: id,
+                                        how: FallKind::Push,
+                                        line: [a, b],
+                                        lands: [centre[0], middle[1], centre[1]],
+                                        foot_m: cell * 0.5,
+                                        volume_m3: pushed,
+                                        soil: taken.soil.clone(),
+                                        onto: None,
+                                    });
+                                }
                                 if !set_down && let Some(across) = across_unit {
                                     let tan = tan_repose_of(self, &taken.soil);
                                     // At least a cell: a disc of half a cell may hold no
@@ -1523,7 +1649,11 @@ impl Sim {
                 // drives carries it in (a blade that falls or is driven, a machine that tips
                 // over its bucket), and where it cannot be cut: against the way the edge
                 // really moves, which need not be the way its drives are asked to go.
-                if held || carried_in {
+                if borne {
+                    if let Err(why) = self.physics.bear_at(id, middle) {
+                        self.problem(why.to_string());
+                    }
+                } else if held || carried_in {
                     let against = if measured_speed > TOOL_STILL_MPS {
                         measured
                     } else {
@@ -1583,12 +1713,44 @@ impl Sim {
         if ground_moved {
             self.reground(layer_before.as_ref());
         }
+        self.land_the_falls();
         for id in weigh {
             let mass_kg = self.carried_kg(id);
             if let Err(why) = self.physics.weigh(id, mass_kg) {
                 self.problem(why.to_string());
             }
         }
+    }
+
+    /// How high what fell this tick comes down, once the ground is the tick's: on the ground,
+    /// on the box of the body it falls into, and off the crest of the ridge a tool pushes.
+    fn land_the_falls(&mut self) {
+        let mut falls = std::mem::take(&mut self.soil_falls);
+        let ground = |x: f64, z: f64| self.heights.as_ref().and_then(|h| h.height_at(x, z));
+        for fall in &mut falls {
+            if fall.how == FallKind::Push {
+                for end in &mut fall.line {
+                    if let Some(y) = ground(end[0], end[2]) {
+                        end[1] = y;
+                    }
+                }
+            }
+            let height = match fall.onto {
+                Some(body) => self.physics.pose(body).ok().map(|pose| {
+                    let tall = self
+                        .world
+                        .entity(body)
+                        .and_then(Entity::shape)
+                        .map_or(0.0, |shape| shape.size[1]);
+                    to_world(&pose, [0.0, tall, 0.0])[1]
+                }),
+                None => ground(fall.lands[0], fall.lands[2]),
+            };
+            if let Some(height) = height {
+                fall.lands[1] = height;
+            }
+        }
+        self.soil_falls = falls;
     }
 
     /// What the walls of `id`'s tool hold when its load lies level, cubic metres, and how
@@ -1626,16 +1788,17 @@ impl Sim {
         // of its cone, beside the wall.
         let whole = rate * TOOL_SPILL_TICKS;
         let reach = heap_reach_m(whole, heap.tan_repose).max(frame.cell * 0.5);
-        let beside = self.world.entity(id).and_then(Entity::shape).map(|shape| {
-            beside_side(
-                frame.pose,
-                frame.turn,
-                shape.size,
-                side_normal(press.toward, frame.facing),
-                reach,
-            )
+        let side = side_normal(press.toward, frame.facing);
+        let beside = self.world.entity(id).and_then(|entity| {
+            let size = entity.shape()?.size;
+            let centre = beside_side(frame.pose, frame.turn, size, side, reach);
+            let wall = entity
+                .tool()
+                .and_then(|tool| self.struck_of(id, tool).1)
+                .unwrap_or(size[1]);
+            Some((centre, wall_top(frame.pose, size, side, wall)))
         });
-        let Some(centre) = beside else {
+        let Some((centre, line)) = beside else {
             return (0.0, false);
         };
         match self.world.soil_pour_heap(centre, reach, out, &heap.soil) {
@@ -1643,6 +1806,16 @@ impl Sim {
                 kept.spilling = Some(rate);
                 settle_round.push(pour_round(centre, reach, frame.cell));
                 self.let_go_of_load(id, out, heap.load_now);
+                self.soil_falls.push(SoilFall {
+                    entity: id,
+                    how: FallKind::Spill,
+                    line,
+                    lands: [centre[0], line[0][1], centre[1]],
+                    foot_m: reach,
+                    volume_m3: out,
+                    soil: heap.soil.clone(),
+                    onto: None,
+                });
                 (out, true)
             }
             Err(why) => {
@@ -2029,6 +2202,33 @@ fn driving(sim: &Sim, link: &Link, rotary: bool) -> bool {
     }
 }
 
+/// Whether the actuator of `link` has an order that lifts the point `middle`: an axis given
+/// that way (a key held), or a target that lies further than [`TOOL_ORDER_DEG`]
+/// ([`TOOL_ORDER_M`] for a slider) that way. Nearer than that is what a drive gives under a
+/// load, not an order.
+fn ordered_up(sim: &Sim, link: &Link, middle: [f64; 3]) -> bool {
+    let (Some(pose), Some(kept), Ok(now)) = (
+        link.pose,
+        sim.actuators.get(&link.entity),
+        sim.physics.joint(link.entity),
+    ) else {
+        return false;
+    };
+    let (way, least) = match &link.joint.kind {
+        JointKind::Revolute(_) => (wrap_deg_signed(kept.target - now.angle_deg), TOOL_ORDER_DEG),
+        _ => (kept.target - now.offset_m, TOOL_ORDER_M),
+    };
+    let axis = sim.actuator_axis_of(link.entity);
+    let ordered = if axis != 0.0 {
+        axis
+    } else if way.abs() > least {
+        way
+    } else {
+        0.0
+    };
+    ordered * motion_of(&link.joint, &pose, middle)[1] > 0.0
+}
+
 /// The speed a link's drive is asked to go at this tick, in the joint's own units (radians
 /// or metres a second): an actuator's while it is going somewhere ([`driving`]), and a
 /// motor's target. An actuator at its target holds its place, correcting its droop by small
@@ -2348,6 +2548,22 @@ fn beside_side(
         .unwrap_or([0.0, 0.0, -1.0]);
     let at = TOOL_DUMP_GAP_M + radius_m + TOOL_HEAP_SKIRT_M;
     [face[0] + out[0] * at, face[2] + out[2] * at]
+}
+
+/// The top of the wall a heap goes over, its two ends in the world: `wall_m` over the floor
+/// of the box of `size` at `pose`, on the side whose outward normal is `side`.
+fn wall_top(pose: &Pose, size: [f64; 3], side: [f64; 3], wall_m: f64) -> [[f64; 3]; 2] {
+    let (hx, hz) = (size[0] * 0.5, size[2] * 0.5);
+    [1.0, -1.0].map(|end| {
+        to_world(
+            pose,
+            [
+                side[0] * hx + end * side[2] * hx,
+                wall_m,
+                side[2] * hz - end * side[0] * hz,
+            ],
+        )
+    })
 }
 
 /// The slump pass round what a tick poured: the heap's disc, grown by

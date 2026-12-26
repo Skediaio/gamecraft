@@ -291,6 +291,65 @@ fn works_on_a_running_world() {
 }
 
 #[test]
+fn variants_bound_the_different_plants_and_move_nothing() {
+    let params = json!({
+        "count": 60, "components": oak_template(), "scale_range": [0.5, 1.5], "align": "slope"
+    });
+    let mut own = example();
+    let r = scatter(&mut own, params.clone());
+    let every = placed(&own, &r);
+    let mut few = example();
+    let mut with = params;
+    with["variants"] = json!(4);
+    let r = scatter(&mut few, with.clone());
+    let shared = placed(&few, &r);
+    assert_eq!(every.len(), shared.len());
+    for (a, b) in every.iter().zip(&shared) {
+        // The seed apart, a copy is the copy it was, to the bit.
+        let mut b = (*b).clone();
+        for c in &mut b.components {
+            if let gamecraft_world::Component::Plant(p) = c {
+                p.seed = a.plant().unwrap().seed;
+            }
+        }
+        assert_eq!(**a, b);
+    }
+    // The four seeds from the template's 5 up, and a second wood of the same template shares
+    // them.
+    with["seed"] = json!(99);
+    scatter(&mut few, with);
+    let of_wood: Vec<u64> = few
+        .document()
+        .entities()
+        .filter(|e| e.name.is_empty())
+        .filter_map(|e| e.plant().map(|p| p.seed))
+        .collect();
+    assert!(of_wood.len() >= 100, "{}", of_wood.len());
+    let different: std::collections::BTreeSet<u64> = of_wood.into_iter().collect();
+    assert_eq!(different, (5..9).collect());
+}
+
+#[test]
+fn bad_variants_are_named() {
+    let mut s = example();
+    let c = oak_template();
+    for wrong in [json!(0), json!(257), json!(-1), json!(1.5), json!("many")] {
+        refuse(
+            &mut s,
+            "entity.scatter",
+            json!({"count": 3, "components": c, "variants": wrong}),
+            &["`variants`"],
+        );
+    }
+    refuse(
+        &mut s,
+        "entity.scatter",
+        json!({"count": 3, "components": c, "variants": 2, "vary_seed": false}),
+        &["`variants`", "`vary_seed`"],
+    );
+}
+
+#[test]
 fn bad_parameters_are_named() {
     let mut s = example();
     let c = oak_template();

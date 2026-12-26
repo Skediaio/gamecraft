@@ -17,8 +17,10 @@
 use crate::in_order::InOrder;
 use gamecraft_world::World;
 use gamecraft_world::named::{Looks, Named, NamedFile, visit_prefabs};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::rc::Rc;
 
 /// The files of one ask, by their paths inside `assets/`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,6 +64,10 @@ pub struct LateFiles {
     looks: Looks,
     /// The asks whose files are not handed over yet.
     order: InOrder<Fetched>,
+    /// How many files the asks named, all told.
+    named: u64,
+    /// How many files were fetched for them so far: the page's fetching counts here.
+    came: Rc<Cell<u64>>,
 }
 
 impl LateFiles {
@@ -109,7 +115,11 @@ impl LateFiles {
                 });
             }
         }
-        (wanted != Wanted::default()).then(|| (self.order.ask(), wanted))
+        if wanted == Wanted::default() {
+            return None;
+        }
+        self.named = self.named.saturating_add(wanted.paths().len() as u64);
+        Some((self.order.ask(), wanted))
     }
 
     /// The files of ask `number` came, or could not be had.
@@ -125,6 +135,21 @@ impl LateFiles {
             out.failed.extend(one.failed);
         }
         out
+    }
+
+    /// Counts the files as they are fetched, for [`Self::progress`].
+    pub fn counter(&self) -> Rc<Cell<u64>> {
+        self.came.clone()
+    }
+
+    /// The files asked for since the page loaded: how many are in and how many are not. One is
+    /// out while an ask is not handed over (a model may name textures nobody counted).
+    pub fn progress(&self) -> (u64, u64) {
+        if self.on_their_way() == 0 {
+            return (self.named, 0);
+        }
+        let came = self.came.get().min(self.named.saturating_sub(1));
+        (came, self.named - came)
     }
 
     /// How many asks are not handed over yet.
@@ -289,6 +314,25 @@ mod tests {
         let paths: Vec<String> = late.ready().files.into_iter().map(|(p, _)| p).collect();
         assert_eq!(paths, ["models/a.glb", "models/b.glb"]);
         assert_eq!(late.on_their_way(), 0);
+    }
+
+    #[test]
+    fn the_files_on_their_way_are_counted_until_they_are_handed_over() {
+        let (mut world, mut late) = page();
+        assert_eq!(late.progress(), (0, 0));
+        add(&mut world, "A", vec![model("models/a.glb")]);
+        add(&mut world, "B", vec![model("models/b.glb")]);
+        let (ask, _) = late.ask(&world).unwrap();
+        assert_eq!(late.progress(), (0, 2));
+        let came = late.counter();
+        came.set(1);
+        assert_eq!(late.progress(), (1, 1));
+        // A texture nobody named: still one out until the ask is handed over.
+        came.set(3);
+        assert_eq!(late.progress(), (1, 1));
+        late.arrive(ask, file("models/a.glb"));
+        late.ready();
+        assert_eq!(late.progress(), (2, 0));
     }
 
     #[test]

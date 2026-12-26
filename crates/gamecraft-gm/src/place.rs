@@ -236,6 +236,7 @@ fn looks(blocked: bool) -> (TracerLook, TracerLook) {
     let thin = TracerLook {
         glow_rgb: colour.map(|c| byte(c * 0.3)),
         core_rgb: colour.map(|c| byte(c * 0.7)),
+        fire: None,
     };
     (thin, TracerLook::of_color(colour))
 }

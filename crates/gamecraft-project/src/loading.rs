@@ -127,13 +127,15 @@ pub enum Stage {
     Plants,
     /// The scene being built from what the stages before made.
     Scene,
+    /// The graphics driver compiling the pipelines the world is drawn with.
+    Pipelines,
     /// Loading is over.
     Done,
 }
 
 impl Stage {
     /// Every stage, in the order loading goes through them.
-    pub const ALL: [Stage; 10] = [
+    pub const ALL: [Stage; 11] = [
         Stage::Connect,
         Stage::Snapshot,
         Stage::Start,
@@ -143,6 +145,7 @@ impl Stage {
         Stage::Plan,
         Stage::Plants,
         Stage::Scene,
+        Stage::Pipelines,
         Stage::Done,
     ];
 
@@ -158,6 +161,7 @@ impl Stage {
             Stage::Plan => "plan",
             Stage::Plants => "plants",
             Stage::Scene => "scene",
+            Stage::Pipelines => "pipelines",
             Stage::Done => "done",
         }
     }
@@ -184,7 +188,8 @@ impl Stage {
             Stage::Ground => 0.05,
             Stage::Plan => 0.3,
             Stage::Plants => 0.3,
-            Stage::Scene => 0.05,
+            Stage::Scene => 0.3,
+            Stage::Pipelines => 0.3,
             Stage::Done => 0.0,
         }
     }
@@ -247,6 +252,8 @@ impl Progress {
 pub struct Tracker {
     /// The stages this loading goes through, in order.
     stages: Vec<Stage>,
+    /// Where the bar began ([`Tracker::beginning_at`]).
+    base: f64,
     progress: Progress,
 }
 
@@ -264,6 +271,7 @@ impl Tracker {
         let first = list.first().copied().unwrap_or(Stage::Done);
         Tracker {
             stages: list,
+            base: 0.0,
             progress: Progress {
                 stage: first,
                 done: 0,
@@ -275,6 +283,14 @@ impl Tracker {
         }
     }
 
+    /// The bar begins at `fraction` (0 to 1): what came before this loading filled it so far
+    /// (a page fetches its files before there is a window), and the stages fill the rest.
+    pub fn beginning_at(mut self, fraction: f64) -> Tracker {
+        self.base = finite_or(fraction, 0.0).min(1.0);
+        self.progress.fraction = self.base;
+        self
+    }
+
     /// The stages it goes through.
     pub fn stages(&self) -> &[Stage] {
         &self.stages
@@ -284,7 +300,7 @@ impl Tracker {
     /// Nothing for a stage it was reported at, and for one behind it.
     pub fn leave_out(&mut self, stage: Stage) {
         let at = self.progress.stage;
-        let begun = self.progress.total > 0 || self.progress.fraction > 0.0;
+        let begun = self.progress.total > 0 || self.progress.fraction > self.base;
         if stage < at || (stage == at && begun) {
             return;
         }
@@ -325,7 +341,7 @@ impl Tracker {
         } else {
             0.0
         };
-        let fraction = if fraction.is_finite() { fraction } else { 0.0 };
+        let fraction = self.base + (1.0 - self.base) * finite_or(fraction, 0.0);
         self.progress.stage = stage;
         self.progress.done = done.min(total.max(done));
         self.progress.total = total;
@@ -801,6 +817,26 @@ mod tests {
 
     fn tr(t: &(Langs, String)) -> (&Langs, String) {
         (&t.0, t.1.clone())
+    }
+
+    #[test]
+    fn a_bar_goes_on_from_what_came_before() {
+        let mut t = Tracker::new(&[Stage::Files, Stage::Plants, Stage::Scene]).beginning_at(0.5);
+        assert_eq!(t.progress().fraction, 0.5);
+        t.leave_out(Stage::Files);
+        t.report(Stage::Plants, 0, 10, 0.0);
+        assert_eq!(
+            t.progress().fraction,
+            0.5,
+            "it neither jumps nor begins again"
+        );
+        t.report(Stage::Plants, 5, 10, 0.0);
+        let half = t.progress().fraction;
+        assert!(half > 0.5 && half < 1.0, "{half}");
+        t.finish(0.0);
+        assert_eq!(t.progress().fraction, 1.0);
+        let odd = Tracker::new(&[Stage::Scene]).beginning_at(f64::NAN);
+        assert_eq!(odd.progress().fraction, 0.0);
     }
 
     #[test]

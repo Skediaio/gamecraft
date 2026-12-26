@@ -64,6 +64,8 @@ pub struct Ruts {
     evicted: u64,
     /// How many times the layer changed: what a host compares to know whether to draw again.
     revision: u64,
+    /// Which layer the revision counts for; no part of the state.
+    origin: crate::LayerOrigin,
 }
 
 /// The mark of the layer in the state hash.
@@ -71,11 +73,14 @@ pub const HASH_MARK_RUTS: u64 = 0x_5275_7473_4DE4_0001;
 
 impl Ruts {
     /// An empty layer.
-    pub const EMPTY: Ruts = Ruts {
-        cells: BTreeMap::new(),
-        evicted: 0,
-        revision: 0,
-    };
+    pub fn empty() -> Ruts {
+        Ruts {
+            cells: BTreeMap::new(),
+            evicted: 0,
+            revision: 0,
+            origin: crate::LayerOrigin::default(),
+        }
+    }
 
     /// The layer a document keeps: its cells as it wrote them, sprung back from the start,
     /// each at the recovery it kept (since 2026-12-21; a cell without one, as every document
@@ -83,10 +88,10 @@ impl Ruts {
     /// one.
     pub fn from_document(deformation: Option<&Deformation>) -> Ruts {
         let Some(deformation) = deformation else {
-            return Ruts::EMPTY;
+            return Ruts::empty();
         };
         let mud = gamecraft_world::SoftGround::MUD.recovery_mps;
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         for kept in deformation.cells.iter().take(DEFORMATION_CELLS_MAX) {
             ruts.cells.insert(
                 kept.cell,
@@ -125,6 +130,12 @@ impl Ruts {
     /// How many times the layer changed since it was made.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Which layer [`Ruts::revision`] counts for: a host that drew the layer compares both
+    /// before it reads the cells again.
+    pub fn origin(&self) -> &crate::LayerOrigin {
+        &self.origin
     }
 
     /// How deep the ground is sank in `cell` at `tick`, metres: 0 where no wheel went and
@@ -278,7 +289,7 @@ mod tests {
     use super::*;
 
     fn layer(cells: &[[i64; 2]]) -> Ruts {
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         for cell in cells {
             ruts.press(*cell, 0.05, 100_000.0, 0.001, 0);
         }
@@ -287,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_pressed_cell_keeps_its_depth_its_pressure_and_the_tick_it_was_written_at() {
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         assert!(ruts.is_empty());
         assert_eq!(ruts.depth_at([0, 0], 100), 0.0);
         ruts.press([0, 0], 0.05, 120_000.0, 0.001, 10);
@@ -304,7 +315,7 @@ mod tests {
         // The held rut did not change the layer: a hash of it is the hash of the one press.
         let mut held = StateHasher::new();
         ruts.write_hash(&mut held);
-        let mut once = Ruts::EMPTY;
+        let mut once = Ruts::empty();
         once.press([0, 0], 0.05, 120_000.0, 0.001, 10);
         let mut first = StateHasher::new();
         once.write_hash(&mut first);
@@ -324,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_cell_springs_back_exactly_and_is_dropped_once_it_has_whole() {
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         ruts.press([0, 0], 0.05, 100_000.0, 0.001, 0);
         ruts.press([1, 0], 0.02, 90_000.0, 0.002, 0);
         // 0.05 m at 1 mm/s: gone in 50 s; 0.02 m at 2 mm/s in 10 s.
@@ -353,7 +364,7 @@ mod tests {
         let document = ruts.document(0).unwrap();
         let cells: Vec<[i64; 2]> = document.cells.iter().map(|kept| kept.cell).collect();
         assert_eq!(cells, [[-1, 2], [0, 0], [0, 1], [3, 0]]);
-        assert_eq!(Ruts::EMPTY.document(0), None);
+        assert_eq!(Ruts::empty().document(0), None);
         // Round trip: the document's cells are the layer's, sprung back from the start, each
         // at the recovery it was pressed with (0.001 here, the engine's snow; since
         // 2026-12-21, before every cell took the mud's).
@@ -367,7 +378,7 @@ mod tests {
 
     #[test]
     fn past_the_cap_the_oldest_rut_is_dropped_and_counted() {
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         for i in 0..(DEFORMATION_CELLS_MAX as i64 + 10) {
             ruts.press([i, 0], 0.01, 100_000.0, 0.0, 0);
         }
@@ -406,7 +417,7 @@ mod tests {
         assert_eq!(a.finish(), b.finish());
         let c = hash(&layer(&[[0, 0], [1, 1]]));
         assert_ne!(a.finish(), c.finish());
-        let empty = hash(&Ruts::EMPTY);
+        let empty = hash(&Ruts::empty());
         assert_ne!(empty.finish(), a.finish());
         let mut deeper = layer(&[[0, 0], [1, 0]]);
         deeper.press([1, 0], 0.09, 100_000.0, 0.001, 5);
@@ -422,7 +433,7 @@ mod tests {
         use gamecraft_world::SoftGround;
         let snow = SoftGround::SNOW.recovery_mps;
         let mud = SoftGround::MUD.recovery_mps;
-        let mut ruts = Ruts::EMPTY;
+        let mut ruts = Ruts::empty();
         ruts.press([0, 0], 0.05, 120_000.0, snow, 10);
         ruts.press([1, 0], 0.05, 120_000.0, mud, 10);
         let document = ruts.document(10).expect("two cells are pressed");

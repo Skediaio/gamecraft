@@ -38,26 +38,37 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The graphs a host handed over: the packs', in load order, layered by id. The engine's own
-/// `locomotion` is always there beside them. Outside the world, the state hash and the journal.
+/// `locomotion` is always there beside them. Outside the world and the state hash; the journal
+/// keeps those a run began with ([`crate::journal::Journal::graphs`]).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Setup {
-    graphs: Vec<GraphOf>,
+    graphs: Arc<Vec<GraphOf>>,
 }
 
 impl Session {
     /// Hands over the state machines of the open project
     /// ([`gamecraft_project::Project::graphs`]); the engine's own `locomotion` and `behaviour`
     /// are always there beside them, unless a pack replaced them. While playing, the
-    /// simulation gets them at once.
+    /// simulation gets them at once when they are others than before; handing over the same
+    /// again leaves a loaded save on the graphs it was played with.
     pub fn set_graphs(&mut self, graphs: Vec<GraphOf>) {
-        self.graphs.graphs = graphs;
+        if *self.graphs.graphs == graphs {
+            return;
+        }
+        self.graphs.graphs = Arc::new(graphs);
+        self.play_mut().graphs = Arc::clone(&self.graphs.graphs);
         sync_behaviour_graphs(self);
+    }
+
+    /// The packs' graphs a host handed over, without the engine's own.
+    pub(crate) fn pack_graphs(&self) -> Arc<Vec<GraphOf>> {
+        Arc::clone(&self.graphs.graphs)
     }
 
     /// Every graph there is: the packs' in load order, then the engine's own `locomotion` and
     /// `behaviour` when no pack gave or replaced them.
     pub fn graph_all(&self) -> Vec<GraphOf> {
-        let mut all = self.graphs.graphs.clone();
+        let mut all = self.graphs.graphs.to_vec();
         for (id, machine) in [
             (LOCOMOTION_ID, builtin_locomotion()),
             (BEHAVIOUR_GRAPH_ID, behaviour::builtin_graph()),
@@ -89,29 +100,29 @@ impl Setup {
     /// nobody plays.
     pub(crate) fn resolves(&self, graph: &str) -> (String, bool, Option<String>) {
         let mut graphs = Graphs::default();
-        graphs.set(self.behaviour_graphs());
+        graphs.set(behaviour_graphs(&self.graphs));
         let run = graphs.run(graph, Doing::Idle);
         (run.machine.id.clone(), run.own, run.refused)
     }
-
-    /// The packs' graphs by id, as a simulation takes them
-    /// ([`gamecraft_sim::Sim::set_behaviour_graphs`]).
-    pub(crate) fn behaviour_graphs(&self) -> Vec<(String, Arc<Machine>)> {
-        self.graphs
-            .iter()
-            .map(|g| (g.id.clone(), Arc::clone(&g.machine)))
-            .collect()
-    }
 }
 
-/// Hands the simulation the packs' graphs, by id, and puts every behaviour of the running
+/// The packs' graphs by id, as a simulation takes them
+/// ([`gamecraft_sim::Sim::set_behaviour_graphs`]).
+pub(crate) fn behaviour_graphs(graphs: &[GraphOf]) -> Vec<(String, Arc<Machine>)> {
+    graphs
+        .iter()
+        .map(|g| (g.id.clone(), Arc::clone(&g.machine)))
+        .collect()
+}
+
+/// Hands the simulation the graphs of the run, by id, and puts every behaviour of the running
 /// world on the one it names ([`gamecraft_sim::Sim::set_behaviour_graphs`]): when a host
 /// hands graphs over ([`Session::set_graphs`]) and after the running world changed
 /// ([`crate::walk::sync_walks`]); `sim.start` does the same before the first tick. A
 /// behaviour that names a graph it cannot run keeps the engine's own, and that is said in
 /// the simulation's problems. Nothing while editing.
 pub(crate) fn sync_behaviour_graphs(session: &mut Session) {
-    let packs = session.graphs.behaviour_graphs();
+    let packs = behaviour_graphs(&session.play().graphs);
     let Some(sim) = session.live_mut() else {
         return;
     };

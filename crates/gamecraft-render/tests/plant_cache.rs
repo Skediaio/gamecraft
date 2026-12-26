@@ -225,3 +225,52 @@ fn a_whole_build_after_a_change_generates_no_plant_again() {
         "the kept plants draw as freshly generated ones"
     );
 }
+
+/// A host's files in memory, shared by the renderers of a test.
+#[derive(Clone, Default)]
+struct Shelf(std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>>);
+
+impl gamecraft_render::FarLevelFiles for Shelf {
+    fn load(&mut self, name: &str) -> Option<Vec<u8>> {
+        self.0.borrow().get(name).cloned()
+    }
+    fn store(&mut self, name: &str, bytes: &[u8]) {
+        self.0.borrow_mut().insert(name.to_string(), bytes.to_vec());
+    }
+    fn writable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_host_that_keeps_plants_alone_is_handed_no_far_level_and_draws_the_same() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = earth();
+    scene(&mut world);
+    let shelf = Shelf::default();
+    let open = || {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        r.set_plant_files(Some(Box::new(shelf.clone())));
+        assert_eq!(r.sync(&world, None), Vec::<String>::new());
+        let drawn = picture(&mut r);
+        (drawn, r.plant_cache_stats(), r.far_level_cache_stats())
+    };
+    let (grown, first, far) = open();
+    assert_eq!((first.loaded, first.generated, first.written), (0, 12, 12));
+    assert_eq!(far.written, 0);
+    let (read, second, _) = open();
+    assert_eq!(
+        (second.loaded, second.generated, second.written),
+        (12, 0, 0)
+    );
+    assert_eq!(differing(&grown, &read), 0);
+    assert!(
+        shelf
+            .0
+            .borrow()
+            .keys()
+            .all(|name| name.starts_with("plant_"))
+    );
+}

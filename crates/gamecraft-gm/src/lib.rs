@@ -98,9 +98,6 @@ pub const MAX_PATROL_POINTS: usize = 32;
 pub const PANEL_REFRESH_S: f64 = 1.0;
 /// Most selected entities the panel describes (the rest are counted).
 pub const MAX_PANEL_ROWS: usize = 8;
-/// The radius around a selected character `gm.overview` is asked for, metres: it lists the
-/// characters within, which is the one asked for.
-pub const PANEL_RADIUS_M: f64 = 1.0;
 /// Most selected entities a ring is drawn around (the rest are counted).
 pub const MAX_MARKERS: usize = 100;
 /// Segments of a ring the renderer's overlay lines draw.
@@ -352,6 +349,27 @@ fn named(world: &World, id: EntityId) -> String {
     match world.entity(id) {
         Some(e) if !e.name.trim().is_empty() => e.name.clone(),
         _ => format!("entity {}", id.0),
+    }
+}
+
+/// The characters of the world a session shows, in id order: while it plays the simulation's
+/// bodies, each looked up, which is the same entities in the same order as a search of the
+/// world for its `character` components without a walk over a large world (AGENTS.md rule
+/// 18); while editing, that search of the document.
+pub(crate) fn characters_of(
+    session: &Session,
+) -> Box<dyn Iterator<Item = &gamecraft_world::Entity> + '_> {
+    match session.live() {
+        Some(sim) => Box::new(
+            sim.bodies()
+                .filter_map(|(id, _)| session.current_world().entity(id)),
+        ),
+        None => Box::new(
+            session
+                .current_world()
+                .entities()
+                .filter(|entity| entity.character().is_some()),
+        ),
     }
 }
 
@@ -664,49 +682,38 @@ impl Gm {
         self.after_change(ctx.session.current_world());
     }
 
-    /// Reads the `gm.overview` rows of the first selected characters: one ask per character,
-    /// as narrow as it goes, so a large world costs what the selection is. A failing ask is
-    /// told and keeps the rows read before.
+    /// Reads the rows of the first selected characters in one ask (`gm.characters {ids}`,
+    /// without the lists of who sees whom, which no panel shows), so a large world costs what
+    /// the selection is. A failing ask is told and keeps the rows read before.
     fn read_panel(&mut self, ctx: &mut Ctx<'_>) {
-        let mut panel = BTreeMap::new();
-        for id in self
+        let ids: Vec<u64> = self
             .selection
-            .as_slice()
-            .iter()
+            .entities(ctx.session.current_world())
             .take(MAX_PANEL_ROWS)
-            .copied()
-        {
-            let Some(entity) = ctx.session.current_world().entity(id) else {
-                continue;
-            };
-            if entity.character().is_none() {
-                continue;
-            }
-            let [x, _, z] = entity.position;
-            let params = json!({ "near": [x, z], "radius_m": PANEL_RADIUS_M });
-            match ctx.session.run("gm.overview", &params) {
-                Ok(answer) => {
-                    let row = answer
-                        .get("characters")
-                        .and_then(Value::as_array)
-                        .and_then(|rows| {
-                            rows.iter()
-                                .find(|r| r.get("id").and_then(Value::as_u64) == Some(id.0))
-                        })
-                        .cloned();
-                    if let Some(row) = row {
-                        panel.insert(id, row);
-                    }
-                }
-                Err(e) => {
-                    self.tell(format!("Error: {e}"));
-                    panel.extend(std::mem::take(&mut self.panel));
-                    self.panel = panel;
-                    return;
-                }
-            }
+            .filter(|entity| entity.character().is_some())
+            .map(|entity| entity.id.0)
+            .collect();
+        if ids.is_empty() {
+            self.panel.clear();
+            return;
         }
-        self.panel = panel;
+        match ctx.session.run("gm.characters", &json!({ "ids": ids })) {
+            Ok(answer) => {
+                self.panel = answer
+                    .get("characters")
+                    .and_then(Value::as_array)
+                    .map(|rows| {
+                        rows.iter()
+                            .filter_map(|row| {
+                                let id = row.get("id").and_then(Value::as_u64)?;
+                                Some((EntityId(id), row.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            Err(e) => self.tell(format!("Error: {e}")),
+        }
     }
 
     /// Rebuilds the HUD for `world` and tells it when the mode or the selection changed (the

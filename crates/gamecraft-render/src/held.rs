@@ -581,6 +581,20 @@ pub fn fov_zoomed_deg(field_deg: f64, aim: f64, zoom: f64) -> f64 {
     }
 }
 
+/// How much of the way across the picture a turn of the view of `field_deg` is worth against
+/// one of `of_deg`: the tangents of half of each. The view turned by this share of the degrees
+/// moves the middle of its picture by the same share of the screen. 1 for a field that is not a
+/// finite number inside (0, 180).
+pub fn turn_share(field_deg: f64, of_deg: f64) -> f64 {
+    let half = |deg: f64| {
+        (deg.is_finite() && deg > 0.0 && deg < 180.0).then(|| deg_to_rad(deg / 2.0).tan())
+    };
+    match (half(field_deg), half(of_deg)) {
+        (Some(field), Some(of)) if of > 0.0 && (field / of).is_finite() => field / of,
+        _ => 1.0,
+    }
+}
+
 /// The near plane of a view through the eyes aimed `aim` of the way (0 to 1) through the
 /// sight of `carried`: [`NEAR_EYE_M`] as always, except through a sight without a lens (an
 /// aperture or a leaf) whose hold declares a weld ([`IRON_WELD_MAX_M`] at the most): then the
@@ -2981,5 +2995,19 @@ mod tests {
         assert!(!plain.sight_is_lens && plain.lens.is_none() && plain.lens_model.is_none());
         assert_eq!(plain.sight_m, DEFAULT_SIGHT_M);
         assert_eq!(plain.focus_sight, Focus::default());
+    }
+
+    #[test]
+    fn a_turn_s_share_is_one_over_the_magnification_and_never_a_bad_number() {
+        let aimed = fov_deg(70.0, 1.0);
+        for zoom in [1.5, 4.0, 10.0] {
+            let share = turn_share(fov_zoomed_deg(aimed, 1.0, zoom), aimed);
+            assert!((share * zoom - 1.0).abs() < 1e-6, "{zoom}: {share}");
+        }
+        assert_eq!(turn_share(aimed, aimed), 1.0);
+        for bad in [0.0, -5.0, 180.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(turn_share(bad, 70.0), 1.0);
+            assert_eq!(turn_share(70.0, bad), 1.0);
+        }
     }
 }

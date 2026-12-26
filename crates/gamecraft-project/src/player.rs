@@ -320,6 +320,12 @@ impl PlayerSetting {
         })
     }
 
+    /// Whether the world gives it while the player chose none (`view.set`), so that no pack
+    /// does.
+    pub const fn is_the_world_s(self) -> bool {
+        matches!(self, PlayerSetting::Fov | PlayerSetting::View)
+    }
+
     /// The value when nobody chose one and the host says nothing; `None` for a size.
     pub fn default(self) -> Option<PlayerValue> {
         match self.takes() {
@@ -378,11 +384,71 @@ impl HostOffer {
 /// changed: a host that draws nothing keeps every setting for the window that does.
 pub type HostSettings = BTreeMap<PlayerSetting, HostOffer>;
 
+/// The defaults the packs of a game give of the player's settings, by setting: what each is
+/// until the player chooses.
+pub type PlayerDefaults = BTreeMap<PlayerSetting, PlayerValue>;
+
+/// Reads the `settings` of a pack's `pack.json`, by name. The error names the setting and what
+/// it takes; the field of view and the person are the world's to give.
+pub fn read_defaults(given: &BTreeMap<String, Value>) -> Result<PlayerDefaults, String> {
+    let mut out = PlayerDefaults::new();
+    for (name, value) in given {
+        let shown: String = name.chars().take(80).collect();
+        let setting = PlayerSetting::parse(name).ok_or_else(|| {
+            let names = PlayerSetting::ALL.into_iter();
+            let names: Vec<String> = names
+                .filter(|s| !s.is_the_world_s())
+                .map(|s| format!("`{}`", s.name()))
+                .collect();
+            format!(
+                "settings has `{shown}`, which is no setting of the player's; there are {}",
+                names.join(", ")
+            )
+        })?;
+        if setting.is_the_world_s() {
+            return Err(format!(
+                "settings has `{shown}`, which each world gives itself (the `view` of its \
+                 world.json, `view.set`)"
+            ));
+        }
+        if value.is_null() {
+            return Err(format!(
+                "settings: `{shown}` is null; it is {}, or left out",
+                setting.allowed()
+            ));
+        }
+        let value = setting.read(value).map_err(|e| format!("settings: {e}"))?;
+        out.insert(setting, value);
+    }
+    Ok(out)
+}
+
+/// Whose the value of a setting is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueFrom {
+    /// The player chose it.
+    Player,
+    /// The command line or the page's address asked it for this run.
+    Run,
+    /// A pack's `settings` give it.
+    Pack,
+    /// Nobody chose: the world's, the host's or the engine's own.
+    #[default]
+    Default,
+}
+
 /// A player setting as a menu and `ui.state` show it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlayerRow {
     /// Its value now, whoever chose it.
     pub now: Value,
+    /// Whose that value is.
+    #[serde(default)]
+    pub from: ValueFrom,
+    /// The default the game's packs give it; `None`: they say nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<Value>,
     /// What a choice steps through, as values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Value>,
@@ -412,6 +478,7 @@ impl PlayerRow {
             now: now.map_or(Value::Null, |v| v.to_json()),
             choices,
             fixed: offer.fixed.clone(),
+            ..PlayerRow::default()
         }
     }
 

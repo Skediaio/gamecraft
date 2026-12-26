@@ -1466,7 +1466,10 @@ fn every_listed_example_runs() {
             }
             crate_.set_component(gamecraft_world::Component::Vehicle(vehicle));
             fresh.session_mut().replace_document(world);
-            if matches!(id, "vehicle.inspect" | "vehicle.repair" | "vehicle.park") {
+            if matches!(
+                id,
+                "vehicle.inspect" | "vehicle.repair" | "vehicle.park" | "vehicle.right"
+            ) {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }

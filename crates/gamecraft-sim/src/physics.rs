@@ -89,9 +89,11 @@ use std::fmt;
 
 use gamecraft_math::glam::DMat3;
 use gamecraft_math::{DQuat, DVec3, Portable, StateHasher, deg_to_rad, rad_to_deg};
+use gamecraft_world::Character;
 use gamecraft_world::ConvexHull;
 use gamecraft_world::Decompose;
 use gamecraft_world::Deformation;
+use gamecraft_world::Entity;
 use gamecraft_world::EntityId;
 use gamecraft_world::HeightField;
 use gamecraft_world::SoftGround;
@@ -123,6 +125,7 @@ use rapier::geometry::{
     TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::bounding_volume::BoundingVolume;
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
 use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
@@ -137,6 +140,7 @@ use crate::chain::{self, Felt, Freedom};
 use crate::drivetrain::DrivetrainTick;
 use crate::runoff::Runoff;
 use crate::ruts::Ruts;
+use crate::stance::Posture;
 use crate::vehicle_damage::{
     FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, VehicleDamage, ZoneCard, ZoneHealth,
     ZoneRead,
@@ -3283,8 +3287,9 @@ pub struct Physics {
 struct CharacterCollider {
     body: RigidBodyHandle,
     collider: ColliderHandle,
+    /// The shape it has now: the ways to the ends of its segment and its radius.
+    half: [f64; 3],
     radius: f64,
-    half_segment: f64,
     /// The character's collision layers, as last set.
     groups: Groups,
 }
@@ -3500,8 +3505,9 @@ struct Drag {
     body: EntityId,
     /// The way it holds the point along, of length 1, on the world axes.
     way: [f64; 3],
-    /// The most it holds with, newtons.
-    most_n: f64,
+    /// The most it holds with, newtons; none for ground that carries the point and leaves its
+    /// way up free ([`Physics::bear_at`]).
+    most_n: Option<f64>,
     /// The world point it acts at.
     at: [f64; 3],
 }
@@ -3510,8 +3516,12 @@ struct Drag {
 /// second: under it the point is as good as stopped, and is held with that share of it.
 const DRAG_FULL_MPS: f64 = 0.002;
 
-/// The joint a drag is to the library for one step: a motor to rest along the way, between
-/// the world and the point, with at most the drag's force.
+/// The way up a point that is borne has free over one step, metres: more than a body moves.
+const BORNE_FREE_M: f64 = 1.0e3;
+
+/// The joint a drag is to the library for one step, between the world and the point: a motor
+/// to rest along the way with at most the drag's force, or, of a point that is borne, a stop
+/// it cannot go back over.
 fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
     let turn = DQuat::from_rotation_arc(DVec3::X, DVec3::from_array(drag.way));
     let point =
@@ -3521,9 +3531,13 @@ fn drag_joint(drag: &Drag, body: &RigidBody) -> GenericJoint {
         local_frame2: library_pose(pose_of(body)).inverse() * point,
         ..GenericJoint::default()
     };
-    data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
-    data.set_motor_velocity(JointAxis::LinX, 0.0, drag.most_n / DRAG_FULL_MPS);
-    data.set_motor_max_force(JointAxis::LinX, drag.most_n);
+    if let Some(most_n) = drag.most_n {
+        data.set_motor_model(JointAxis::LinX, MotorModel::ForceBased);
+        data.set_motor_velocity(JointAxis::LinX, 0.0, most_n / DRAG_FULL_MPS);
+        data.set_motor_max_force(JointAxis::LinX, most_n);
+    } else {
+        data.set_limits(JointAxis::LinX, [0.0, BORNE_FREE_M]);
+    }
     data
 }
 
@@ -4990,40 +5004,40 @@ impl Physics {
         });
     }
 
-    /// Keep a position-based kinematic capsule at the current character pose. Use the
-    /// same posture height as the walker, shrinking the radius when the posture is low. Its
-    /// collision layers are the character's `groups`, which let it meet pushable bodies only
-    /// ([`HIGH`]).
+    /// Keep a position-based kinematic capsule where the character's body is
+    /// ([`CharacterCapsule::of`]). Its collision layers are the character's `groups`, which
+    /// let it meet pushable bodies only ([`HIGH`]). A capsule that cannot be built (`None`, or
+    /// one that is not finite) leaves the last one in place.
     pub(crate) fn place_character(
         &mut self,
         id: EntityId,
-        feet: [f64; 3],
-        radius: f64,
-        height: f64,
+        capsule: Option<CharacterCapsule>,
         groups: Groups,
     ) {
-        let radius = radius.min(height * 0.5);
-        let half_segment = height * 0.5 - radius;
-        let [x, y, z] = feet;
-        let translation = Vector::new(x, y + height * 0.5, z);
-        if !translation.is_finite() || !radius.is_finite() || radius <= 0.0 {
+        let Some(CharacterCapsule {
+            centre,
+            half,
+            radius,
+        }) = capsule
+        else {
             return;
-        }
-        if let Some(capsule) = self.characters.get_mut(&id) {
-            if (capsule.radius, capsule.half_segment) != (radius, half_segment)
-                && let Some(collider) = self.world.colliders.get_mut(capsule.collider)
+        };
+        let translation = vector(centre);
+        if let Some(held) = self.characters.get_mut(&id) {
+            if (held.radius, held.half) != (radius, half)
+                && let Some(collider) = self.world.colliders.get_mut(held.collider)
             {
-                collider.set_shape(SharedShape::capsule_y(half_segment, radius));
-                capsule.radius = radius;
-                capsule.half_segment = half_segment;
+                collider.set_shape(segment_capsule(half, radius));
+                held.radius = radius;
+                held.half = half;
             }
-            if capsule.groups != groups
-                && let Some(collider) = self.world.colliders.get_mut(capsule.collider)
+            if held.groups != groups
+                && let Some(collider) = self.world.colliders.get_mut(held.collider)
             {
                 collider.set_collision_groups(groups.capsule());
-                capsule.groups = groups;
+                held.groups = groups;
             }
-            if let Some(body) = self.world.bodies.get_mut(capsule.body)
+            if let Some(body) = self.world.bodies.get_mut(held.body)
                 && body.translation() != translation
             {
                 body.set_translation(translation, true);
@@ -5036,7 +5050,7 @@ impl Physics {
         let body = RigidBodyBuilder::kinematic_position_based()
             .translation(translation)
             .build();
-        let collider = ColliderBuilder::capsule_y(half_segment, radius)
+        let collider = ColliderBuilder::new(segment_capsule(half, radius))
             .collision_groups(groups.capsule())
             .friction(0.0)
             .build();
@@ -5046,8 +5060,8 @@ impl Physics {
             CharacterCollider {
                 body,
                 collider,
+                half,
                 radius,
-                half_segment,
                 groups,
             },
         );
@@ -6152,6 +6166,25 @@ impl Physics {
                 "entity {id} is held back with at most {most_n} N; give a finite force above 0"
             )));
         }
+        self.drag(id, unit.to_array(), Some(most_n), at)
+    }
+
+    /// Carries the world point `at` of the dynamic body of entity `id` from below, over the
+    /// next step alone: it goes no lower and is free to rise, as a tool that stands in ground
+    /// it cannot cut. The library solves it as [`Physics::resist_at`]'s hold. Wakes the body.
+    /// A point outside the world is refused before anything changes.
+    pub fn bear_at(&mut self, id: EntityId, at: [f64; 3]) -> Result<(), SimError> {
+        self.disturb(id);
+        self.drag(id, DVec3::Y.to_array(), None, at)
+    }
+
+    fn drag(
+        &mut self,
+        id: EntityId,
+        way: [f64; 3],
+        most_n: Option<f64>,
+        at: [f64; 3],
+    ) -> Result<(), SimError> {
         within(
             id,
             "the point the body is held back at",
@@ -6164,7 +6197,7 @@ impl Physics {
         self.world_anchor_for(id)?;
         self.drags.push(Drag {
             body: id,
-            way: unit.to_array(),
+            way,
             most_n,
             at,
         });
@@ -6460,6 +6493,79 @@ impl Physics {
         vehicle.loose_seen = Vec::new();
         vehicle.soft_changed_at = None;
         Ok(())
+    }
+
+    /// Where the centre of mass of entity `id`'s body is, metres on the world axes.
+    pub(crate) fn centre_of_mass(&self, id: EntityId) -> Result<[f64; 3], SimError> {
+        Ok(vector_to_array(self.body(id)?.center_of_mass()))
+    }
+
+    /// How high the nearest fixed collider under `from` is, metres: a deck, a floor, a
+    /// ground; `None` over nothing but the terrain, which is not one of them.
+    pub(crate) fn deck_below(&self, from: [f64; 3]) -> Option<f64> {
+        let (ray, _) = ray_of(from, [0.0, -1.0, 0.0], MAX_COORDINATE_M)?;
+        let capsules: HashSet<ColliderHandle> = self
+            .characters
+            .values()
+            .map(|capsule| capsule.collider)
+            .collect();
+        self.world
+            .colliders
+            .iter()
+            .filter(|(handle, collider)| {
+                self.terrain != Some(*handle)
+                    && !capsules.contains(handle)
+                    && !collider
+                        .parent()
+                        .and_then(|parent| self.world.bodies.get(parent))
+                        .is_some_and(RigidBody::is_dynamic)
+            })
+            .filter_map(|(_, collider)| {
+                collider
+                    .shape()
+                    .cast_ray(&self.standing(collider), &ray, MAX_COORDINATE_M, true)
+            })
+            .filter(|way| way.is_finite())
+            .min_by(f64::total_cmp)
+            .map(|way| from[1] - way)
+    }
+
+    /// Whether the bodies of `placed`, each at the pose given with it, would overlap
+    /// anything they collide with that is none of them: the terrain, a solid, a body, a
+    /// character.
+    pub(crate) fn would_meet(&self, placed: &[(EntityId, Pose)]) -> Result<bool, SimError> {
+        let mut own = HashSet::new();
+        let mut parts = Vec::new();
+        for (id, pose) in placed {
+            let pose = library_pose(check_pose(*id, *pose)?);
+            for &handle in self.body(*id)?.colliders() {
+                own.insert(handle);
+                let Some(collider) = self.world.colliders.get(handle) else {
+                    continue;
+                };
+                let Some(offset) = collider.position_wrt_parent() else {
+                    continue;
+                };
+                let at = pose * *offset;
+                parts.push((collider, at, collider.shape().compute_aabb(&at)));
+            }
+        }
+        for (handle, other) in self.world.colliders.iter() {
+            if own.contains(&handle) {
+                continue;
+            }
+            let there = self.standing(other);
+            let bounds = other.shape().compute_aabb(&there);
+            for (collider, at, around) in &parts {
+                if collider.collision_groups().test(other.collision_groups())
+                    && bounds.intersects(around)
+                    && overlapping(at, collider.shape(), &there, other.shape())?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Where a ray from `origin` along `direction` (of any length) first meets the terrain,
@@ -8126,37 +8232,88 @@ impl Physics {
     }
 }
 
-/// A character's capsule where it stands: the shape and the pose the queries give it, from
-/// its feet, its radius and the height of its posture (the radius shrinks when the posture is
-/// too low to hold it, as [`Physics::place_character`] does).
-fn capsule_at(feet: [f64; 3], radius: f64, height: f64) -> Option<(SharedShape, LibraryPose)> {
-    let radius = radius.min(height * 0.5);
-    let half_segment = height * 0.5 - radius;
-    let [x, y, z] = feet;
-    if ![x, y, z, radius, half_segment]
-        .iter()
-        .all(|v| v.is_finite())
-        || radius <= 0.0
-    {
-        return None;
-    }
-    let pose = LibraryPose::from_translation(vector([x, y + height * 0.5, z]));
-    Some((SharedShape::capsule_y(half_segment, radius), pose))
+/// A character's capsule as the physics and the queries hold it: where its middle is, the way
+/// from there to the centre of its upper end (the lower end is as far the other way), and its
+/// radius. Always finite, its radius above 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterCapsule {
+    centre: [f64; 3],
+    half: [f64; 3],
+    radius: f64,
 }
 
-/// Where a ray meets the capsule of a character standing with its feet at `feet`, `radius`
-/// wide and `height` tall, within `max_m` metres; `None` for a miss or bad input. The
+impl CharacterCapsule {
+    /// The capsule of the character `entity` as `posture` has its body: upright over its feet,
+    /// as tall as the posture makes it (the radius shrinks when that is too low to hold it);
+    /// and of a character that is down its body where it lies on its side
+    /// ([`Posture::body_capsule`]). `None` for a place that is not finite, or no capsule.
+    pub fn of(
+        entity: &Entity,
+        character: &Character,
+        posture: &Posture,
+    ) -> Option<CharacterCapsule> {
+        if entity.is_down() {
+            let (a, b, radius) =
+                posture.body_capsule(entity.position, entity.rotation_y_deg, character, true);
+            let middle = |i: usize| Some(0.5 * (a.get(i)? + b.get(i)?));
+            let way = |i: usize| Some(0.5 * (b.get(i)? - a.get(i)?));
+            return CharacterCapsule {
+                centre: [middle(0)?, middle(1)?, middle(2)?],
+                half: [way(0)?, way(1)?, way(2)?],
+                radius,
+            }
+            .sound();
+        }
+        CharacterCapsule::standing(
+            entity.position,
+            character.radius_m,
+            posture.collider_height(character),
+        )
+    }
+
+    /// The capsule that stands with its feet at `feet`, `radius` wide and `height` tall.
+    pub fn standing(feet: [f64; 3], radius: f64, height: f64) -> Option<CharacterCapsule> {
+        let radius = radius.min(height * 0.5);
+        let [x, y, z] = feet;
+        CharacterCapsule {
+            centre: [x, y + height * 0.5, z],
+            half: [0.0, height * 0.5 - radius, 0.0],
+            radius,
+        }
+        .sound()
+    }
+
+    /// This capsule when it is one: finite, its radius above 0.
+    fn sound(self) -> Option<CharacterCapsule> {
+        let finite = self.centre.iter().chain(&self.half).all(|v| v.is_finite());
+        (finite && self.radius.is_finite() && self.radius > 0.0).then_some(self)
+    }
+
+    /// The library's shape and the place it is at.
+    fn placed(&self) -> (SharedShape, LibraryPose) {
+        (
+            segment_capsule(self.half, self.radius),
+            LibraryPose::from_translation(vector(self.centre)),
+        )
+    }
+}
+
+/// The capsule about the origin whose segment ends at `half` and as far the other way.
+fn segment_capsule(half: [f64; 3], radius: f64) -> SharedShape {
+    let half = vector(half);
+    SharedShape::capsule(-half, half, radius)
+}
+
+/// Where a ray meets the `capsule` of a character within `max_m` metres; `None` for a miss or bad input. The
 /// character's layers are `groups`' concern: the simulation asks only for a character its
 /// layers let a query meet.
 pub fn ray_character(
-    feet: [f64; 3],
-    radius: f64,
-    height: f64,
+    capsule: &CharacterCapsule,
     origin: [f64; 3],
     direction: [f64; 3],
     max_m: f64,
 ) -> Option<Strike> {
-    let (shape, pose) = capsule_at(feet, radius, height)?;
+    let (shape, pose) = capsule.placed();
     let (ray, unit) = ray_of(origin, direction, max_m)?;
     let hit = shape.cast_ray_and_get_normal(&pose, &ray, max_m, true)?;
     let inside = hit.time_of_impact <= 0.0;
@@ -8177,33 +8334,27 @@ pub fn ray_character(
     })
 }
 
-/// [`Physics::sweep_against`] for the capsule of a character standing at `feet`.
+/// [`Physics::sweep_against`] for the `character`'s capsule.
 pub fn sweep_character(
-    feet: [f64; 3],
-    radius: f64,
-    height: f64,
+    character: &CharacterCapsule,
     probe: &Probe,
     pose: Pose,
     to: [f64; 3],
 ) -> Result<Option<Strike>, SimError> {
-    let (capsule, at) = capsule_at(feet, radius, height)
-        .ok_or_else(|| SimError::BadInput("the character has no finite place".to_string()))?;
+    let (capsule, at) = character.placed();
     let (from, travel) = sweep_of(probe, pose, to)?;
     sweep_shape(probe, &from, travel, &*capsule, &at)
 }
 
-/// [`Physics::overlaps`] for the capsule of a character standing at `feet`.
+/// [`Physics::overlaps`] for the `character`'s capsule.
 pub fn overlaps_character(
-    feet: [f64; 3],
-    radius: f64,
-    height: f64,
+    character: &CharacterCapsule,
     probe: &Probe,
     pose: Pose,
 ) -> Result<bool, SimError> {
     probe.check()?;
     let pose = check_probe_pose(pose)?;
-    let (capsule, at) = capsule_at(feet, radius, height)
-        .ok_or_else(|| SimError::BadInput("the character has no finite place".to_string()))?;
+    let (capsule, at) = character.placed();
     overlapping(&library_pose(pose), &*probe.shape(), &at, &*capsule)
 }
 
@@ -12166,5 +12317,35 @@ mod tests {
         ] {
             assert!(physics.resist_at(BOX, way, most_n, point).is_err());
         }
+    }
+
+    #[test]
+    fn a_point_that_is_borne_goes_no_lower_and_is_free_to_rise() {
+        // The cube in the air, let go at rest, thrown down and thrown up, for a second.
+        for (thrown, rises) in [(0.0, false), (-3.0, false), (3.0, true)] {
+            let mut physics = floor_and_cube(49.5);
+            let velocity = Velocity {
+                linear: [0.0, thrown, 0.0],
+                angular: [0.0; 3],
+            };
+            physics.set_velocity(BOX, velocity).expect("a velocity");
+            let from = physics.pose(BOX).expect("the box").position[1];
+            let mut highest = from;
+            for _ in 0..60 {
+                let middle = physics.pose(BOX).expect("the box").position;
+                physics.bear_at(BOX, middle).expect("a hold");
+                physics.step();
+                let y = physics.pose(BOX).expect("the box").position[1];
+                assert!(y > middle[1] - 1e-3, "it sank from {} to {y}", middle[1]);
+                highest = highest.max(y);
+            }
+            // Thrown up at 3 m/s it rises 3 squared over twice gravity, and stays there.
+            let rise = if rises { 9.0 / (2.0 * 9.81) } else { 0.0 };
+            assert!((highest - from - rise).abs() < 0.03, "{thrown}: {highest}");
+            let end = physics.pose(BOX).expect("the box").position[1];
+            assert!((end - highest).abs() < 0.01, "{thrown}: {end}");
+        }
+        let mut physics = floor_and_cube(49.5);
+        assert!(physics.bear_at(BOX, [f64::NAN, 0.0, 0.0]).is_err());
     }
 }
