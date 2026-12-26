@@ -1,7 +1,8 @@
 //! What the parts of a falling body cost, measured before they are built
 //! (`docs/design/death.md`, *Cost*): a settling box a tick, a box tested against what is solid,
-//! and a mesh wall of 65,536 triangles built, copied and asked. A measurement: run it in a
-//! release build with `--ignored --nocapture`.
+//! and a mesh wall of 65,536 triangles built, copied and asked; and a fall through the
+//! simulation itself: the choice, a tick of falling, of settling and of resting, for a body. A
+//! measurement: run it in a release build with `--ignored --nocapture`.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,9 +13,12 @@
 
 use std::time::Instant;
 
+use gamecraft_sim::collapse::FallStage;
 use gamecraft_sim::physics::Physics;
-use gamecraft_sim::{Dynamic, Groups, Material, Pose, Probe, Shape, Velocity};
-use gamecraft_world::{EntityId, TriMesh};
+use gamecraft_sim::{Dynamic, Groups, Material, Pose, Probe, Shape, Sim, TICK_HZ, Velocity};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, TriMesh, World,
+};
 
 const GROUND: EntityId = EntityId(1);
 const WALL: EntityId = EntityId(2);
@@ -137,9 +141,10 @@ fn a_box_test_and_a_mesh_wall() {
         start.elapsed().as_secs_f64() * 1e6 / copies.len() as f64
     );
     let (points, triangles) = sheet(16, 1.0, 0.3, false);
+    let ground = TriMesh::new(points, triangles.into_iter().flatten().collect());
     let start = Instant::now();
     physics
-        .add_fixed_trimesh(GROUND, &points, &triangles, MATERIAL)
+        .add_fixed_meshes(GROUND, std::slice::from_ref(&ground), &[], MATERIAL)
         .unwrap();
     println!(
         "a patch of 16 by 16 cells of ground is built in {:.0} us",
@@ -177,4 +182,178 @@ fn a_box_test_and_a_mesh_wall() {
             start.elapsed().as_secs_f64() * 1e6 / 2000.0
         );
     }
+}
+
+/// Most bodies that settle at once, on flat ground a lattice of 1.5 m, with the block or
+/// without, standing or down from the start.
+fn men(count: u64, falls: bool, down: bool) -> World {
+    let mut world = World::new("the dead", 2026_1226);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let side = (count as f64).sqrt().ceil() as u64;
+    for n in 0..count {
+        let character = if falls {
+            Character::falling()
+        } else {
+            Character::default()
+        };
+        world
+            .add_entity(EntityDraft {
+                name: format!("Man {n}"),
+                position: [1.5 * (n % side) as f64, 0.0, 1.5 * (n / side) as f64],
+                components: vec![
+                    Component::Character(character),
+                    Component::Health(health(if down { 0.0 } else { 100.0 })),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world
+}
+
+fn health(current: f64) -> Health {
+    Health {
+        max: 100.0,
+        current,
+        armor: 0.0,
+        blood_volume_ml: None,
+        bleed_down_share: None,
+        incapacitation: None,
+    }
+}
+
+/// Downs everybody at once by a command, as `entity.set_component` does.
+fn kill_all(sim: &mut Sim) {
+    let mut next = sim.world().clone();
+    let men: Vec<EntityId> = next
+        .entities()
+        .filter(|entity| entity.character().is_some())
+        .map(|entity| entity.id)
+        .collect();
+    for id in men {
+        next.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Health(health(0.0)));
+    }
+    sim.replace_world(next).unwrap();
+}
+
+fn median_of(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_fall_through_the_simulation() {
+    let count = 64u64;
+    let us = |s: f64| s * 1e6;
+    // The tick with everybody standing: what everything else is measured against.
+    let mut sim = Sim::new(men(count, true, false)).unwrap();
+    sim.step(30);
+    let mut standing = Vec::new();
+    for _ in 0..120 {
+        let start = Instant::now();
+        sim.step(1);
+        standing.push(us(start.elapsed().as_secs_f64()));
+    }
+    let standing = median_of(&mut standing);
+    println!("standing: {standing:.0} us a tick for {count}");
+
+    // The choice: the tick they go down in, less a tick of standing, a body. Five worlds.
+    let mut choices = Vec::new();
+    let mut probes = 0;
+    for seed in 0..5 {
+        let mut world = men(count, true, false);
+        world.seed = seed;
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        kill_all(&mut sim);
+        let start = Instant::now();
+        sim.step(1);
+        let took = us(start.elapsed().as_secs_f64());
+        choices.push((took - standing) / count as f64);
+        probes = sim.tick_work().fall_probes;
+    }
+    println!(
+        "choosing: {:.0} us a body, at most ({} probes for {count})",
+        median_of(&mut choices),
+        probes
+    );
+
+    // The fall: a tick of falling, of settling and of resting, a body, against standing.
+    let mut sim = Sim::new(men(count, true, false)).unwrap();
+    sim.step(30);
+    kill_all(&mut sim);
+    let (mut falling, mut settling) = (Vec::new(), Vec::new());
+    for _ in 0..5 * TICK_HZ {
+        let start = Instant::now();
+        sim.step(1);
+        let took = us(start.elapsed().as_secs_f64());
+        let mut stages = [0usize; 2];
+        for fallen in sim.all_fallen().values() {
+            match fallen.stage {
+                FallStage::Falling => stages[0] += 1,
+                FallStage::Settling => stages[1] += 1,
+                FallStage::Resting | FallStage::Floating => {}
+            }
+        }
+        let extra = took - standing;
+        if stages[0] == count as usize {
+            falling.push(extra / count as f64);
+        }
+        if stages[1] > 0 {
+            settling.push(extra / stages[1] as f64);
+        }
+        if sim
+            .all_fallen()
+            .values()
+            .all(|f| f.stage == FallStage::Resting)
+        {
+            break;
+        }
+    }
+    println!(
+        "falling: {:.1} us a body a tick over {} ticks",
+        median_of(&mut falling),
+        falling.len()
+    );
+    println!(
+        "settling: {:.1} us a body a tick over {} ticks",
+        median_of(&mut settling),
+        settling.len()
+    );
+
+    // At rest: against the same dead without the block, and against standing.
+    let rest = |falls: bool, down: bool| {
+        let mut sim = Sim::new(men(count, falls, down)).unwrap();
+        sim.step(120);
+        let mut ticks = Vec::new();
+        for _ in 0..240 {
+            let start = Instant::now();
+            sim.step(1);
+            ticks.push(us(start.elapsed().as_secs_f64()));
+        }
+        median_of(&mut ticks)
+    };
+    let dead = rest(false, true);
+    let fallen = rest(true, true);
+    println!(
+        "at rest: {:.1} us a body a tick ({fallen:.0} for {count}, against {dead:.0} for the same dead without the block)",
+        (fallen - dead) / count as f64
+    );
+    println!(
+        "dead without the block: {:.1} us a body a tick against standing",
+        (dead - standing) / count as f64
+    );
+    println!(
+        "a record: {} bytes, with room for {} supports",
+        std::mem::size_of::<gamecraft_sim::collapse::Fallen>(),
+        4
+    );
 }
