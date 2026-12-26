@@ -88,45 +88,52 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
 
 /// The box of a body that lies `alpha` of the way from where it lay in the tick before to
 /// where it lies in the last: its sole and its size along the line, its axes turned the short
-/// way. The body went down or came up between the ticks, or either is not a box: as it is
-/// now. The box moves with the picture between two ticks, as every other body does, and not a
-/// tick at a time (`docs/design/death.md`, *The picture*).
+/// way. The body went down between the ticks (no box before), or the two lie so much another
+/// way that nothing between them is a box: as it is now. It came up between them, or lies
+/// nowhere now: no box. The box moves with the picture between two ticks, as every other body
+/// does, and not a tick at a time (`docs/design/death.md`, *The picture*).
 pub fn laid_between(
     was: Option<gamecraft_sim::stance::Laid>,
     now: Option<gamecraft_sim::stance::Laid>,
     alpha: f64,
 ) -> Option<gamecraft_sim::stance::Laid> {
     use gamecraft_sim::stance::Laid;
-    let (was, now) = (was?, now?);
-    let lerp = |p: [f64; 3], q: [f64; 3]| {
-        [
-            p[0] + (q[0] - p[0]) * alpha,
-            p[1] + (q[1] - p[1]) * alpha,
-            p[2] + (q[2] - p[2]) * alpha,
-        ]
+    let now = now?;
+    let between = || -> Option<Laid> {
+        let was = was?;
+        let lerp = |p: [f64; 3], q: [f64; 3]| {
+            [
+                p[0] + (q[0] - p[0]) * alpha,
+                p[1] + (q[1] - p[1]) * alpha,
+                p[2] + (q[2] - p[2]) * alpha,
+            ]
+        };
+        let unit = |v: [f64; 3]| -> Option<[f64; 3]> {
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
+        };
+        let up = unit(lerp(was.up, now.up))?;
+        // Out of the chest: between the two, made square to `up` again.
+        let front = lerp(was.front, now.front);
+        let dot = front[0] * up[0] + front[1] * up[1] + front[2] * up[2];
+        let front = unit([
+            front[0] - up[0] * dot,
+            front[1] - up[1] * dot,
+            front[2] - up[2] * dot,
+        ])?;
+        let finite = |v: [f64; 3]| v.iter().all(|c| c.is_finite());
+        let sole = lerp(was.sole, now.sole);
+        let size = lerp(was.size, now.size);
+        (finite(sole) && finite(size) && finite(up) && finite(front)).then_some(Laid {
+            sole,
+            up,
+            front,
+            size,
+        })
     };
-    let unit = |v: [f64; 3]| -> Option<[f64; 3]> {
-        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
-    };
-    let up = unit(lerp(was.up, now.up))?;
-    // Out of the chest: between the two, made square to `up` again.
-    let front = lerp(was.front, now.front);
-    let dot = front[0] * up[0] + front[1] * up[1] + front[2] * up[2];
-    let front = unit([
-        front[0] - up[0] * dot,
-        front[1] - up[1] * dot,
-        front[2] - up[2] * dot,
-    ])?;
-    let finite = |v: [f64; 3]| v.iter().all(|c| c.is_finite());
-    let sole = lerp(was.sole, now.sole);
-    let size = lerp(was.size, now.size);
-    (finite(sole) && finite(size) && finite(up) && finite(front)).then_some(Laid {
-        sole,
-        up,
-        front,
-        size,
-    })
+    // The body went down between the ticks (no box before), or the two boxes lie so much
+    // another way that nothing between them is a box (opposite axes): as it is now.
+    between().or(Some(now))
 }
 
 /// Over how many ticks a character's turn rate is measured: the simulation turns a character
@@ -261,6 +268,39 @@ impl Poses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_box_of_a_body_that_went_down_or_came_up_between_two_ticks_is_as_it_is_now() {
+        use gamecraft_sim::stance::Laid;
+        let flat = Laid {
+            sole: [0.0, 0.125, 0.0],
+            up: [0.0, 0.0, 1.0],
+            front: [0.0, 1.0, 0.0],
+            size: [0.6, 1.8, 0.25],
+        };
+        let turned = Laid {
+            sole: [0.0, 0.125, 0.0],
+            up: [0.0, 0.0, -1.0],
+            front: [0.0, -1.0, 0.0],
+            size: [0.6, 1.8, 0.25],
+        };
+        // The first tick of a fall: the body lay nowhere before, it lies somewhere now.
+        assert_eq!(laid_between(None, Some(flat), 0.5), Some(flat));
+        // The tick it came up in: it lies nowhere now.
+        assert_eq!(laid_between(Some(flat), None, 0.5), None);
+        assert_eq!(laid_between(None, None, 0.5), None);
+        // Two boxes whose axes are opposite: there is no way between them that is a box.
+        assert_eq!(laid_between(Some(flat), Some(turned), 0.5), Some(turned));
+        // And between two boxes that lie the same way, half way.
+        let next = Laid {
+            sole: [1.0, 0.125, 0.0],
+            ..flat
+        };
+        let half = laid_between(Some(flat), Some(next), 0.5).expect("a box between");
+        assert!((half.sole[0] - 0.5).abs() < 1e-9, "{half:?}");
+        assert_eq!(half.up, flat.up);
+        assert_eq!(half.front, flat.front);
+    }
 
     #[test]
     fn the_posture_is_interpolated_with_the_position() {
