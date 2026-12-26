@@ -10,7 +10,8 @@
 //! Everything here is deterministic: `f64` with `gamecraft_math`'s noise and portable powers,
 //! so the same images and numbers give the same bytes on every platform.
 
-use crate::model::{Rgba, decode_image};
+use crate::images_ahead::ImagesAhead;
+use crate::model::Rgba;
 use crate::roads::RoadSurface;
 use gamecraft_math::noise::fbm2;
 use gamecraft_math::{Portable, StateHasher};
@@ -63,6 +64,16 @@ pub struct FailedSurface {
     pub why: String,
     /// The asset files it needs.
     pub files: Vec<String>,
+}
+
+impl FailedSurface {
+    /// The failure of `surface`, whose files it names.
+    pub(crate) fn of(surface: &RoadSurface, why: String) -> FailedSurface {
+        FailedSurface {
+            why,
+            files: surface.files().map(str::to_string).collect(),
+        }
+    }
 }
 
 /// The weight of the wheel tracks at `v` (0 to 1 across the tile): 1 on each track, a quarter
@@ -401,42 +412,50 @@ fn bilinear(img: &Rgba, fx: f64, fy: f64) -> [u8; 4] {
     out
 }
 
-/// Reads the images of `surface` from the asset files the host handed over (`files`, by path
-/// inside `assets/`), bakes them and uploads them. An error says why and which files it
-/// needs: a file that was not handed over, an image that cannot be read, a texture the
-/// renderer refuses; nothing stays uploaded then.
-pub fn upload(
-    r: &mut vc::Renderer,
+/// Reads the images of `surface` through `file` (by path inside `assets/`; every file the
+/// read asks for goes through it, found or not, so that a read made ahead can say what it
+/// saw), decoding each with `decode`, and bakes them: what [`upload_with`] uploads, as plain
+/// data. An error says why and which files it needs: a file that was not handed over, an image
+/// that cannot be read, an image with no pixels.
+pub fn read<'a>(
     surface: &RoadSurface,
-    files: &BTreeMap<String, Vec<u8>>,
-) -> Result<ResidentSurface, FailedSurface> {
-    let not_handed = |why: String| FailedSurface {
-        why,
-        files: surface.files().map(str::to_string).collect(),
-    };
-    let read = |path: &str| -> Result<Rgba, String> {
-        let Some(bytes) = files.get(path) else {
+    file: &dyn Fn(&str) -> Option<&'a Vec<u8>>,
+    decode: &mut dyn FnMut(&[u8]) -> Result<Rgba, String>,
+) -> Result<Baked, FailedSurface> {
+    let not_handed = |why: String| FailedSurface::of(surface, why);
+    let mut read = |path: &str| -> Result<Rgba, String> {
+        let Some(bytes) = file(path) else {
             return Err(format!(
                 "its file `{path}` was not handed to the renderer (the host reads the files a \\
                  road's material names from the pack the world belongs to; asset.list shows \\
                  what it holds)"
             ));
         };
-        decode_image(bytes).map_err(|e| format!("its image `{path}` cannot be read: {e}"))
+        decode(bytes).map_err(|e| format!("its image `{path}` cannot be read: {e}"))
     };
     let base = surface
         .base
         .as_deref()
-        .map(read)
+        .map(&mut read)
         .transpose()
         .map_err(not_handed)?;
     let normal = surface
         .normal
         .as_deref()
-        .map(read)
+        .map(&mut read)
         .transpose()
         .map_err(not_handed)?;
-    let baked = bake(surface, base.as_ref(), normal).map_err(not_handed)?;
+    bake(surface, base.as_ref(), normal).map_err(not_handed)
+}
+
+/// Uploads the images of `surface` as `baked` ([`read`]): the base, the normal map and the
+/// wear's roughness. An error says why; nothing stays uploaded then.
+pub fn upload_baked(
+    r: &mut vc::Renderer,
+    surface: &RoadSurface,
+    baked: Baked,
+) -> Result<ResidentSurface, FailedSurface> {
+    let not_handed = |why: String| FailedSurface::of(surface, why);
     let mut made = ResidentSurface {
         base: None,
         normal: None,
@@ -473,6 +492,31 @@ pub fn upload(
         )));
     }
     Ok(made)
+}
+
+/// Reads and bakes the images of `surface` from the asset files the host handed over
+/// (`files`, by path inside `assets/`) and uploads them: from a result made ahead
+/// ([`crate::images_ahead::bake_surface_ahead`]) when `ahead` holds one that saw these files,
+/// and else read and baked here, as before; each image decoded ahead when `ahead` holds its
+/// bytes. A picture is the same either way. An error says why and which files it needs.
+pub fn upload_with(
+    r: &mut vc::Renderer,
+    surface: &RoadSurface,
+    files: &BTreeMap<String, Vec<u8>>,
+    ahead: &mut ImagesAhead,
+) -> Result<ResidentSurface, FailedSurface> {
+    let baked = match ahead.take_surface(surface, files) {
+        Some(baked) => baked.map_err(|why| FailedSurface::of(surface, why)),
+        None => {
+            ahead.surface_made();
+            read(
+                surface,
+                &|path: &str| files.get(path),
+                &mut |bytes: &[u8]| ahead.decode(bytes),
+            )
+        }
+    }?;
+    upload_baked(r, surface, baked)
 }
 
 /// The renderer's material of a resident surface: the base image (or the road's colour)

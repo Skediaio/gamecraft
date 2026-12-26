@@ -107,6 +107,7 @@ pub mod hlod;
 pub mod hold;
 pub mod hud;
 pub mod image;
+pub mod images_ahead;
 mod interior;
 pub mod inventory;
 pub mod keyframes;
@@ -180,6 +181,10 @@ pub use held_view::{
 
 pub use hold::Down;
 pub use image::encode_png;
+pub use images_ahead::{
+    DecodeCount, DecodedAhead, ImageAhead, ImageDecodes, ImagesAhead, LayerAhead, LayerRead, Make,
+    SurfaceAhead, bake_surface_ahead, decode_image_ahead, makes_of, read_layer_ahead,
+};
 pub use light::wind_towards;
 pub use map::{
     COMPASS_SCALE, CompassOnSheet, MapCounts, MapFrame, MapView, Protractor, Screen, Tool,
@@ -198,7 +203,7 @@ pub use playback::{
 };
 pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
-pub use renderer::{ModelAhead, read_model_ahead};
+pub use renderer::{ModelAhead, read_model_ahead, read_model_ahead_with_parts};
 /// Most sprites a picture draws; what is over it is left out and said at the sync.
 pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
 /// Streaming cells near the viewer (`docs/design/streaming.md`): the rule and its settings

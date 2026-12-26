@@ -891,6 +891,7 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut assets,
             &mut self.models_ahead,
+            &mut self.images_ahead,
         ));
         timings.models_ms = lap.take();
         let build = self.rebuilds.saturating_add(1);
@@ -919,12 +920,14 @@ impl WorldRenderer {
             uploads,
             &mut self.decal_images,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         upload_sheet_images(
             &mut self.renderer,
             uploads,
             &mut self.sheet_images,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         timings.plan_ms = lap.take();
         let field: Option<Cow<'a, HeightField>> = match (heights, &source.terrain) {
@@ -950,6 +953,7 @@ impl WorldRenderer {
                 &layers,
                 &mut self.layer_details,
                 &self.asset_files,
+                &mut self.images_ahead,
             ) {
                 Ok(()) => {
                     self.layers = layers.clone();
@@ -978,6 +982,7 @@ impl WorldRenderer {
             uploads,
             &mut self.surfaces,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         // What the images uploaded that were not resident before: a decal's, a sheet's and a
         // road surface's.

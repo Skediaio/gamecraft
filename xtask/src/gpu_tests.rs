@@ -122,6 +122,10 @@ const GPU: &[Gpu] = &[
     // above.
     gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "decals", 195),
+    // An estimate until its first gate reports: five renderers made for stills (100 s), five
+    // syncs with a model, a road material and a layer uploaded (50 s), fifteen pictures of
+    // 480x320 (10 s), and 30 s for the rest.
+    gpu("gamecraft-render", "decode_ahead", 190),
     gpu("gamecraft-render", "depth", 155),
     // Counted until its first gate reports: two renderers made for stills (40 s), four syncs
     // with models uploaded (32 s), five pictures of 1280x720 (10 s), and 30 s for the rest.

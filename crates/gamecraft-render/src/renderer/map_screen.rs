@@ -236,13 +236,14 @@ impl WorldRenderer {
         let map = &mut self.map;
         let images = &map.images;
         let textures = &mut self.sprite_textures;
+        let decoded = &mut self.images_ahead;
         let headers = &mut map.symbol_headers;
         let asked = RefCell::new(std::mem::take(&mut map.asked));
         let mut size_of = |path: &str| {
             asked.borrow_mut().insert(path.to_string());
             match images.known_size(path) {
                 Some(known) => known,
-                None => textures.size_of(path, files),
+                None => textures.size_of(path, files, decoded),
             }
         };
         let mut check_symbol = |path: &str| {
@@ -299,7 +300,7 @@ impl WorldRenderer {
                     return Some(group.clone());
                 }
                 asked.insert(path.to_string());
-                if textures.size_of(path, files).is_none() {
+                if textures.size_of(path, files, decoded).is_none() {
                     unreadable = unreadable.take().or_else(|| textures.problem(path));
                     return None;
                 }

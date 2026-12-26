@@ -16,6 +16,7 @@
 //! `gamecraft/` inside `assets/`, a folder the packs leave to the engine.
 
 use crate::held_view::{Quad, Sampling};
+use crate::images_ahead::ImagesAhead;
 use crate::model::{self, Rgba};
 use gamecraft_math::Portable;
 use std::collections::BTreeMap;
@@ -505,13 +506,15 @@ struct UploadedSprite {
 }
 
 impl SpriteTextures {
-    /// The size of `path`'s image, decoding it from `files` the first time it is asked for;
-    /// `None` when its file was not handed over or cannot be read ([`Self::problem`] says
-    /// which).
+    /// The size of `path`'s image, decoding it from `files` the first time it is asked for
+    /// (from a result decoded ahead when `decoded` holds its bytes, else here: the same
+    /// pixels); `None` when its file was not handed over or cannot be read ([`Self::problem`]
+    /// says which).
     pub(crate) fn size_of(
         &mut self,
         path: &str,
         files: &BTreeMap<String, Vec<u8>>,
+        decoded: &mut ImagesAhead,
     ) -> Option<(u32, u32)> {
         if !self.images.contains_key(path) {
             let decoded = match path {
@@ -545,7 +548,7 @@ impl SpriteTextures {
                          project's packs; asset.list shows what they hold)"
                             .to_string()
                     })
-                    .and_then(|bytes| model::decode_image(bytes)),
+                    .and_then(|bytes| decoded.decode(bytes)),
             };
             self.images.insert(path.to_string(), decoded);
         }
@@ -838,8 +841,9 @@ pub(crate) fn batch_of(
     for quad in quads {
         laying.lay(&quad.image, quad.sampling, &sprite_of(quad, width, height));
     }
+    let mut decoded = ImagesAhead::default();
     laying.batch(gpu.device, &mut |image, sampling| {
-        textures.size_of(image, gpu.files)?;
+        textures.size_of(image, gpu.files, &mut decoded)?;
         textures.bind_group(gpu.device, gpu.queue, sprites, image, sampling)
     })
 }

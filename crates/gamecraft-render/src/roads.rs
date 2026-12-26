@@ -20,7 +20,9 @@
 //! the wall's colour, or its material on its faces.
 
 use crate::mesh::{self, MeshData};
-use gamecraft_world::{HeightField, MarkingKind, MarkingPaint, Road, World, road_neighbours};
+use gamecraft_world::{
+    Entity, HeightField, MarkingKind, MarkingPaint, Road, World, road_neighbours,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the surfaces of one chunk look like: a flat colour, or images with a tint and wear.
@@ -70,6 +72,27 @@ impl RoadLook {
         }
         RoadLook::Textured(RoadSurface::of(road))
     }
+}
+
+/// The road surfaces `entities`' roads show, each once: a road's own look and its wall's,
+/// where either is textured ([`RoadLook::Textured`]). What a build uploads for them, and
+/// what a host's thread bakes ahead of it ([`crate::images_ahead::makes_of`]).
+pub fn surfaces_of<'e>(entities: impl Iterator<Item = &'e Entity>) -> BTreeSet<RoadSurface> {
+    let mut wanted: BTreeSet<RoadSurface> = BTreeSet::new();
+    for e in entities {
+        let Some(road) = e.road() else {
+            continue;
+        };
+        if let RoadLook::Textured(surface) = RoadLook::of(road) {
+            wanted.insert(surface);
+        }
+        if let Some(wall) = road.flatten.as_ref().and_then(|f| f.wall.as_ref())
+            && let RoadLook::Textured(surface) = RoadLook::of_wall(wall)
+        {
+            wanted.insert(surface);
+        }
+    }
+    wanted
 }
 
 impl RoadSurface {
