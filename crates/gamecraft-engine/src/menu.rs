@@ -966,7 +966,10 @@ pub fn action_rows(
         .iter()
         .map(
             |Listed {
-                 action, bindings, ..
+                 action,
+                 bindings,
+                 gave_way,
+                 ..
              }| {
                 let label_key = (action.owner == Owner::Engine)
                     .then(|| format!("{ACTION_KEY_PREFIX}{}", action.id));
@@ -989,6 +992,13 @@ pub fn action_rows(
                                 key: shown_key(b, texts),
                                 with: clashes.get(&at)?.clone(),
                             })
+                        })
+                        .collect(),
+                    gave_way: gave_way
+                        .iter()
+                        .map(|gone| KeyClash {
+                            key: shown_key(&gone.binding, texts),
+                            with: gone.to.clone(),
                         })
                         .collect(),
                     axis: (action.kind == controls::Kind::Axis)

@@ -238,6 +238,7 @@
     "menu.disabled": "{label} kan nu niet",
     "menu.hud_profile": "HUD-profiel",
     "menu.key_also": "{key} (ook: {actions})",
+    "menu.key_went": "{key} ging naar: {actions}",
     "menu.language": "Taal",
     "menu.more_lines": "nog {count} regels",
     "menu.no_controls": "geen besturing",

@@ -3505,6 +3505,7 @@ mod tests {
                 names: vec!["F".into()],
                 axis: None,
                 clashes: Vec::new(),
+                gave_way: Vec::new(),
             })
             .collect()
     }

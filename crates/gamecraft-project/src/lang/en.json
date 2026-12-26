@@ -238,6 +238,7 @@
     "menu.disabled": "{label} cannot be used now",
     "menu.hud_profile": "HUD profile",
     "menu.key_also": "{key} (also: {actions})",
+    "menu.key_went": "{key} went to: {actions}",
     "menu.language": "Language",
     "menu.more_lines": "+{count} more lines",
     "menu.no_controls": "no controls",

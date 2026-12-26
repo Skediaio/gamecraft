@@ -1037,6 +1037,41 @@ fn a_key_another_action_has_is_asked_about_in_the_menu() {
     assert!(e.contains("take"), "{e}");
 }
 
+/// The pack's key the player gave to another action: the list says where it went, and the menu
+/// still asks when it is chosen there.
+#[test]
+fn the_controls_list_says_which_key_went_to_the_player_s_choice() {
+    let mut h = host();
+    let pack = r#"{"gamecraft_controls": 1, "bindings": {"stance_cycle": ["KeyC"]}}"#;
+    let pack = gamecraft_engine::controls::Layer::parse(pack).unwrap();
+    h.controls_mut().set_pack(pack);
+    let bound_now = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "crouch", "binding": "KeyC"}),
+    );
+    assert_eq!(bound_now["took_from"], json!(["stance_cycle"]));
+    assert!(conflicts(&mut h).is_empty());
+    ok(&mut h, "ui.open", json!({"menu": "pause"}));
+    let shown = state(&mut h);
+    let cycle = listed_row(&shown, "stance_cycle");
+    assert_eq!(cycle["keys"], json!(["C went to: Crouch"]), "{cycle}");
+    assert_eq!(cycle.get("clash"), None);
+    assert_eq!(listed_row(&shown, "crouch")["keys"], json!(["C"]));
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(
+        bound(&listed, "stance_cycle")["gave_way"],
+        json!([{"input": "KeyC", "to": ["crouch"]}])
+    );
+    // A key that would only take from a pack is asked about too: both may be meant.
+    ok(&mut h, "input.reset", json!({"action": "crouch"}));
+    act(&mut h, json!({"op": "rebind", "action": "crouch"}));
+    let asked = h.press_for_rebind("KeyC").unwrap();
+    assert_eq!(asked["asked"]["with"], json!(["stance_cycle"]));
+    act(&mut h, json!({"op": "confirm", "yes": true}));
+    assert_eq!(conflicts(&mut h).len(), 1, "kept with both");
+}
+
 /// The case of the play test: a stance key on the key that cycles the stance. Every press of
 /// it does both. An agent decides in one call, and reads the pair as a person does.
 #[test]
@@ -1064,6 +1099,11 @@ fn a_stance_key_on_the_key_that_cycles_the_stance_is_named_and_a_tap_beside_a_ho
         let keys = keys.as_str().unwrap();
         assert!(keys.starts_with("C (also: "), "{id}: {keys}");
     }
+    // "Keep both" is the player's word, and the file has it.
+    assert_eq!(
+        h.controls().user().to_json()["bindings"]["crouch"][0]["shared"],
+        json!(true)
+    );
     // Taken off the other, in one call.
     let answer = act(
         &mut h,

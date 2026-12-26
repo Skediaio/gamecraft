@@ -155,13 +155,22 @@ fn every_action_is_listed_with_its_default_bindings_and_the_commands_too() {
 #[test]
 fn bind_unbind_and_reset_change_the_users_layer_and_report_conflicts() {
     let mut h = host();
-    // Binding E to lean_right conflicts with interact's default E: reported, and interact
-    // is bound still (nothing is overwritten).
-    let bound = ok(
+    // Binding E to lean_right takes it from interact, whose default gives way.
+    let taken = ok(
         &mut h,
         "input.bind",
         json!({"action": "lean_right", "binding": "KeyE"}),
     );
+    assert_eq!(taken["took_from"], json!(["interact"]));
+    assert_eq!(taken["conflicts"], json!([]));
+    // Shared, it conflicts with interact's default E: reported, and interact is bound still
+    // (nothing is overwritten).
+    let bound = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "lean_right", "binding": {"input": "KeyE", "shared": true}}),
+    );
+    assert_eq!(bound["took_from"], json!([]));
     assert_eq!(bound["changed"], true);
     assert_eq!(bound["source"], "user");
     assert_eq!(bound["conflicts"][0]["input"], "KeyE");
@@ -254,12 +263,12 @@ fn bind_unbind_and_reset_change_the_users_layer_and_report_conflicts() {
 #[test]
 fn the_plain_wheel_bound_to_something_else_is_a_conflict_with_the_pace() {
     let mut h = host();
-    // Reload on the plain wheel, as a user may want it: reported against the pace's default
-    // binding, and both stay bound (nothing is overwritten).
+    // Reload on the plain wheel beside the pace, as a user may want it: reported against the
+    // pace's default binding, and both stay bound (nothing is overwritten).
     let bound = ok(
         &mut h,
         "input.bind",
-        json!({"action": "reload", "binding": "WheelUp"}),
+        json!({"action": "reload", "binding": {"input": "WheelUp", "shared": true}}),
     );
     assert_eq!(bound["conflicts"].as_array().unwrap().len(), 1);
     let conflict = &bound["conflicts"][0];
