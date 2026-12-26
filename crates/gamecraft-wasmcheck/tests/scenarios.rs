@@ -126,6 +126,8 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "door-patrol",
             "door-close",
             "corpse-falls",
+            "corpse-pile",
+            "dead-pile",
             "hurting-fall",
             "swim-across",
             "expressions",
@@ -5766,14 +5768,57 @@ fn the_save_site_scene_hashes_are_pinned() {
 fn the_corpse_falls_scenario_ends_with_every_body_at_rest() {
     let o = outcome("corpse-falls");
     let labels = labels(&o);
-    assert_eq!(labels.len(), 16 + 48 + 4, "{labels:?}");
+    assert_eq!(labels.len(), 16 + 62 + 4, "{labels:?}");
     assert_eq!(
-        labels[64..],
+        labels[78..],
         [
             "Ledge resting",
             "Slope resting",
             "Door man resting",
             "Open resting"
         ]
+    );
+}
+
+/// The pile of the dead (`corpse-pile`, `dead-pile`): sixty-five bodies fall from one tick, the
+/// caps hold, and all rest within six seconds; the same deaths without the block lie at once
+/// and are no fallen bodies.
+#[test]
+fn the_pile_of_the_dead_falls_from_one_tick_and_rests() {
+    let o = outcome("corpse-pile");
+    let of_the_fallen = labels(&o);
+    assert_eq!(of_the_fallen.len(), 1 + 30, "{of_the_fallen:?}");
+    assert_eq!(of_the_fallen[0], "tick 0");
+    assert_eq!(
+        of_the_fallen[1], "tick 60: 65 falling, 0 settling, 0 resting",
+        "{of_the_fallen:?}"
+    );
+    // Every count is of all sixty-five.
+    for label in &of_the_fallen[1..] {
+        let counts: Vec<usize> = label
+            .split(": ")
+            .nth(1)
+            .unwrap()
+            .split(", ")
+            .map(|count| count.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(counts.iter().sum::<usize>(), 65, "{of_the_fallen:?}");
+    }
+    let rest = "0 falling, 0 settling, 65 resting";
+    assert!(
+        of_the_fallen[12].ends_with(rest),
+        "at rest within six seconds: {of_the_fallen:?}"
+    );
+    assert!(of_the_fallen[30].ends_with(rest), "{of_the_fallen:?}");
+    // Without the block nobody falls: the same dead lie on their sides at once, and count for
+    // nothing here.
+    let of_the_dead = outcome("dead-pile");
+    let dead = labels(&of_the_dead);
+    assert_eq!(dead.len(), 31, "{dead:?}");
+    assert!(
+        dead[1..]
+            .iter()
+            .all(|l| l.ends_with("0 falling, 0 settling, 0 resting")),
+        "{dead:?}"
     );
 }
