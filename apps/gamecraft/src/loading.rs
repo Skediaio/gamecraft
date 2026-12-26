@@ -323,6 +323,19 @@ impl GameView {
         files: (u64, u64),
     ) -> LoadStep {
         self.compile_ahead(game);
+        // A join that follows the reading of the game of a window that has just opened (`--net`
+        // with a project, `App::take_game`): the reading's loader gives way to the join's, and
+        // the bar goes on from where the reading stood. Kept, it would be a screen of the cause
+        // `open`: Escape is Back on a join's only ([`Self::loading_has_back`]), and a refusal
+        // fails a join's only.
+        if joining.is_some() && self.loader.as_ref().is_some_and(Loader::reads_the_game) {
+            let reading = self.loader.take();
+            let mut join = self.new_loader(Cause::Join);
+            if let Some(reading) = reading {
+                join.go_on_from(&reading);
+            }
+            self.loader = Some(join);
+        }
         // A join: its stages until the world is received, then the build as for an open.
         match joining {
             Some(Joining::Connecting) => {

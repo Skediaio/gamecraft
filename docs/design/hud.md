@@ -377,7 +377,9 @@ done) and nothing clocks the hello or the first state, so the join's screen woul
 with every key nobody's behind it. Escape is Back on a join's screen, through the way a failed
 loading already uses (`GameView::loading_back`): the window leaves the session and the screen
 goes. Enter is Back only on a loading that failed, whose button it presses. An opening and a
-start have no Back.
+start have no Back. A join asked at once after the game is read (`--net` with a project, *The
+window opens first*) has the join's screen from its first frame on, with the same way out: the
+reading's screen gives way to it and its bar goes on from where the reading stood.
 
 **The pipelines** (2026-12-25; `apps/gamecraft/src/pipelines.rs`). A graphics driver that has not
 seen the scene's shaders compiles them, a minute of one core on a small machine at the first start

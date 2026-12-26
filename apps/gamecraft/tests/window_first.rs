@@ -13,10 +13,13 @@
 
 use gamecraft::args::Args;
 use gamecraft::game::{Game, Start};
-use gamecraft::loading::{LONG_SLICE_MS, LoadStep, SLICE_MS};
+use gamecraft::loading::{Joining, LONG_SLICE_MS, LoadStep, SLICE_MS};
 use gamecraft::opening::{Ask, News, Opening};
 use gamecraft::view::GameView;
+use gamecraft_engine::controls::Input;
+use gamecraft_render::loading::{back_button, on_back};
 use gamecraft_render::{Quality, headless_gpu};
+use gamecraft_world::World;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -128,9 +131,12 @@ impl Folder {
         Folder(dir)
     }
 
-    fn open(&self) -> Opening {
+    /// The window's opening of the game in this folder; with `play`, as `--play` starts it:
+    /// at once, in slices behind the screen.
+    fn open(&self, play: bool) -> Opening {
         let args = Args {
             world: Some(self.0.clone()),
+            play,
             ..Args::default()
         };
         Opening::begin(Ask::of(&args).unwrap()).unwrap()
@@ -174,7 +180,7 @@ fn the_screen_is_there_before_the_game_and_says_why_there_is_none() {
     };
 
     let good = Folder::new("good", r#"{"gamecraft_layer": 1, "entities": []}"#);
-    let mut opening = good.open();
+    let mut opening = good.open(false);
     let mut view = window();
     // Nothing is heard of the reading yet: the engine's own screen.
     let progress = opening.progress();
@@ -228,7 +234,7 @@ fn the_screen_is_there_before_the_game_and_says_why_there_is_none() {
 
     // What is wrong with a file is told on the pack's own screen, with a button to close.
     let broken = Folder::new("broken", "{ not json");
-    let mut opening = broken.open();
+    let mut opening = broken.open(false);
     let mut view = window();
     assert!(matches!(next(&mut opening), News::Cover));
     view.open_step((0, 0), None);
@@ -244,4 +250,208 @@ fn the_screen_is_there_before_the_game_and_says_why_there_is_none() {
     assert_eq!(frame.back, "Close");
     let refused = canvas.screen(&mut view, opening.shown(), "4-refused");
     assert_ne!(refused, covered);
+}
+
+/// The adapter of the tests below, or `None` without one: they skip, and fail when a GPU is
+/// required.
+fn adapter() -> Option<(wgpu::Device, wgpu::Queue)> {
+    match headless_gpu() {
+        Ok(gpu) => Some(gpu),
+        Err(e) if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") => {
+            panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}")
+        }
+        Err(e) => {
+            println!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// The frames of a window while the game in `folder` is read (`App::opening_frame`): each
+/// draws the screen of how far the reading is, until the game is there.
+fn read(folder: &Folder, play: bool, view: &mut GameView) -> Game {
+    let mut opening = folder.open(play);
+    loop {
+        view.open_step(opening.progress(), opening.why());
+        match next(&mut opening) {
+            News::Game(game) => return *game,
+            News::Cover | News::Nothing => {}
+            News::Refused(why) => panic!("the game is refused: {why}"),
+        }
+    }
+}
+
+/// A join asked at once after the game is read (`gamecraft --net URL PROJECT`, which joins in
+/// `App::take_game`) is a join like one from the menu: its screen is the join's, Escape is Back
+/// on it while nobody answers (`GameView::loading_back`), and a refusal fails it, with its Back
+/// button (`GameView::loading_has_back`, `GameView::loading_failed`).
+///
+/// Seen after the merge of the window that opens first with the one that holds the input: the
+/// reading's loader, of the cause `open`, was kept for the join, so the screen said `open`,
+/// Escape was nobody's behind it, and a refusal never failed it, so its button never came.
+#[test]
+fn a_join_asked_at_once_after_the_game_is_read_is_a_join_with_its_way_out() {
+    let Some((device, queue)) = adapter() else {
+        return;
+    };
+    // A host that serves and shows no frame: it takes the connection and its handshake, and
+    // nobody reads the hello, so the join stands.
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    let good = Folder::new("join", r#"{"gamecraft_layer": 1, "entities": []}"#);
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut game = read(&good, false, &mut view);
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(game.joining(), Some(Joining::Connecting));
+    assert_eq!(
+        view.load_step(&game, game.joining(), (0, 0)),
+        LoadStep::Screen
+    );
+    let state = view.loading_state(&game);
+    assert_eq!(state["cause"], "join", "{state}");
+    assert_eq!(state["stage"], "connect", "{state}");
+    assert!(!view.loading_failed(), "nothing failed: nobody answered");
+    assert!(
+        view.loading_has_back(),
+        "Escape behind the join's screen does nothing: the window cannot leave"
+    );
+    assert!(view.loading_back(&mut game));
+    assert!(!view.loading());
+    assert_eq!(game.net_role(), None, "the window is still in the session");
+
+    // A session that refuses: the screen says why, with its Back button, and Back leaves it.
+    let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
+    let mut game = read(&good, false, &mut view);
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Connecting), (0, 0)),
+        LoadStep::Screen
+    );
+    let why = "The session at ws://127.0.0.1:9/ refused this window: it is full.";
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Failed(why.into())), (0, 0)),
+        LoadStep::Screen
+    );
+    let state = view.loading_state(&game);
+    assert_eq!(state["error"], why, "{state}");
+    assert!(
+        view.loading_failed(),
+        "a refusal does not fail the join's screen"
+    );
+    let frame = view.loading_frame(&game).unwrap();
+    assert_eq!(frame.back, "Back");
+    assert!(view.loading_back(&mut game));
+    assert!(!view.loading());
+}
+
+/// What was pressed while the game was read reaches nothing: the reading has no input of its
+/// own, and the game that comes is nobody's from its first frame on, as behind any screen over
+/// a world not seen yet (`Game::behind_the_screen`), the reading's loader among them
+/// (`GameView::loading_unseen`). A key, a button and a notch of the wheel that come as the game
+/// comes are not kept for when the screen is gone; a press after it is the game's. The game is
+/// one started with `--play`: its start goes on behind the screen that read it.
+#[test]
+fn what_is_pressed_as_the_game_comes_from_the_reading_is_nobodys_and_is_not_kept() {
+    let Some((device, queue)) = adapter() else {
+        return;
+    };
+    let good = Folder::new("held", r#"{"gamecraft_layer": 1, "entities": []}"#);
+    let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
+    let mut game = read(&good, true, &mut view);
+    // The window's frame after the reading (`App::take_game`, then `Gpu::draw`): the screen
+    // stays, and goes on from the reading's bar.
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Screen);
+    assert_eq!(view.loading_state(&game)["stage"], "start");
+    assert!(view.loading_unseen());
+    game.hold_input(view.loading_unseen());
+    let _ = game.input(Input::KeyW, true);
+    let _ = game.input(Input::MouseLeft, true);
+    assert!(game.wheel(true).is_none());
+    assert!(
+        !game.key_held(Input::KeyW) && !game.key_held(Input::MouseLeft),
+        "a press as the game came reached it"
+    );
+    // Their releases behind the screen are nobody's too.
+    let _ = game.input(Input::KeyW, false);
+    let _ = game.input(Input::MouseLeft, false);
+    let mut screens = 1;
+    loop {
+        game.frame(1.0 / 60.0);
+        view.provide_assets(game.poll_assets());
+        view.provide_models_ahead(game.take_models_ahead());
+        let step = view.load_step(&game, None, game.assets_progress());
+        game.hold_ticks(view.starting());
+        game.hold_input(view.loading_unseen());
+        if step != LoadStep::Screen {
+            view.advance(&mut game).unwrap();
+            if !view.loading() {
+                break;
+            }
+        } else {
+            screens += 1;
+            assert!(screens < 100_000, "loading does not end");
+        }
+    }
+    assert!(screens > 1, "no screen stood after the reading");
+    game.hold_input(view.loading_unseen());
+    let _ = game.input(Input::KeyW, true);
+    assert!(
+        game.key_held(Input::KeyW),
+        "once the screen is seen a press is the game's"
+    );
+    assert!(
+        !game.key_held(Input::MouseLeft),
+        "the button pressed behind the screen was kept"
+    );
+}
+
+/// The Close of a game that cannot be opened answers to the pointer as to Enter and Escape.
+/// The window asks the view whether the loading failed (`GameView::loading_failed`: the gate
+/// of Enter and of a click on the button) and whether Back does something
+/// (`GameView::loading_has_back`: the gate of Escape), and hit-tests the button the picture
+/// draws (`back_button`), whose words are Close. The window has nothing to go back to, so Back
+/// closes it (`App::loading_back`): the opening is failed, which is what that asks.
+#[test]
+fn the_close_of_a_game_that_cannot_be_opened_is_the_back_button_of_a_failed_loading() {
+    let Some((device, queue)) = adapter() else {
+        return;
+    };
+    let broken = Folder::new("close", "{ not json");
+    let mut opening = broken.open(false);
+    let mut view = GameView::new(device, queue, Quality::Low, None, (WIDTH, HEIGHT));
+    assert!(matches!(next(&mut opening), News::Cover));
+    view.open_step((0, 0), None);
+    assert!(!view.loading_failed());
+    let News::Refused(_) = next(&mut opening) else {
+        panic!("the layer is refused");
+    };
+    view.open_step(opening.progress(), opening.why());
+    assert!(
+        view.loading_failed(),
+        "Enter and a click on Close do nothing"
+    );
+    assert!(view.loading_has_back(), "Escape does nothing");
+    assert!(
+        opening.failed(),
+        "Back would leave a screen instead of closing"
+    );
+    let frame = view.loading_frame(opening.shown()).unwrap();
+    assert_eq!(frame.back, "Close");
+    let (width, height) = view.size();
+    let size = [width as f32, height as f32];
+    let theme = view.theme();
+    let [x0, y0, x1, y1] = back_button(size, &theme);
+    let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
+    assert!(on_back(centre, size, &theme));
+    assert!(
+        !on_back([1.0, 1.0], size, &theme),
+        "a click beside Close closes"
+    );
+    assert!(!on_back([x0 - 1.0, centre[1]], size, &theme));
+    assert!(!on_back([centre[0], y1 + 1.0], size, &theme));
 }
