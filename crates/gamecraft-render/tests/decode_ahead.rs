@@ -300,6 +300,28 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
     assert_eq!(decoded.images.len(), 7);
     assert_eq!(decoded.surfaces.len(), 1);
     assert_eq!(decoded.layers.len(), 1);
+    // What no build takes waits for the bound: the four decoded images the surface and the
+    // layer were made of, which a build would have decoded one by one without them.
+    let unused: u64 = decoded
+        .images
+        .iter()
+        .filter(|image| {
+            [
+                "roads/a.png",
+                "roads/a_n.png",
+                "ground/g.png",
+                "ground/g_n.png",
+            ]
+            .iter()
+            .any(|path| {
+                files
+                    .get(*path)
+                    .is_some_and(|bytes| bytes.as_slice() == image.encoded())
+            })
+        })
+        .map(|image| image.bytes())
+        .sum();
+    assert!(unused > 0);
     let Some((made_ahead, counts)) = with_renderer(|r| {
         r.provide_decoded_ahead(decoded);
         provide(r, &files);
@@ -331,24 +353,6 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
         gamecraft_render::DecodeCount { taken: 1, made: 0 },
         "the layer read ahead"
     );
-    // What no build takes waits for the bound: the four decoded images the surface and the
-    // layer were made of, which a build would have decoded one by one without them.
-    let unused: u64 = decoded
-        .images
-        .iter()
-        .filter(|image| {
-            [
-                "roads/a.png",
-                "roads/a_n.png",
-                "ground/g.png",
-                "ground/g_n.png",
-            ]
-            .iter()
-            .any(|path| files.get(*path).is_some_and(|bytes| bytes.as_slice() == image.encoded()))
-        })
-        .map(|image| image.bytes())
-        .sum();
-    assert!(unused > 0);
     assert_eq!(counts.waiting, unused, "what was not taken waits");
     assert_eq!(counts.dropped, 0);
 
