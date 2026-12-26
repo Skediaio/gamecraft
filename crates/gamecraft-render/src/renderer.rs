@@ -3498,6 +3498,9 @@ pub struct WorldRenderer {
     /// ([`Self::place_held`]): the viewer's own body is moved so that its right eye is it
     /// (`hold::Skeleton::hold_given`).
     view_eye: DVec3,
+    /// How far up that view looked, degrees ([`Self::place_held`]): as it looks down the
+    /// viewer's own body goes under its eye ([`crate::eye_follow`]).
+    view_pitch_deg: f32,
     /// The handover of each loose part of the hidden character, by the simulation's number of
     /// the part ([`parts::Handover`]): taken at the first frame the part is seen with its
     /// weapon held, kept until the part goes.
@@ -4620,6 +4623,7 @@ impl WorldRenderer {
             loose_separable: Vec::new(),
             held_frame: None,
             view_eye: DVec3::ZERO,
+            view_pitch_deg: 0.0,
             handovers: BTreeMap::new(),
             drawn: Vec::new(),
             last_time_s: None,
@@ -7920,6 +7924,7 @@ impl WorldRenderer {
         // What the held view drew this frame: the viewer's own weapon, where it is.
         let (held_frame, held) = (self.held_frame, self.held);
         let view_eye = self.view_eye;
+        let view_pitch_deg = self.view_pitch_deg;
         // The picture of a magnified sight leaves the viewer's own body and what it wears
         // out of it with the weapon ([`crate::scope::ScopeFrame::magnified`]), as the last
         // placing of the held weapon ([`Self::place_held`]) decided: the body into a point
@@ -8230,6 +8235,9 @@ impl WorldRenderer {
                     let reach = gamecraft_sim::stance::Stance::Prone.posture().reach(c);
                     rig.skeleton
                         .follow_eye(&mut drawn, &motion, made_for, reach as f32);
+                    if !seated {
+                        rig.skeleton.under_eye(&mut drawn, &motion, view_pitch_deg);
+                    }
                 }
                 // The pose of a seat, made from the skeleton ([`Skeleton::sits`](crate::pose::Skeleton::sits)).
                 if seated
@@ -9155,6 +9163,9 @@ impl WorldRenderer {
         // Nor looked through: the eyepiece of a lens is the view's own that looks through it
         // ([`Self::scope_frame`]), never the one the frame or picture before looked through.
         self.scope = None;
+        let eye = DVec3::from_array(camera.position);
+        let ahead = DVec3::from_array(camera.target) - eye;
+        self.view_pitch_deg = ahead.y.patan2(ahead.x.phypot(ahead.z)).to_degrees() as f32;
         let Some(mut held) = self.held else {
             return;
         };
@@ -9169,9 +9180,7 @@ impl WorldRenderer {
         let Some(carried) = self.carried.clone() else {
             return;
         };
-        let eye = DVec3::from_array(camera.position);
         self.view_eye = eye;
-        let ahead = DVec3::from_array(camera.target) - eye;
         // Aimed on the sight that is there: an optic's lens, else the weapon's own.
         let sight = gamecraft_world::held::Hold {
             sight_m: carried.sight_m,

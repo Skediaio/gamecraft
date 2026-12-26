@@ -11,13 +11,24 @@
 //! the feet. In a stance its clips were made for nothing moves, to the bit; and as it follows
 //! from the posture and the clips alone, a window and a still, a change broken off and one
 //! straight after another are all the same case.
+//!
+//! The simulation's eye stands over the character's own place; the head of a clip may be ahead
+//! of it (0.4 m in a crouch), and then a look down goes into the own chest. So as the look goes
+//! down, [`Skeleton::under_eye`] moves the body level until its own eye is where the view looks
+//! from, which is where a head is: what is then seen of the body is what a person sees.
 
+use crate::hold::VIEW_EYE_MAX_M;
 use crate::locomotion::MadeFor;
 use crate::pose::{Motion, Skeleton, StancePose, matrix, origin};
 use glam::{Mat4, Vec3};
 
 /// A body this near to its eye's place is left alone, metres.
 const FOLLOWS_FROM_M: f32 = 1e-4;
+
+/// How far down the look goes, degrees, until the body stands wholly under its eye
+/// ([`Skeleton::under_eye`]); level, it stands where its clip has it. Sooner than this the
+/// support hand of a crouch does not reach the weapon.
+pub const UNDER_EYE_DEG: f32 = 40.0;
 
 /// The share of its bones' length a leg is stretched to at most.
 const STRAIGHT: f32 = 0.999;
@@ -76,6 +87,28 @@ impl Skeleton {
         drawn.pose.locals = locals;
         drawn.fit = Mat4::from_translation(shift) * drawn.fit;
         moved
+    }
+
+    /// Moves the viewer's own body, `drawn` as its stance has it, level until its own eye (the
+    /// one its pose has, whichever clip that is of) is over or under the simulation's eye in
+    /// `motion`, by how far down the view looks (`look_pitch_deg`, up positive: the aim's pitch
+    /// and the head's together): not at all level or up, wholly from [`UNDER_EYE_DEG`]
+    /// down, smoothly between. How far it moved, metres at the character's size.
+    pub fn under_eye(&self, drawn: &mut StancePose, motion: &Motion, look_pitch_deg: f32) -> f32 {
+        let m = motion.sane();
+        let down = (-look_pitch_deg / UNDER_EYE_DEG).clamp(0.0, 1.0);
+        let share = down * down * (3.0 - 2.0 * down);
+        let Some(eye) = self.node(self.roles.eye).filter(|_| share > 0.0) else {
+            return 0.0;
+        };
+        let own = origin(&self.rig.space(&drawn.pose.locals), eye);
+        let off = m.eye() - drawn.fit.transform_point3(own);
+        let shift = Vec3::new(off.x, 0.0, off.z).clamp_length_max(VIEW_EYE_MAX_M as f32) * share;
+        if !shift.is_finite() {
+            return 0.0;
+        }
+        drawn.fit = Mat4::from_translation(shift) * drawn.fit;
+        shift.length()
     }
 
     /// How much too high the shift `up` (the skeleton's units) has the hips for the straightest
