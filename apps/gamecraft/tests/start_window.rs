@@ -23,6 +23,7 @@ use gamecraft::game::{Game, Start};
 use gamecraft::loading::LoadStep;
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
+use gamecraft_project::loading::Stage;
 use gamecraft_project::menu::MenuOp;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_world::world_copies;
@@ -235,14 +236,22 @@ fn state(game: &Game) -> (String, u64, String) {
 }
 
 /// Frames of a start until the scene is built, from a first one that must show the screen: the
-/// loading's fraction only goes forward, and no tick runs before the player sees the world. In
-/// a world that is built the bar is the start's own and says what its count says.
+/// cause is the start, the loading's fraction only goes forward and its stages never come back
+/// to an earlier one, and no tick runs before the player sees the world. In a world that is
+/// built the bar is the start's own and says what its count says.
+///
+/// Whatever the machine's speed. The frame that begins a start says `start` because nothing of
+/// it ran yet; the frame after may be past the start's commands altogether, and its stages are
+/// then the build's. What holds is the order: `start` before the files, the plan, the plants,
+/// the scene and the pipelines.
 fn watch(game: &mut Game, view: &mut GameView) -> u64 {
     let built = view.rebuild_count() > 0;
     let (mut last, mut screens) = (0.0, 0);
+    let mut stage = Stage::Start;
     loop {
         let f = frame(game, view);
         if f.step == LoadStep::Idle {
+            assert!(screens > 0, "the start's first frame shows no screen");
             break;
         }
         assert_eq!(f.step, LoadStep::Screen);
@@ -251,10 +260,10 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         let fraction = said["fraction"].as_f64().unwrap();
         assert!(fraction >= last, "{fraction} after {last}: {said}");
         last = fraction;
-        if screens == 0 {
-            assert_eq!(said["stage"], "start", "{said}");
-        }
-        if built && said["stage"] == "start" && said["total"] != 0 {
+        let now = stage_of(&said);
+        assert!(now >= stage, "{} after {}: {said}", now.id(), stage.id());
+        stage = now;
+        if built && now == Stage::Start && said["total"] != 0 {
             let share = said["done"].as_f64().unwrap() / said["total"].as_f64().unwrap();
             assert!((fraction - share).abs() < 1e-9, "{said}");
         }
@@ -279,6 +288,14 @@ fn watch(game: &mut Game, view: &mut GameView) -> u64 {
         assert!(screens < 10_000, "the start does not end");
     }
     screens
+}
+
+/// The stage `view.loading` names.
+fn stage_of(said: &serde_json::Value) -> Stage {
+    said["stage"]
+        .as_str()
+        .and_then(Stage::parse)
+        .unwrap_or_else(|| panic!("no stage in {said}"))
 }
 
 #[test]
