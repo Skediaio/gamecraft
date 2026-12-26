@@ -324,6 +324,10 @@ impl Report {
 /// What the scenario keeps while playing, outside the world.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlayLog {
+    /// The packs' state machines this run decides with: those there were when it began, a
+    /// loaded save's own, or what a host handed over since ([`crate::Session::set_graphs`]).
+    /// The run's rather than the session's, so that a save plays on as it was played.
+    pub(crate) graphs: std::sync::Arc<Vec<gamecraft_project::graphs::GraphOf>>,
     /// The effects playing ([`crate::effects`]).
     pub(crate) effects: crate::effects::EffectRing,
     /// Whether the running world changed since the standing emitters were last read.

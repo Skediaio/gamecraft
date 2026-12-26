@@ -85,7 +85,9 @@ reads the world with all of its checks). `final` is the tick and hash after the 
 `sim.start` when there is none). `ammo` is the ammunition catalog the host handed the simulation
 (2026-12-04, *Replay* below): written only when there is one, so a journal of a host that handed
 none is written as before; an earlier engine refuses a file that has it (an unknown field)
-rather than replaying a shot without its round.
+rather than replaying a shot without its round. `presets`, `markings` and `graphs` (the packs'
+effect presets, kinds of road marking and state machines) are written the same way, each on a line
+of its own; a graph is `{"id", "pack", "machine"}`, its document checked as a pack's file is.
 
 ### Replay
 
@@ -111,11 +113,22 @@ the bare session of `Journal::replay`, which fires the same shots and ends on th
 A journal without `ammo` (written before, or by a host that handed no catalog) still diverges
 where the first shot names a round nobody handed a card of.
 
+The packs' state machines and kinds of road marking are kept so since 2026-12-26. A game put a
+character on a pack's graph while it played, and its save was refused: the replay had no such graph,
+so the behaviour decided with the engine's own. A `road.add` that names a pack's marking failed in
+the replay the same way. What the packs say is thus the run's from its start: a replay and a loaded
+save play on the graphs the run began with, whatever the packs say by then, and a new run takes the
+packs' present ones.
+
 The file writes each card's `meta` as the pack wrote it (typed, not through a value); a
 [save](save.md) is a JSON value, where it comes back compact with its keys sorted. A card is
 compared by the JSON its `meta` says, never by the text it keeps, so the journal of a save is
 the beginning of the run's journal whichever way each read its cards (2026-12-07: before, no
 save of a pack whose `ammo.json` was laid out over several lines replayed from).
+
+Not kept: the player's records (`records.md`). A script that writes what `record` or `has_record`
+answers into the world (a variable, say) makes a run that a replay without those records does not
+repeat. Open.
 
 Still the host's to hand again: the measured models and sockets (`Session::set_model_nodes`),
 which are not embedded. A play that depends on them (the hit zones of a measured model, where a

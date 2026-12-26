@@ -14921,3 +14921,20 @@ record, so a replay knows nothing of it).
   whole; `project.info` gives names and counts.
 
 Why: rule 4 (everything can be asked for, and an error says how).
+
+### 2026-12-26: A journal keeps the packs' state machines and markings
+
+- **Chosen.** A journal embeds the state machines and the kinds of road marking the packs gave, as it
+  does the ammunition and the effect presets, and a save carries them in its journal. A run plays on
+  what the packs said when it began. The format stays version 1: the fields are written only when
+  there is something in them, and an engine that does not know them refuses the file, as with `ammo`.
+- **Not chosen.** The host hands its graphs to the replay at a load: nothing to write, but a save of
+  yesterday then breaks when a pack is updated today, and a journal file could not be replayed alone.
+- **A loaded run stays on its graphs** also when the running world changes, which puts every behaviour
+  on its graph again: the graphs in force belong to the run, not to the session. Graphs that a host
+  changes while a run plays are taken at once, as before, and that run can no longer be saved.
+- **An older save** says nothing of graphs. It is played with the packs' present ones, so
+  that it goes on with them, and without any when that diverges, so that no save that loads today
+  stops loading.
+
+Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds what cannot be derived).

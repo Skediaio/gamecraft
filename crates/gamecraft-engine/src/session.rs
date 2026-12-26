@@ -670,7 +670,8 @@ pub struct Session {
     /// a host's, outside the world, the hash and the journal (`loading`).
     pub(crate) loading: gamecraft_project::loading::Catalog,
     /// The state machines the packs give, beside the engine's own locomotion and behaviour
-    /// graphs: a host's, outside the world, the hash and the journal (`graph_cmds`).
+    /// graphs: a host's, outside the world and the hash; a run's journal keeps those it began
+    /// with (`graph_cmds`).
     pub(crate) graphs: crate::graph_cmds::Setup,
     pub(crate) debug: RefCell<crate::debug_cmds::DebugDraw>,
     /// What music plays and the fades of the buses under way: the session's, outside the
@@ -1683,14 +1684,16 @@ impl Session {
     pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
         self.live = Some(sim);
         self.play = PlayLog::new();
+        self.play.graphs = self.pack_graphs();
         self.turns = Arc::default();
         self.rollback = None;
         self.view_revision += 1;
         // The simulation kept of the document for the questions while editing is not needed
         // while a world plays.
         self.perception_stale();
-        let journal = Some(Journal::new(world));
-        let old = std::mem::replace(&mut self.journal, journal);
+        let mut journal = Journal::new(world);
+        journal.graphs = self.pack_graphs();
+        let old = self.journal.replace(journal);
         if self.in_transaction && self.journal_stash.is_none() {
             self.journal_stash = Some(old);
         }
