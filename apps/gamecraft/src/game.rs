@@ -3744,6 +3744,9 @@ impl Game {
             },
             None => CameraView::from(camera),
         };
+        // Through the eyes of a body that lies, the picture rolls with it
+        // (`docs/design/death.md`, *The picture*).
+        view = view.rolled(self.rig_roll(entity.id));
         let camera = view.camera;
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
@@ -3871,6 +3874,29 @@ impl Game {
                 name: name.clone(),
             },
         }
+    }
+
+    /// How far the view of the player rolls with the body it lies in, degrees, in the first
+    /// person only (`docs/design/death.md`, *The picture*): from its posture as the frame
+    /// shows it, held to thirty while the body moves and level at rest. A body that is up, a
+    /// third-person boom, or nobody: 0.
+    fn rig_roll(&self, id: EntityId) -> f64 {
+        if self.view != ViewMode::FirstPerson {
+            return 0.0;
+        }
+        let laid = self
+            .poses
+            .posture_at(id, self.step.alpha())
+            .and_then(|posture| posture.laid);
+        let Some(laid) = laid else {
+            return 0.0;
+        };
+        let resting = self.host.session().live().is_some_and(|sim| {
+            sim.fallen(id)
+                .is_some_and(|f| f.stage == gamecraft_sim::collapse::FallStage::Resting)
+        });
+        let roll = laid.eye_roll_deg(resting);
+        if roll.is_finite() { roll } else { 0.0 }
     }
 
     /// The camera that follows the character `entity` at its interpolated pose: its eyes or

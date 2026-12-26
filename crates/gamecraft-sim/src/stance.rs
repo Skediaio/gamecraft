@@ -37,7 +37,12 @@
 //! ([`Posture::lying`], `parts::carried`); the first person's picture takes the same share
 //! from [`Posture::lying`] (`docs/design/held-weapon.md`, *Lying*).
 
-use gamecraft_math::yaw_forward;
+use gamecraft_math::{DVec3, Portable, yaw_forward};
+
+/// How far the view of a body that falls rolls with it at the most, degrees, while the body
+/// moves ([`Laid::eye_roll_deg`]): a quarter of the way to lying on a side, so that a host
+/// keeps its feet under it; at rest the view is level and free.
+pub const EYE_ROLL_HELD_DEG: f64 = 30.0;
 use gamecraft_world::Character;
 use serde::{Deserialize, Serialize};
 
@@ -313,6 +318,29 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// How far the view of the body rolls with it, degrees, for the eye of one that lies
+    /// where the body does (`docs/design/death.md`, *The picture*): the lean of its shoulder
+    /// line from the horizon, the box's tilt about its own length. Positive rolls the body's
+    /// right ear down. Held to [`EYE_ROLL_HELD_DEG`] while the body moves; a body at rest
+    /// (`resting`) holds nothing, and its view is level. Pure: it reads the box and nothing
+    /// else.
+    pub fn eye_roll_deg(&self, resting: bool) -> f64 {
+        if resting {
+            return 0.0;
+        }
+        let up = DVec3::from_array(self.up);
+        let front = DVec3::from_array(self.front);
+        let across = front.cross(up);
+        if !(across.is_finite() && across.length_squared() > 1e-12) {
+            return 0.0;
+        }
+        let lean = (-across.normalize().y).clamp(-1.0, 1.0);
+        if !lean.is_finite() {
+            return 0.0;
+        }
+        gamecraft_math::rad_to_deg(lean.pasin()).clamp(-EYE_ROLL_HELD_DEG, EYE_ROLL_HELD_DEG)
+    }
+
     /// The point `along` metres from the sole to the crown, of a character at `position`.
     pub fn at(&self, position: [f64; 3], along: f64) -> [f64; 3] {
         let ([px, py, pz], [sx, sy, sz], [ux, uy, uz]) = (position, self.sole, self.up);
@@ -683,6 +711,51 @@ mod tests {
 
     fn c() -> Character {
         Character::default()
+    }
+
+    /// The view's roll of a body that lies (`docs/design/death.md`, *The picture*): level on
+    /// its back and on its front, a quarter on a side and held to thirty degrees while the body
+    /// moves, with the sign of the ear that is down; nothing at rest.
+    #[test]
+    fn the_roll_of_a_lying_body_s_view_follows_its_shoulder_line_and_is_held() {
+        let laid = |up: [f64; 3], front: [f64; 3]| Laid {
+            sole: [0.0; 3],
+            up,
+            front,
+            size: [0.6, 1.8, 0.25],
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // On its back, the crown towards +X, the chest to the sky.
+        let back = laid([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert!(near(back.eye_roll_deg(false), 0.0), "on its back: level");
+        assert!(
+            near(back.eye_roll_deg(true), 0.0),
+            "at rest: level and free"
+        );
+        // On its right side: the chest towards -Z (its left is up).
+        let right = laid([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+        let left = laid([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let (r, l) = (right.eye_roll_deg(false), left.eye_roll_deg(false));
+        assert!(
+            near(r.abs(), EYE_ROLL_HELD_DEG) && near(l.abs(), EYE_ROLL_HELD_DEG) && r == -l,
+            "a quarter on a side is held to thirty, each side its own way: {r}, {l}"
+        );
+        assert_eq!(right.eye_roll_deg(true), 0.0, "at rest the view is free");
+        // Leaning forty-five degrees is past the hold.
+        let half = laid([1.0, 0.0, 0.0], [0.0, 1.0, -1.0]);
+        assert!(
+            near(half.eye_roll_deg(false).abs(), EYE_ROLL_HELD_DEG),
+            "leaning 45 degrees is held: {}",
+            half.eye_roll_deg(false)
+        );
+        // A lean inside the hold is the body's own, to the degree.
+        let lean = gamecraft_math::deg_to_rad(20.0);
+        let little = laid([1.0, 0.0, 0.0], [0.0, lean.pcos(), -lean.psin()]);
+        assert!(
+            (little.eye_roll_deg(false).abs() - 20.0).abs() < 1e-9,
+            "a lean of 20 rolls by 20: {}",
+            little.eye_roll_deg(false)
+        );
     }
 
     #[test]

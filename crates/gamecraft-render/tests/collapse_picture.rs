@@ -609,3 +609,62 @@ fn stills_of_one_body_at_rest() {
     ];
     still(&mut r, camera(feet, target), time, "fall-one-feet.png");
 }
+
+/// The roll of the view of the body `who`, as a host takes it from the simulation
+/// (`Laid::eye_roll_deg`, level at rest).
+fn eye_roll(sim: &Sim, who: EntityId) -> f64 {
+    let resting = sim
+        .fallen(who)
+        .is_some_and(|f| f.stage == FallStage::Resting);
+    sim.posture(who)
+        .and_then(|p| p.laid)
+        .map_or(0.0, |laid| laid.eye_roll_deg(resting))
+}
+
+/// The eye of a body that lies rolls with it (`docs/design/death.md`, *The picture*): the roll
+/// the simulation's record gives, held to thirty degrees while the body moves and level at
+/// rest.
+#[test]
+fn the_eye_rolls_with_the_box_and_is_level_at_rest() {
+    let (world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    // Downed from its side, so that it ends on a side.
+    let mut world = world;
+    let gun = gun(&mut world, who, 90.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    sim.fire(gun, Some(270.0), Some(0.0)).unwrap();
+    sim.step(1);
+    assert!(
+        sim.world().entity(who).is_some_and(|e| e.is_down()),
+        "it went down"
+    );
+    // While it moves: the roll follows the shoulder line, held to thirty.
+    let mut most = 0.0f64;
+    for _ in 0..40 {
+        let roll = eye_roll(&sim, who);
+        assert!(
+            roll.is_finite() && roll.abs() <= 30.0 + 1e-9,
+            "held: {roll}"
+        );
+        most = most.max(roll.abs());
+        sim.step(1);
+    }
+    until_rest(&mut sim);
+    assert_eq!(
+        eye_roll(&sim, who),
+        0.0,
+        "at rest the view is level and free"
+    );
+    let lies = sim.fallen(who).map(|f| f.lies);
+    if lies == Some(gamecraft_world::LiesOn::Side) {
+        assert!(
+            (most - 30.0).abs() < 1e-6,
+            "on a side, while it moved: held to thirty ({most})"
+        );
+    }
+}
