@@ -1181,7 +1181,8 @@ impl Project {
         };
         if settled_by_line(&raw) {
             return Entry::Entity(raw);
-        }
+        };
+        let raw = *raw;
         // The entity of the slot at place `i` is the one with the runtime id `i + 1`.
         let entity = r
             .ids
@@ -1194,9 +1195,9 @@ impl Project {
             Some(e) if !settled(&raw, e, world) => {
                 #[cfg(test)]
                 NORMALISED_LINES.with(|n| n.set(n.get() + 1));
-                Entry::Entity(form(&self.provenance, world, e, &raw.id))
+                Entry::Entity(Box::new(form(&self.provenance, world, e, &raw.id)))
             }
-            _ => Entry::Entity(raw),
+            _ => Entry::Entity(Box::new(raw)),
         }
     }
 
@@ -1323,7 +1324,7 @@ impl Project {
                         if let Some((l, form)) = wanted.get(key)
                             && l == name
                         {
-                            entries.push(Entry::Entity(form.clone()));
+                            entries.push(Entry::Entity(Box::new(form.clone())));
                             placed.insert(key.to_string());
                         }
                     }
@@ -1343,7 +1344,7 @@ impl Project {
                     .entry(layer.clone())
                     .or_default()
                     .entries
-                    .push(Entry::Entity(form.clone()));
+                    .push(Entry::Entity(Box::new(form.clone())));
                 placed.insert(source.key.clone());
             }
         }
@@ -2255,7 +2256,14 @@ mod tests {
                         .and_then(|id| world.entity(*id))
                         .map_or_else(
                             || entry.clone(),
-                            |e| Entry::Entity(form(&project.provenance, world, e, &raw.id)),
+                            |e| {
+                                Entry::Entity(Box::new(form(
+                                    &project.provenance,
+                                    world,
+                                    e,
+                                    &raw.id,
+                                )))
+                            },
                         ),
                     Entry::Removed(_) => entry.clone(),
                 })
