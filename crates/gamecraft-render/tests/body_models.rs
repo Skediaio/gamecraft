@@ -819,13 +819,89 @@ fn a_model_that_arrives_late_follows_a_moving_body() {
     assert!(differing(&came, &on) > 200);
 }
 
+/// A vehicle that drives, stops and drives on: at every step the picture is a whole build's,
+/// to the pixel. The pictures are written to `out/parked-wheels-<step>.png`, so that the
+/// pictures of two versions of the renderer are compared by them.
+#[test]
+fn a_vehicle_that_drives_stops_and_drives_on_is_a_whole_build_s_picture_at_every_step() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut world = moving::earth(512.0, 8.0);
+    let yard = moving::yard(&mut world, [0.0, 0.0]);
+    let ground = world.build_ground().unwrap().unwrap();
+    let field = Some(&*ground.field);
+    let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    for renderer in [&mut r, &mut whole] {
+        moving::provide(renderer);
+    }
+    let camera = near([0.0, 0.0]);
+    // Step `i` of the way round the ring: the car, its wheels rolled and steered, its mount
+    // trained, on both renderers; the car of `r` synced, the frame posed at the step's time.
+    let step = |r: &mut WorldRenderer, whole: &mut WorldRenderer, world: &mut World, i: usize| {
+        let (at, yaw) = ring(i);
+        moving::drive(world, &yard, at, yaw, 0.0);
+        for renderer in [&mut *r, &mut *whole] {
+            renderer.set_wheels(moving::wheels(&yard, i as f64 * 20.0, 8.0));
+            renderer.set_mounts(moving::mounts(&yard, i as f64));
+        }
+        assert_eq!(r.sync(world, field), Vec::<String>::new());
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    };
+    let at = |r: &mut WorldRenderer,
+              whole: &mut WorldRenderer,
+              world: &mut World,
+              name: &str,
+              i: usize| {
+        step(r, whole, world, i);
+        same_as_a_whole_build(
+            r,
+            whole,
+            world,
+            field,
+            camera,
+            &format!("parked-wheels-{name}"),
+        );
+    };
+    // It drives.
+    for (name, i) in [("drive-10", 10), ("drive-40", 40), ("drive-60", 60)] {
+        at(&mut r, &mut whole, &mut world, name, i);
+    }
+    // It stops: the first frame at rest, and the sixtieth.
+    r.advance(camera, 61.0 / 60.0).unwrap();
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-wheels-stop-first",
+    );
+    for i in 62..=121 {
+        r.advance(camera, i as f64 / 60.0).unwrap();
+    }
+    same_as_a_whole_build(
+        &mut r,
+        &mut whole,
+        &world,
+        field,
+        camera,
+        "parked-wheels-stop-60",
+    );
+    // And drives on.
+    for (name, i) in [("on-first", 61), ("on-10", 70), ("on-60", 120)] {
+        at(&mut r, &mut whole, &mut world, name, i);
+    }
+}
+
 /// A parked vehicle's parts, its wheels and hubs, its ring and its cradle, stand where the
 /// simulation last said of them, and are drawn there at once when something else moved: a
 /// part that starts to move, the vehicle put elsewhere in its ground cell and in the cell
 /// beside, a picture from another eye, frames in which the vehicle is out of the view and
 /// back, and with the cells streamed the eye gone to other cells and back. Every picture is
 /// a whole build's, to the pixel, and a part is written only where its place changed. The
-/// pictures are written to `out/parked-wheels-*.png`.
+/// pictures are written to `out/body-models-parked-*.png`.
 #[test]
 fn a_parked_vehicle_s_parts_are_posed_at_once_whatever_else_moved() {
     let Some((_guard, device, queue)) = gpu() else {
