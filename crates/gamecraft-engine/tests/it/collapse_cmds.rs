@@ -114,7 +114,7 @@ fn a_fall_is_listed_said_once_and_kept() {
     ok(
         &mut s,
         "trigger.add",
-        json!({"name": "At rest", "when": {"event": "came_to_rest", "who": "Man"},
+        json!({"id": "at_rest", "when": {"event": "came_to_rest", "who": "Man"},
             "do": [{"command": "var.set", "params": {"name": "rested", "add": 1}}], "once": false}),
     );
     ok(&mut s, "sim.start", json!({}));
@@ -166,4 +166,57 @@ fn a_fall_is_listed_said_once_and_kept() {
     let again = listed(&mut s);
     assert_eq!(again["at"], fallen["at"], "{again}");
     assert_eq!(again["stage"], "resting");
+}
+
+/// Down from the first tick (`design/death.md`): while its body still falls, a character is down
+/// for its team's count.
+#[test]
+fn a_falling_body_is_down_for_its_team_from_the_first_tick() {
+    let mut s = Session::new(World::new("Teams", 3));
+    ok(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 4}),
+    );
+    for (name, at) in [("One", [0, 0]), ("Two", [5, 0])] {
+        ok(
+            &mut s,
+            "entity.add",
+            json!({"name": name, "at": at, "components": [
+                {"type": "character", "collapse": {}},
+                {"type": "health", "max": 100, "current": 100},
+                {"type": "behaviour", "mode": "guard", "team": "blue"}]}),
+        );
+    }
+    ok(&mut s, "sim.start", json!({}));
+    ok(&mut s, "sim.step", json!({"ticks": 2}));
+    let teams = |s: &mut Session| ok(s, "gm.overview", json!({}))["teams"].clone();
+    assert_eq!(
+        teams(&mut s),
+        json!([{"team": "blue", "alive": 2, "down": 0}])
+    );
+    ok(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "One", "component": {"type": "health", "max": 100, "current": 0}}),
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(
+        teams(&mut s),
+        json!([{"team": "blue", "alive": 1, "down": 1}])
+    );
+    let overview = ok(&mut s, "gm.overview", json!({}));
+    let one = overview["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "One")
+        .unwrap();
+    assert_eq!(one["down"], true, "{one}");
+    assert_eq!(one["fallen"]["stage"], "falling", "{one}");
+    ok(&mut s, "sim.step", json!({"ticks": 400}));
+    assert_eq!(
+        teams(&mut s),
+        json!([{"team": "blue", "alive": 1, "down": 1}])
+    );
 }
