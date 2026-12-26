@@ -485,6 +485,19 @@ impl GameView {
         }
     }
 
+    /// Hands what the reader decoded and baked ahead of the frames to the renderer
+    /// ([`Game::take_decoded_ahead`]), after the files: the images, the road surfaces and
+    /// the terrain layers' images, which the builds take by their content.
+    pub fn provide_decoded_ahead(&mut self, decoded: gamecraft_render::DecodedAhead) {
+        self.renderer.provide_decoded_ahead(decoded);
+    }
+
+    /// How the renderer came by the images it built with: how many taken from a result made
+    /// ahead and how many a frame made itself (`gamecraft_render::WorldRenderer::image_decodes`).
+    pub fn image_decodes(&self) -> gamecraft_render::ImageDecodes {
+        self.renderer.image_decodes()
+    }
+
     /// How the renderer came by the models it built: (reads taken from a read made ahead,
     /// reads a frame made itself) (`gamecraft_render::WorldRenderer::model_reads`).
     pub fn model_reads(&self) -> (u64, u64) {

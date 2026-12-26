@@ -666,6 +666,9 @@ pub struct Game {
     graphs: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
     /// The models the reader read ahead, waiting for the view ([`Game::take_models_ahead`]).
     models_ahead: Vec<gamecraft_render::ModelAhead>,
+    /// What the reader's threads decoded and baked ahead, waiting for the view
+    /// ([`Game::take_decoded_ahead`]): images, road surfaces, terrain layers' images.
+    decoded_ahead: gamecraft_render::DecodedAhead,
     /// The player as the last search found it (`seek_player`): the first character in id order
     /// of the world shown. Kept, so that a frame does not walk every entity of a large world
     /// to find it again; [`Game::player`] only checks that it is still a character.
@@ -1029,6 +1032,7 @@ impl Game {
             #[cfg(not(target_arch = "wasm32"))]
             graphs: std::sync::Arc::new(BTreeMap::new()),
             models_ahead: Vec::new(),
+            decoded_ahead: gamecraft_render::DecodedAhead::default(),
             player: None,
             net,
             own: None,
@@ -1267,7 +1271,13 @@ impl Game {
     /// would come when the screen is over. They are a few files, read once.
     #[cfg(not(target_arch = "wasm32"))]
     fn ask_reader(&mut self, files: &mut Vec<(String, Vec<u8>)>) {
-        let wants = self.host.wanted_assets();
+        // What the look was over also says what to make of its files on the threads: the
+        // road surfaces its roads show, baked with their wear, and the terrain layers'
+        // images, when they may have changed (`gamecraft_render::makes_of`).
+        let mut makes = Vec::new();
+        let wants = self
+            .host
+            .wanted_assets_with(&mut |look| makes = gamecraft_render::makes_of(look));
         if wants.is_empty() {
             return;
         }
@@ -1298,8 +1308,13 @@ impl Game {
             graphs.extend(new);
             self.graphs = std::sync::Arc::new(graphs);
         }
-        self.reader
-            .ask(crate::asset_reader::jobs_of(wants, &self.graphs));
+        let host = &self.host;
+        self.reader.ask(crate::asset_reader::jobs_of(
+            wants,
+            &self.graphs,
+            &makes,
+            &|path: &str| host.asset_want(path),
+        ));
     }
 
     /// Takes what the reader read: the files into `files`, the models read ahead aside for
@@ -1313,7 +1328,17 @@ impl Game {
         for asset in read {
             files.extend(asset.files);
             self.models_ahead.extend(asset.model);
+            self.decoded_ahead.extend(asset.decoded);
         }
+    }
+
+    /// What the reader's threads decoded and baked ahead of the frames: images, road
+    /// surfaces and terrain layers' images, with the files [`Game::poll_assets`] and
+    /// [`Game::take_assets`] gave out so far: for the view, after them
+    /// (`gamecraft_render::WorldRenderer::provide_decoded_ahead`). The build takes each by
+    /// its content and makes what is not there itself. None in the browser.
+    pub fn take_decoded_ahead(&mut self) -> gamecraft_render::DecodedAhead {
+        std::mem::take(&mut self.decoded_ahead)
     }
 
     /// The models the reader's threads read ahead of the frames, with the files that

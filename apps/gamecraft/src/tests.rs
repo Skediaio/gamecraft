@@ -3549,6 +3549,188 @@ fn a_walk_reads_no_file_on_a_frame_and_hands_over_what_a_read_on_the_spot_does()
     assert!(game.take_assets().is_empty(), "handed over once");
 }
 
+/// A pack with a world that names every kind of image a frame decoded before this card: a
+/// road with a material (two images, worn), a terrain layer with a material (two images), a
+/// decal, a sheet a sprite shows, and the crate (its texture embedded). The images are small
+/// PNGs written beside the demo pack's files.
+fn pack_with_every_image(tag: &str) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!("gamecraft-window-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
+    copy_dir(&demo, &tmp.join("demo"));
+    let png = |inside: &str, side: u32, shade: u8| {
+        let path = tmp.join("demo/assets").join(inside);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut pixels = Vec::new();
+        for i in 0..side * side {
+            pixels.extend([shade, (i % 7) as u8, shade / 2, 255]);
+        }
+        let bytes = gamecraft_render::encode_png(&pixels, side, side).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        // Every asset of a pack has its licence record.
+        let record = format!(
+            "{{\"license\": \"CC0-1.0\", \"author\": \"The GameCraft project\", \
+             \"source_url\": \"https://github.com/Skediaio/gamecraft\", \"title\": \"{inside}\"}}"
+        );
+        std::fs::write(
+            tmp.join("demo/assets")
+                .join(format!("{inside}.license.json")),
+            record,
+        )
+        .unwrap();
+    };
+    png("roads/a.png", 16, 200);
+    png("roads/a_n.png", 8, 90);
+    png("ground/g.png", 600, 120);
+    png("ground/g_n.png", 8, 60);
+    png("decals/d.png", 4, 230);
+    png("sprites/s.png", 2, 250);
+    let mut world = World::new("Every image", 3);
+    let material = |base: &str, normal: &str| gamecraft_world::TerrainLayerMaterial {
+        base: Some(base.into()),
+        normal: Some(normal.into()),
+        ..Default::default()
+    };
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        layers: vec![gamecraft_world::TerrainLayer {
+            made_of: None,
+            name: "grass".into(),
+            color: [0.2, 0.4, 0.1],
+            roughness: 0.9,
+            material: Some(material("ground/g.png", "ground/g_n.png")),
+        }]
+        .into(),
+        ..Default::default()
+    });
+    world.sheets.insert(
+        "s".into(),
+        gamecraft_world::Sheet::new("sprites/s.png", [1, 1]),
+    );
+    for (name, component) in [
+        (
+            "Crate",
+            Component::Model(gamecraft_world::Model {
+                solid: true,
+                ..gamecraft_world::Model::of("models/crate.glb")
+            }),
+        ),
+        (
+            "Lane",
+            Component::Road(gamecraft_world::Road {
+                material: Some(gamecraft_world::RoadMaterial {
+                    base: Some("roads/a.png".into()),
+                    normal: Some("roads/a_n.png".into()),
+                    ..Default::default()
+                }),
+                wear: Some(gamecraft_world::RoadWear {
+                    strength: 0.5,
+                    scale_m: 1.0,
+                }),
+                ..gamecraft_world::Road::new(vec![[0.0, 0.0], [10.0, 0.0]])
+            }),
+        ),
+        (
+            "Sign",
+            Component::Decal(gamecraft_world::Decal::new("decals/d.png", [1.0, 1.0])),
+        ),
+        (
+            "Lamp",
+            Component::Sprite(gamecraft_world::Sprite::new("s", 0, [1.0, 1.0])),
+        ),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                components: vec![component],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    std::fs::write(tmp.join("demo/loose.gamecraft"), world.to_json().unwrap()).unwrap();
+    tmp
+}
+
+/// Decoding off the frame (`docs/design/streaming.md`, *Reading off the frame*): the
+/// reader's threads decode every image the world names with the files they come in, and
+/// bake its road surface and read its layer's images; the hand-over is what it was, file for
+/// file and in order, and no frame read or decoded anything.
+#[test]
+fn the_reader_decodes_every_image_the_world_names_and_hands_the_files_over_as_before() {
+    let tmp = pack_with_every_image("decode-ahead");
+    let file = tmp.join("demo/loose.gamecraft");
+    let mut plain = Game::from_world_file(&file, None, &play()).unwrap();
+    let expected = plain.take_assets();
+    let expected: Vec<String> = expected.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(
+        expected,
+        [
+            "decals/d.png",
+            "ground/g.png",
+            "ground/g_n.png",
+            "models/crate.glb",
+            "roads/a.png",
+            "roads/a_n.png",
+            "sprites/s.png",
+        ],
+        "as a read on the spot hands them over, in its order"
+    );
+    let mut game = Game::from_world_file(&file, None, &play()).unwrap();
+    let mut given = Vec::new();
+    for _ in 0..60 {
+        game.frame(1.0 / 60.0);
+        given.extend(game.poll_assets());
+    }
+    given.extend(game.take_assets());
+    let paths: Vec<String> = given.iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(paths, expected, "the same files, in the same order");
+    assert_eq!(game.frames_that_read_files(), 0, "no frame read a file");
+    // What the threads decoded: the six image files and the crate's own image (the layer's
+    // base is read ahead averaged down to 512), the road's surface baked with its wear, and
+    // the layer's images read.
+    let decoded = game.take_decoded_ahead();
+    assert_eq!(decoded.images.len(), 7, "six files and the crate's texture");
+    let mut sizes: Vec<(u32, u32)> = decoded
+        .images
+        .iter()
+        .map(|image| {
+            let rgba = image.decoded().unwrap();
+            (rgba.width, rgba.height)
+        })
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(
+        sizes,
+        [
+            (2, 2),
+            (4, 4),
+            (8, 8),
+            (8, 8),
+            (16, 16),
+            (64, 64),
+            (600, 600)
+        ]
+    );
+    assert_eq!(decoded.surfaces.len(), 1);
+    let baked = decoded.surfaces[0].baked().unwrap();
+    assert!(baked.orm.is_some(), "baked with its wear");
+    assert_eq!(baked.base.width, 16);
+    assert!(
+        baked
+            .normal
+            .as_ref()
+            .is_some_and(|normal| normal.width == 8)
+    );
+    assert_eq!(decoded.layers.len(), 1);
+    let layer = decoded.layers[0].made().unwrap();
+    assert_eq!(layer.0.as_ref().unwrap().width, 512, "averaged down");
+    assert_eq!(layer.1.as_ref().unwrap().width, 8);
+    assert!(game.take_decoded_ahead().is_empty(), "handed over once");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A weapon given while the window plays: its model, which only the slot names, reaches the
 /// view through the window's reader, by a picture on demand and by the live frames alike.
 #[test]
