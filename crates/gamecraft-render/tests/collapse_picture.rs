@@ -554,3 +554,58 @@ fn a_character_without_the_block_is_drawn_as_before() {
         "a body with a record is drawn in its box, not as it lay before"
     );
 }
+
+/// One body at rest, close, from its feet and from its side: for the eye (the stills
+/// `fall-one-*.png`). Asserts nothing but that it is drawn.
+#[test]
+fn stills_of_one_body_at_rest() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let (world, _) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let sim = downed(world, &[who], &[180.0]);
+    r.provide_asset(BODY, body());
+    let world = sim.world().clone();
+    let hf = hf_of(&sim);
+    r.sync(&world, Some(&hf));
+    r.set_bodies(motions(&sim));
+    let time = clock(&sim);
+    let fall = r.character_fall(who).expect("it has fallen");
+    let c = fall.centre;
+    let along = fall.turn * Vec3::Y;
+    let target = [f64::from(c.x), f64::from(c.y), f64::from(c.z)];
+    // From the side of the body, low.
+    let side = fall.turn * Vec3::X;
+    still(
+        &mut r,
+        camera(
+            [
+                target[0] + 2.2 * f64::from(side.x),
+                target[1] + 0.9,
+                target[2] + 2.2 * f64::from(side.z),
+            ],
+            target,
+        ),
+        time,
+        "fall-one-side.png",
+    );
+    // From above.
+    still(
+        &mut r,
+        camera([target[0], target[1] + 3.2, target[2] + 0.01], target),
+        time,
+        "fall-one-above.png",
+    );
+    // From the feet, low.
+    let feet = [
+        target[0] - 1.1 * f64::from(along.x),
+        target[1] + 0.5,
+        target[2] - 1.1 * f64::from(along.z),
+    ];
+    still(&mut r, camera(feet, target), time, "fall-one-feet.png");
+}

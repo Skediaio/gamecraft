@@ -978,12 +978,16 @@ pub mod own {
             let out =
                 (45.0 + draw(id, 8 + u32::from(side < 0.0)) * 15.0) * if prone { 0.4 } else { 1.0 };
             p.turn(knee, Quat::from_rotation_y((-side * out).to_radians()));
-            if prone {
-                p.turn(
-                    foot,
-                    Quat::from_rotation_x((-(70.0 + draw(id, 10) * 15.0)).to_radians()),
-                );
-            }
+            // The foot lets go at the ankle: face down, the toes to the ground; on its back, the
+            // toes fall away from the body towards the ground they point at, each foot by its
+            // own share, so that it does not stand on its toes in the air.
+            let slack = draw(id, 10) * 10.0;
+            p.turn(
+                foot,
+                Quat::from_rotation_x(
+                    (if prone { -(70.0 + slack) } else { 18.0 + slack }).to_radians(),
+                ),
+            );
         }
     }
 
