@@ -2092,6 +2092,12 @@ fn score_key(c: &CoverPoint) -> f64 {
     }
 }
 
+/// The search as it was before its lines were made fewer and cheaper: for the tests only,
+/// the reference [`evaluate`] is held against, answer for answer.
+#[cfg(test)]
+#[path = "cover_reference.rs"]
+pub(crate) mod reference;
+
 #[cfg(test)]
 mod tests {
     use super::*;
