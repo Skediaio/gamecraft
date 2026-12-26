@@ -309,7 +309,8 @@ then built: over a second on a page with the loading screen standing still.
 - **A scene that is built gets one more frame under the screen**, and the menu that comes from
   under it is whole at once: the first picture is the one that stays.
 - **A start in a world that is built is its own whole bar**, so bar and count say the same. A
-  build that follows all the same has a bar of its own.
+  build that follows all the same goes on from where that bar was and fills the rest: the bar
+  never moves back. A start last shown at 95 % leaves the build the last 5 %.
 - **A build in parts says where its time went**, as a whole build does (`BuildTimings`).
 
 ### 2026-12-25: The first start of a game compiles its shaders under the loading screen

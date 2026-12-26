@@ -153,7 +153,9 @@ impl Loader {
 
     /// A game starts in a world that is built: nothing is known to come after its commands, so
     /// they are the whole bar and it says what their count says. A build that follows all the
-    /// same has a bar of its own, from its first stage on ([`Loader::report`]).
+    /// same goes on from where that bar was last shown and fills the rest
+    /// ([`Loader::report`]), so the bar never moves back. What is left for it can be little: a
+    /// start last shown at 95 % leaves the build the last 5 %.
     pub fn start_alone(&mut self) {
         let after = |stage: &Stage| *stage > Stage::Start;
         self.unforeseen = self
@@ -196,7 +198,8 @@ impl Loader {
         if self.unforeseen.contains(&stage) {
             let mut stages = std::mem::take(&mut self.unforeseen);
             stages.retain(|s| *s >= stage);
-            self.tracker = Tracker::new(&stages);
+            let shown = self.tracker.progress().fraction;
+            self.tracker = Tracker::new(&stages).beginning_at(shown);
         }
         self.tracker.report(stage, done, total, elapsed);
     }
@@ -879,10 +882,16 @@ mod tests {
             assert_eq!(p.count(), Some(format!("{done} / 265")));
             assert!((p.fraction - done as f64 / 265.0).abs() < 1e-9, "{p:?}");
         }
-        // A build that was not foreseen has its own bar, from its first stage on.
+    }
+
+    #[test]
+    fn a_build_after_a_start_goes_on_from_where_the_bar_was() {
+        let mut l = Loader::new(Cause::Start);
+        l.start_alone();
+        l.report(Stage::Start, 132, 265);
+        let mut last = l.progress().fraction;
         l.report(Stage::Plants, 0, 8);
-        assert_eq!(l.progress().fraction, 0.0);
-        let mut last = 0.0;
+        assert_eq!(l.progress().fraction, last);
         for (stage, done, total) in [
             (Stage::Plants, 8, 8),
             (Stage::Scene, 2, 2),
@@ -895,6 +904,27 @@ mod tests {
             last = fraction;
         }
         assert_eq!(last, 1.0);
+    }
+
+    /// Seen in a game: the bar at 71 % and then empty while the scene was built, for the
+    /// preparation was over in one slice and `Ready` was the first thing it said.
+    #[test]
+    fn the_bar_does_not_fall_when_a_build_after_a_start_is_ready_at_once() {
+        let mut l = Loader::new(Cause::Start);
+        l.start_alone();
+        l.report(Stage::Start, 27, 38);
+        let start = l.progress().fraction;
+        l.prepared(Preparing {
+            stage: PrepareStage::Ready,
+            done: 0,
+            total: 0,
+            plan_total: 0,
+            plants_total: 0,
+        });
+        let p = l.progress();
+        assert_eq!((p.stage, p.done, p.total), (Stage::Scene, 0, 0));
+        assert_eq!(p.fraction, start);
+        assert!(l.builds());
     }
 
     #[test]

@@ -351,9 +351,8 @@ the far levels merged and uploaded, one after another and counted, then the buil
 bar (`Stage::weight`; the plan and the plants are the dear ones) and the bar never moves back
 (`Tracker`). A game that starts in a world that is built has the start's commands alone for its
 bar (`Loader::start_alone`), which says what the count says; when a build follows all the same, it
-has a bar of its own from zero. A first open or a join shows the screen at once; a whole rebuild
-of a world that is
-shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
+goes on from where that bar was and fills the rest. A first open or a join shows the screen at
+once; a whole rebuild of a world that is shown keeps the old picture for `SHOW_AFTER_MS` (250 ms) and shows the screen only when it takes
 longer. A failure (a join refused, a bug while the plants are made) shows its sentence on the
 screen with a **Back** button: a click on it, Escape or Enter, or `view.loading {back: true}`.
 Back leaves a failed join, and builds a failed preparation's scene at once, as before.
