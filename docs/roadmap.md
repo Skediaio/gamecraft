@@ -40,7 +40,9 @@ milestone below has a *Done when*. The order:
    (`decisions.md`, 2026-12-23; `crates/gamecraft-render/tests/moving_models_bench.rs`).
    Since 2026-12-24 what moves is written where it is in its item's list, and a frame no
    longer walks the world for its vehicles, and a character that walks within its ground
-   cell is written in place too (`decisions.md`, 2026-12-24, both entries).
+   cell is written in place too (`decisions.md`, 2026-12-24, both entries). Since 2026-12-25
+   what leaves its ground cell is a move to the renderer, not a change of the scene
+   (`decisions.md`, 2026-12-25).
    Its machines never rested, so every frame gave nine instance lists again and drew every
    shadow map again; since 2026-12-22 a vehicle that rests may sleep and an actuator that
    holds wakes nothing. Idle, a tick wrote 11 poses, cast 16 wheels and told 2.8 actuators;
