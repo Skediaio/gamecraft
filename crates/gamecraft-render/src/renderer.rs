@@ -4977,7 +4977,7 @@ impl WorldRenderer {
         self.move_sprites(world);
         // The water the document keeps is drawn where the host handed no layer of a running
         // world: a pour where nobody played, a run a session kept.
-        if self.runoff.seen.is_none() {
+        if self.runoff.seen.is_none() && self.runoff.follow.is_none() {
             let kept = crate::runoff::document_view(source);
             let same = match (&self.runoff.document, &kept) {
                 (Some(a), Some(b)) => a.revision == b.revision,

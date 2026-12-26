@@ -24,7 +24,9 @@
 )]
 
 use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
-use gamecraft_render::runoff::{REDRAW_CELLS_PER_SYNC, TILE_CELLS, tiles};
+use gamecraft_render::runoff::{
+    LOOK_CELLS_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC, TILE_CELLS, tiles,
+};
 use gamecraft_render::{
     Camera, CameraView, Picture, PictureRequest, Quality, WorldRenderer, encode_png, headless_gpu,
 };
@@ -62,6 +64,16 @@ fn save(name: &str, p: &Picture) {
     )
     .unwrap();
 }
+
+/// The most levels of 255 a channel of a pixel may differ between water that was followed and
+/// the layer made whole: what depths within the bound that does not show come to.
+const FOLLOW_LEVELS: u8 = 8;
+
+/// How many pixels of the 230,400 may differ by more than that: the renderer that followed
+/// has drawn thousands of frames and the other none, and single pixels on the edges of the
+/// houses and of their shadows come out otherwise for it (40 of them, the most by 42, when
+/// this was written; none in the water or on the soaked ground).
+const FOLLOW_STRAY: usize = 64;
 
 /// How many ticks it rains, and how many the ground dries after it.
 const TICKS: u32 = 600;
@@ -395,6 +407,125 @@ fn a_shower_over_streamed_cells_builds_nothing_and_reads_the_water_it_draws() {
     shower(true);
 }
 
+/// A town's plain, 8 km to a side, on which no ground takes the rain, with one who walks.
+fn wide() -> (World, gamecraft_world::EntityId) {
+    let mut world = World::new("wide", 1);
+    world.terrain = Some(Terrain {
+        size_m: 8192.0,
+        cell_m: 8.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 12.0;
+    let walker = world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Walker".into(),
+            position: [40.0, 0.0, 40.0],
+            components: vec![gamecraft_world::Component::Character(
+                gamecraft_world::Character::default(),
+            )],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut doc: serde_json::Value = serde_json::from_str(&world.to_json().unwrap()).unwrap();
+    doc["terrain"]["material"] = serde_json::json!("asphalt");
+    doc["materials"]["asphalt"] = serde_json::json!({ "resistance_mpa": 5.0 });
+    let world = World::from_json(&doc.to_string()).unwrap();
+    world.validate().unwrap();
+    (world, walker)
+}
+
+/// The count gate of a full layer (AGENTS.md rule 18): full rain on a world 8 km wide whose
+/// ground takes none of it fills the layer to its 32,768 cells within seconds, spread over
+/// the whole map, and the simulation changes it at every step. A frame then looks at a
+/// bounded part of the layer and makes a bounded number of tiles, whatever the layer holds;
+/// and once the layer stands still, what is drawn is the whole layer, as a renderer that
+/// makes it at once draws it.
+#[test]
+fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
+    let Some((_gpu, device, queue)) = gpu() else {
+        return;
+    };
+    let (world, walker) = wide();
+    let mut sim = Sim::new(world).unwrap();
+    let mut r = live(device.clone(), queue.clone());
+    let _ = r.sync(sim.world(), None);
+    r.advance_view(&CameraView::from(CAMERA), 0.0).unwrap();
+    rain(&mut sim, 1.0);
+    sim.set_input(
+        walker,
+        serde_json::from_value(serde_json::json!({"forward": 1.0, "yaw_deg": 90.0})).unwrap(),
+    )
+    .unwrap();
+    let (mut most_looked, mut most_tiles, mut most_read) = (0u64, 0u64, 0u64);
+    let (mut layers, mut revision) = (0u32, 0u64);
+    for tick in 1..=TICKS {
+        sim.step(1);
+        if sim.runoff().revision() != revision {
+            revision = sim.runoff().revision();
+            layers += 1;
+        }
+        let before = (
+            r.runoff_cells_looked(),
+            r.runoff_tiles_made(),
+            r.runoff_cells_read(),
+        );
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        r.advance_view(&CameraView::from(CAMERA), f64::from(tick) / 60.0)
+            .unwrap();
+        most_looked = most_looked.max(r.runoff_cells_looked() - before.0);
+        most_tiles = most_tiles.max(r.runoff_tiles_made() - before.1);
+        most_read = most_read.max(r.runoff_cells_read() - before.2);
+    }
+    let held = sim.runoff().len();
+    println!(
+        "COUNT full layer: {TICKS} frames, {layers} layers of at last {held} cells; a frame \
+         looked at at most {most_looked} cells, made at most {most_tiles} tiles from at most \
+         {most_read} cells; in all looked at {}, made {} tiles",
+        r.runoff_cells_looked(),
+        r.runoff_tiles_made()
+    );
+    assert_eq!(held, gamecraft_sim::Runoff::cap(), "the layer is full");
+    assert!(
+        layers >= TICKS / 3,
+        "the layer changes at every step: {layers}"
+    );
+    let tile_reads = ((TILE_CELLS + 2) * (TILE_CELLS + 2)) as u64;
+    assert!(
+        most_looked <= LOOK_CELLS_PER_SYNC as u64 + tile_reads,
+        "a frame looks at a bounded part of the layer, not at its {held} cells: {most_looked}"
+    );
+    assert!(
+        most_tiles <= REDRAW_TILES_PER_SYNC as u64,
+        "a frame makes a bounded number of tiles: {most_tiles}"
+    );
+    // The layer stands still: the frames bring what is drawn level with all of it.
+    let mut frames = 0;
+    while r.runoff_tiles_waiting() > 0 {
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        frames += 1;
+        assert!(
+            frames < 20_000,
+            "the tiles come level: {}",
+            r.runoff_tiles_waiting()
+        );
+    }
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    whole.set_runoff(sim.runoff_view());
+    let _ = whole.sync(sim.world(), None);
+    println!(
+        "COUNT full layer: level {frames} frames after the last step; drawn (water, damp) \
+         {:?}, made at once {:?}",
+        r.runoff_cells_drawn(),
+        whole.runoff_cells_drawn()
+    );
+    assert!(whole.runoff_cells_drawn().0 > 0, "water is drawn");
+    assert_eq!(r.runoff_cells_drawn(), whole.runoff_cells_drawn());
+    assert_eq!(r.runoff_items(), whole.runoff_items());
+}
+
 /// A flat field 2400 m square, and a world of it at noon.
 fn plain() -> World {
     let mut world = World::new("plain", 1);
@@ -474,21 +605,21 @@ fn another_simulation_at_the_same_revision_has_its_own_water_drawn() {
         "the second simulation's own water is drawn"
     );
 
-    // The same layer once more is not read again.
-    let read = r.runoff_cells_read();
+    // The same layer once more is neither looked at nor read again.
+    let (read, looked) = (r.runoff_cells_read(), r.runoff_cells_looked());
     r.follow_runoff(Some(second.runoff()));
     assert_eq!(r.sync(second.world(), None), Vec::<String>::new());
     assert_eq!(r.runoff_cells_read(), read);
+    assert_eq!(r.runoff_cells_looked(), looked);
 
     // A copy of the simulation, as one put back is: looked at again (its tiles are signed
     // by their cells, so those that hold the same water are not made again).
     let back = second.clone();
-    let made = r.runoff_tiles_made();
+    let (made, looked) = (r.runoff_tiles_made(), r.runoff_cells_looked());
     r.follow_runoff(Some(back.runoff()));
-    assert_eq!(
-        r.runoff_tiles_waiting(),
-        1,
-        "the layer waits to be looked at"
+    assert!(
+        r.runoff_cells_looked() > looked,
+        "the copy is another layer: it is walked"
     );
     assert_eq!(r.sync(back.world(), None), Vec::<String>::new());
     assert_eq!(r.runoff_tiles_waiting(), 0);
@@ -744,6 +875,106 @@ fn wet_soaked_and_drying_ground_look_the_same_made_at_once_and_a_part_at_a_sync(
     sim.step(3_600);
     let drying = look(&sim, "drying");
     assert!(differing(&soaked, &drying) > 2_000, "the drying shows");
+}
+
+/// The most a channel of a pixel differs between two pictures of one size, and how many
+/// pixels differ by more than `over` in a channel.
+fn apart(a: &Picture, b: &Picture, over: u8) -> (u8, usize) {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let mut most = 0u8;
+    let mut many = 0usize;
+    for (a, b) in a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+    {
+        let d = (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+        most = most.max(d);
+        many += usize::from(d > over);
+    }
+    (most, many)
+}
+
+/// A layer that was followed through a shower, tick after tick, looks as the layer made
+/// whole once it has caught up: the same cells are drawn, and the depths they are drawn
+/// with are within what does not show ([`gamecraft_render::runoff::REDRAW_DEPTH_M`]), so
+/// the pictures are the same to the eye. Wet, soaked and drying, on grass.
+#[test]
+fn water_that_was_followed_looks_as_the_layer_made_whole_once_it_caught_up() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut sim = asleep("grass", 60.0, 600.0);
+    let mut whole = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    let mut followed = WorldRenderer::new_for_stills(device, queue);
+    assert_eq!(followed.sync(sim.world(), None), Vec::<String>::new());
+    followed.advance_view(&CameraView::from(LOW), 0.0).unwrap();
+    let mut clock = 0u32;
+    let mut play = |sim: &mut Sim, followed: &mut WorldRenderer, ticks: u32| -> (u64, u64) {
+        let before = (followed.runoff_tiles_made(), followed.runoff_cells_looked());
+        for _ in 0..ticks {
+            sim.step(1);
+            clock += 1;
+            followed.follow_runoff(Some(sim.runoff()));
+            assert_eq!(followed.sync(sim.world(), None), Vec::<String>::new());
+            followed
+                .advance_view(&CameraView::from(LOW), f64::from(clock) / 60.0)
+                .unwrap();
+        }
+        (
+            followed.runoff_tiles_made() - before.0,
+            followed.runoff_cells_looked() - before.1,
+        )
+    };
+    let mut look = |sim: &Sim, followed: &mut WorldRenderer, name: &str, cost: (u64, u64)| {
+        // The simulation stands: the frames bring what is drawn level with the layer.
+        let mut frames = 0;
+        while followed.runoff_tiles_waiting() > 0 {
+            followed.follow_runoff(Some(sim.runoff()));
+            assert_eq!(followed.sync(sim.world(), None), Vec::<String>::new());
+            frames += 1;
+            assert!(frames < 2_000, "{name}: level within 2,000 frames");
+        }
+        whole.set_runoff(sim.runoff_view());
+        assert_eq!(whole.sync(sim.world(), None), Vec::<String>::new());
+        let at_once = picture(&mut whole, LOW);
+        let by_following = picture(followed, LOW);
+        save(&format!("rain-follow-{name}-whole.png"), &at_once);
+        save(&format!("rain-follow-{name}-followed.png"), &by_following);
+        let (most, many) = apart(&at_once, &by_following, FOLLOW_LEVELS);
+        println!(
+            "COUNT followed, {name}: {} cells held, drawn (water, damp) {:?}; while it was \
+             followed {} tiles were made and {} cells looked at; level {frames} frames after \
+             the last tick; against the layer made whole {} pixels differ, the most by {most} \
+             of 255, {many} by more than {FOLLOW_LEVELS}",
+            sim.runoff().len(),
+            whole.runoff_cells_drawn(),
+            cost.0,
+            cost.1,
+            differing(&at_once, &by_following),
+        );
+        assert_eq!(
+            whole.runoff_cells_drawn(),
+            followed.runoff_cells_drawn(),
+            "{name}: the same cells are drawn"
+        );
+        assert!(
+            many <= FOLLOW_STRAY,
+            "{name}: the same picture to the eye: {many} pixels differ by more than \
+             {FOLLOW_LEVELS}"
+        );
+    };
+    rain(&mut sim, 1.0);
+    sim.pour_water([45.0, 45.0], 3.0).unwrap();
+    let cost = play(&mut sim, &mut followed, TICKS);
+    look(&sim, &mut followed, "wet", cost);
+    let cost = play(&mut sim, &mut followed, 6_600);
+    look(&sim, &mut followed, "soaked", cost);
+    rain(&mut sim, 0.0);
+    let cost = play(&mut sim, &mut followed, 3_600);
+    look(&sim, &mut followed, "drying", cost);
 }
 
 fn target(device: &wgpu::Device) -> wgpu::TextureView {
