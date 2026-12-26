@@ -2703,6 +2703,11 @@ impl Game {
                         carry: live.and_then(|sim| sim.carry(id)),
                         // The seat's own clip and its points for the hands.
                         place: live.and_then(|sim| sim.seat_place(id)),
+                        // A body that has fallen: the simulation's record of its fall, as the
+                        // picture takes it (`gamecraft_render::collapse_pose`).
+                        fall: live.and_then(|sim| sim.fallen(id)).map(|fallen| {
+                            gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg)
+                        }),
                     },
                 ))
             })

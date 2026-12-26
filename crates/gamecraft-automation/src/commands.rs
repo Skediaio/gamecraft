@@ -2405,7 +2405,8 @@ impl Host {
             .map(|sim| {
                 sim.bodies()
                     .filter_map(|(id, body)| {
-                        let character = world.entity(id)?.character()?;
+                        let entity = world.entity(id)?;
+                        let character = entity.character()?;
                         let posture = body.posture;
                         Some((
                             id,
@@ -2426,6 +2427,7 @@ impl Host {
                                 up_since_tick: sim.up_since_tick(id),
                                 carry: sim.carry(id),
                                 place: sim.seat_place(id),
+                                fall: sim.fallen(id).cloned(),
                             },
                         ))
                     })

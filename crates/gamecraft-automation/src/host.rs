@@ -540,7 +540,7 @@ impl Eye {
 /// down and alive or lately up again from it. A renderer makes it a
 /// `gamecraft_render` motion with the character's measures and facing from the world. Plain
 /// numbers: nothing of it is kept in a document or hashed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BodyState {
     /// How upright the body is: a share of the standing height, 0.1 to 1.
     pub upright: f64,
@@ -586,6 +586,11 @@ pub struct BodyState {
     /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on
     /// foot.
     pub place: Option<gamecraft_sim::SeatPlace>,
+    /// It has fallen (`docs/design/death.md`, *The picture*): the simulation's record of the
+    /// fall ([`gamecraft_sim::Sim::fallen`]), which a picture takes as it finds it
+    /// (`gamecraft_render::collapse_pose::Fall::of`). `None` for a character that is up, and
+    /// for one whose `character` has no `collapse`.
+    pub fall: Option<gamecraft_sim::collapse::Fallen>,
 }
 
 /// Where a character sits, as the simulation has it for a picture

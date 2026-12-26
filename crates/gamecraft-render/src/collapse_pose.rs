@@ -66,6 +66,9 @@ const MAN_LEG_M: f32 = 0.88;
 /// for a character that is up and for one whose `character` has no `collapse`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fall {
+    /// The clip of the pack that plays, by the name the simulation chose; `None` for the
+    /// engine's own fall.
+    pub clip: Option<ClipName>,
     /// The tick the character went down in.
     pub since_tick: u64,
     /// Seconds from that tick until the body has reached the ground: the length of its swing.
@@ -97,6 +100,7 @@ impl Fall {
         let [x, y, z, w] = fallen.pose.rotation.map(|v| v as f32);
         let head = fallen.to_deg - yaw_deg;
         Fall {
+            clip: (!fallen.own).then(|| ClipName::new(&fallen.fall)).flatten(),
             since_tick: fallen.since_tick,
             down_s: fallen.down_s() as f32,
             own: fallen.own,
@@ -1207,6 +1211,44 @@ pub mod own {
     }
 }
 
+/// The most bytes a clip's name has that a [`Fall`] can carry.
+pub const CLIP_NAME_MAX: usize = 31;
+
+/// The name of a clip of the pack, as the simulation chose it: short enough to travel in the
+/// motion a host hands over without owning anything ([`BodyMotion`](crate::rig::BodyMotion)
+/// is `Copy`). A name of more than [`CLIP_NAME_MAX`] bytes does not fit ([`ClipName::new`]
+/// gives `None`), and the engine's own fall stands in for the clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipName {
+    bytes: [u8; CLIP_NAME_MAX],
+    len: u8,
+}
+
+impl ClipName {
+    /// The name, or `None` for one too long to carry.
+    pub fn new(name: &str) -> Option<ClipName> {
+        let mut bytes = [0u8; CLIP_NAME_MAX];
+        if name.len() > CLIP_NAME_MAX {
+            return None;
+        }
+        for (to, from) in bytes.iter_mut().zip(name.as_bytes()) {
+            *to = *from;
+        }
+        Some(ClipName {
+            bytes,
+            len: name.len() as u8,
+        })
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        self.bytes
+            .get(..usize::from(self.len))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
+    }
+}
+
 /// A draw of the entity `id` for `salt`: -1 to 1, the integer hash of `gamecraft_math::noise`
 /// at a lattice node, so the same body always falls the same and no random source is drawn
 /// from.
@@ -1470,6 +1512,7 @@ mod tests {
 
     fn fall(head_deg: f32, lies: LiesOn) -> Fall {
         Fall {
+            clip: None,
             since_tick: 10,
             down_s: 0.9,
             own: true,
@@ -1664,6 +1707,7 @@ mod tests {
     #[test]
     fn a_hostile_record_is_made_safe_and_finite() {
         let bad = Fall {
+            clip: None,
             since_tick: 3,
             down_s: f32::NAN,
             own: false,
@@ -2115,6 +2159,17 @@ mod tests {
         );
         let (same, k) = own::fitted(Mat4::IDENTITY, &[Vec3::new(0.1, -0.4, 0.0)], size, ground);
         assert_eq!((k, same), (1.0, Mat4::IDENTITY), "what fits is not touched");
+    }
+
+    #[test]
+    fn a_clip_s_name_travels_whole_or_does_not_travel() {
+        let name = ClipName::new("fall_front_left").expect("short enough");
+        assert_eq!(name.as_str(), "fall_front_left");
+        let longest = "x".repeat(CLIP_NAME_MAX);
+        assert_eq!(ClipName::new(&longest).map(|n| n.as_str().len()), Some(CLIP_NAME_MAX));
+        assert!(ClipName::new(&(longest + "x")).is_none(), "too long to carry");
+        let empty = ClipName::new("").expect("a name of nothing");
+        assert_eq!(empty.as_str(), "");
     }
 
     #[test]
