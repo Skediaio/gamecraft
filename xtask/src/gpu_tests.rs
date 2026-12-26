@@ -673,10 +673,11 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Puts the built program `from` at `to` without a second copy of it on the disk: a hard link,
-/// or a copy where there can be none (another file system). The programs of the GPU list are
-/// some 47 GB with their debug sections; copied beside the target directory they filled a
-/// hosted runner's disk (the release of showcase.47 failed here, 2026-12-25). Cargo's linker
-/// makes a new file where it builds a program again, so a link keeps the one it was made of.
+/// or a copy where there can be none (another file system). The programs of the GPU list were
+/// some 47 GB with their debug sections ([`compile`] leaves those out); copied beside the
+/// target directory they filled a hosted runner's disk (the release of showcase.47 failed here,
+/// 2026-12-25). Cargo's linker makes a new file where it builds a program again, so a link
+/// keeps the one it was made of.
 fn link_or_copy(from: &Path, to: &Path) -> Result<(), String> {
     let parent = to
         .parent()
@@ -692,6 +693,28 @@ fn link_or_copy(from: &Path, to: &Path) -> Result<(), String> {
         return Ok(());
     }
     copy_file(from, to)
+}
+
+/// The cargo run that builds the GPU list of `package`, without running it and without debug
+/// information. Its line tables are nine tenths of a test program (47 GB of the list's, 4.9 GB
+/// without, showcase.46), and here nobody reads them: a panic names its file and line without
+/// them, only a backtrace is shorter. Cargo leaves the debug sections of the standard library
+/// out too where a profile asks for none, so no program is ever on the disk with them. The
+/// setting is a profile of its own to cargo: beside an ordinary build in one target directory
+/// it compiles everything once more.
+fn compile(package: &Package) -> Command {
+    let mut command = Command::new(cargo());
+    command.env("CARGO_PROFILE_DEV_DEBUG", "0").args([
+        "test",
+        "-p",
+        package.name,
+        "--no-run",
+        "--message-format=json",
+    ]);
+    for g in GPU.iter().filter(|g| g.package == package.name) {
+        command.args(["--test", g.file]);
+    }
+    command
 }
 
 /// Compile the GPU list once. Cargo's JSON identifies the exact hashed executables.
@@ -716,18 +739,7 @@ pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
         &dir.join("xtask"),
     )?;
     for package in &PACKAGES {
-        let mut command = Command::new(cargo());
-        command.args([
-            "test",
-            "-p",
-            package.name,
-            "--no-run",
-            "--message-format=json",
-        ]);
-        for g in GPU.iter().filter(|g| g.package == package.name) {
-            command.args(["--test", g.file]);
-        }
-        let mut child = command
+        let mut child = compile(package)
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Cannot start cargo for {}: {e}", package.name))?;
@@ -962,6 +974,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "second");
         assert!(link_or_copy(&dir.join("none"), &to).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The programs of the shards are built without debug information, every one of the list and
+    /// no other: with it they are ten times as large, and a hosted runner's disk is not.
+    #[test]
+    fn the_programs_of_the_shards_are_built_without_debug_information() {
+        let mut files = 0;
+        for package in &PACKAGES {
+            let command = compile(package);
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == "CARGO_PROFILE_DEV_DEBUG"
+                        && value.is_some_and(|value| value == "0")),
+                "{}",
+                package.name
+            );
+            let args: Vec<_> = command.get_args().collect();
+            assert!(args.contains(&"--no-run".as_ref()));
+            files += args.iter().filter(|arg| **arg == "--test").count();
+        }
+        assert_eq!(files, GPU.len());
     }
 
     #[test]

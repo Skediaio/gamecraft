@@ -140,31 +140,11 @@ jobs:
           # gate builds first: a CLI missing or older than the tree fails them, never a skip.
           GAMECRAFT_REQUIRE_CLI: 1
 
-  # The two programs and xtask for Windows (x86_64-pc-windows-msvc): checked, not linked, so
-  # the runner's toolchain alone is enough. This is where a change that breaks Windows is seen:
-  # the gate of a release fails, and nothing is published, however well `build-windows` went.
-  # xtask is checked too: that job runs `cargo xtask export` on Windows. No tests and no
-  # pictures.
-  check-windows:
-    if: github.event_name != 'pull_request'
-    runs-on: windows-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ inputs.ref || '' }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.100.0"
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: inputs.no_cache != true
-      # The window's sound as the release builds it (`native-audio`, no system package needed
-      # on Windows).
-      - run: cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p gamecraft -p xtask --features gamecraft/native-audio
-
-  # Compile the picture binaries once; the archive preserves executable permissions.
+  # Compile the picture binaries once; the archive preserves executable permissions. They are
+  # built without debug information (`cargo xtask gpu-build` sees to it): with it they were 47 GB
+  # on a disk that holds 145, and the release of showcase.47 failed on a full one. A failing test
+  # still names its file and line (a panic's location is not debug information); only a backtrace
+  # is shorter.
   gpu-build:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -190,15 +170,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: inputs.no_cache != true
       - run: cargo xtask gpu-build gpu-artifacts
-      # Every shard downloads all the binaries: without their debug sections and packed with
-      # zstd they are a fraction of the 5.8 GB they were as a plain tar (eight minutes to
-      # upload, six in every shard to fetch and unpack). A failing test still names its file
-      # and line (a panic's location is not debug information); only a backtrace is shorter.
-      - name: Strip and pack the binaries
+      # Every shard downloads all the binaries: packed with zstd they are a fraction of the
+      # 5.8 GB they were as a plain tar (eight minutes to upload, six in every shard to fetch
+      # and unpack). What the disk holds is said, so a list that outgrows it is seen coming.
+      - name: Pack the binaries
         run: |
-          du -sh gpu-artifacts
-          find gpu-artifacts -type f -perm -u+x -exec strip --strip-debug {} +
-          du -sh gpu-artifacts
+          df -h /
+          du -sh target gpu-artifacts
           tar -cf - -C gpu-artifacts . | zstd -T0 -3 -q -o gpu-binaries.tar.zst
           ls -lh gpu-binaries.tar.zst
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -288,81 +266,6 @@ jobs:
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --root ~/.wasm-bindgen
       - run: echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
       - run: cargo xtask wasm-hash
-
-  # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
-  # walks it in headless Chrome on WebGPU over SwiftShader, and its pictures are kept, and
-  # plants-smoke.mjs checks what the browser keeps of the world's plants.
-  browser-smoke:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      # Trunk's static musl release, checked against the sha256 published with it: the same
-      # artifact on every run, and nothing to compile. Bump the version and the hash together.
-      TRUNK_VERSION: 0.22.2
-      TRUNK_SHA256: 4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b
-      # Chrome for Testing by version: the Chrome release the developer's Chromium is built from.
-      CHROME_VERSION: 157.0.8103.78
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Trunk
-        run: |
-          curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --output "$RUNNER_TEMP/trunk.tar.gz" \
-            "https://github.com/trunk-rs/trunk/releases/download/v$TRUNK_VERSION/trunk-x86_64-unknown-linux-musl.tar.gz"
-          echo "$TRUNK_SHA256  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check --strict
-          mkdir -p "$HOME/.trunk/bin"
-          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" --directory "$HOME/.trunk/bin"
-          echo "$HOME/.trunk/bin" >> "$GITHUB_PATH"
-      # Trunk fetches the wasm-bindgen CLI of Cargo.lock and wasm-opt itself.
-      - name: Build the window
-        working-directory: apps/gamecraft
-        run: trunk --version && trunk build --release
-      # Its libraries are on the image, which comes with Google Chrome; the binary's path is the
-      # step's output.
-      - uses: browser-actions/setup-chrome@v2
-        id: chrome
-        with:
-          chrome-version: ${{ env.CHROME_VERSION }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '26.13.1'
-      # Lavapipe gives Chrome's GPU process a Vulkan device to start with: without any, Chrome
-      # offers no WebGPU and the page shows its error card. WebGPU itself runs on Chrome's own
-      # SwiftShader (smoke.mjs --software-gpu): with only lavapipe, Chrome offers no other
-      # software adapter, and it shows a WebGPU canvas only when compositing and GL run on
-      # SwiftShader too.
-      - name: Software Vulkan adapter (Chrome)
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      # 640x360, low quality and few frames: SwiftShader draws a frame every two seconds or so,
-      # and the walk is held long enough for its ten frames. `play` skips the start menu, which
-      # waits for Play: the smoke test walks and quick-saves a world that plays. `memory=64`
-      # gives the page a memory budget of 64 MiB in place of what it reads of the device, so
-      # the smoke test also checks that the page reads its budget back.
-      - name: The smoke test
-        run: >
-          node apps/gamecraft/browser-smoke/smoke.mjs
-          --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
-          --out browser-smoke-out --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu
-          --frames 20 --walk 60000 --timeout 900
-      # What the browser keeps of a world's plants, over seven visits of the same page.
-      - name: The kept plants
-        run: >
-          node apps/gamecraft/browser-smoke/plants-smoke.mjs
-          --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
-          --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu --timeout 300
-      # Also after a failed run: the pictures show what was drawn.
-      - name: The two pictures
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: browser-smoke
-          path: browser-smoke-out/*.png
-          if-no-files-found: warn
 
   # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
   # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.

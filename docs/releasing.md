@@ -32,17 +32,18 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `check-windows`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `browser-smoke`, `native-audio`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails, so `publish` waits for it. |
+| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `native-audio`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails, so `publish` waits for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
-| `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. |
+| `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. It is the one place where the programs and `xtask` are compiled for Windows. |
 | `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
-| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build`, `build-windows` and `export-games`, so it runs only when the gate passed and the binaries and the games of the three targets were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
+| `page` | The web zip of one game (`skirmish`), checked against `SHA256SUMS`, unpacked and played in headless Chrome: `smoke.mjs` and `plants-smoke.mjs` of `apps/gamecraft/browser-smoke`. It is the file that is published, and nothing is built for the check. Every web export of a release holds the same window. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build`, `build-windows`, `export-games` and `page`, so it runs only when the gate and the check of the page passed and the binaries and the games of the three targets were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
 
 The jobs run as far apart as their inputs allow: `verify` first; then the gate, `build` and
 `build-windows` at the same time; `export-games` when the Linux binaries and the Windows zips
-are there, whatever the gate is doing; `publish` last, when the gate passed too. A release is
-as long as the longer of the gate and of `build` then `export-games` (the Windows job runs in
-that time too), plus the minute of `publish`: not the sum of them.
+are there, whatever the gate is doing; `page` after it; `publish` last, when the gate passed too.
+A release is as long as the longer of the gate and of the two builds, `export-games` and `page`,
+plus the minute of `publish`: not the sum of them.
 
 The `ci` workflow runs nothing on a push. A pull request's next push, or its being marked ready,
 cancels its run before it. In a workflow that is called the `github` context is the caller's, so
@@ -63,16 +64,16 @@ of the crates the pull request changes). About a quarter of an hour, without the
 
 The full gate is not run on GitHub for a merge: it is `cargo xtask ci` on the build server,
 before the merge, and on GitHub only in a release (above), which also runs what `cargo xtask
-ci` does not: `check-windows`, `browser-smoke`, the tests of `native-audio` and `deny`. Main
-moves to the pull request's head by a fast-forward once that gate is green; GitHub then sees
-the pull request merged.
+ci` does not: the tests of `native-audio`, `deny`, the build for Windows and the check of the
+page. Main moves to the pull request's head by a fast-forward once that gate is green; GitHub
+then sees the pull request merged.
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`
 job builds the listed binaries once with `cargo test --no-run`, and the `gpu-tests` jobs (sixteen:
 `SHARD_COUNT` of `xtask/src/gpu_tests.rs`; a test of `xtask` keeps the matrix of `ci.yml` equal
-to it) download the archive (stripped of debug sections and packed with zstd) and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
+to it) download the archive (built without debug information, packed with zstd) and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
 two picture tests at a time, the memory of a hosted runner. Locally,
 `cargo xtask gpu-tests --shard N/16` still builds its own binaries; `--dry-run` lists them and
 the seconds expected of each shard.
@@ -104,7 +105,7 @@ input. With `dry_run` on, the default, it verifies, checks, builds and exports, 
 what the release would publish as artefacts of the run: `gamecraft-<tag>-release`, the
 binaries, the AppImage, the games and `SHA256SUMS` over all of them (and `gamecraft-<tag>`,
 the engine's files alone; `gamecraft-<tag>-windows`, the Windows zips before they are summed),
-and the notes. Nothing is published. To publish what a dry run built, run it again with
+and the notes. They are kept five days, as every artefact of a release is. Nothing is published. To publish what a dry run built, run it again with
 `dry_run` off: the same jobs run, and the last one publishes.
 
 ## The AppImage
