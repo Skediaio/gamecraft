@@ -213,6 +213,7 @@ impl DecodeBudget {
             encoded: bytes,
             decoded,
             room,
+            age: 0,
         }
     }
 
@@ -263,6 +264,7 @@ impl DecodeBudget {
             seen,
             baked,
             room,
+            age: 0,
         })
     }
 
@@ -293,6 +295,7 @@ impl DecodeBudget {
             seen,
             made,
             room,
+            age: 0,
         })
     }
 }
@@ -372,6 +375,8 @@ pub struct ImageAhead {
     /// Decoded: RGBA8, or why it cannot be.
     decoded: Result<Rgba, String>,
     room: Room,
+    /// How many finished builds passed since it came ([`ImagesAhead::end_of_sync`]).
+    age: u8,
 }
 
 impl ImageAhead {
@@ -489,6 +494,8 @@ pub struct SurfaceAhead {
     seen: Seen,
     baked: Result<Baked, String>,
     room: Room,
+    /// How many finished builds passed since it came ([`ImagesAhead::end_of_sync`]).
+    age: u8,
 }
 
 /// A surface's read ahead without its room: the surface, what it saw, what it baked.
@@ -537,6 +544,8 @@ pub struct LayerAhead {
     seen: Seen,
     made: Result<LayerRead, String>,
     room: Room,
+    /// How many finished builds passed since it came ([`ImagesAhead::end_of_sync`]).
+    age: u8,
 }
 
 /// What reading a terrain layer's material gives: the base colour image and the normal map,
@@ -770,6 +779,12 @@ pub struct ImagesAhead {
 /// How many images decoded on the spot are remembered ([`ImagesAhead::decoded_here`]).
 const DECODED_HERE: usize = 4096;
 
+/// After how many finished builds a result no build took is let go of
+/// ([`ImagesAhead::end_of_sync`]): two, so that a result handed over with a frame's files
+/// outlives that frame's sync and is taken by what the frame draws after it (the icons of
+/// the HUD, a held view and the map are drawn after the sync), whatever is missing.
+pub const LET_GO_AFTER_SYNCS: u8 = 2;
+
 impl Default for ImagesAhead {
     fn default() -> Self {
         Self::over(DecodeBudget::shared())
@@ -939,21 +954,32 @@ impl ImagesAhead {
         self.read_here.insert(images.clone());
     }
 
-    /// Lets go of what still waits: images, surfaces and layers no build took. Called by a
-    /// build that ended with nothing left to upload and nothing waiting for a file: what it
-    /// did not take it did not need, and nothing later will ask for it by content (a build
-    /// that comes later asks for what it needs through the hand-over, as ever; a result that
-    /// comes after its thing was made on the spot is dropped when it comes). So the room
-    /// goes back to the threads, and in a long game nothing waits for good.
-    pub fn clear(&mut self) {
-        self.images.clear();
-        self.surfaces.clear();
-        self.layers.clear();
-    }
-
-    /// Whether anything waits for a build to take it.
-    pub fn is_empty(&self) -> bool {
-        self.images.is_empty() && self.surfaces.is_empty() && self.layers.is_empty()
+    /// A build finished: every result still waiting is one build older, and one that has
+    /// seen [`LET_GO_AFTER_SYNCS`] finished builds since it came is let go of, its room back
+    /// to the threads, whatever is missing. What a build did not take it did not need (the
+    /// same image in a second model shares the GPU's texture, a model no entity shows is not
+    /// uploaded); a build that comes later asks for what it needs through the hand-over, as
+    /// ever; a result that comes after its thing was made on the spot is dropped when it
+    /// comes. So in a long game, with or without a file that never comes, what waits goes
+    /// back to nought. A loading's steps do not count as builds: nothing ages while they run.
+    pub fn end_of_sync(&mut self) {
+        for bucket in self.images.values_mut() {
+            for image in bucket.iter_mut() {
+                image.age = image.age.saturating_add(1);
+            }
+            bucket.retain(|image| image.age < LET_GO_AFTER_SYNCS);
+        }
+        self.images.retain(|_, bucket| !bucket.is_empty());
+        for surface in self.surfaces.values_mut() {
+            surface.age = surface.age.saturating_add(1);
+        }
+        self.surfaces
+            .retain(|_, surface| surface.age < LET_GO_AFTER_SYNCS);
+        for layer in self.layers.values_mut() {
+            layer.age = layer.age.saturating_add(1);
+        }
+        self.layers
+            .retain(|_, layer| layer.age < LET_GO_AFTER_SYNCS);
     }
 
     /// How the builds came by their images so far, how many results had no room, and what

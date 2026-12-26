@@ -649,14 +649,18 @@ window did both on the frame that first showed it. Now its frames do neither.
   once, then each its part): all of them or none, so two threads cannot each lose half way
   and decode the same images again. The room comes back when the frame takes the result,
   when the result is dropped, forgotten with its file, or unwound by a job that panicked.
-  Nothing decoded is thrown away for something bigger. **A build that ends with nothing
-  waiting for a file lets go of what still waits** (`WorldRenderer`'s stores are cleared at
-  the end of a live sync and of the loading's uploads): what it did not take it did not
-  need — the same image in a second model shares the GPU's texture, a model no entity shows
-  is not uploaded — and a later build asks for what it needs through the hand-over, as
-  ever. So in a long game what waits goes back to nought and no room is held for good. A
-  surface or a layer made on the spot is refused ahead only until its file changes
-  (`ImagesAhead::forget` forgets that too). Who gets room first: road surfaces and
+  Nothing decoded is thrown away for something bigger. **A result is let go of at the end of
+  the second finished build after it came** (`LET_GO_AFTER_SYNCS`,
+  `ImagesAhead::end_of_sync`, called at the end of every live sync), whatever is missing: what
+  no build took it did not need — the same image in a second model shares the GPU's texture,
+  a model no entity shows is not uploaded — and a later build asks for what it needs through
+  the hand-over, as ever. Two builds, not one: the icons of the HUD, a held view and the map
+  are drawn *after* a frame's sync and must find what came with that frame's files. And
+  "whatever is missing": a file that never comes (a broken reference, a mod) must not keep
+  room for good; what a retry then lacks is made on the spot, as before. During a loading's
+  steps nothing ages. So in a long game what waits goes back to nought. A surface or a layer
+  made on the spot is refused ahead only until its file changes (`ImagesAhead::forget`
+  forgets that too). Who gets room first: road surfaces and
   layers (the dearest steps of a loading screen), then the images decals and sheets show,
   then the models' in the order the loading uploads them (`AssetJob::priority`); the
   hand-over is given out in the order asked, whatever order the threads work in. The

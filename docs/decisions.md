@@ -39,10 +39,12 @@ the models' reads of 2026-12-16:
   back when a frame takes the result, when it is dropped or forgotten, or when a job
   panics. A model's images are reserved together: all or none. Room first for the road
   surfaces and the layers, then for the images decals and sheets show, then for the
-  models'. **A build that ends with nothing waiting for a file lets go of what no step
-  took**: the simplest rule that gives every room back in a long game, since a later build
-  asks for what it needs through the hand-over and a late result is dropped by content
-  anyway. Not chosen: bounding only what the renderer keeps (the first cut, refused on
+  models'. **A result is let go of at the end of the second finished build after it
+  came**, whatever is missing: the simplest rule that gives every room back in a long game
+  (a late result is dropped by content anyway, and a later build asks through the
+  hand-over); two builds, because the icons are drawn after the sync; not "when nothing
+  waits for a file", because a file that never comes would then hold room for good. Not
+  chosen: bounding only what the renderer keeps (the first cut, refused on
   review: the reader decoded a whole batch, 2.6 GB for the big game's models, and nine
   tenths of it was dropped and decoded again by the frames); dropping the smallest waiting
   to make room (nothing decoded is thrown away for something bigger); refusing the new;

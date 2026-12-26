@@ -4778,53 +4778,11 @@ impl WorldRenderer {
         // A foretelling after this sync compares the next world with this one.
         self.foretold = Some(mounted.clone());
         self.foretold_shape = heights.map(FieldShape::of);
-        // The build had what it needed: what was decoded ahead and not taken is let go of,
-        // its room back to the threads.
-        self.let_go_of_what_no_build_took();
+        // The build finished: what was decoded ahead and not taken is one build older, and
+        // what has seen enough builds is let go of, its room back to the threads.
+        self.images_ahead.end_of_sync();
         self.timings.sync_ms = elapsed_ms(sync_clock);
         problems
-    }
-
-    /// Whether an upload failed for lack of a file the host has not handed over yet: the
-    /// build is not done then, and what was decoded ahead waits for the file
-    /// ([`Self::let_go_of_what_no_build_took`]).
-    fn waiting_for_files(&self) -> bool {
-        let missing = |files: &[String]| {
-            files
-                .iter()
-                .any(|file| !self.asset_files.contains_key(file))
-        };
-        self.models
-            .values()
-            .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
-            || self
-                .surfaces
-                .values()
-                .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
-            || self
-                .layer_details
-                .values()
-                .any(|made| made.as_ref().is_err_and(|failed| missing(&failed.files)))
-            || [&self.decal_images, &self.sheet_images]
-                .iter()
-                .any(|images| {
-                    images
-                        .iter()
-                        .any(|(path, made)| made.is_err() && !self.asset_files.contains_key(path))
-                })
-    }
-
-    /// Lets go of what was decoded ahead and no build took
-    /// ([`crate::images_ahead::ImagesAhead::clear`]), when the build is done: nothing
-    /// failed for lack of a file. What a build did not take it did not need: the same bytes
-    /// in a second model share the GPU's texture, a model no entity shows is not uploaded,
-    /// a surface taken before is not made again. Later builds ask for what they need through
-    /// the hand-over, as ever. So the room goes back, and in a long game nothing waits for
-    /// good.
-    fn let_go_of_what_no_build_took(&mut self) {
-        if !self.waiting_for_files() {
-            self.images_ahead.clear();
-        }
     }
 
     /// What the next [`Self::sync`] of `world` with `heights` would build, and the entities

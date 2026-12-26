@@ -21,8 +21,9 @@ use gamecraft_render::{
 };
 use gamecraft_world::named::Looks;
 use gamecraft_world::{
-    Component, Decal, EntityDraft, HeightField, Model, Road, RoadMaterial, RoadWear, Sheet, Sprite,
-    Terrain, TerrainLayer, TerrainLayerMaterial, TerrainSource, Vehicle, Wheel, World,
+    Component, Decal, EntityDraft, HeightField, HeldView, Model, Road, RoadMaterial, RoadWear,
+    Sheet, Sprite, Terrain, TerrainLayer, TerrainLayerMaterial, TerrainSource, Vehicle, Wheel,
+    World,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -364,12 +365,15 @@ fn a_build_decodes_nothing_on_its_frame_with_what_was_made_ahead_and_draws_the_s
         "the layer read ahead"
     );
     // The four images the surface and the layer were made of were not taken one by one
-    // (the surface and the layer were): the build let go of them when it ended, so their
-    // room is back. A reader skips those files anyway (it does not decode a file a make
-    // names unless a decal or a sheet shows it); this test's host made everything.
+    // (the surface and the layer were): one build after they came they still wait, at the
+    // end of the second they are let go of and their room is back. A reader skips those
+    // files anyway (it does not decode a file a make names unless a decal or a sheet shows
+    // it); this test's host made everything.
     assert!(unused > 0);
-    assert_eq!(counts.waiting, 0, "what no build took is let go of");
-    assert_eq!(budget.waiting(), 0);
+    assert_eq!(
+        counts.waiting, unused,
+        "one build after they came: they wait"
+    );
     assert_eq!(counts.refused, 0);
 
     // A result made from other bytes than the renderer holds (an older version of the decal's
@@ -565,6 +569,9 @@ fn what_no_build_takes_is_let_go_of_when_the_build_has_what_it_needs() {
         provide_all(r, &files);
         assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
         let _ = r.render(&request()).unwrap();
+        let one = r.image_decodes();
+        assert!(one.waiting > 0, "one build after they came: they wait");
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
         let _ = r.render(&request()).unwrap();
         ((), r.image_decodes())
     }) else {
@@ -572,7 +579,7 @@ fn what_no_build_takes_is_let_go_of_when_the_build_has_what_it_needs() {
     };
     assert_eq!(
         counts.waiting, 0,
-        "the twin's and the ghost's results are let go of: the room is back ({counts:?})"
+        "the twin's and the ghost's results are let go of at the second build: the room is back ({counts:?})"
     );
     assert!(cost > 0);
     assert_eq!(budget.waiting(), 0);
@@ -611,7 +618,9 @@ fn a_result_that_comes_after_the_build_made_its_thing_is_let_go_of() {
             0,
             "the late surface result is dropped at the door"
         );
-        // And the next build needs nothing of what came: the images and the layer too.
+        // And the next build needs nothing of what came: the images and the layer are let
+        // go of at its end (the second since they came, the first build being the one before
+        // they came).
         assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
         let _ = r.render(&request()).unwrap();
         ((), r.image_decodes())
@@ -631,4 +640,108 @@ fn provide_all(r: &mut WorldRenderer, files: &BTreeMap<String, Vec<u8>>) {
     for (path, bytes) in files {
         r.provide_asset(path, bytes.clone());
     }
+}
+
+/// An icon is taken when it is drawn, after the frame's sync: an icon's image handed over in
+/// play (a held view's overlay here) outlives that sync and is taken by the draw, so it is
+/// not decoded on the spot.
+#[test]
+fn an_icon_handed_over_in_play_is_taken_by_the_draw() {
+    const OVERLAY: &str = "ui/overlay.png";
+    let mut files = files();
+    let budget = gamecraft_render::DecodeBudget::shared();
+    let mut decoded = decoded_ahead(&budget, &files);
+    // The icon's file comes with the frame's own files (the interface's images), decoded
+    // ahead like any other.
+    let overlay = png(64, 48, 180);
+    decoded
+        .images
+        .extend(budget.decode_image(OVERLAY, overlay.clone()));
+    files.insert(OVERLAY.to_string(), overlay);
+    assert_eq!(decoded.images.len(), 8);
+    let (world, hf) = world();
+    let Some((_, counts)) = with_renderer(|r| {
+        r.set_decode_budget(Arc::clone(&budget));
+        r.provide_decoded_ahead(decoded);
+        provide_all(r, &files);
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+        // The frame draws a held view whose overlay is the icon: after the sync.
+        let view: Arc<HeldView> =
+            serde_json::from_value(serde_json::json!({"fov_deg": 60.0, "overlay": OVERLAY}))
+                .unwrap();
+        r.set_held_view(Some(gamecraft_render::HeldViewFrame {
+            view,
+            raise: 1.0,
+            card_deg: 0.0,
+            values: gamecraft_render::Values::of_yaw(0.0, [0.0; 3]),
+            place: gamecraft_render::Transform::window(480.0, 320.0),
+            overlay: true,
+        }));
+        let _ = r.render(&request()).unwrap();
+        let second = r.render(&request()).unwrap();
+        assert!(
+            r.held_view_problem().is_none(),
+            "{:?}",
+            r.held_view_problem()
+        );
+        (second, r.image_decodes())
+    }) else {
+        return;
+    };
+    assert_eq!(
+        counts.images,
+        gamecraft_render::DecodeCount { taken: 4, made: 0 },
+        "the icon taken from the result ahead: nothing decoded on the frame"
+    );
+}
+
+/// A file that never comes (a pack with a broken reference, a mod) does not keep what waits
+/// for good: a result no build takes is let go of at the end of the second finished build
+/// after it came, whatever is missing. What a retry then lacks is made on the spot, as before.
+#[test]
+fn what_waits_goes_even_when_a_file_never_comes() {
+    let files = files();
+    let budget = gamecraft_render::DecodeBudget::shared();
+    let (mut world, hf) = world();
+    // A decal whose image is never handed over.
+    world
+        .add_entity(EntityDraft {
+            name: "Lost".into(),
+            position: [-4.0, 0.0, 4.0],
+            components: vec![Component::Decal(Decal::new("decals/never.png", [2.0, 2.0]))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let Some((_, counts)) = with_renderer(|r| {
+        r.set_decode_budget(Arc::clone(&budget));
+        r.provide_decoded_ahead(decoded_ahead(&budget, &files));
+        provide_all(r, &files);
+        assert!(
+            r.sync(&world, Some(&hf))
+                .iter()
+                .any(|p| p.contains("decals/never.png")),
+            "the decal is missing its file"
+        );
+        let first = r.image_decodes();
+        assert!(
+            first.waiting > 0,
+            "the four images of the surface and the layer wait"
+        );
+        let _ = r.render(&request()).unwrap();
+        // The second build after they came: still missing the file, and they go.
+        assert_eq!(r.sync(&world, Some(&hf)).len(), 1, "still missing the file");
+        let _ = r.render(&request()).unwrap();
+        ((), r.image_decodes())
+    }) else {
+        return;
+    };
+    assert_eq!(
+        counts.waiting, 0,
+        "at the end of the second build after they came: let go of, {counts:?}"
+    );
+    assert_eq!(
+        budget.waiting(),
+        0,
+        "the room is back although a file never comes"
+    );
 }
