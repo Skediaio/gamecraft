@@ -1472,6 +1472,36 @@ pub fn eye_off_the_wall(fall: &Fall, eye: Vec3, clear: &dyn Fn(Vec3) -> Option<f
     eye + way.normalize_or_zero() * step
 }
 
+/// [`eye_off_the_wall`] for a host, in world metres with the ray the engine casts
+/// ([`crate::obstruct::solid_cast`]): `eye` is where the simulation has the eye, `cast` finds
+/// what is solid from a point along a way up to a reach and says how far it is. The eye on the
+/// free side of the box, as the function above; the eye as it was for a box without a side to
+/// go to.
+pub fn eye_off_the_wall_in(
+    fall: &Fall,
+    eye: [f64; 3],
+    cast: &dyn Fn([f64; 3], [f64; 3], f64) -> Option<f64>,
+) -> [f64; 3] {
+    let reach = 2.0;
+    let clear = |way: Vec3| -> Option<f32> {
+        // A ray that finds nothing within its reach has that much room: more than any wall.
+        Some(
+            cast(
+                eye,
+                [f64::from(way.x), f64::from(way.y), f64::from(way.z)],
+                reach,
+            )
+            .unwrap_or(reach) as f32,
+        )
+    };
+    let moved = eye_off_the_wall(
+        fall,
+        Vec3::new(eye[0] as f32, eye[1] as f32, eye[2] as f32),
+        &clear,
+    );
+    [f64::from(moved.x), f64::from(moved.y), f64::from(moved.z)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

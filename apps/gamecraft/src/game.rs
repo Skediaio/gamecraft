@@ -3899,6 +3899,35 @@ impl Game {
         if roll.is_finite() { roll } else { 0.0 }
     }
 
+    /// The eye of a player whose body has fallen, on the free side of a wall
+    /// (`collapse_pose::eye_off_the_wall`): the simulation's record gives the box, the ray that
+    /// finds what is solid says how much room there is on either side of it, and the eye moves
+    /// from the box's axis towards the room by as far as the box is thick and no further. A
+    /// body that is up, one without a record, or nothing to ask what is solid: the eye as it
+    /// was.
+    fn rig_eye_off_the_wall(&self, id: EntityId, eye: DVec3) -> DVec3 {
+        if self.view != ViewMode::FirstPerson {
+            return eye;
+        }
+        let Some(sim) = self.session().live() else {
+            return eye;
+        };
+        let Some(record) = sim.fallen(id) else {
+            return eye;
+        };
+        let facing = sim.world().entity(id).map_or(0.0, |e| e.rotation_y_deg);
+        let fall = gamecraft_render::collapse_pose::Fall::of(record, facing);
+        let Some(cast) = self.solid_cast() else {
+            return eye;
+        };
+        let cast = |from: [f64; 3], along: [f64; 3], reach: f64| -> Option<f64> {
+            cast(DVec3::from_array(from), DVec3::from_array(along), reach)
+        };
+        let moved =
+            gamecraft_render::collapse_pose::eye_off_the_wall_in(&fall, eye.to_array(), &cast);
+        DVec3::from_array(moved)
+    }
+
     /// The camera that follows the character `entity` at its interpolated pose: its eyes or
     /// its boom, by the view.
     fn rig_for(
@@ -3933,6 +3962,9 @@ impl Game {
             .filter(|view| *view == ViewMode::FirstPerson)
             .and_then(|_| self.seated_eye(entity.id, character))
             .unwrap_or_else(|| rig::eye(&pose, character, self.controls.yaw_deg()));
+        // A box end by a wall keeps the eye on the free side of it
+        // (`docs/design/death.md`, *The picture*).
+        let eye = self.rig_eye_off_the_wall(entity.id, eye);
         let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),

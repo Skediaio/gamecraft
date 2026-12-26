@@ -796,9 +796,10 @@ over with the posture; a picture taken through the eyes of a body that lies roll
 record alone, so a viewer that comes late sees what one that watched the fall sees, to the pixel.
 
 Checked by `collapse_pose`'s unit tests and, through a real simulation, by
-`tests/collapse_picture.rs` and `tests/collapse_fall.rs`. **Open**: the eye on the free side of a
-wall (`collapse_pose::eye_off_the_wall` is written; no host gives it the solid query yet), and
-the engine's own fall is a stiff body, more a mannequin at rest than a person.
+`tests/collapse_picture.rs` and `tests/collapse_fall.rs`. The eye of a body that lies by a wall
+is on the free side of it in the window (the engine's ray says the room on either side of the
+box). **Open**: the engine's own fall is a stiff body, more a mannequin at rest than a person;
+`view.render` has no wall to ask.
 
 ## Playing a clip by name
 

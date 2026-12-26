@@ -1020,3 +1020,99 @@ fn a_clip_of_the_pack_is_played_from_the_record_and_ends_in_its_box() {
         placed.as_ref().map(|p| p.outside_m)
     );
 }
+
+/// The eye of a body that lies by a wall is on the free side of it, with the ray that finds what
+/// is solid (`docs/design/death.md`, *The picture*): `collapse_pose::eye_off_the_wall` fed by
+/// `obstruct::solid_cast` on a real simulation. A body downed beside a solid wall, a hand's
+/// breadth from the box: the eye moves away from the wall, by no more than half the box is
+/// thick, and does not move when the wall is not there.
+#[test]
+fn the_eye_of_a_body_by_a_wall_is_on_the_free_side_with_the_solid_ray() {
+    let (mut world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    // A wall a hand's breadth from the body's side: the body lies with its trunk along z (hit
+    // from the front, its head away from the gun), so the wall runs along z beside the box,
+    // 4 m long, turned a quarter, at x = 0.45 and over the box's length.
+    // What the host measured of the wall's file: the ray meets a model by its bounds.
+    world.set_model_bounds(BTreeMap::from([(
+        "models/wall.glb".to_string(),
+        gamecraft_world::ModelBounds {
+            min: [-2.0, 0.0, -0.1],
+            max: [2.0, 3.0, 0.1],
+        },
+    )]));
+    solid(
+        &mut world,
+        "Wall",
+        "models/wall.glb",
+        [0.45, 0.0, 0.9],
+        90.0,
+    );
+    let sim = downed(world, &[who], &[0.0]);
+    let fall = r_fall(&sim, who);
+    let free = eye_off(&sim, who, &hf, &fall);
+    let plain = sim.eye(who).expect("an eye");
+    // The eye moves along the box's width, which is x here, and nowhere else.
+    let moved = (free[0] - plain[0]).abs();
+    near_xyz(free, plain, 1, "the eye does not move along the body");
+    near_xyz(free, plain, 2, "nor through the box");
+    assert!(
+        (free[0] - plain[0]) < -0.01,
+        "the eye moves away from the wall at +x: {free:?} from {plain:?} (moved {moved})"
+    );
+    assert!(
+        moved <= f64::from(0.5 * fall.size.z) + 1e-3,
+        "by no more than half the box is thick: {moved}"
+    );
+    // Without the wall: the eye stays.
+    let (world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let sim = downed(world, &[who], &[0.0]);
+    let fall = r_fall(&sim, who);
+    let free = eye_off(&sim, who, &hf, &fall);
+    let plain = sim.eye(who).expect("an eye");
+    // To a millimetre: the way through the box is f32, the simulation's eye f64.
+    for axis in 0..3 {
+        near_xyz(free, plain, axis, "no wall, no move");
+    }
+}
+
+/// Two places are the same along the axis `axis` (0 is x), to a centimetre.
+fn near_xyz(a: [f64; 3], b: [f64; 3], axis: usize, what: &str) {
+    assert!(
+        (a[axis] - b[axis]).abs() < 0.01,
+        "{what}: {a:?} against {b:?}"
+    );
+}
+
+/// The record of `who` as the renderer takes it.
+fn r_fall(sim: &Sim, who: EntityId) -> Fall {
+    let record = sim.fallen(who).expect("it fell");
+    let facing = sim.world().entity(who).map_or(0.0, |e| e.rotation_y_deg);
+    Fall::of(record, facing)
+}
+
+/// The eye of `who` on the free side of a wall, by the solid ray of the running world.
+fn eye_off(sim: &Sim, who: EntityId, hf: &gamecraft_world::HeightField, fall: &Fall) -> [f64; 3] {
+    use gamecraft_math::DVec3 as DV;
+    let plain = sim.eye(who).expect("an eye");
+    let cast = gamecraft_render::obstruct::solid_cast(
+        sim.world(),
+        Some(hf),
+        Some(sim.index()),
+        sim.layers(),
+        who,
+    );
+    let cast = |from: [f64; 3], along: [f64; 3], reach: f64| -> Option<f64> {
+        cast(DV::from_array(from), DV::from_array(along), reach)
+    };
+    gamecraft_render::collapse_pose::eye_off_the_wall_in(fall, plain, &cast)
+}

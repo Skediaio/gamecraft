@@ -383,8 +383,10 @@ left side at its position no longer: it follows the record.
 - **The eye** goes with the box, at the height of its head end (the simulation's `Posture::eye`
   already puts it there): its roll follows the shoulder line, held to 30° (`EYE_ROLL_HELD_DEG`)
   while the body moves and level once it rests, in the window and in `view.render` alike. A box
-  end by a wall keeps the eye on the free side: `collapse_pose::eye_off_the_wall` is written and
-  unit-tested, and no host gives it the solid query it needs yet.
+  end by a wall keeps the eye on the free side (`collapse_pose::eye_off_the_wall`, fed by the
+  engine's ray through `eye_off_the_wall_in`; a ray that finds nothing within its reach is that
+  much room): in the window's first person. `view.render` has no wall to ask yet: it gives the
+  eye of an entity as the simulation has it, without the layers of a running world.
 - **The `down` clip does nothing while the character has a fall**; down and alive the body
   breathes over the fall's last key (`stirs`), dead it lies still. `anim.play` is refused while
   the record is there and a running play ends in that tick, as before.
@@ -399,7 +401,8 @@ weapon and gear).
 
 What it is not, said with its numbers: the engine's own fall is a straight, stiff body, more a
 mannequin at rest than a person, and its differences per body are modest; the weapon stays in the
-hands and the gear follows the body; the eye off the wall waits for a host's solid query.
+hands and the gear follows the body; the eye off the wall is drawn in the window, not in a picture
+of `view.render` (no layers of a running world there).
 
 ### Size and risks
 
