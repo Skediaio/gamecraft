@@ -9,10 +9,12 @@
 //!   ([`ModelItem`]): [`WorldRenderer::move_models`], here, makes the lists of the rows it is
 //!   in again, as a whole build places them ([`static_pose`]);
 //! - the magenta box that stands in for a model whose file cannot be drawn: the same;
-//! - the nodes a frame poses in such a row (the wheels and hubs of a vehicle, the ring and the
-//!   cradle of a mount, a part a clip plays, a part that is out or held): they are posed from
-//!   the row's list at every frame and picture, so they go with it
-//!   ([`WorldRenderer::pose`], [`WorldRenderer::place_wheels`]);
+//! - the nodes a frame poses in such a row, as a clip poses a door: a part a clip plays and a
+//!   part that is out or held are posed from the row's list at every frame and picture, so
+//!   they go with it ([`WorldRenderer::pose`]); the parts the simulation says of a vehicle
+//!   (its wheels and hubs, the ring and the cradle of a mount) are written only where their
+//!   place changed ([`WorldRenderer::place_wheels`], [`super::part_poses`]), and what a sync
+//!   writes of them here is written again there;
 //! - its plain shape and the heap of its load: [`WorldRenderer::move_shapes`];
 //! - its decal, its glow and its sprite: [`WorldRenderer::move_decals`],
 //!   [`WorldRenderer::move_glows`], [`WorldRenderer::move_sprites`];
@@ -285,6 +287,7 @@ impl WorldRenderer {
             instance_lists,
             posed,
             model_moves,
+            part_poses,
             ..
         } = self;
         let Built {
@@ -374,7 +377,8 @@ impl WorldRenderer {
             }
             if stays(&row.instances, &now) {
                 // Each that moved, where each item of the row has it. What a frame posed
-                // there is at rest again at its new place: nothing is left to put back.
+                // there is at rest again at its new place: nothing is left to put back, and
+                // a part posed from what the simulation says is written there again.
                 for (at, (before, now)) in row.instances.iter().zip(&now).enumerate() {
                     if before == now {
                         continue;
@@ -386,6 +390,7 @@ impl WorldRenderer {
                         renderer.set_instance(item.item, index as usize, *now);
                         counts.writes.fetch_add(1, Ordering::Relaxed);
                         at_rest.place(item.item, index);
+                        part_poses.forget((item.item.index(), index));
                     }
                 }
             } else {
@@ -399,8 +404,9 @@ impl WorldRenderer {
                     give_list(counts, renderer, item.item, &now, as_move);
                     item.order.clone_from(&order);
                     // Every instance of the item is at rest again: nothing is left to put
-                    // back.
+                    // back, and a part posed from what the simulation says is written again.
                     at_rest.item(item.item);
+                    part_poses.forget_item(item.item.index());
                 }
             }
             row.instances = now;

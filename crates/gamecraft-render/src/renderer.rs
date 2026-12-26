@@ -79,6 +79,7 @@ pub(crate) mod far_cache;
 mod ground;
 mod map_screen;
 mod move_models;
+mod part_poses;
 pub(crate) mod pipelines;
 pub(crate) mod plant_files;
 pub(crate) mod prepare;
@@ -3861,6 +3862,10 @@ pub struct WorldRenderer {
     /// Every instance a play or a kick moved at the last frame, with where its item's list
     /// has it: put back before the next frame poses again ([`WorldRenderer::pose`]).
     posed: Vec<(vc::ItemId, u32, Mat4)>,
+    /// What the renderer holds of the parts posed from what the simulation says of the
+    /// vehicles: their wheels, hubs, rings and cradles, written where their place changed
+    /// and nowhere else ([`part_poses`]).
+    part_poses: part_poses::PartPoses,
     /// The item of the flashes' glowing quads and its material, when the quad could be
     /// uploaded (kept for the renderer's life).
     flash_quad: Option<(vc::ItemId, vc::MaterialId)>,
@@ -4708,6 +4713,7 @@ impl WorldRenderer {
             cascades: None,
             playback: Playback::default(),
             posed: Vec::new(),
+            part_poses: part_poses::PartPoses::default(),
             flash_quad,
             lights_set: Vec::new(),
             flash_instances: Vec::new(),
@@ -5140,6 +5146,7 @@ impl WorldRenderer {
         // Nothing plays in a world that is closed: another opened starts at rest.
         self.playback.clear();
         self.posed.clear();
+        self.part_poses.clear();
         self.take_locomotion();
         self.gaits = None;
         self.eased.clear();
@@ -9555,11 +9562,12 @@ impl WorldRenderer {
     /// in the entity's own row as a clip moves a door's node: where the wheel is, turned by
     /// its steer and spun by its rolling, at the level of detail of the rest of the vehicle;
     /// its hub (`hub_<i>`) is turned with it and not spun. A part under both goes with the
-    /// nearer one. The next frame puts them back first ([`Self::restore_poses`]). A wheel
-    /// without a node is a plain cylinder, unless the model has the node and cannot part with
-    /// it: then what it draws at rest stays. The ring mounts of the seats, their `ring` and
-    /// `cradle` nodes, and the steering wheels the seats name are moved the same way
-    /// (`crate::mounts`).
+    /// nearer one. A part is written where it is only when its place changed since it was
+    /// written there last ([`part_poses`]): nothing puts it back, so a parked vehicle is
+    /// written nowhere. A wheel without a node is a plain cylinder, unless the model has the
+    /// node and cannot part with it: then what it draws at rest stays. The ring mounts of the
+    /// seats, their `ring` and `cradle` nodes, and the steering wheels the seats name are
+    /// moved the same way (`crate::mounts`).
     fn place_wheels(&mut self) {
         let Some(world) = self.last_world.take() else {
             return;
@@ -9585,8 +9593,20 @@ impl WorldRenderer {
             mounts,
             posed,
             hands,
+            part_poses,
             ..
         } = self;
+        // Whether a play posed one of the parts this frame (a clip that turns a wheel): then
+        // the part is written after the play, and the play's entry leaves the list of what
+        // to put back, which would put the part at its rest over its place next frame.
+        let by_plays: Option<HashSet<part_poses::Place>> =
+            (!part_poses.is_empty() && !posed.is_empty()).then(|| {
+                posed
+                    .iter()
+                    .map(|(item, index, _)| (item.index(), *index))
+                    .collect()
+            });
+        let mut over_plays: Vec<part_poses::Place> = Vec::new();
         let mut cylinders: Vec<Mat4> = Vec::new();
         // Per vehicle whose model has a node the simulation moves: the model's carrier, and
         // where each of its nodes puts what hangs under it, the world from model space.
@@ -9737,13 +9757,27 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    if now != rest {
-                        renderer.set_instance(item.item, index as usize, now);
-                        count.writes.fetch_add(1, Ordering::Relaxed);
-                        posed.push((item.item, index, rest));
+                    let place = (item.item.index(), index);
+                    let by_play = by_plays
+                        .as_ref()
+                        .is_some_and(|plays| plays.contains(&place));
+                    // Written where it is only where its place changed since the posing wrote
+                    // it there last, or where a play wrote over it this frame.
+                    if !by_play && part_poses.holds(place, &now, &rest) {
+                        continue;
+                    }
+                    renderer.set_instance(item.item, index as usize, now);
+                    count.writes.fetch_add(1, Ordering::Relaxed);
+                    part_poses.written(place, now, &rest);
+                    if by_play {
+                        over_plays.push(place);
                     }
                 }
             }
+        }
+        if !over_plays.is_empty() {
+            // Placed afresh: the plays' poses of this frame have nothing to put back.
+            posed.retain(|(item, index, _)| !over_plays.contains(&(item.index(), *index)));
         }
         // The cylinders: one item, every wheel without a node.
         let wanted = if cylinders.is_empty() {
@@ -11454,6 +11488,7 @@ impl WorldRenderer {
         // Every item of the scene is new: nothing posed is left to put back, and the items
         // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
         self.posed.clear();
+        self.part_poses.clear();
         self.loose_items.clear();
         let mut problems = self.setup_problems.clone();
         problems.extend(hidden_problems);

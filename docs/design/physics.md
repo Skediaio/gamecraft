@@ -1537,9 +1537,12 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   and a hub cap, one item for all such wheels of the world. The wheel and hub nodes of a
   vehicle's model are moved in the entity's own row, as a clip moves a door's node, with
   everything under them (since 2026-12-23: before, an item of its own drew the first node of
-  the name and what hung beside it was drawn by nothing, `decisions.md`), so nothing is drawn
-  twice, a wheel is at the level of detail of its vehicle, and at rest the picture is the
-  plain model's. A model that was resident before its entity became a vehicle is read again with
+   the name and what hung beside it was drawn by nothing, `decisions.md`), so nothing is drawn
+   twice, a wheel is at the level of detail of its vehicle, and at rest the picture is the
+   plain model's. A part is written to the renderer only where its place changed since the
+   time before (since 2026-12-26: before, every frame put the parts back at the file's rest and
+   wrote them where they were, moved or not, `decisions.md`), so a parked vehicle's wheels
+   cost a frame nothing. A model that was resident before its entity became a vehicle is read again with
   the nodes as parts. The wheels are not merged into the far levels: far away, a vehicle
   with a shape is its box and one with a model rests on the wheels its file has. Proven by
   `gamecraft-render`'s `tests/wheels.rs` on a GPU (steered, spun by a spoke's share and half

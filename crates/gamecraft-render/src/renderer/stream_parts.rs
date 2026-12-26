@@ -1157,6 +1157,7 @@ impl WorldRenderer {
         self.clear_tracks();
         free(&mut self.renderer, &mut self.built, &mut self.plant_meshes);
         self.posed.clear();
+        self.part_poses.clear();
         self.loose_items.clear();
         self.built.plants_ms = 0.0;
         let mut built = 0_usize;
