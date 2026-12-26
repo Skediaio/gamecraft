@@ -804,7 +804,8 @@ fn a_zone_under_the_ring_turns_with_the_vehicle_s_pitch_too() {
     let front_face = world_point(standing, live, face_centre);
     let muzzle_of = |at: [f64; 3]| [at[0], at[1] + MUZZLE_OVER_POST_M, at[2]];
     let pitch_to = |from: [f64; 3], to: [f64; 3]| {
-        let flat = ((to[0] - from[0]).powi(2) + (to[2] - from[2]).powi(2)).sqrt();
+        let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
+        let flat = (dx * dx + dz * dz).sqrt();
         rad_to_deg((to[1] - from[1]).patan2(flat))
     };
     let front_pitch = pitch_to(muzzle_of(front), front_face);
