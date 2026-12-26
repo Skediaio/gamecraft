@@ -14902,3 +14902,20 @@ record, so a replay knows nothing of it).
   whole; `project.info` gives names and counts.
 
 Why: rule 4 (everything can be asked for, and an error says how).
+
+### 2026-12-26: A release builds only once what it ships, and checks that
+
+- **`check-windows` is gone from the gate.** `build-windows` compiles the same two programs with the
+  same features on the same kind of runner, and `xtask` by running it, and `publish` needs it.
+- **The browser check plays a page of the release.** The gate built the window once more with Trunk
+  for it, a page nobody downloads. The `page` job takes the web zip of `skirmish` as `export-games`
+  made it, compares it with the sums, and plays it with the same two scripts. `skirmish` has plants
+  and streams its cells, as the check needs. Not checked on GitHub any more: that Trunk builds the
+  window, and the page with the example world in it, which is a developer's.
+- **The picture programs are built without debug information** (`cargo xtask gpu-build`), not stripped
+  after: with it the list was 47 GB, and the release of showcase.47 failed on a full disk.
+- **Artefacts are kept five days.** What is published is on the release page; the rest is for looking
+  into a run that failed. A test of `xtask` keeps every one under a week.
+
+Why: a commit is built and checked before it is tagged; a hosted runner's hour spent on doing a thing
+twice finds nothing the first did not.
