@@ -1148,3 +1148,52 @@ fn an_oak_without_health_is_hit_at_its_trunk_takes_nothing_and_stands() {
     assert_eq!(replay.divergence, None);
     assert_eq!(replay.hash, journal.end.clone().unwrap().hash);
 }
+
+#[test]
+fn a_felled_tree_takes_the_marks_on_its_trunk_down_with_it() {
+    let mut s = oak_range(None);
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.fire", &json!({"entity": "Scout"})).unwrap();
+    s.run("sim.step", &json!({"ticks": 20})).unwrap();
+    let before = s.placed_marks();
+    assert_eq!(before.len(), 1, "{before:?}");
+    let high = before[0].point[1];
+    assert!(high > 1.0, "the round met the trunk: {before:?}");
+    let answer = s
+        .run("plant.fell", &json!({"plant": OAK, "direction_deg": 90}))
+        .unwrap();
+    // At the cut the mark is where it was, but for the few degrees the trunk is made to lean.
+    let cut = s.placed_marks();
+    assert!(
+        cut[0]
+            .point
+            .iter()
+            .zip(before[0].point)
+            .all(|(a, b)| (a - b).abs() < 0.4),
+        "{cut:?} {before:?}"
+    );
+    // How far the mark is from the middle of the trunk's base.
+    let trunk = answer["trunk"].as_u64().unwrap();
+    let from_base = |s: &mut Session, mark: [f64; 3]| {
+        let body = s.run("entity.get", &json!({"id": trunk})).unwrap();
+        let base = body["position"].as_array().unwrap();
+        let apart: Vec<f64> = mark
+            .iter()
+            .zip(base)
+            .map(|(a, b)| a - b.as_f64().unwrap())
+            .collect();
+        apart.iter().map(|d| d * d).sum::<f64>().sqrt()
+    };
+    let stood = from_base(&mut s, cut[0].point);
+    // The trunk lies: so does the mark, on its bark still.
+    s.run("sim.step", &json!({"seconds": 15})).unwrap();
+    let lies = s.placed_marks();
+    assert!(
+        lies[0].point[0] < before[0].point[0] - 0.5,
+        "it went over towards -x: {lies:?}"
+    );
+    assert!((from_base(&mut s, lies[0].point) - stood).abs() < 1e-3);
+    // The trunk is hauled away, and the mark with it.
+    s.run("entity.remove", &json!({"id": trunk})).unwrap();
+    assert!(s.placed_marks().is_empty());
+}

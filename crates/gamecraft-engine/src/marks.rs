@@ -16,6 +16,7 @@
 //! ([`gamecraft_sim::BodySpot`]: how far up it, and which way and how far off its axis), so
 //! that it follows the body through a move, a turn, a change of stance and lying down; any
 //! other entity's from its base in its own axes, so that a tumbling crate carries its holes.
+//! What is gone takes its marks with it, and a tree that is felled takes those of its trunk down.
 //! [`anchored`] reads the frame at the hit from the simulation, and a host asks
 //! [`ImpactMark::in_world`] where each mark is now, every frame, with the entity as the world
 //! has it and the body as it stands.
@@ -192,6 +193,7 @@ impl ImpactMark {
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
+                let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
                 on.on(e, e.position, e.rotation_y_deg, posture(e.id))
             }
@@ -210,6 +212,7 @@ impl ImpactMark {
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
+                let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
                 match pose(e.id) {
                     Some(shown) => on.on(e, shown.position, shown.yaw_deg, shown.posture.as_ref()),
@@ -242,6 +245,39 @@ impl Anchor {
         match *self {
             Anchor::Entity { entity, .. } | Anchor::Body { entity, .. } => entity,
         }
+    }
+
+    /// The anchor as the world stands: a mark over the stump of a tree that was felled since is
+    /// on its trunk, which is an entity of its own and leans or lies; any other is as it was.
+    /// `None` when that trunk is gone.
+    fn after_felling<'a>(&self, entity: impl Fn(EntityId) -> Option<&'a Entity>) -> Option<Anchor> {
+        let Anchor::Entity {
+            entity: id,
+            point,
+            normal,
+            along,
+        } = *self
+        else {
+            return Some(*self);
+        };
+        let plant = entity(id)?;
+        let Some(felled) = plant.plant().and_then(|p| p.felled) else {
+            return Some(*self);
+        };
+        let stump_m = plant.shape().map_or(0.0, |s| s.size[1] * plant.scale.y);
+        // The trunk was made upright in the axes of the world, on the stump, and leaned from
+        // there (`gamecraft_sim::felling::fell`): its own axes were the world's while it stood.
+        let stood = plant.orientation();
+        let [x, y, z] = stood.turn(point);
+        if y <= stump_m + FRAME_TOLERANCE_M {
+            return Some(*self);
+        }
+        Some(Anchor::Entity {
+            entity: felled.trunk?,
+            point: [x, y - stump_m, z],
+            normal: stood.turn(normal),
+            along: along.map(|way| stood.turn(way)),
+        })
     }
 
     /// Where the mark is now ([`Placed`]) on `e`, the entity as the world that is drawn has

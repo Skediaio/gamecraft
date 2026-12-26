@@ -2620,6 +2620,10 @@ picture's (rule 2), and nothing of it is in the world document.
   a character wears ahead of its capsule leaves its mark there, at most `MAX_AHEAD_M` = 0.25 m
   off the skin. A body that cannot be measured keeps the mark in the entity's frame. A target
   that is gone, or a number that is not finite, leaves nothing, as before.
+- **Nothing stays in the air** (2026-12-26). What is taken out of the world takes its marks with
+  it. A character that is down stops no round where it stood, so none is left there. A tree that
+  is felled takes the marks on its trunk down (`Anchor::after_felling`): the plant is its stump
+  from then on, and the trunk an entity of its own.
 - **Placed at every picture** (`ImpactMark::in_world`, `in_world_shown`, `picture`). A host asks
   where each mark is now, with the entity as the world it draws has it and the body as it
   stands; the window (`Game::effects`) asks with its poses between two ticks, so a hole rides a
