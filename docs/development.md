@@ -260,7 +260,8 @@ script (`node apps/gamecraft/browser-smoke/smoke.mjs --dist dist/skirmish-web --
 It starts a game that opens with a start menu of its own the way a player does, with the keys, and
 then checks it like any other. `apps/gamecraft/browser-smoke/plants-smoke.mjs`, called the same
 way on an export of a game with plants, opens it seven times and checks what the browser keeps
-of them. A release runs both on a page it ships (the `page` job); a pull request runs neither.
+of them. Both wait until the page says that it drew the world: the loading screen presents frames
+too. A release runs both on a page it ships (the `page` job); a pull request runs neither.
 With `--zip` a web export is one zip of its folder, as a release attaches it, and
 `cargo xtask export --list` checks and prints the games a release exports
 (`examples/exports.json`, `docs/releasing.md`, *The games of a release*).

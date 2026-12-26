@@ -81,6 +81,8 @@ const finish = async code => {
 };
 // Stopped from outside (a time limit): the browser goes too.
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { log(`stopped (${signal})`); finish(1); });
+// A check that throws ends the run as a failed one: the browser goes too.
+process.on('uncaughtException', e => { log('FAIL', e?.stack ?? e); finish(1); });
 let tabs;
 for (let i = 0; i < 80 && !tabs; i++) {
   try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
@@ -134,8 +136,19 @@ await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
     GPUCanvasContext.prototype.getCurrentTexture = function () { window.__gcFrames++; return get.call(this); };
   }` });
 
+// The page says when it first drew the world itself (app.rs). The loading screen presents frames
+// too, minutes of them where a software adapter compiles the pipelines, and the page streams its
+// cells before that: neither a count of frames nor `window.__gcStream` says the world is there.
+const FIRST_FRAME = 'GameCraft: the first frame ';
+
 const checks = [];
 const check = (name, ok, detail = '') => { checks.push({ name, ok, detail }); log(ok ? 'ok  ' : 'FAIL', name, detail); };
+
+const end = async () => {
+  const failed = checks.filter(c => !c.ok).length;
+  log(failed ? `${failed} checks FAILED` : 'all checks passed');
+  await finish(failed ? 1 : 0);
+};
 
 // What a visit does to the storage before the page's own scripts run: `mode` is set by the test.
 await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -168,12 +181,11 @@ const visit = async mode => {
   const from = consoleLines.length;
   await cdp('Page.navigate', { url: `${PAGE}&storage=${mode}` });
   const began = Date.now();
-  let state = null;
-  while (Date.now() - began < LOAD_TIMEOUT_S * 1000) {
+  const world = () => consoleLines.slice(from).some(l => l.text.startsWith(FIRST_FRAME));
+  let failed = false;
+  while (Date.now() - began < LOAD_TIMEOUT_S * 1000 && !world() && !failed) {
     await sleep(250);
-    // The cells of the world are resident: its scene was built and drawn.
-    state = await evaluate("({ world: !!window.__gcStream, failed: !!window.__gcFailed, puts: window.__puts })").catch(() => null);
-    if (state?.world || state?.failed) break;
+    failed = await evaluate('!!window.__gcFailed').catch(() => false);
   }
   const ms = Date.now() - began;
   // The plants are handed to the storage with the first frame of the world, which a software
@@ -183,7 +195,7 @@ const visit = async mode => {
   await sleep(3000);
   const puts = await evaluate('window.__puts');
   const lines = consoleLines.slice(from);
-  check(`${mode}: the world is drawn without an error`, !!state?.world && !state.failed && !lines.some(isBad),
+  check(`${mode}: the world is drawn without an error`, world() && !failed && !lines.some(isBad),
     `${ms} ms ${lines.filter(isBad).map(l => l.text.slice(0, 200)).join(' | ')}`);
   return { puts, said: lines.filter(l => /plants/.test(l.text)).map(l => l.text) };
 };
@@ -192,6 +204,8 @@ let seen = await visit('first');
 const first = await sizes();
 const [name] = Object.keys(first);
 check('the first visit keeps the plants in one record', Object.keys(first).length === 1 && seen.puts === 1 && first[name] > 1000, JSON.stringify(first));
+// Every visit after it is about that record.
+if (!name) await end();
 seen = await visit('second');
 check('the second visit generates none', seen.puts === 0, `${seen.puts} writes`);
 
@@ -213,6 +227,4 @@ for (const mode of ['refused', 'none', 'silent']) {
   seen = await visit(mode);
   check(`${mode}: told once, nothing kept`, seen.said.length === 1 && seen.puts === 0, seen.said.join(' | '));
 }
-const failed = checks.filter(c => !c.ok).length;
-log(failed ? `${failed} checks FAILED` : 'all checks passed');
-await finish(failed ? 1 : 0);
+await end();

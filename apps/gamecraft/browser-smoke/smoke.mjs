@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Browser smoke check of the GameCraft window: serves a Trunk build, opens it in headless
 // Chromium on WebGPU, waits for frames, holds W, and fails on console errors, WebGPU validation
-// messages, panics, the page's error card, a canvas that is not the window's size (a uniform
+// messages, panics, the page's error card, a world that is never drawn, a canvas that is not the window's size (a uniform
 // picture), a walk that changes nothing. Node 22 or later (built-in WebSocket and fetch), no
 // packages. Adapted from VisionCraft's apps/visioncraft/browser-smoke/smoke.mjs (MIT).
 //
@@ -99,6 +99,8 @@ const finish = async code => {
 };
 // Stopped from outside (a time limit): the browser goes too.
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { log(`stopped (${signal})`); finish(1); });
+// A check that throws ends the run as a failed one: the browser goes too.
+process.on('uncaughtException', e => { log('FAIL', e?.stack ?? e); finish(1); });
 let tabs;
 for (let i = 0; i < 80 && !tabs; i++) {
   try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
@@ -162,10 +164,18 @@ const screenshot = async name => {
   return data;
 };
 const frames = () => evaluate('window.__gcFrames');
+// The page says when it first drew the world itself (app.rs). The loading screen presents frames
+// too, minutes of them where a software adapter compiles the pipelines, and the page streams its
+// cells before that: neither a count of frames nor `window.__gcStream` says the world is there.
+const FIRST_FRAME = 'GameCraft: the first frame ';
+const worldDrawn = () => consoleLines.some(l => l.text.startsWith(FIRST_FRAME));
 
 log('opening', PAGE);
 await cdp('Page.navigate', { url: PAGE });
 let state = { frames: 0, failed: false };
+// The frames presented when the world was first seen to be drawn: those before are the loading
+// screen's.
+let loadingFrames = null;
 // By the clock as well as by count: each answer from the page waits for a frame, 20 s on a software adapter.
 const deadline = Date.now() + LOAD_TIMEOUT_S * 1000;
 for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
@@ -173,11 +183,14 @@ for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
   try {
     state = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })');
   } catch { continue; }
-  if (state.failed || state.frames >= FRAMES) break;
+  if (loadingFrames === null && worldDrawn()) loadingFrames = state.frames;
+  if (state.failed || (loadingFrames !== null && state.frames >= loadingFrames + FRAMES)) break;
 }
 check('the page shows no error card', !state.failed,
   state.failed ? await evaluate("document.getElementById('gc-card').innerText") : '');
-check(`at least ${FRAMES} frames were presented`, state.frames >= FRAMES, `${state.frames} frames`);
+check('the world was drawn', loadingFrames !== null, `${loadingFrames ?? state.frames} frames until then`);
+const worldFrames = loadingFrames === null ? 0 : state.frames - loadingFrames;
+check(`at least ${FRAMES} frames of the world were presented`, worldFrames >= FRAMES, `${worldFrames} frames`);
 const title = await evaluate('document.title');
 check('the title names the game', title.startsWith(TITLE), JSON.stringify(title));
 // The page streams its cells within a memory budget (docs/design/streaming.md, The browser):

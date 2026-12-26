@@ -360,7 +360,7 @@ jobs:
           --dist "page/${PAGE_GAME}-${RELEASE_TAG}-web" --title "${PAGE_TITLE}"
           --chrome "${{ steps.chrome.outputs.chrome-path }}"
           --out page-pictures --size 640x360 --query "quality=low&play=1&memory=64" --software-gpu
-          --frames 20 --walk 60000 --timeout 900
+          --frames 20 --walk 120000 --timeout 900
       # What the browser keeps of a world's plants, over seven visits of the same page.
       - name: The kept plants
         run: >
