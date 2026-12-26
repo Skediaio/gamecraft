@@ -794,6 +794,9 @@ What changes for a host: nothing in the commands. The window and the automation 
 over with the posture; a picture taken through the eyes of a body that lies rolls with the body
 (`CameraView::rolled`, 30° at the most, level at rest). The picture at rest is a function of the
 record alone, so a viewer that comes late sees what one that watched the fall sees, to the pixel.
+Between two ticks the box moves with the picture, as every other body does: the window takes it
+from the posture as the display interpolates it (`Fall::at` over `pose::laid_between`), the rest
+from the record. A body that lies still keeps its pose from picture to picture.
 
 Checked by `collapse_pose`'s unit tests and, through a real simulation, by
 `tests/collapse_picture.rs` and `tests/collapse_fall.rs`. The eye of a body that lies by a wall

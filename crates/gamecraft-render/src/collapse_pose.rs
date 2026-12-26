@@ -177,6 +177,40 @@ impl Fall {
         Mat4::from_translation(self.centre) * Mat4::from_quat(self.turn)
     }
 
+    /// This fall with the box a host has at a moment between two ticks: `laid` is where the
+    /// body lies then, from the character's `position` ([`gamecraft_sim::stance::Laid`], as
+    /// the display interpolates it), and the box and its turn are taken from it; everything
+    /// else is the record's. So the box moves with the picture between two ticks, as every
+    /// other body does, and not a tick at a time (`docs/design/death.md`, *The picture*). The
+    /// record's own box for a `laid` that is not one.
+    pub fn at(self, position: [f64; 3], laid: Option<gamecraft_sim::stance::Laid>) -> Fall {
+        let Some(laid) = laid else {
+            return self;
+        };
+        let at = Vec3::from_array(position.map(|v| v as f32));
+        let up = Vec3::from_array(laid.up.map(|v| v as f32));
+        let front = Vec3::from_array(laid.front.map(|v| v as f32));
+        let size = Vec3::from_array(laid.size.map(|v| v as f32));
+        let finite = |v: Vec3| v.is_finite();
+        if ![at, up, front, size].into_iter().all(finite) {
+            return self;
+        }
+        // The box's axes: +Y from sole to crown, -Z out of the chest, +X across the body to
+        // its right, as the simulation turns it (the cross of front and up).
+        let Some(x) = front.cross(up).try_normalize() else {
+            return self;
+        };
+        let y = up.normalize_or_zero();
+        let z = -front;
+        let turn = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z));
+        Fall {
+            centre: at + Vec3::from_array(laid.sole.map(|v| v as f32)) + up * (0.5 * size.y),
+            turn,
+            size,
+            ..self
+        }
+    }
+
     /// Where a model with no skeleton of the engine's is drawn as a whole, turned with the
     /// box: its feet (`scale` metres to the model's unit) at the box's sole end, on its axis,
     /// shrunk to the box's length if the box is shorter than the model is tall (`model_m`,
@@ -1695,6 +1729,83 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The box of a fall at a moment between two ticks, from where the body lies then
+    /// ([`Fall::at`]): the box the simulation lays for a record is the record's own box, turned
+    /// and placed as it was, for any turn and any place; a body without one keeps the record's.
+    #[test]
+    fn the_box_of_a_fall_at_a_moment_is_the_box_the_body_lies_in_then() {
+        for head_deg in [0.0f32, 37.0, 90.0, 180.0, 290.0] {
+            for lies in [LiesOn::Supine, LiesOn::Prone, LiesOn::Side] {
+                let f = fall(head_deg, lies);
+                let position = [3.0f64, 0.5, -2.0];
+                // As the simulation lays it (`collapse.rs`): sole, up, front and size.
+                let up = f.turn * Vec3::Y;
+                let front = f.turn * Vec3::NEG_Z;
+                let laid = gamecraft_sim::stance::Laid {
+                    sole: (f.centre
+                        - up * (0.5 * f.size.y)
+                        - Vec3::from_array(position.map(|v| v as f32)))
+                    .to_array()
+                    .map(f64::from),
+                    up: up.to_array().map(f64::from),
+                    front: front.to_array().map(f64::from),
+                    size: f.size.to_array().map(f64::from),
+                };
+                let at = f.at(position, Some(laid));
+                near(
+                    (at.centre - f.centre).length(),
+                    0.0,
+                    &format!("the middle of the box, {lies:?} head {head_deg}"),
+                );
+                near(
+                    (at.turn * Vec3::Y - up).length(),
+                    0.0,
+                    "its +Y from sole to crown",
+                );
+                near(
+                    (at.turn * Vec3::NEG_Z - front).length(),
+                    0.0,
+                    "its -Z out of the chest",
+                );
+                near(
+                    (at.turn * Vec3::X - front.cross(up)).length(),
+                    0.0,
+                    "its +X across the body to its right",
+                );
+                assert_eq!(at.size, f.size, "the size");
+                assert_eq!(
+                    (at.clip, at.since_tick, at.down_s, at.own, at.resting),
+                    (f.clip, f.since_tick, f.down_s, f.own, f.resting),
+                    "the rest is the record's"
+                );
+                // A body that lies nowhere: the record's box.
+                assert_eq!(f.at(position, None), f, "no box laid, the record's");
+            }
+        }
+        // Half a tick on: the box is between.
+        let f = fall(0.0, LiesOn::Supine);
+        let a = f.at(
+            [0.0; 3],
+            Some(gamecraft_sim::stance::Laid {
+                sole: [0.0; 3],
+                up: [0.0, 0.0, 1.0],
+                front: [0.0, 1.0, 0.0],
+                size: [0.6, 1.8, 0.25],
+            }),
+        );
+        let b = f.at(
+            [1.0, 0.0, 0.0],
+            Some(gamecraft_sim::stance::Laid {
+                sole: [0.0; 3],
+                up: [0.0, 0.0, 1.0],
+                front: [0.0, 1.0, 0.0],
+                size: [0.6, 1.8, 0.25],
+            }),
+        );
+        near(a.centre.x, 0.0, "on the tick: at the origin");
+        near(b.centre.x, 1.0, "on the next tick: a metre on");
     }
 
     /// On its back a body's feet fall outwards, away from each other; face down the toes come

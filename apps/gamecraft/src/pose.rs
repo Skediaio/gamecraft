@@ -51,7 +51,8 @@ pub fn characters(
 }
 
 /// The pose `alpha` (0 to 1, clamped; NaN counts as 1) of the way from `from` to `to`: the
-/// position along the line, the facing the short way round. A step longer than
+/// position along the line, the facing the short way round, and the box of a body that lies
+/// between where it lay in the two ticks ([`laid_between`]). A step longer than
 /// [`SNAP_DISTANCE_M`] or a non-finite pose gives `to`.
 pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
     let alpha = if alpha.is_nan() {
@@ -70,6 +71,7 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
     let lerp = |p: f64, q: f64| p + (q - p) * alpha;
     let turn = wrap_deg_signed(to.yaw_deg - from.yaw_deg);
     let (was, now) = (&from.posture, &to.posture);
+    let laid = laid_between(was.laid, now.laid, alpha);
     Pose {
         position: [lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])],
         yaw_deg: wrap_deg(from.yaw_deg + turn * alpha),
@@ -79,10 +81,52 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
             // The head is where the mouse looks: not lagged.
             head_yaw_deg: now.head_yaw_deg,
             head_pitch_deg: now.head_pitch_deg,
-            // Where a fallen body lies is the simulation's: as it is now.
-            laid: now.laid,
+            laid,
         },
     }
+}
+
+/// The box of a body that lies `alpha` of the way from where it lay in the tick before to
+/// where it lies in the last: its sole and its size along the line, its axes turned the short
+/// way. The body went down or came up between the ticks, or either is not a box: as it is
+/// now. The box moves with the picture between two ticks, as every other body does, and not a
+/// tick at a time (`docs/design/death.md`, *The picture*).
+pub fn laid_between(
+    was: Option<gamecraft_sim::stance::Laid>,
+    now: Option<gamecraft_sim::stance::Laid>,
+    alpha: f64,
+) -> Option<gamecraft_sim::stance::Laid> {
+    use gamecraft_sim::stance::Laid;
+    let (was, now) = (was?, now?);
+    let lerp = |p: [f64; 3], q: [f64; 3]| {
+        [
+            p[0] + (q[0] - p[0]) * alpha,
+            p[1] + (q[1] - p[1]) * alpha,
+            p[2] + (q[2] - p[2]) * alpha,
+        ]
+    };
+    let unit = |v: [f64; 3]| -> Option<[f64; 3]> {
+        let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (length.is_finite() && length > 1e-9).then(|| v.map(|c| c / length))
+    };
+    let up = unit(lerp(was.up, now.up))?;
+    // Out of the chest: between the two, made square to `up` again.
+    let front = lerp(was.front, now.front);
+    let dot = front[0] * up[0] + front[1] * up[1] + front[2] * up[2];
+    let front = unit([
+        front[0] - up[0] * dot,
+        front[1] - up[1] * dot,
+        front[2] - up[2] * dot,
+    ])?;
+    let finite = |v: [f64; 3]| v.iter().all(|c| c.is_finite());
+    let sole = lerp(was.sole, now.sole);
+    let size = lerp(was.size, now.size);
+    (finite(sole) && finite(size) && finite(up) && finite(front)).then_some(Laid {
+        sole,
+        up,
+        front,
+        size,
+    })
 }
 
 /// Over how many ticks a character's turn rate is measured: the simulation turns a character

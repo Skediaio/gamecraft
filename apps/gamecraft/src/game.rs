@@ -2704,9 +2704,14 @@ impl Game {
                         // The seat's own clip and its points for the hands.
                         place: live.and_then(|sim| sim.seat_place(id)),
                         // A body that has fallen: the simulation's record of its fall, as the
-                        // picture takes it (`gamecraft_render::collapse_pose`).
+                        // picture takes it (`gamecraft_render::collapse_pose`), with the box
+                        // where the body lies at this moment between two ticks, as the display
+                        // interpolates it: the box moves with the picture, not a tick at a time.
                         fall: live.and_then(|sim| sim.fallen(id)).map(|fallen| {
-                            gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg)
+                            gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg).at(
+                                self.poses.at(id, alpha).map_or(e.position, |p| p.position),
+                                posture.laid,
+                            )
                         }),
                     },
                 ))

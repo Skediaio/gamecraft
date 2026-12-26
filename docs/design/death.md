@@ -260,7 +260,7 @@ medians, so a guide and not a promise.
 | falling | one box test a tick, for about a second | 1.1 µs a tick |
 | settling | about 10 µs a tick | 3.7 µs a tick through the simulation (31 ticks); a box alone in the physics: 10.5 µs among 64, 14.5 among 8, 31 alone |
 | resting | a comparison of its supports a tick, about 200 bytes | nothing a tick that a tick of 64 shows (56 µs against 70 for the same dead without the block, whom the step of a character still takes); a record 432 bytes |
-| drawing | as a standing character; a clip's last key | not measured: the picture is not built |
+| drawing | as a standing character; a clip's last key | counted, not timed (`gamecraft-render`, `tests/collapse_picture.rs`, `WorldRenderer::fallen_posed`, `fallen_placed`): 60 standing and 40 dead at rest, one picture in which no box moved: 0 poses made again, 0 lists placed again, 0 instances written. Before 2026-12-26 every picture made the 40 poses again and placed every character group again (`1, 40, 0`) |
 | the pile | | 65 bodies over 15 s: 158 ms natively against 144 for the same dead without the block (0.23 µs a body a tick); in wasm 206 ms against 185 ms (0.35 µs): about one and a half times as much |
 
 What a box test costs: 2.8 µs against a box wall it meets and 0.6 µs when it misses; 25 µs against
@@ -371,9 +371,17 @@ left side at its position no longer: it follows the record.
   A model without a known skeleton is turned as a whole with the box.
 - **The instance of everything on a fallen body is the box** (`Fall::instance`): the body's, the
   gear on its skeleton's and what its sockets place. The palette is the fit times the pose, in the
-  box's coordinates. Placed again from the bodies of every picture (`place_fallen`), before it is
-  posed: a host coming fresh, or one that hands the bodies over after the sync, draws the body in
-  one frame and not in two.
+  box's coordinates. Placed again from the bodies of a picture (`place_fallen`) when a box moved:
+  a host coming fresh, or one that hands the bodies over after the sync, draws the body in one
+  frame and not in two; a picture in which no box moved makes no list again.
+- **Between two ticks the box moves with the picture**, as every other body does: the window
+  takes it and its turn from the posture as the display interpolates it (`Fall::at`,
+  `pose::laid_between`: sole and size along the line, the axes turned and square again), the rest
+  from the record, and the pose from the clock with the alpha in it. Settling and a body carried
+  on go the same way: both are in the laid box. The CLI and `view.render` stand on a tick.
+- **A body that lies still keeps its pose** (`fallen_poses`: the record, the scale and what came
+  of them): a dead body at rest is made once, not per picture; one down and alive is made every
+  picture and breathes over it.
 - **A fall begins in the stance the record says**, not in the posture of the body that lies: two
   read-only accessors, `Fallen::began_prone()` and `Fallen::began_in()`. The host hands the
   posture of one that lies (`upright` 0) with the record, and the picture took that for the
