@@ -884,7 +884,9 @@ their order, `default` first (`physics.set`).
   alone, and `models`, one row per model item (an asset as entities with the same distances
   and scale show it, in order of asset path and then of the first entity that shows one):
   `{asset, instances, drawn, culled, until_m: [where each level ends, the last the draw
-  distance], covered_triangles, levels: [{level, instances, triangles}]}` (`level` is the
+  distance], own_until_m, covered_triangles, levels: [{level, instances, triangles}]}` (the last
+  `until_m` is where the merged mesh of the model's cell takes over, measured to what the cell
+  holds, when it has one; `own_until_m` are the ends of the model alone; `level` is the
   level's number in the file; a level without geometry is left out; `covered_triangles` the
   triangles the instances drawn leave out because a layer worn over the model covers their
   body region, zero for a model nothing is worn over: `design/characters.md`, *Layers hide

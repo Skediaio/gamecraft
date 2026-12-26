@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: A cell's own items end by the switch that shows its merged mesh, not by a distance
+
+A cell's items ended by their own distances, a cell's diagonal (181 m) past where the merged mesh
+took over by the cell's. The quality of a live frame and the field of the view divided both, the
+diagonal too, and the cell stayed 181 m across: at medium quality the back of a cell was drawn by
+nothing over up to 90 m, at low up to 115. A picture is drawn at the highest quality and never
+showed it. A model with a distance in metres had the hole at every quality.
+
+- **One decision for both.** The far level's take-over (its merged box beyond the cell's
+  distance, with a metre of hysteresis) is told to the renderer per cell, and the cell's items
+  draw until then and not beyond, whatever their own distance to the eye. Never by neither, and
+  by both only for the sixteen frames in which the items dissolve; on the way back the merged
+  mesh stays until they have dissolved in. This replaces *No hole at a cell's corner* of the
+  entry of 2026-11-25. Its band in which both drew, and faces fought faintly, is gone.
+- **The box of what the cell holds** decides, as it did for the merged mesh: nothing nearer than
+  the take-over is ever coarse, a long wall that sticks out of its cell included.
+- **What it costs**, all passes, mean of 36 views each, with the things that were missing now
+  drawn. Ridgeback: 1359 draws before and 1238 after at low, 1566 and 1420 at medium, 2008 both at
+  high. Spoilbank: 1036 and 926, 1144 and 1090, 1749 and 1639. Skirmish: 130 both, 136 and 134,
+  144 both. Triangles at low and medium between 3 % fewer and 4 % more, at high at most 6 % fewer.
+- **Rejected: the diagonal in metres that nothing divides**, which closes the hole too: 12 to 32 %
+  more draws at low and 5 to 32 % at medium. **Rejected: a shorter band** (120 or 90 m) with an
+  earlier take-over: less, and a coarse copy inside the real things from 30 to 60 m on.
+- **A model that a distance in metres ends before the take-over stays gone**, as the entry of
+  2026-11-25 says and a mount already did: the merged mesh leaves it out, where until now it came
+  back at the take-over. It is still drawn on until there when it reaches it.
+- **The merged mesh casts a shadow from nearer on**: nothing else casts for the cell any more, so
+  its first cascade is chosen by the depth its distance has in a corner of the view.
+
 ### 2026-12-25: A hit on a body raises a small dark puff of the engine's, and the window's ball is gone
 
 The emissive ball was a stand-in kept for "what raises no burst": bodies, zones and contacts.

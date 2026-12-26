@@ -24,6 +24,7 @@ binary_id(=gamecraft-render::crew) |
 binary_id(=gamecraft-render::down_pose) |
 binary_id(=gamecraft-render::echo) |
 binary_id(=gamecraft-render::emissive) |
+binary_id(=gamecraft-render::far_band) |
 binary_id(=gamecraft-render::far_cache) |
 binary_id(=gamecraft-render::far_cells) |
 binary_id(=gamecraft-render::far_cells_bench) |

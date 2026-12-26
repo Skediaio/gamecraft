@@ -450,7 +450,8 @@ default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.
   distance*): the static shapes and models of a cell of 128 m of the ground are merged into one
   item per cell, a mesh per colour or material (each model at its coarsest level), drawn where
   the cell is farther than the largest draw distance of its own items, at least 300 m, until
-  20 km; the cell's own items draw until a cell's diagonal past that. A cell's merged meshes are
+  20 km; the cell's own items end by that same switch and not by distances of their own, so no
+  quality and no field of view leaves a distance at which neither draws (since 2026-12-26). A cell's merged meshes are
   made again only when its content (a hash over its entities and the assets revision) or its
   take-over distance changes, and a colour has one material for the whole world (2026-11-27;
   `decisions.md`, *A far cell is one item*). A second level stands over the cells for the
@@ -910,7 +911,10 @@ the store in place*).
   sooner, and `count_models` counts a live view at that quality's share). Entities that
   differ only in scale share an item per bucket of scale (steps of 1.25) where a distance
   follows the scale, computed for the bucket's upper scale so nothing disappears early; with
-  every distance given in metres, every scale shares one item. The renderer
+  every distance given in metres, every scale shares one item. A model whose draw distance is
+  given in metres, by the component or the file, is not drawn beyond it: where it ends before its
+  cell's merged mesh takes over (300 m, or the farthest draw distance in the cell) the merged
+  mesh leaves it out, so since 2026-12-26 it no longer comes back there. The renderer
   draws each cell of 8 m of instances at the level for its distance, culls cells against the
   view, and lets a cell that crosses the draw distance dissolve rather than pop. What each
   model drew is counted again by the same rule on the CPU and comes with every picture

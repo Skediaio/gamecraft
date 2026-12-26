@@ -67,7 +67,7 @@ use gamecraft_world::{
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -670,9 +670,17 @@ struct HlodBuilt {
     /// until then its item has no part, and its cells' merged meshes draw on. `None` for a
     /// cell, for a block that is made, and for one that cannot be (a problem says why).
     pending: Option<Pending>,
+    /// Frames its merged meshes draw on after the cell's own items took over again: as long as
+    /// those dissolve in ([`WorldRenderer::place_far_cells`]).
+    leaving: u8,
 }
 
 impl HlodBuilt {
+    /// Whether it draws in the place of its cell's own items: from its take-over on.
+    fn stands_in(&self) -> bool {
+        self.item.is_some() && self.level.is_some_and(|level| level > 0)
+    }
+
     /// A far level with nothing on the GPU yet.
     fn empty(key: (Cell, u64, u64), near_m: f64, cells: usize) -> HlodBuilt {
         HlodBuilt {
@@ -691,6 +699,7 @@ impl HlodBuilt {
             level: None,
             shown: false,
             pending: None,
+            leaving: 0,
         }
     }
 }
@@ -722,7 +731,7 @@ struct GlowMaterial {
 
 /// The plants of a build per (species, seed, growth bits, take-over bits): the instances of
 /// one generation, and the take-over distance.
-type PlantGroups = BTreeMap<(String, u64, u64, u64), (Vec<Mat4>, f64)>;
+type PlantGroups = BTreeMap<(String, u64, u64, u64, Option<vc::StandIn>), (Vec<Mat4>, f64)>;
 
 /// A species' textures and the materials of its plant parts (by the part's kind and the bits
 /// of its foliage tint), and the build that last asked for the species: a species nothing
@@ -1014,16 +1023,33 @@ struct FarMount {
     scale: f64,
 }
 
+/// What the draw distance of a model comes from ([`HlodPlan::of`]): its asset, its scale, and
+/// the distances of its component.
+type EndKey = (String, u64, Vec<u64>, Option<u64>);
+
+/// What the far levels hold of the model entities of the world beyond the entities themselves.
+#[derive(Default)]
+struct FarModels {
+    /// Per entity, the mounts of its model that its cell's merged mesh shows with it (*A mount
+    /// in a far level*): those still drawn where the merged mesh takes over.
+    mounts: IdMap<Vec<FarMount>>,
+    /// The entities whose own model a distance in metres (the component's, the file's) ends
+    /// before the merged mesh takes over: no merged mesh holds the model or a mount on it, so
+    /// that it does not come back beyond where it was told to stop.
+    ended: HashSet<EntityId, BuildHasherDefault<IdHasher>>,
+}
+
 /// The static shapes, models and plants among `members` (the entities of a cell, or of a
 /// block of cells), placed; and how many vertices their unit meshes, coarsest levels and
 /// farthest levels hold, which is the work of merging them. A plant's farthest level is
 /// generated here the first time it is asked for (`coarsest`), for its count. The mounts of
-/// `mounts` are merged with their root, each where its own item draws it near.
+/// `models` are merged with their root, each where its own item draws it near; a model that
+/// ended before the take-over is left out.
 fn placed(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    mounts: &IdMap<Vec<FarMount>>,
+    models: &FarModels,
     coarsest: &mut plants::Coarsest,
 ) -> (Vec<Placed>, usize) {
     let (box_v, sphere_v, cylinder_v) = (
@@ -1064,6 +1090,7 @@ fn placed(
                 };
             }
         } else if let Some(m) = e.model()
+            && !models.ended.contains(&e.id)
             && let Some(Ok(model)) = resident.get(&m.asset)
         {
             // What the mounts on the model hide is part of what a far level shows.
@@ -1080,12 +1107,12 @@ fn placed(
                     .map(|g| (g.color.map(f32::to_bits), g.strength.to_bits())),
             });
             vertices += level.iter().map(|p| p.positions.len()).sum::<usize>();
-            // The mounts the level merges with it ([`HlodPlan::mounts`]): each where its own
+            // The mounts the level merges with it ([`FarModels::mounts`]): each where its own
             // item draws it near (on the entity's frame where a socket of its chain was not
             // measured), merged as the model's own parts are, with the nodes the mounts on it
             // hide left out. A mount whose asset is not resident is no part, as its item is
             // no picture.
-            if let Some(mounts) = mounts.get(&e.id) {
+            if let Some(mounts) = models.mounts.get(&e.id) {
                 let sockets = world.all_model_sockets();
                 for mount in mounts {
                     let Some(Ok(mounted)) = resident.get(&mount.asset) else {
@@ -1123,10 +1150,10 @@ fn cell_meshes(
     members: &[EntityId],
     world: &World,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    mounts: &IdMap<Vec<FarMount>>,
+    models: &FarModels,
     coarsest: &mut plants::Coarsest,
 ) -> CellMeshes {
-    let (sources, _) = placed(members, world, resident, mounts, coarsest);
+    let (sources, _) = placed(members, world, resident, models, coarsest);
     merge(&sources, resident, coarsest)
 }
 
@@ -1421,9 +1448,8 @@ struct HlodPlan {
     /// The blocks of the horizon level with merged meshes (those with at least one cell that
     /// has some), and the entities in each.
     blocks: BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
-    /// Per entity, the mounts of its model that its cell's merged mesh shows with it (*A mount
-    /// in a far level*): those still drawn where the merged mesh takes over.
-    mounts: IdMap<Vec<FarMount>>,
+    /// What the merged meshes hold of the models, and what they leave out.
+    models: FarModels,
 }
 
 /// A cell of the ground while the plan is made: what is gathered about it in one walk of the
@@ -1455,11 +1481,15 @@ impl HlodPlan {
             mesh::unit_cylinder().positions.len(),
         );
         // A model entity's own end: resolved once per asset, set of distances and scale.
-        let mut resolved: BTreeMap<(String, u64, Vec<u64>, Option<u64>), f64> = BTreeMap::new();
+        // And whether it is one given in metres ([`stops_in_metres`]).
+        let mut resolved: BTreeMap<EndKey, (f64, bool)> = BTreeMap::new();
         let sockets = world.all_model_sockets();
         let mut cells: BTreeMap<Cell, CellWork> = BTreeMap::new();
         let mut ends: IdMap<f64> = IdMap::default();
         let mut pending: IdMap<Vec<(FarMount, f64, usize)>> = IdMap::default();
+        // The models that end at a distance in metres: where, their vertices, and whether the
+        // entity has nothing but the model.
+        let mut in_metres: IdMap<(f64, usize, bool)> = IdMap::default();
         let moved = moved_by_the_simulation(world);
         for e in world.entities() {
             // Characters and the bodies the simulation moves: their items follow them; they
@@ -1516,15 +1546,16 @@ impl HlodPlan {
                         .collect(),
                     component.draw_m.map(f64::to_bits),
                 );
-                let end = *resolved.entry(key).or_insert_with(|| {
-                    LodDistances::resolve(
+                let (end, given) = *resolved.entry(key).or_insert_with(|| {
+                    let end = LodDistances::resolve(
                         model.read.levels,
                         model.size_m * scale,
                         model.read.file.as_ref(),
                         Some(&component),
                     )
                     .0
-                    .draw_m
+                    .draw_m;
+                    (end, stops_in_metres(model.read.file.as_ref(), &component))
                 });
                 content.model(e, m);
                 // What the mounts on it hide is part of what the cell shows.
@@ -1566,7 +1597,11 @@ impl HlodPlan {
                 if !mounts.is_empty() {
                     pending.insert(e.id, mounts);
                 }
-                Some((end, level.iter().map(|p| p.positions.len()).sum()))
+                let count = level.iter().map(|p| p.positions.len()).sum();
+                if given {
+                    in_metres.insert(e.id, (end, count, plant.is_none()));
+                }
+                Some((end, count))
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
                 // A shape alone never gave way: the cell's plan says where it stops.
@@ -1610,7 +1645,7 @@ impl HlodPlan {
             ends,
             cells: BTreeMap::new(),
             blocks: BTreeMap::new(),
-            mounts: IdMap::default(),
+            models: FarModels::default(),
         };
         let mut counts: BTreeMap<Cell, usize> = BTreeMap::new();
         for (cell, work) in cells {
@@ -1618,17 +1653,36 @@ impl HlodPlan {
                 mut content,
                 vertices: mut count,
                 near,
-                members,
+                mut members,
             } = work;
+            // Never under the minimum: a cell's own items never end before it.
+            let near_m = near.max(NEAR_MIN_M);
+            // A model that a distance in metres ends before the take-over stays gone: the
+            // merged mesh does not hold it, and its own item ends where it was told to. The
+            // cell's content says which they are.
+            members.retain(|id| {
+                let Some(&(end, vertices_of, alone)) = in_metres.get(id) else {
+                    return true;
+                };
+                if end >= near_m {
+                    return true;
+                }
+                content.ended(*id);
+                count = count.saturating_sub(vertices_of);
+                pending.remove(id);
+                plan.models.ended.insert(*id);
+                if alone {
+                    plan.ends.remove(id);
+                }
+                !alone
+            });
             if members.is_empty() {
                 continue;
             }
-            // Never under the minimum: a cell's own items never end before it.
-            let near_m = near.max(NEAR_MIN_M);
             // The mounts still drawn at the take-over are merged with their roots and are
             // part of the cell's content: the merged mesh shows what the picture showed just
             // before. A mount that ended nearer (its own draw distance) is not put back far
-            // away, as its root's own item is not when a file ends it sooner.
+            // away, as its root is not when a file ends it sooner.
             let mut merged: IdMap<Vec<FarMount>> = IdMap::default();
             for &id in &members {
                 let Some(mounts) = pending.get(&id) else {
@@ -1662,8 +1716,8 @@ impl HlodPlan {
                 continue;
             }
             let hash = content.finish();
-            // Every member's own item ends where the merged mesh takes over (plus the margin
-            // `until_of`, where the item is built).
+            // Every member's own item ends where the merged mesh takes over (one switch
+            // for both, [`WorldRenderer::place_far_cells`]).
             for &id in &members {
                 if let Some(end) = plan.ends.get_mut(&id) {
                     *end = near_m;
@@ -1671,7 +1725,7 @@ impl HlodPlan {
             }
             counts.insert(cell, count);
             for (id, mounts) in merged {
-                plan.mounts.insert(id, mounts);
+                plan.models.mounts.insert(id, mounts);
             }
             plan.cells.insert(
                 cell,
@@ -1742,6 +1796,12 @@ impl HlodPlan {
     /// The end of entity `id`'s own item, when it takes part.
     fn end_of(&self, id: EntityId) -> Option<f64> {
         self.ends.get(&id).copied()
+    }
+
+    /// Where the merged mesh that holds the model of entity `id` takes over; `None` when no
+    /// merged mesh holds it.
+    fn model_near(&self, id: EntityId) -> Option<f64> {
+        self.end_of(id).filter(|_| !self.models.ended.contains(&id))
     }
 }
 
@@ -1976,8 +2036,12 @@ struct ModelItem {
     drawn: Vec<usize>,
     /// The box of every level's meshes, in the model's own axes.
     bounds: (Vec3, Vec3),
-    /// Where each level ends, metres; the last is the draw distance.
+    /// Where each level ends, metres; the last is the draw distance, or where the cell's merged
+    /// mesh takes over (`stand_in`).
     until_m: Vec<f64>,
+    /// Whose merged mesh draws in the place of its instances ([`stand_in`]); `None` when no
+    /// merged mesh does and its last level ends by distance.
+    stand_in: Option<vc::StandIn>,
 }
 
 /// What decides the levels of detail of the models an item draws. Entities that agree share
@@ -1996,9 +2060,10 @@ struct ModelKey {
     /// The item draws the character the camera follows, which is never culled by distance.
     followed: bool,
     /// Where the merged mesh of the cell these entities lie in takes over, as its bits (the
-    /// cell's near distance): the item's own instances end a cell's diagonal past it. The bits
-    /// of infinity when no merged mesh takes over.
+    /// cell's near distance). The bits of infinity when no merged mesh takes over.
     cell_near: u64,
+    /// The cell whose merged mesh that is ([`stand_in`]); `None` when none takes over.
+    stand_in: Option<vc::StandIn>,
     /// The emissive override of these entities' models, as its bits (the colour's three, then
     /// the strength's): an item's materials are one set, so an entity that glows has an item
     /// of its own. `None` without an override (attachments always: their root's override is not
@@ -4170,6 +4235,8 @@ struct RowSource<'a> {
     /// Where each level ends: by what decides the levels, and by the component, the file and
     /// the rule alone.
     ends: (Vec<f64>, Vec<f64>),
+    /// Whose merged mesh draws in its place ([`ModelItem::stand_in`]).
+    stand_in: Option<vc::StandIn>,
     /// An emissive override for the moving parts, with a slot per material of the asset for
     /// the variants it makes ([`Scene::glowing`]).
     glow: Option<(&'a Emissive, &'a mut [Option<vc::MaterialId>])>,
@@ -4183,7 +4250,8 @@ type CpuMesh = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
 
 /// The shape groups of a build, by (kind, colour, the take-over distance of the cell): the
 /// instances and how far the item draws.
-type ShapeGroups = BTreeMap<(u8, [u32; 3], u64), (ShapeKind, Vec<Mat4>, Vec<EntityId>, f64)>;
+type ShapeGroups =
+    BTreeMap<(u8, [u32; 3], u64, Option<vc::StandIn>), (ShapeKind, Vec<Mat4>, Vec<EntityId>, f64)>;
 
 /// One shape item: the entity of each of its instances, in the list's order, and the list as
 /// last handed to the renderer ([`WorldRenderer::move_shapes`]).
@@ -7312,10 +7380,11 @@ impl WorldRenderer {
     /// the cascades from the first one beyond its take-over distance on.
     fn set_far_cascades(&mut self, cascades: shadows::Cascades) {
         let Built { hlod, horizon, .. } = &self.built;
-        for level in hlod.values().chain(horizon.values()) {
-            if let Some(item) = level.item {
-                self.renderer
-                    .set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+        let cells = (hlod.values()).map(|cell| (cell.item, cascades.first_for_cell(cell.near_m)));
+        let blocks = (horizon.values()).map(|b| (b.item, cascades.first_for(b.near_m)));
+        for (item, first) in cells.chain(blocks) {
+            if let Some(item) = item {
+                self.renderer.set_item_shadow_cascades(item, first);
             }
         }
     }
@@ -7335,6 +7404,11 @@ impl WorldRenderer {
     /// picture needs; in a live frame the first and then as many as one frame's budget of
     /// vertices allows, the others in the frames after, their cells' merged meshes drawing
     /// meanwhile (the same triangles).
+    ///
+    /// The cell's own items end by this same decision, not by distances of their own: the
+    /// renderer is told the cells that took over (`set_stood_in`), so a thing is never drawn by
+    /// neither and by both only while the one dissolves into the other. A live frame therefore
+    /// keeps the merged meshes while the items that took over again dissolve in.
     fn place_far_cells(&mut self, distance: LodDistance, lod_scale: f32, settled: bool) {
         {
             let Self {
@@ -7368,6 +7442,11 @@ impl WorldRenderer {
             built: Built { hlod, horizon, .. },
             ..
         } = self;
+        renderer.set_stood_in(
+            hlod.values()
+                .filter(|cell| cell.stands_in())
+                .map(|cell| block_of(cell.key.0)),
+        );
         let mut lists = Lists {
             count: &self.instance_lists,
             renderer,
@@ -7381,7 +7460,7 @@ impl WorldRenderer {
             let taken_over = horizon
                 .get(&cell.key.0.block())
                 .is_some_and(|block| block.shown);
-            let shown = cell.level == Some(1) && !taken_over;
+            let shown = cell.leaving > 0 || cell.level == Some(1) && !taken_over;
             set_far_shown(&mut lists, cell, shown);
         }
     }
@@ -11037,17 +11116,37 @@ impl WorldRenderer {
     /// What each model item drew through the view projection, counted again by the renderer's
     /// rule ([`culling`]).
     fn account(&self, view_proj: Mat4, distance: LodDistance, lod_scale: f32) -> Vec<ModelStats> {
+        // The cells whose merged mesh draws in the place of their own items.
+        let stood_in: BTreeSet<(i32, i32)> = (self.built.hlod.values())
+            .filter(|cell| {
+                let ends = [cell.near_m as f32, FAR_M as f32];
+                cell.item.is_some()
+                    && culling::level_from(distance, cell.bounds, &ends, lod_scale, None) > 0
+            })
+            .map(|cell| block_of(cell.key.0))
+            .collect();
         self.model_items()
             .map(|item| {
-                let count = culling::count(
-                    &item.instances,
+                let (mut instances, mut until_m) =
+                    (Cow::from(&item.instances), item.until_m.clone());
+                if let Some(by) = item.stand_in {
+                    instances
+                        .to_mut()
+                        .retain(|at| !stood_in.contains(&stood_in_by(by, at)));
+                    if let Some(last) = until_m.last_mut() {
+                        *last = f64::INFINITY;
+                    }
+                }
+                let mut count = culling::count(
+                    &instances,
                     &item.triangles,
                     item.bounds,
-                    &item.until_m,
+                    &until_m,
                     view_proj,
                     distance,
                     lod_scale,
                 );
+                count.culled += item.instances.len().saturating_sub(instances.len());
                 // What the instances drawn leave out to a layer over them, before the counts
                 // are given to the levels.
                 let covered_triangles: u64 = count
@@ -11530,7 +11629,7 @@ impl WorldRenderer {
             &mut cells,
             world,
             &self.models,
-            &plan.mounts,
+            &plan.models,
             &mut built,
             &mut 0,
             false,
@@ -11541,7 +11640,7 @@ impl WorldRenderer {
             &mut blocks,
             world,
             &self.models,
-            &plan.mounts,
+            &plan.models,
             &mut built,
             &mut 0,
             true,
@@ -11903,10 +12002,42 @@ fn layer_detail(
     }
 }
 
-/// Where a cell's own items draw until when its merged mesh takes over at `near`: a cell's
-/// diagonal past it, so that no cluster of the cell leaves a hole before it shows.
-fn until_of(near: f64) -> f64 {
-    near + hlod::CELL_M * 2f64.sqrt()
+/// Whether the draw distance of a model is one given in metres, by the component or else by the
+/// file, and not one that follows its size: what a file says to stop drawing is not drawn
+/// beyond it, by the model's own item or merged.
+fn stops_in_metres(file: Option<&LodOverride>, component: &LodOverride) -> bool {
+    component
+        .draw_m
+        .or_else(|| file.and_then(|f| f.draw_m))
+        .is_some_and(|d| d.is_finite() && d > 0.0)
+}
+
+/// A cell of the ground as the renderer names its blocks, which are the same 128 m
+/// ([`hlod::CELL_M`], `vc::BLOCK_M`).
+fn block_of(cell: Cell) -> (i32, i32) {
+    let of = |v: i64| i32::try_from(v.clamp(i32::MIN.into(), i32::MAX.into())).unwrap_or(0);
+    (of(cell.x), of(cell.z))
+}
+
+/// The block whose stand-in draws in the place of an instance, as the renderer finds it.
+fn stood_in_by(by: vc::StandIn, at: &Mat4) -> (i32, i32) {
+    let place = |v: f32| (v / vc::BLOCK_M).floor() as i32;
+    match by {
+        vc::StandIn::Placed => (place(at.w_axis.x), place(at.w_axis.z)),
+        vc::StandIn::Of(x, z) => (x, z),
+    }
+}
+
+/// Whose merged mesh draws in the place of the instance at `at` of entity `e`: that of
+/// the block the renderer finds it in, unless that is another (a mount that reaches over the
+/// border, a coordinate that rounds over it), which is said then.
+fn stand_in(e: &Entity, at: &Mat4) -> vc::StandIn {
+    let (x, z) = block_of(Cell::of(e.position[0], e.position[2]));
+    if stood_in_by(vc::StandIn::Placed, at) == (x, z) {
+        vc::StandIn::Placed
+    } else {
+        vc::StandIn::Of(x, z)
+    }
 }
 
 /// The nodes of the entity's own model that are not drawn: what the mounts on it hide, what
@@ -12473,6 +12604,7 @@ fn place_far_level(
         return;
     }
     let current = if settled { None } else { item.level };
+    let stood_in = !settled && item.stands_in();
     item.level = Some(culling::level_from(
         distance,
         item.bounds,
@@ -12480,6 +12612,13 @@ fn place_far_level(
         lod_scale,
         current,
     ));
+    item.leaving = if settled || item.stands_in() {
+        0
+    } else if stood_in {
+        vc::FADE_FRAMES
+    } else {
+        item.leaving.saturating_sub(1)
+    };
 }
 
 /// Gives a far item its instance, or takes it, when that changed.
@@ -14890,7 +15029,7 @@ impl Scene<'_> {
     /// Shapes: one item per (kind, colour), an instance per entity.
     fn shapes(&mut self, world: &World, units: UnitMeshes, plan: &HlodPlan) {
         // Per (kind, colour): the instances and, where a cell's merged mesh takes over, how
-        // far the item draws (a cell's diagonal past that); otherwise never.
+        // far that is; otherwise zero, and the item never ends.
         let mut groups: ShapeGroups = BTreeMap::new();
         for e in world.entities() {
             let Some(s) = e.visible_shape() else { continue };
@@ -14905,32 +15044,31 @@ impl Scene<'_> {
                 ShapeKind::Prism => 3,
             };
             // One item per take-over distance too: only where a cell's merged mesh takes
-            // over does the item end, a cell's diagonal past it.
+            // over does the item end, by the same switch.
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let at = placement_of(e, shape_size(e, s));
+            let by = near.is_finite().then(|| stand_in(e, &at));
             let group = groups
-                .entry((order, s.color.map(f32::to_bits), near.to_bits()))
+                .entry((order, s.color.map(f32::to_bits), near.to_bits(), by))
                 .or_insert_with(|| {
                     (
                         s.kind,
                         Vec::new(),
                         Vec::new(),
-                        if near.is_finite() {
-                            until_of(near)
-                        } else {
-                            0.0
-                        },
+                        if near.is_finite() { near } else { 0.0 },
                     )
                 });
-            group.1.push(placement_of(e, shape_size(e, s)));
+            group.1.push(at);
             group.2.push(e.id);
         }
-        for ((_, color, _), (kind, instances, ids, until)) in groups {
+        for ((_, color, _, by), (kind, instances, ids, near)) in groups {
             let material = self.color(color.map(f32::from_bits));
-            if until > 0.0 {
+            if near > 0.0 {
                 let item = self
                     .r
-                    .add_lod_item(&[(units.of(kind), material, until as f32)], &instances);
+                    .add_lod_item(&[(units.of(kind), material, near as f32)], &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
                 self.count_instances(instances.len());
             } else {
@@ -14987,8 +15125,8 @@ impl Scene<'_> {
 
     /// Prisms: one item per cell and colour, the walls and roofs of the cell's prisms merged
     /// in world coordinates ([`prism_surface`]), as a far level merges them: a prism has no
-    /// unit mesh to instance. Where the cell's far level takes over, the item draws until a
-    /// cell's diagonal past that; otherwise never. A mesh that could not take everything says
+    /// unit mesh to instance. Where the cell has a far level, the item draws until
+    /// that takes over; otherwise it never ends. A mesh that could not take everything says
     /// so, and the prisms over it are missing. An item with a prism on the ground is noted with
     /// what it merged ([`Built::prisms`]): a change of the ground makes its mesh again.
     fn prisms(&mut self, world: &World, ground: Option<&HeightField>, plan: &HlodPlan) {
@@ -15004,11 +15142,7 @@ impl Scene<'_> {
                 continue;
             }
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
-            let until = if near.is_finite() {
-                until_of(near)
-            } else {
-                0.0
-            };
+            let until = if near.is_finite() { near } else { 0.0 };
             let key = (
                 hlod::Cell::of(e.position[0], e.position[2]),
                 s.color.map(f32::to_bits),
@@ -15061,6 +15195,9 @@ impl Scene<'_> {
                     .r
                     .add_lod_item(&[(mesh, material, until as f32)], &[Mat4::IDENTITY]);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                // Its mesh is in world coordinates: the renderer cannot tell its cell.
+                let (x, z) = block_of(cell);
+                self.r.set_item_stand_in(item, Some(vc::StandIn::Of(x, z)));
                 item
             } else {
                 self.r
@@ -15145,7 +15282,7 @@ impl Scene<'_> {
         kept: &mut BTreeMap<Cell, HlodBuilt>,
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-        mounts: &IdMap<Vec<FarMount>>,
+        models: &FarModels,
         built: &mut usize,
         bytes: &mut u64,
         horizon: bool,
@@ -15191,7 +15328,7 @@ impl Scene<'_> {
                 // A block's merged meshes are made the first frame it takes over
                 // ([`WorldRenderer::place_far_cells`]), not here: its item stays without a
                 // part until then.
-                let (sources, vertices) = placed(members, world, resident, mounts, self.coarsest);
+                let (sources, vertices) = placed(members, world, resident, models, self.coarsest);
                 let mut waiting = HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells);
                 waiting.pending = Some(Pending {
                     placed: sources,
@@ -15202,7 +15339,7 @@ impl Scene<'_> {
             }
             let meshes = self
                 .cache
-                .cell(*cell, members, world, resident, mounts, self.coarsest);
+                .cell(*cell, members, world, resident, models, self.coarsest);
             if meshes.over {
                 self.problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes, models and plants hold more than {} \
@@ -15245,7 +15382,7 @@ impl Scene<'_> {
                 && let Some(cascades) = self.cascades
             {
                 self.r
-                    .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
+                    .set_item_shadow_cascades(item, cascades.first_for_cell(cell_plan.near_m));
             }
             if item.is_some() {
                 *built += 1;
@@ -15269,6 +15406,7 @@ impl Scene<'_> {
                     level: None,
                     shown: false,
                     pending: None,
+                    leaving: 0,
                 },
             );
         }
@@ -15470,6 +15608,10 @@ impl Scene<'_> {
                         }
                     }
                 };
+                let near = plan.model_near(e.id);
+                let by = near
+                    .and_then(|_| static_pose(world, e, model, &s.mount, &BTreeMap::new()))
+                    .map(|at| stand_in(e, &at));
                 let key = ModelKey {
                     lod_distances_m: component
                         .switch_m
@@ -15481,7 +15623,8 @@ impl Scene<'_> {
                     scale: follows_scale(m.read.levels, m.read.file.as_ref(), Some(&component))
                         .then(|| scale_bucket(scale).to_bits()),
                     followed: Some(e.id) == followed && e.character().is_some(),
-                    cell_near: plan.end_of(e.id).unwrap_or(f64::INFINITY).to_bits(),
+                    cell_near: near.unwrap_or(f64::INFINITY).to_bits(),
+                    stand_in: by,
                     emissive: s
                         .mount
                         .is_own()
@@ -15563,34 +15706,26 @@ impl Scene<'_> {
                     }
                 }
                 // Where each level that draws ends; the last is the draw distance.
-                // Where the merged mesh of the cell these entities lie in takes over (the key
-                // says: one distance for the item): the item's instances draw until a cell's
-                // diagonal past it, so that no cluster of the cell leaves a hole before it
-                // shows. A distance given in metres (the component's, the file's) is kept
-                // where it is nearer: what the file says to stop drawing is not drawn.
-                let far_until = if key.followed {
-                    0.0
-                } else {
-                    if key.cell_near().is_finite() {
-                        until_of(key.cell_near())
-                    } else {
-                        0.0
-                    }
-                };
+                // Where the merged mesh of the cell these entities lie in holds the model, its
+                // instances draw until that mesh takes over, by the same switch
+                // ([`WorldRenderer::place_far_cells`]). It does not hold what a distance in
+                // metres (the component's, the file's, a mount's own) ends sooner: what the
+                // file says to stop drawing is not drawn.
                 let mut until_m = m.read.drawn_ends(&distances.ends_m());
                 let own_until_m = until_m.clone();
+                let near = key.cell_near();
+                let mut by = None;
                 if let Some(last) = until_m.last_mut()
-                    && far_until > 0.0
+                    && !key.followed
+                    && near.is_finite()
+                    && (*last >= near || !stops_in_metres(m.read.file.as_ref(), &component))
                 {
-                    if last.is_finite() {
-                        *last = if key.scale.is_some() {
-                            last.max(far_until)
-                        } else {
-                            last.min(far_until)
-                        };
+                    *last = if last.is_finite() {
+                        last.max(near)
                     } else {
-                        *last = far_until;
-                    }
+                        near
+                    };
+                    by = key.stand_in;
                 }
                 if let Some(last) = until_m.last_mut()
                     && key.followed
@@ -15682,6 +15817,7 @@ impl Scene<'_> {
                             movers,
                             skinned: &[],
                             ends: (until_m.clone(), own_until_m.clone()),
+                            stand_in: by,
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                             covered,
                         },
@@ -15767,6 +15903,7 @@ impl Scene<'_> {
                             movers,
                             skinned: &skinned,
                             ends: (until_m, own_until_m),
+                            stand_in: None,
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                             covered,
                         },
@@ -15886,12 +16023,13 @@ impl Scene<'_> {
             movers,
             skinned,
             ends: (until_m, own_until_m),
+            stand_in,
             mut glow,
             covered,
         } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
-            items.push(self.row_item(parts, &instances, None));
+            items.push(self.row_item(parts, &instances, None, stand_in));
         }
         // Each skinned prim an item of its own, with the row's instances and a palette of its
         // skin's size per instance ([`Scene::skinned_item`]).
@@ -15923,7 +16061,7 @@ impl Scene<'_> {
                 }
             }));
             if !moving.is_empty() {
-                items.push(self.row_item(&moving, &instances, Some(mover.node)));
+                items.push(self.row_item(&moving, &instances, Some(mover.node), stand_in));
             }
         }
         if !m.reticles.is_empty() {
@@ -15941,20 +16079,24 @@ impl Scene<'_> {
             drawn: m.read.drawn.clone(),
             bounds: m.bounds,
             until_m,
+            stand_in,
         });
         items
     }
 
     /// One item of a row with `parts` and the row's `instances`, drawn until its levels' ends
-    /// as every model item ([`Self::add_item`]); where the renderer put each instance is kept.
+    /// or until `by` draws in its place, as every model item ([`Self::add_item`]); where the
+    /// renderer put each instance is kept.
     fn row_item(
         &mut self,
         parts: &[(vc::MeshId, vc::MaterialId, f32)],
         instances: &[Mat4],
         mover: Option<usize>,
+        by: Option<vc::StandIn>,
     ) -> RowItem {
         let item = self.r.add_lod_item(parts, instances);
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+        self.r.set_item_stand_in(item, by);
         self.built.items.push(item);
         self.count_instances(instances.len());
         RowItem {
@@ -16139,8 +16281,8 @@ impl Scene<'_> {
 
     /// Plants: one generation and one item per distinct (species, seed, growth) and take-over
     /// distance; the species' textures and the materials of its parts once, the world's
-    /// ([`plant_part_material`]). Where the entity's cell has a far level the item ends a
-    /// cell's diagonal past the cell's take-over ([`until_of`]), as a shape's item does: the
+    /// ([`plant_part_material`]). Where the entity's cell has a far level the item ends
+    /// by the cell's take-over, as a shape's item does: the
     /// cell's merged meshes draw the plants on, at their farthest level. A plant of a cell
     /// without one (over the vertex cap) never ends by distance, as no plant did before the
     /// far levels merged them.
@@ -16163,18 +16305,21 @@ impl Scene<'_> {
                 continue;
             }
             let near = plan.end_of(e.id).unwrap_or(f64::INFINITY);
+            let at = placement_of(e, [e.scale.middle(); 3]);
+            let by = near.is_finite().then(|| stand_in(e, &at));
             groups
                 .entry((
                     p.species.clone(),
                     p.seed,
                     p.growth.to_bits(),
                     near.to_bits(),
+                    by,
                 ))
                 .or_insert_with(|| (Vec::new(), near))
                 .0
-                .push(placement_of(e, [e.scale.middle(); 3]));
+                .push(at);
         }
-        for ((species, seed, growth_bits, _), (instances, near)) in groups {
+        for ((species, seed, growth_bits, _, by), (instances, near)) in groups {
             let growth = f64::from_bits(growth_bits);
             let recipe = PlantRecipe {
                 species: species.clone(),
@@ -16220,10 +16365,11 @@ impl Scene<'_> {
             if near.is_finite() {
                 let lods: Vec<(vc::MeshId, vc::MaterialId, f32)> = parts
                     .iter()
-                    .map(|&(mesh, material)| (mesh, material, until_of(near) as f32))
+                    .map(|&(mesh, material)| (mesh, material, near as f32))
                     .collect();
                 let item = self.r.add_lod_item(&lods, &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+                self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
                 self.count_instances(instances.len());
             } else {
@@ -18015,7 +18161,7 @@ mod tests {
             &members,
             &world,
             &resident,
-            &IdMap::default(),
+            &FarModels::default(),
             &mut plants::Coarsest::default(),
         );
         assert!(!meshes.over, "four boxes fit");
@@ -18109,7 +18255,13 @@ mod tests {
         assert_eq!(plan.end_of(odd), None);
         assert_eq!(plan.blocks.len(), 1, "and its block");
         // Merged: the planter's box by colour, the oak and the birch by species and material.
-        let meshes = cell_meshes(members, &world, &resident, &IdMap::default(), &mut coarsest);
+        let meshes = cell_meshes(
+            members,
+            &world,
+            &resident,
+            &FarModels::default(),
+            &mut coarsest,
+        );
         assert!(!meshes.over);
         assert_eq!(meshes.colours.len(), 1, "the planter's box");
         assert_eq!(meshes.plant_count, 2);
@@ -18122,7 +18274,13 @@ mod tests {
         assert!(meshes.plants.iter().all(|(_, m)| !m.indices.is_empty()));
         assert!(meshes.plant_triangles > 0 && meshes.plant_triangles < 1_000_000);
         // What the plan counted is what the merge pushed: the box's vertices and the plants'.
-        let (_, vertices) = placed(members, &world, &resident, &IdMap::default(), &mut coarsest);
+        let (_, vertices) = placed(
+            members,
+            &world,
+            &resident,
+            &FarModels::default(),
+            &mut coarsest,
+        );
         let pushed = meshes
             .colours
             .values()
@@ -18152,6 +18310,26 @@ mod tests {
         let (lone_plan, lone_members) = again.cells.get(&Cell::of(1000.0, 1000.0)).unwrap();
         assert_eq!(lone_members, &[lone]);
         assert_eq!(lone_plan.near_m, NEAR_MIN_M);
+    }
+
+    /// An instance is found by its place, and named where its place is over the border of the
+    /// cell of its entity: a mount's, or a coordinate that rounds to the border.
+    #[test]
+    fn an_instance_over_the_border_names_its_cell() {
+        let mut w = World::new("border", 1);
+        let id = w.add_entity(EntityDraft::default()).unwrap();
+        let mut e = w.entity(id).unwrap().clone();
+        for (x, at, want) in [
+            (5.0, 5.0, vc::StandIn::Placed),
+            (127.0, 129.0, vc::StandIn::Of(0, -1)),
+            (127.999_999_999, 128.0, vc::StandIn::Of(0, -1)),
+            (-0.5, -0.5, vc::StandIn::Placed),
+        ] {
+            e.position = [x, 0.0, -3.0];
+            let at = Mat4::from_translation(Vec3::new(at, 0.0, -3.0));
+            assert_eq!(super::stand_in(&e, &at), want, "{x}");
+        }
+        assert_eq!(f64::from(vc::BLOCK_M), hlod::CELL_M);
     }
 
     fn waiting(cell: Cell, level: Option<usize>, vertices: usize) -> (Cell, HlodBuilt) {
@@ -18253,7 +18431,7 @@ mod tests {
             )
         };
         let mut coarsest = plants::Coarsest::default();
-        let (sources, vertices) = placed(members, &world, &resident, &plan.mounts, &mut coarsest);
+        let (sources, vertices) = placed(members, &world, &resident, &plan.models, &mut coarsest);
         assert_eq!((sources.len(), vertices), (15, 15 * 24));
         let whole = merge(&sources, &resident, &mut coarsest);
         // Its cells in the plan's order, merged one by one and put after each other.
@@ -18261,7 +18439,7 @@ mod tests {
         for (cell, (_, members)) in &plan.cells {
             assert_eq!(cell.block(), block);
             for (color, merged) in
-                cell_meshes(members, &world, &resident, &plan.mounts, &mut coarsest).colours
+                cell_meshes(members, &world, &resident, &plan.models, &mut coarsest).colours
             {
                 let mine = cells.entry(color).or_default();
                 let base = u32::try_from(mine.positions.len()).unwrap();

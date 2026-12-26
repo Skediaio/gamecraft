@@ -484,11 +484,11 @@ pub struct ModelStats {
     pub levels: Vec<LevelCount>,
     /// Where each level ends, metres from the camera; the last is the draw distance, infinite
     /// for a model that is never culled (a character the camera follows). Where a far level of
-    /// the cell takes over ([`hlod`]), the last end is a cell's diagonal past that, so that no
-    /// cluster leaves a hole: [`ModelStats::own_until_m`] has the model's own.
+    /// the cell takes over ([`hlod`]), the last end is where it does, measured to the box of what
+    /// the cell holds and not to the model: [`ModelStats::own_until_m`] has the model's own.
     pub until_m: Vec<f64>,
     /// Where each level ends by the component, the file and the rule alone, metres: the
-    /// distances without the far level's margin (the same as `until_m` for a character, or
+    /// distances without the far level's take-over (the same as `until_m` for a character, or
     /// where no cell has a merged mesh).
     pub own_until_m: Vec<f64>,
     /// Triangles the instances drawn leave out because a layer worn over the model covers
