@@ -423,6 +423,18 @@ impl<'a> Look<'a> {
             visit_named(self.world, &entity.components, visit);
         }
     }
+
+    /// The entities the look is over: all of the world's, or those that changed since the
+    /// one before. What a host reads from them besides their files (a road's material to
+    /// bake ahead of the frames) is decided over these and no others.
+    pub fn entities(&self) -> &[&'a Entity] {
+        &self.entities
+    }
+
+    /// The world the look is over.
+    pub fn world(&self) -> &'a World {
+        self.world
+    }
 }
 
 #[cfg(test)]
