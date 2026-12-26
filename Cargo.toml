@@ -27,9 +27,9 @@ gamecraft-net = { path = "crates/gamecraft-net" }
 # moved on purpose (docs/development.md, Updating VisionCraft); between releases, the commit of its
 # main the branch needs (2026-12-06: sprites and tile maps). Only the crates named in AGENTS.md
 # rule 13 may depend on them.
-visioncraft-render = { git = "https://github.com/Skediaio/visioncraft", rev = "3d50b376e1c87e4cfa63b3b94ac3d9bc207505eb" }
-visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", rev = "3d50b376e1c87e4cfa63b3b94ac3d9bc207505eb" }
-visioncraft-core = { git = "https://github.com/Skediaio/visioncraft", rev = "3d50b376e1c87e4cfa63b3b94ac3d9bc207505eb" }
+visioncraft-render = { git = "https://github.com/Skediaio/visioncraft", rev = "4365830137885774b08833f7c8286ddec95e19fa" }
+visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", rev = "4365830137885774b08833f7c8286ddec95e19fa" }
+visioncraft-core = { git = "https://github.com/Skediaio/visioncraft", rev = "4365830137885774b08833f7c8286ddec95e19fa" }
 
 # The versions VisionCraft's renderer uses: its types cross the boundary in gamecraft-render.
 # `libm`: glam's sines, cosines and powers come from the libm crate instead of the platform's

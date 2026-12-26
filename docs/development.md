@@ -280,12 +280,14 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 `visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
 revision of VisionCraft in the root `Cargo.toml`: a release by `tag`, or between releases a commit
-of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-25 it is
-`rev = "3d50b37..."`, of the branch `perf/pipelines-on-demand` until that is on its `main`: over
+of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-26 it is
+`rev = "4365830..."`, of the branch `release/showcase48` until that is on its `main`: over
 `fe256f7` (2026-12-06, the sprites and tile maps of `design/sprites.md`, over the release
 `v0.2.7`) it shares the pipelines of a device between renderers, keeps the pipelines of a still
-for the next one, walks over the items a scene has, not over those it ever had, and compiles a
-pipeline when it is first used or when its host asks. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
+for the next one, walks over the items a scene has, not over those it ever had, compiles a
+pipeline when it is first used or when its host asks, turns a particle to the camera wherever that
+looks, lets the rain fall in the world whatever the eye does, ends an item where the host's
+stand-in draws, and moves an item's instances without a change of the scene. Only the crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers`
 checks that, and `cargo xtask release-check` refuses three entries that do not pin the same revision.
 
 ### Updating VisionCraft
