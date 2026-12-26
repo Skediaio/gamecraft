@@ -793,30 +793,52 @@ impl SpatialIndex {
         dir: [f64; 3],
         max_m: f64,
     ) -> Option<Vec<EntityId>> {
-        self.candidates_with(self.everywhere(), origin, dir, max_m)
+        self.ray_candidates_counted(origin, dir, max_m).0
     }
 
-    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere.
-    fn candidates_with(
+    /// [`SpatialIndex::ray_candidates`], and how many boxes the cells it crossed asked
+    /// ([`Reach::met_by`]): what a line costs beside the entities it tests. What is found
+    /// everywhere is added without a box: the index keeps none for it ([`Standing`] does).
+    pub(crate) fn ray_candidates_counted(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> (Option<Vec<EntityId>>, usize) {
+        let (found, boxed) = self.candidates_counted(self.everywhere(), origin, dir, max_m);
+        (found.map(|(ids, _)| ids), boxed)
+    }
+
+    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere, and
+    /// how many boxes the cells crossed asked: `None` (and no count) when walking the cells
+    /// would be more work than looking at every entity.
+    fn candidates_counted(
         &self,
         everywhere: impl Iterator<Item = EntityId>,
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
-    ) -> Option<Vec<EntityId>> {
+    ) -> (Option<(Vec<EntityId>, usize)>, usize) {
         let mut out = Vec::new();
-        self.walk(origin, dir, max_m, |slots| {
+        let mut boxed = 0usize;
+        let walked = self.walk(origin, dir, max_m, |slots| {
             out.extend(
                 self.members_of(slots)
-                    .filter(|m| m.reach.met_by(origin, dir, max_m))
+                    .filter(|m| {
+                        boxed += 1;
+                        m.reach.met_by(origin, dir, max_m)
+                    })
                     .map(|m| m.id),
             );
             true
-        })?;
+        });
+        if walked.is_none() {
+            return (None, boxed);
+        }
         out.extend(everywhere);
         out.sort_unstable();
         out.dedup();
-        Some(out)
+        (Some((out, boxed)), boxed)
     }
 
     /// The members in the cells a ray from `origin` along the unit `dir` up to `max_m` crosses,
@@ -825,18 +847,25 @@ impl SpatialIndex {
     /// found everywhere are not among them ([`SpatialIndex::standing_everywhere`]). `None` when
     /// walking the cells would be more work than looking at every entity: then what it visited
     /// is not all.
-    pub(crate) fn along(
+    pub(crate) fn along_counted(
         &self,
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
         mut visit: impl FnMut(EntityId) -> bool,
-    ) -> Option<()> {
-        self.walk(origin, dir, max_m, |slots| {
+    ) -> (Option<()>, usize) {
+        let mut boxed = 0usize;
+        let walked = self.walk(origin, dir, max_m, |slots| {
             self.members_of(slots)
-                .filter(|m| m.reach != Reach::Leaves && m.reach.met_by(origin, dir, max_m))
+                .filter(|m| {
+                    m.reach != Reach::Leaves && {
+                        boxed += 1;
+                        m.reach.met_by(origin, dir, max_m)
+                    }
+                })
                 .all(|m| visit(m.id))
-        })
+        });
+        (walked, boxed)
     }
 
     /// The members found everywhere, each with its box: for a character the one around it as it
@@ -1023,13 +1052,19 @@ impl Standing<'_> {
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
-    ) -> Option<Vec<EntityId>> {
+    ) -> (Option<Vec<EntityId>>, usize) {
+        // The boxes asked: those found everywhere, then those of the cells crossed.
+        let mut boxed = 0usize;
         let near = self
             .everywhere
             .iter()
-            .filter(|(_, reach)| reach.met_by(origin, dir, max_m))
+            .filter(|(_, reach)| {
+                boxed += 1;
+                reach.met_by(origin, dir, max_m)
+            })
             .map(|(id, _)| *id);
-        self.index.candidates_with(near, origin, dir, max_m)
+        let (found, cells) = self.index.candidates_counted(near, origin, dir, max_m);
+        (found.map(|(ids, _)| ids), boxed.saturating_add(cells))
     }
 }
 
@@ -1195,7 +1230,7 @@ mod tests {
                 let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
                 let max_m = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let dir = dir.map(|v| v / max_m);
-                looked += standing.ray_candidates(from, dir, max_m).unwrap().len();
+                looked += standing.ray_candidates(from, dir, max_m).0.unwrap().len();
                 without += index.ray_candidates(from, dir, max_m).unwrap().len();
             }
         }

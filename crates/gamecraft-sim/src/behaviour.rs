@@ -879,6 +879,9 @@ pub(crate) struct Mind<'a> {
     /// The lines the searches for cover may still begin on in this tick, of all behaviours
     /// together ([`ai::COVER_RAYS_PER_TICK`]).
     pub(crate) cover_rays_left: &'a core::cell::Cell<u64>,
+    /// What the cover queries of this tick asked of the lines before
+    /// ([`cover::LineMemory`]): the same line has the same answer within a tick.
+    pub(crate) cover_lines: &'a cover::LineMemory,
     /// Since when it waits its turn to search ([`ai::Ai::cover_waits_since`]), as the tick
     /// before left it.
     pub(crate) waits_since: Option<u64>,
@@ -1732,6 +1735,7 @@ impl Mind<'_> {
             self.world,
             self.heights,
             Some(self.moment.standing(self.world, self.index)),
+            Some(self.cover_lines),
             self.solids,
             self.plants,
             &ask,
