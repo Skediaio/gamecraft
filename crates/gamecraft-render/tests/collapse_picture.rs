@@ -1116,3 +1116,90 @@ fn eye_off(sim: &Sim, who: EntityId, hf: &gamecraft_world::HeightField, fall: &F
     };
     gamecraft_render::collapse_pose::eye_off_the_wall_in(fall, plain, &cast)
 }
+
+/// Work while a corpse lies somewhere (`docs/design/death.md`, *Cost*): 60 standing men and 40
+/// bodies dead at rest, one picture in which no box moved. Counted, no clock: how many character
+/// groups were placed again, how many times a fallen body's pose was made again, how many
+/// instances written. A frame in which no box moved makes no list again, and a dead body at rest
+/// keeps the pose it lies in.
+#[test]
+fn a_frame_in_which_no_box_moved_makes_no_list_again_and_a_dead_body_keeps_its_pose() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    const STANDING: usize = 60;
+    const DEAD: usize = 40;
+    const N: usize = STANDING + DEAD;
+    // A hundred characters on a grid: the first sixty stand, the last forty are downed.
+    let mut at: Vec<([f64; 3], f64)> = Vec::with_capacity(N);
+    for k in 0..N {
+        at.push(([3.0 * (k % 10) as f64, 0.0, 3.0 * (k / 10) as f64], 0.0));
+    }
+    let (world, hf) = falling::<N>(at.try_into().unwrap_or([([0.0; 3], 0.0); N]));
+    let mut who: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+    who.sort_by_key(|id| id.0);
+    let dead: Vec<EntityId> = who.iter().skip(STANDING).copied().collect();
+    let from: Vec<f64> = dead.iter().map(|_| 0.0).collect();
+    // Downed, and dead: health 0 on the running world (a character with collapse that is down
+    // and dies of it at once: no clock of its own); the record stays with the run.
+    let mut sim = downed(world, &dead, &from);
+    {
+        let mut world = sim.world().clone();
+        for id in &dead {
+            world
+                .entity_mut(*id)
+                .unwrap()
+                .set_component(Component::Health(Health {
+                    max: 100.0,
+                    current: 0.0,
+                    armor: 0.0,
+                    blood_volume_ml: None,
+                    bleed_down_share: None,
+                    incapacitation: None,
+                }));
+        }
+        sim.replace_world(world).unwrap();
+    }
+    until_rest(&mut sim);
+    for id in &dead {
+        assert!(sim.is_dead(*id), "{id:?} is dead");
+        assert!(sim.fallen(*id).is_some(), "{id:?} keeps its record");
+    }
+    r.provide_asset(BODY, body());
+    let world = sim.world().clone();
+    assert_eq!(
+        r.sync(&world, Some(&hf)),
+        Vec::<String>::new(),
+        "nothing is said"
+    );
+    let bodies = motions(&sim);
+    r.set_bodies(bodies.clone());
+    let camera = camera([15.0, 12.0, -6.0], [13.5, 0.0, 13.5]);
+    let time = clock(&sim);
+    // The first picture makes the poses; the one after it, in which nothing moved, must not.
+    let _ = still(&mut r, camera, time, "fall-hundred-rest.png");
+    let (placed0, posed0, writes0) = (r.fallen_placed(), r.fallen_posed(), r.instance_writes());
+    let _ = still(&mut r, camera, time, "");
+    let (placed1, posed1, writes1) = (r.fallen_placed(), r.fallen_posed(), r.instance_writes());
+    println!(
+        "COUNT 60 standing and 40 dead at rest, one picture in which no box moved: groups placed \
+         again {}, fallen poses made again {}, instances written {} (the picture before: {}, {}, {})",
+        placed1 - placed0,
+        posed1 - posed0,
+        writes1 - writes0,
+        placed0,
+        posed0,
+        writes0
+    );
+    assert_eq!(
+        placed1 - placed0,
+        0,
+        "a frame in which no box moved makes no list again"
+    );
+    assert_eq!(
+        posed1 - posed0,
+        0,
+        "a dead body at rest keeps the pose it lies in"
+    );
+    assert_eq!(writes1 - writes0, 0, "and writes no instance");
+}

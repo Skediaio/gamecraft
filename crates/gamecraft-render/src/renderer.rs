@@ -3495,6 +3495,17 @@ pub struct WorldRenderer {
     /// [`WorldRenderer::rebuild_count`].
     ground_rebuilds: u64,
     /// How many instance lists were given to the renderer whole since it was made
+    /// How many times the pose of a body that has fallen was made again for a picture
+    /// ([`collapse_pose::of_own`], [`collapse_pose::of_clip`]): a count for tests and
+    /// measurements, no clock. A body that lies still needs it made once, not per picture.
+    fallen_posed: std::cell::Cell<u64>,
+    /// How many character groups [`WorldRenderer::place_fallen`] looked at again for a picture
+    /// while a body lay somewhere: a count for tests and measurements.
+    fallen_placed: std::cell::Cell<u64>,
+    /// The fallen bodies the characters were last placed for ([`WorldRenderer::place_fallen`]):
+    /// a picture in which none of their boxes moved places them again for nothing, and is
+    /// skipped. `None` after a sync, which places every character itself.
+    placed_for: Option<BTreeMap<EntityId, collapse_pose::Fall>>,
     /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
     /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
     /// methods that borrow the renderer and the scene apart.
@@ -3722,6 +3733,11 @@ pub struct WorldRenderer {
     /// The pose each character down and alive was last drawn lying in, by entity: what it
     /// gets up from once it is up again ([`crate::downpose`], *Getting up*).
     lying: BTreeMap<EntityId, crate::downpose::Lying>,
+    /// The pose of each body that lies still, kept from the picture that made it: the record,
+    /// the scale and what came of them ([`collapse_pose::Placed`]). A body dead at rest is made
+    /// once, not per picture; one that breathes is made every picture, and breathes over it
+    /// (`docs/design/death.md`, *Cost*).
+    fallen_poses: BTreeMap<EntityId, FallenPose>,
     /// The characters that got up from lying in the frame or picture before, by entity: the
     /// first frame of getting up restarts a character's locomotion in its stance
     /// ([`LocomotionState::restart`]), the ones after step it as ever ([`crate::downpose`]).
@@ -4675,6 +4691,8 @@ impl WorldRenderer {
             waters: BTreeMap::new(),
             gaits: None,
             eased: BTreeMap::new(),
+            fallen_poses: BTreeMap::new(),
+            placed_for: None,
             downs: BTreeMap::new(),
             lying: BTreeMap::new(),
             rising: BTreeMap::new(),
@@ -4730,6 +4748,8 @@ impl WorldRenderer {
             plant_meshes: PlantMeshes::default(),
             uploads: UploadCounts::default(),
             instance_lists: Arc::new(ListCounts::default()),
+            fallen_posed: std::cell::Cell::new(0),
+            fallen_placed: std::cell::Cell::new(0),
             vehicles: None,
             ground_rebuilds: 0,
             ground_drawn: GroundDrawn::default(),
@@ -5046,6 +5066,7 @@ impl WorldRenderer {
         if unchanged {
             self.move_characters(world);
             self.move_cables(world);
+            self.placed_for = None;
         } else {
             // While cells are streamed and a view has placed them, the scene is in parts
             // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
@@ -5120,6 +5141,7 @@ impl WorldRenderer {
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
+            self.placed_for = None;
         }
         if unchanged {
             // The tiles a command changed: the heads were the same, so nothing was rebuilt.
@@ -6202,6 +6224,7 @@ impl WorldRenderer {
         if let Some(world) = self.last_world.take() {
             self.move_characters(&world);
             self.last_world = Some(world);
+            self.placed_for = None;
         }
     }
 
@@ -7492,7 +7515,18 @@ impl WorldRenderer {
     /// the motion: two frames. Writes nothing while every body rests where it did
     /// ([`Self::move_characters`]).
     fn place_fallen(&mut self) {
-        if !self.bodies.values().any(|body| body.fall.is_some()) {
+        // The fallen bodies of this picture, by entity: the same as those the characters were
+        // last placed for, and no box moved, so no list is made again.
+        let fallen: BTreeMap<EntityId, collapse_pose::Fall> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.fall.map(|fall| (*id, fall)))
+            .collect();
+        if fallen.is_empty() {
+            self.placed_for = None;
+            return;
+        }
+        if self.placed_for.as_ref() == Some(&fallen) {
             return;
         }
         let Some(world) = self.last_world.take() else {
@@ -7500,6 +7534,7 @@ impl WorldRenderer {
         };
         self.move_characters(&world);
         self.last_world = Some(world);
+        self.placed_for = Some(fallen);
     }
 
     /// Moves every character item's instances to where its characters are now: the list
@@ -7586,6 +7621,7 @@ impl WorldRenderer {
             .filter_map(|(id, body)| body.fall.map(|fall| (*id, fall)))
             .collect();
         for group in characters {
+            self.fallen_placed.set(self.fallen_placed.get() + 1);
             let (instances, left_out) =
                 group.placed_in(world, hidden, &self.hands, &hidden_joints, &falls);
             // The list is the one the items hold but for instances that moved within their
@@ -8062,6 +8098,7 @@ impl WorldRenderer {
             holds,
             lying,
             rising,
+            fallen_poses,
             carrying,
             gear,
             socket_frames,
@@ -8705,27 +8742,59 @@ impl WorldRenderer {
                             .as_ref()
                             .and_then(|a| a.clips.iter().find(|c| c.name == name.as_str()))
                     });
-                    let placed = clip
-                        .and_then(|clip| {
-                            collapse_pose::of_clip(
-                                &rig.skeleton,
-                                &fall,
-                                &start,
-                                clip,
-                                time_s,
-                                scale,
-                            )
-                        })
-                        .or_else(|| {
-                            collapse_pose::of_own(
-                                &rig.skeleton,
-                                &fall,
-                                &stance,
-                                &start,
-                                *id,
-                                time_s,
-                            )
-                        });
+                    // A body that lies still keeps the pose the picture before made of the same
+                    // record at the same scale: the pose is a function of those, and of nothing
+                    // that changed. One that breathes is made again, and breathes over it.
+                    let still = fall.resting && showing != downpose::Showing::Breathes;
+                    let kept = if still {
+                        fallen_poses
+                            .get(id)
+                            .filter(|kept| kept.fall == fall && kept.scale == scale)
+                            .map(|kept| kept.placed.clone())
+                    } else {
+                        None
+                    };
+                    let placed = match kept {
+                        Some(placed) => Some(placed),
+                        None => {
+                            self.fallen_posed.set(self.fallen_posed.get() + 1);
+                            let placed = clip
+                                .and_then(|clip| {
+                                    collapse_pose::of_clip(
+                                        &rig.skeleton,
+                                        &fall,
+                                        &start,
+                                        clip,
+                                        time_s,
+                                        scale,
+                                    )
+                                })
+                                .or_else(|| {
+                                    collapse_pose::of_own(
+                                        &rig.skeleton,
+                                        &fall,
+                                        &stance,
+                                        &start,
+                                        *id,
+                                        time_s,
+                                    )
+                                });
+                            if let Some(placed) = &placed
+                                && fall.resting
+                                && showing != downpose::Showing::Breathes
+                            {
+                                fallen_poses.insert(
+                                    *id,
+                                    FallenPose {
+                                        fall,
+                                        scale,
+                                        placed: placed.clone(),
+                                    },
+                                );
+                            }
+                            placed
+                        }
+                    };
                     if let Some(mut placed) = placed {
                         if showing == downpose::Showing::Breathes {
                             let sky = fall.turn.inverse() * Vec3::Y;
@@ -9187,6 +9256,7 @@ impl WorldRenderer {
         // character.
         lying.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
         rising.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
+        fallen_poses.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
         *holds = holds_now;
         *gear = gear_now;
         for note in notes {
@@ -11313,6 +11383,18 @@ impl WorldRenderer {
     /// the lists given whole).
     pub fn instance_writes(&self) -> u64 {
         self.instance_lists.writes.load(Ordering::Relaxed)
+    }
+
+    /// How many times the pose of a body that has fallen was made again since the renderer was
+    /// made ([`Self::fallen_placed`], [`Self::instance_writes`]): a body at rest is made once.
+    pub fn fallen_posed(&self) -> u64 {
+        self.fallen_posed.get()
+    }
+
+    /// How many character groups [`Self::place_fallen`] looked at again since the renderer was
+    /// made: every group of the scene, for every picture, while one body lies somewhere.
+    pub fn fallen_placed(&self) -> u64 {
+        self.fallen_placed.get()
     }
 
     /// How many instance lists were given as a move since the renderer was made: the same
@@ -13453,6 +13535,14 @@ const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 /// The counts of how the renderer was given instances since the host's renderer was made:
 /// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
 /// their place ([`WorldRenderer::instance_writes`]).
+/// What a picture made of a body that lies still, to make no more of it
+/// ([`WorldRenderer::fallen_poses`]).
+struct FallenPose {
+    fall: collapse_pose::Fall,
+    scale: f32,
+    placed: collapse_pose::Placed,
+}
+
 #[derive(Default)]
 struct ListCounts {
     lists: AtomicU64,
