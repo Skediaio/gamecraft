@@ -143,7 +143,7 @@ impl WorldRenderer {
             members,
             view,
             &self.models,
-            &plan.mounts,
+            &plan.models,
             &mut self.coarsest,
         );
         if meshes.over {

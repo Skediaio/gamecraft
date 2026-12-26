@@ -131,14 +131,17 @@ fn along(sun: [f64; 3], position: [f64; 3], ahead: f64) -> Camera {
 // level told to cast nowhere: 4 and 4), and the far level, told from which cascade it casts,
 // adds four from the far camera and one from the short one, where every cascade ends under its
 // take-over. Told nothing (into every cascade) it adds four from either: the short camera's
-// frame had 8. (On the tree the pin was cut from, these were 7, 0 and 20: its cameras take
+// frame had 8. Since the boxes' own item ends by the switch that shows the far level, its four
+// are gone (they were 8 and 5), and the far level, now the only caster of its cell, is told by
+// the depth its take-over has in a corner of the view: 194 m. From the short camera three of
+// the cascades end beyond that (at 222, 263 and 310 m), and the first, at 186 m, does not. (On the tree the pin was cut from, these were 7, 0 and 20: its cameras take
 // their near and far planes from the distance to what they look at, and since
 // `fix/depth-precision` they come from what the camera is for.)
-const SHADOW_FAR: u32 = 8;
-const SHADOW_SHORT: u32 = 5;
-/// Every pass's draws of a picture of the cell from the far camera: 17 with the far level
-/// told to cast nowhere.
-const PICTURE_FAR: u64 = 21;
+const SHADOW_FAR: u32 = 4;
+const SHADOW_SHORT: u32 = 3;
+/// Every pass's draws of a picture of the cell from the far camera: 21 while the boxes' own
+/// item drew on past the take-over.
+const PICTURE_FAR: u64 = 15;
 /// The shadow pass's draws of a live frame from beyond the horizon once the block is merged,
 /// from the sun's side: the block's merged meshes, which told nothing are in two shadow draws
 /// more (4). With every far item told to cast nowhere the pass has no draw: the boxes' own
@@ -166,8 +169,8 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
         48.0 + sun[2] / len * 380.0,
     ];
     let far = along(sun, eye, 4000.0);
-    // The same eye, looking 80 m ahead: shadows reach 160 m, and every cascade ends under
-    // the take-over distance, so the far level casts nowhere.
+    // The same eye, looking 80 m ahead: shadows reach twice the near plane, 310 m, and the
+    // first cascade ends before the far level can be in it.
     let short = along(sun, eye, 80.0);
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
     // The boxes' own item, the cell's far level and the block's (the horizon level of 4 by 4
@@ -194,8 +197,8 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
     let (_, after_picture) = frame(&mut r, &device, &queue, &target, &far);
 
     // The far level is drawn in the view from both cameras (the forward pass is the same),
-    // and casts into no cascade that ends under 300 m: the first cascade's map no longer
-    // holds it.
+    // and casts into no cascade that ends before it can be there: the first cascade's map
+    // does not hold it.
     assert_eq!(
         forward_draws(&passes),
         forward_draws(&short_passes),
@@ -209,7 +212,8 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
     assert_eq!(
         shadow_draws(&short_passes),
         SHADOW_SHORT,
-        "every cascade ends under 300 m: the far level casts into no cascade (told nothing: 8)"
+        "the far level casts into the cascades that end beyond its take-over in a corner of the \
+         view (told nothing: 4)"
     );
     assert_eq!(
         shadow_draws(&again_passes),

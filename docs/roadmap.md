@@ -796,7 +796,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    too, each at its farthest level (a mesh per species' material; no wind in a merged mesh),
    rebuilt only for the cells an edit of a plant touches, and `stats.hlod` counts the plants
    they drew with their triangles (`decisions.md`); a forest of 300 plants beside a house, from
-   3 km: 119 draws and 625 instances before, 68 and 13 after. Open: VisionCraft
+   3 km: 119 draws and 625 instances before, 68 and 13 after. 2026-12-26: a cell's own items end
+   by the switch that shows its merged mesh, so no quality leaves a band in which neither draws
+   (`decisions.md`). Open: VisionCraft
    refreshing the cascades itself when an item's first cascade is set (today every live frame
    draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells

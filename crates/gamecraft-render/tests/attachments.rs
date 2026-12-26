@@ -902,12 +902,12 @@ fn measured(asset: &str, bytes: &[u8]) -> BTreeMap<String, BTreeMap<String, Sock
         .collect()
 }
 
-/// A model at `at`: its levels end at 3 m and 6 m, it is drawn to 50 m; with a suppressor on
-/// its muzzle thread when `mounted`.
+/// A model at `at`: its levels end at 3 m and 6 m, it is drawn to 300 m, where its
+/// cell's merged mesh takes over; with a suppressor on its muzzle thread when `mounted`.
 fn launcher_entity(name: &str, at: [f64; 3], asset: &str, mounted: bool) -> EntityDraft {
     let mut model = Model {
         lod_distances_m: Some(vec![3.0, 6.0]),
-        draw_distance_m: Some(50.0),
+        draw_distance_m: Some(300.0),
         ..Model::of(asset)
     };
     if mounted {
@@ -1568,7 +1568,7 @@ fn bodies_standing_at_their_pivots_are_hidden_at_every_level_sharing_their_mater
         world.set_model_sockets(sockets.clone());
         let model = Model {
             lod_distances_m: Some(vec![3.0, 6.0]),
-            draw_distance_m: Some(50.0),
+            draw_distance_m: Some(300.0),
             attachments: vec![Attachment::new("tube", STOCK)],
             ..Model::of(asset)
         };

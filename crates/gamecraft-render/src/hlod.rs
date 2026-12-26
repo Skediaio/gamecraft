@@ -8,10 +8,11 @@
 //! plant at its farthest level ([`crate::plants::generate_coarsest`]: no wind in a merged
 //! mesh); they take
 //! over where the cell is farther than the largest draw distance of its own
-//! items (at least [`NEAR_MIN_M`]) and is drawn until [`FAR_M`]. The real items of the cell
-//! draw until a cell's diagonal past that, so that a cluster at the cell's far corner never
-//! disappears before the merged mesh shows; in that band both draw, and every merged entity is
-//! pulled towards its own origin ([`SHRINK`], capped at [`INSET_M`] a side), so its copy stays
+//! items (at least [`NEAR_MIN_M`]) and is drawn until [`FAR_M`]. The real items of the
+//! cell end by that same decision and not by a distance of their own (one switch for both,
+//! `WorldRenderer::place_far_cells`), so no quality and no field of view leaves a distance at
+//! which neither draws. For the few frames in which the one dissolves into the other both draw,
+//! and every merged entity is pulled towards its own origin ([`SHRINK`], capped at [`INSET_M`] a side), so its copy stays
 //! inside the real one.
 //!
 //! A second, coarser level stands over the cells: blocks of [`BLOCK_CELLS`] by
@@ -236,6 +237,13 @@ impl Content {
         self.hasher.write_u64(p.seed);
         self.hasher.write_f64(p.growth);
         self.hasher.write_u64(crate::plants::GENERATOR_VERSION);
+    }
+
+    /// The model of entity `id`, whose content was written, ends by itself before the cell
+    /// takes over: the merged mesh leaves it out.
+    pub fn ended(&mut self, id: gamecraft_world::EntityId) {
+        self.hasher.write_u8(3);
+        self.hasher.write_u64(id.0);
     }
 
     /// The nodes of a model's asset that the attachments mounted on it hide

@@ -131,6 +131,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "down_pose", 96),
     gpu("gamecraft-render", "echo", 55),
     gpu("gamecraft-render", "emissive", 80),
+    gpu("gamecraft-render", "far_band", 100),
     gpu("gamecraft-render", "far_cache", 482),
     gpu("gamecraft-render", "far_cells", 147),
     gpu("gamecraft-render", "far_cells_bench", 0),
