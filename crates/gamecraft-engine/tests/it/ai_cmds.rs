@@ -572,12 +572,16 @@ fn ai_set_takes_the_concealment_and_patrol_numbers() {
         &mut s,
         "ai.set",
         json!({"entity": "Guard", "concealment_weight": 0.8, "concealed_fire_range_m": 35,
+               "wounded_below": 0.5, "close_fight_m": 12, "cover_tries": 1,
                "wary_at": "combat", "alert_at": "combat", "wary_pace": 0.7, "wary_pause_s": 3,
                "wary_s": 40}),
     );
     let b = &answer["set"][0]["behaviour"];
     assert_eq!(b["concealment_weight"], 0.8);
     assert_eq!(b["concealed_fire_range_m"], 35.0);
+    assert_eq!(b["wounded_below"], 0.5);
+    assert_eq!(b["close_fight_m"], 12.0);
+    assert_eq!(b["cover_tries"], 1);
     assert_eq!(b["wary_at"], "combat");
     assert_eq!(b["alert_at"], "combat");
     assert_eq!(b["wary_pace"], 0.7);
@@ -588,6 +592,9 @@ fn ai_set_takes_the_concealment_and_patrol_numbers() {
     let doc = behaviour(&mut s, GUARD);
     assert_eq!(doc["concealment_weight"], 0.8);
     assert_eq!(doc["concealed_fire_range_m"], 35.0);
+    assert_eq!(doc["wounded_below"], 0.5);
+    assert_eq!(doc["close_fight_m"], 12.0);
+    assert_eq!(doc["cover_tries"], 1);
     assert_eq!(doc["wary_at"], "combat");
     assert!(
         doc.get("alert_at").is_none(),
@@ -619,6 +626,22 @@ fn ai_set_refuses_what_it_cannot_set_of_them_naming_it() {
         (
             json!({"entity": "Guard", "concealed_fire_range_m": -1}),
             &["`concealed_fire_range_m` is -1"][..],
+        ),
+        (
+            json!({"entity": "Guard", "wounded_below": 1.2}),
+            &["`wounded_below` is 1.2"][..],
+        ),
+        (
+            json!({"entity": "Guard", "close_fight_m": -3}),
+            &["`close_fight_m` is -3"][..],
+        ),
+        (
+            json!({"entity": "Guard", "cover_tries": 11}),
+            &["`cover_tries` is 11"][..],
+        ),
+        (
+            json!({"entity": "Guard", "cover_tries": 1.5}),
+            &["`cover_tries` is 1.5", "whole number"][..],
         ),
         (
             json!({"entity": "Guard", "wary_pace": 0.1}),

@@ -8,7 +8,7 @@ use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_PACE_MIN, BEHAVIOUR_RANGE_MAX_M,
     BEHAVIOUR_TIME_MAX_S, BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML,
-    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, DAMAGE_PER_JOULE_MAX,
+    BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, COVER_SEARCH_MAX_M, COVER_TRIES_MAX, DAMAGE_PER_JOULE_MAX,
     DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS, EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG,
     FRAGMENTS_MAX, HEALTH_MAX, INCAPACITATION_BLEED_OUT_MAX_S, INCAPACITATION_DAMAGE_MAX,
     LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX,
@@ -2016,6 +2016,22 @@ pub struct Behaviour {
     /// it holds its fire until the enemy fires or a round misses it close. Default 20.
     #[serde(skip_serializing_if = "is_default_concealed_fire_range")]
     pub concealed_fire_range_m: f64,
+    /// The share of its health below which it stays down behind the cover it reached instead
+    /// of stepping out to fire, 0 (never) to 1 (from the first wound). With `cover_search_m`.
+    /// Default 0.3.
+    #[serde(skip_serializing_if = "is_default_wounded_below")]
+    pub wounded_below: f64,
+    /// How close an enemy it sees from behind its cover is for it to stay and fight there
+    /// instead of leaving for a better cover, and how near one it hears outside its view for it
+    /// to turn to him, metres, 0 to 10000. With `cover_search_m`.
+    /// Default 20.
+    #[serde(skip_serializing_if = "is_default_close_fight")]
+    pub close_fight_m: f64,
+    /// How many times in a row it leaves a cover where an enemy sees it for a better one before
+    /// it fights from where it is, 0 to 10; counted anew once a cover hid it. With
+    /// `cover_search_m`. Default 2.
+    #[serde(skip_serializing_if = "is_default_cover_tries")]
+    pub cover_tries: u8,
     /// The alertness from which a patrol is **wary**: it walks at `wary_pace` and stands
     /// `wary_pause_s` at each corner of its route, looking towards the last shot it heard or
     /// the enemy it last knew. `safe`, `aware` or `combat` (never, below the level). Default
@@ -2121,6 +2137,12 @@ pub struct Select {
 pub const DEFAULT_CALM_S: f64 = 30.0;
 /// The default of [`Behaviour::concealed_fire_range_m`], metres.
 pub const DEFAULT_CONCEALED_FIRE_RANGE_M: f64 = 20.0;
+/// The default of [`Behaviour::wounded_below`], a share of its health.
+pub const DEFAULT_WOUNDED_BELOW: f64 = 0.3;
+/// The default of [`Behaviour::close_fight_m`], metres.
+pub const DEFAULT_CLOSE_FIGHT_M: f64 = 20.0;
+/// The default of [`Behaviour::cover_tries`].
+pub const DEFAULT_COVER_TRIES: u8 = 2;
 /// The default of [`Behaviour::wary_s`], seconds.
 pub const DEFAULT_WARY_S: f64 = 15.0;
 
@@ -2159,6 +2181,20 @@ fn is_fifteen(v: &f64) -> bool {
 /// Bit equality: only the exact default is left out.
 fn is_default_concealed_fire_range(v: &f64) -> bool {
     v.to_bits() == DEFAULT_CONCEALED_FIRE_RANGE_M.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_default_wounded_below(v: &f64) -> bool {
+    v.to_bits() == DEFAULT_WOUNDED_BELOW.to_bits()
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_default_close_fight(v: &f64) -> bool {
+    v.to_bits() == DEFAULT_CLOSE_FIGHT_M.to_bits()
+}
+
+fn is_default_cover_tries(v: &u8) -> bool {
+    *v == DEFAULT_COVER_TRIES
 }
 
 /// How alert a [`Behaviour`] is: `safe` (nothing noticed), `aware` (it searches, knows an
@@ -2253,6 +2289,9 @@ impl Default for Behaviour {
             graph: String::new(),
             concealment_weight: 0.5,
             concealed_fire_range_m: DEFAULT_CONCEALED_FIRE_RANGE_M,
+            wounded_below: DEFAULT_WOUNDED_BELOW,
+            close_fight_m: DEFAULT_CLOSE_FIGHT_M,
+            cover_tries: DEFAULT_COVER_TRIES,
             wary_at: Alertness::Aware,
             alert_at: Alertness::Combat,
             wary_pace: 0.5,
@@ -2413,6 +2452,21 @@ impl Behaviour {
             BEHAVIOUR_RANGE_MAX_M,
             " metres",
         )?;
+        ctx.range("behaviour.wounded_below", self.wounded_below, 0.0, 1.0, "")?;
+        ctx.range(
+            "behaviour.close_fight_m",
+            self.close_fight_m,
+            0.0,
+            BEHAVIOUR_RANGE_MAX_M,
+            " metres",
+        )?;
+        ctx.range(
+            "behaviour.cover_tries",
+            f64::from(self.cover_tries),
+            0.0,
+            f64::from(COVER_TRIES_MAX),
+            "",
+        )?;
         ctx.range(
             "behaviour.wary_pace",
             self.wary_pace,
@@ -2504,7 +2558,7 @@ impl Behaviour {
     }
 
     /// Whether any of skill, precision, detection, settling, courage, cover, concealment,
-    /// calm, alertness, the patrol's numbers and the stance from alertness is not at its
+    /// the pause behind a cover, calm, alertness, the patrol's numbers and the stance from alertness is not at its
     /// default. A behaviour of a world that sets none of them decides as it always did, and
     /// the simulation keeps no knowledge, stress or alertness for it.
     pub fn uses_ai_numbers(&self) -> bool {
@@ -2520,6 +2574,9 @@ impl Behaviour {
             || self.alertness != d.alertness
             || self.concealment_weight != d.concealment_weight
             || self.concealed_fire_range_m != d.concealed_fire_range_m
+            || self.wounded_below != d.wounded_below
+            || self.close_fight_m != d.close_fight_m
+            || self.cover_tries != d.cover_tries
             || self.wary_at != d.wary_at
             || self.alert_at != d.alert_at
             || self.wary_pace != d.wary_pace

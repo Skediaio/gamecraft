@@ -50,7 +50,8 @@
 //!   it runs there (round the corners of the solid in the way), stays down [`HIDE_S`], steps
 //!   to its peek point and fires there for as long as it takes to spot its enemy, to react and
 //!   to fire ([`peek_s`]: at least [`PEEK_FIRE_S`]), and goes back down; from a stress of
-//!   [`SUPPRESSED_AT`], with an empty launcher or a wound ([`WOUNDED_BELOW`]) it stays down.
+//!   [`SUPPRESSED_AT`], with an empty launcher or a wound (below its
+//!   `wounded_below`) it stays down.
 
 use std::collections::BTreeMap;
 
@@ -115,20 +116,15 @@ pub const SUPPRESSED_AT: f64 = 0.6;
 pub const COVER_ARRIVE_M: f64 = 0.35;
 /// Within this horizontal distance of a corner on the way to cover it has passed it, metres.
 pub const CORNER_ARRIVE_M: f64 = 0.5;
+/// Seconds a behaviour behind its cover stays turned to an enemy it heard come round it
+/// ([`Expected`]) after the last sound of him: a man who walks takes several steps in it.
+pub const EXPECT_S: f64 = 4.0;
 /// Within this horizontal distance of its cover it steps back to it sideways, facing the
 /// threat (as it stepped out); farther it walks there, round the corners.
 pub const COVER_SIDESTEP_M: f64 = 3.0;
 /// Within this horizontal distance of its cover point it goes no further back, metres: the
 /// step back ends on the point itself, and sight says whether that hides it.
 pub const COVER_SETTLE_M: f64 = 0.05;
-/// Below this share of its health a behaviour is wounded and stays down behind its cover.
-pub const WOUNDED_BELOW: f64 = 0.3;
-/// How often in a row a behaviour that is seen at its cover goes to look for a better one; seen
-/// at the last of them too, it fights from there. Counted anew once a cover hid it.
-pub const MAX_COVER_TRIES: u8 = 2;
-/// An enemy it sees this near, metres, is fought from where it is: it does not leave the cover
-/// it reached for another one with that enemy at its back.
-pub const CLOSE_FIGHT_M: f64 = 20.0;
 /// Seconds it may take to reach a cover before it gives the cover up.
 pub const COVER_MOVE_MAX_S: f64 = 15.0;
 /// How much better another cover must score before it changes cover.
@@ -143,6 +139,8 @@ pub const HASH_MARK_SEEN_IN_COVER: u64 = 0x5EE2_1C0F_E2AC_0B21;
 /// Marks that a behaviour waits its turn to search for cover in the state hash, only while one
 /// does ([`Ai::cover_waits_since`]).
 pub const HASH_MARK_WAITS_FOR_COVER: u64 = 0x3A17_5F02_C0FE_2B57;
+/// Marks the enemy a behaviour heard come round its cover in the state hash.
+pub const HASH_MARK_EXPECTS: u64 = 0x51D3_7E88_0B6C_94AF;
 
 /// A number of 0 to 1 that is not finite, as 1: the best a pack can have meant (the document
 /// refuses such a number; a world built in code may hold one).
@@ -631,6 +629,16 @@ pub struct InCover {
     pub open: bool,
 }
 
+/// An enemy a behaviour behind its cover heard come round it: near, and outside what it sees
+/// while it faces the threat it hides from. It turns there and waits for him.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Expected {
+    /// Where it last heard him, world metres.
+    pub point: [f64; 3],
+    /// Seconds until it turns back, counted anew at each sound ([`EXPECT_S`]).
+    pub left_s: f64,
+}
+
 /// Why a behaviour in cover moves or stays, as `ai.inspect` says it ([`crate::Sim::cover_now`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -645,8 +653,10 @@ pub enum CoverWhy {
     Suppressed,
     /// Down: its launcher has no round to fire, a reload under way included.
     NoRounds,
-    /// Down: it has little health left ([`WOUNDED_BELOW`]).
+    /// Down: it has little health left (below its `wounded_below`).
     Wounded,
+    /// Down, turned to the enemy it heard come round its cover ([`Expected`]).
+    Expects,
     /// Down: there is no place to step out to from this cover.
     NoPeek,
     /// Hidden in vegetation, where it waits.
@@ -667,6 +677,7 @@ impl CoverWhy {
             CoverWhy::StepBack => "step_back",
             CoverWhy::Pause => "pause",
             CoverWhy::Suppressed => "suppressed",
+            CoverWhy::Expects => "expects",
             CoverWhy::NoRounds => "no_rounds",
             CoverWhy::Wounded => "wounded",
             CoverWhy::NoPeek => "no_peek",
@@ -728,13 +739,15 @@ pub struct Ai {
     /// Ticks until it asks for cover again.
     pub cover_eval_in: u32,
     /// How many covers in a row it left because it was seen at rest there
-    /// ([`MAX_COVER_TRIES`]).
+    /// (at most its `cover_tries`).
     pub cover_tries: u8,
     /// The tick since which it waits for its turn to search for cover: the lines of
     /// [`COVER_RAYS_PER_TICK`] were spent when it asked. Those who wait go before those who ask
     /// anew, the longest waiting first and the lowest id among equals, so nobody waits for
     /// ever. `None` for whoever does not wait.
     pub cover_waits_since: Option<u64>,
+    /// The enemy it heard come round the cover it is behind; `None` while it heard nobody.
+    pub expects: Option<Expected>,
     /// What a patrol remembers ([`crate::patrol`]): the shot it heard, its pause and the
     /// corners it paused at. Hashed under its own mark, only while any patrol has some.
     pub patrol: crate::patrol::Patrol,
@@ -841,6 +854,14 @@ impl Ai {
         if let Some(since) = self.cover_waits_since {
             hasher.write_u64(HASH_MARK_WAITS_FOR_COVER);
             hasher.write_u64(since);
+        }
+        // Only while it expects somebody: whoever heard nobody come round hashes without it.
+        if let Some(expected) = self.expects {
+            hasher.write_u64(HASH_MARK_EXPECTS);
+            for v in expected.point {
+                hasher.write_f64(v);
+            }
+            hasher.write_f64(expected.left_s);
         }
     }
 }

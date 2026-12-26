@@ -85,6 +85,9 @@ file only when it is not the default:
 | `alertness` | – | `safe`, `aware`, `combat` | `safe` | The alertness it is put in and never reports below |
 | `concealment_weight` | – | 0 to 1 | 0.5 | How much the leaves of the plants count against a wall in its choice of a cover (*Concealment*); 0: it never hides in vegetation |
 | `concealed_fire_range_m` | m | 0 to 10000 | 20 | From how close to an enemy it fires out of concealment, or once the enemy engages it |
+| `wounded_below` | – | 0 to 1 | 0.3 | The share of its health below which it stays down behind its cover (*It stays down*); 0: never, 1: from the first wound |
+| `close_fight_m` | m | 0 to 10000 | 20 | How close an enemy it sees from behind its cover is for it to stay and fight there (*Seen at its cover*), and how near one it hears must be for it to turn to him (*An enemy who comes round it*) |
+| `cover_tries` | – | 0 to 10, whole | 2 | How many times in a row it leaves a cover where it is seen for a better one |
 | `wary_at` | – | `safe`, `aware`, `combat` | `aware` | The alertness from which a patrol is wary (*A patrol and its alertness*) |
 | `alert_at` | – | `wary_at` to `combat` | `combat` | The alertness from which a patrol leaves its route to search |
 | `wary_pace` | – | 0.25 to 1 | 0.5 | The pace of a wary patrol, a share of its walking speed |
@@ -474,7 +477,7 @@ behaviour that finds no cover for any of them in reach holds and fires where it 
 **It stays down** (2026-12-23) from a stress of 0.6: while the rounds keep coming, until they
 stop and its stress has fallen back below (at 0.1 a second: a few seconds after the last near
 miss). So does one whose launcher is empty, until the reload is done or for good when it has
-nothing to reload from, and one with less than 0.3 of its health (`ai::WOUNDED_BELOW`). One
+nothing to reload from, and one with less than 0.3 of its health (`wounded_below`, 2026-12-25). One
 that stays down keeps its cover for as long as it knows an enemy at all (`calm_s`), also when its
 search is over: it does not walk back to its post through the enemy's sight.
 
@@ -484,13 +487,22 @@ query casts for a place. It looks when it is down at the point (at once when it 
 from there, else every 30 ticks) and when its pause ends; on its way back nothing is cast. The
 cover's `protection` becomes the share of the threats that the look found not to see it. When
 one does see it, it goes to the best reachable cover that hides it from more of them, at most twice in a row
-(`ai::MAX_COVER_TRIES`, counted anew once a cover hid it); not when an enemy it sees is within
-20 m (`ai::CLOSE_FIGHT_M`), one that walked round the wall: it would have that one at its back.
+(`cover_tries`, counted anew once a cover hid it); not when an enemy it sees is within
+20 m (`close_fight_m`), one that walked round the wall: it would have that one at its back.
 Without a better cover, and always as a member
 of a team in contact, which keeps the cover its bound gave it, it fights the enemy it sees from
 where it is, as anyone without cover does, and never walks to and fro between two places that
 do not hide it. In the leaves nothing changed: what hides it there is not a wall
 (*Concealment*).
+
+**An enemy who comes round it** (2026-12-25). Down behind its cover it faces the first of the
+threats it knows, and what comes from its side or its back it does not see. It hears it: a sound
+an enemy makes nearer than `close_fight_m` and outside its field of view while it faces that
+threat turns it to where the sound came from. It stays down and turned there, and does not step
+out to its peek, until `ai::EXPECT_S` (4 s) after the last such sound, or it sees an enemy, whom it
+fights as above. A member of a team in contact turns too, but its step of the bound goes on. In a
+world with `sound` settings a step gives him away before he fires; in one without them only a shot
+is heard. An enemy who comes round within its field of view it sees as it did.
 
 Until 2026-12-23 it fought from where it stood whenever it saw its enemy from within 0.7 m of
 the point, and a peek point is often nearer than that: once it had stepped out it stayed in the
@@ -513,6 +525,7 @@ behaviour's own and holds on the way as it did.
 | `step_back` | Going back to the cover point after a peek, or the last step of the way there |
 | `pause` | Down until its pause is over |
 | `suppressed`, `no_rounds`, `wounded` | Stays down, and for which of the three |
+| `expects` | Down, turned to an enemy it heard come round its cover |
 | `no_peek` | Down: there is nowhere to step out to from here |
 | `in_leaves` | Hidden in vegetation, waiting |
 | `nothing_hides_it` | Seen at its cover with no better one in reach: fights from where it is |
@@ -969,6 +982,13 @@ settles on and for how long, every known enemy with its knowledge, its last know
 whether it is seen, and the cover (point, protection, corners passed, phase and time left);
 and under a mark of its own, only while a cover did not hide some behaviour, that it fights in
 the open there and how many such covers it left in a row.
+
+The sounds a character heard since it last decided are hashed by who heard each and where it
+started. *Whose* sound it was is written under a mark of its own (`HASH_MARK_HEARD_FROM`), and
+only for a listener that searches for cover (2026-12-26): its decision is the only one that
+asks whose sound it heard (*An enemy who comes round it*), so two states that heard another
+source there act apart and hash apart. Every world where nobody behind a cover hears anything,
+or where no behaviour searches for one, hashes as it did.
 
 The teams have a mark of their own (`teams::HASH_MARK_TEAMS`), written only while a team has
 a member that acts: what each team knows (who told what, and since which tick), its
