@@ -178,6 +178,13 @@
 //! order at a character 100 m ahead brings the ring back; and a burst fired as `query.aim` says
 //! hits the character. The hash at every second and after each order.
 //!
+//! The zones under a mount (`ring-zones`, 2026-12-26): the same car with a shield under its
+//! ring's node and two guns ahead of it and behind it; the front gun's round stops in the
+//! shield at rest, the gunner turns the ring half way round by an order, the rear gun's round is
+//! stopped where the shield stands now and the front gun's goes through its bare back; the
+//! engine of the hull is met where it was. The hash after every shot and order, every second,
+//! and the kept document's text.
+//!
 //! The hydraulics (`hydraulics`, 2026-12-20; the ramp and the stick, 2026-12-21): an
 //! excavator's slewing ring, boom, stick and bucket, a dumper's bed, a loader's arms and
 //! shovel and a dozer's blade, each a joint with an actuator (ramping its speed) driven by
@@ -435,6 +442,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "ring-mount",
         run: scenarios::ring_mount,
+    },
+    Scenario {
+        name: "ring-zones",
+        run: scenarios::ring_zones,
     },
     Scenario {
         name: "hydraulics",

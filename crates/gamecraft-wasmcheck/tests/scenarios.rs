@@ -111,6 +111,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vehicle-seats",
             "vehicle-slope",
             "ring-mount",
+            "ring-zones",
             "hydraulics",
             "tool-dig",
             "vehicle-drivetrain",
@@ -3136,6 +3137,68 @@ fn the_ring_mount_scenario_hashes_are_pinned_and_the_mount_did_what_it_says() {
     );
     let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
     assert_eq!(got, RING_HASHES, "golden hash changed");
+}
+
+/// The native checkpoints of `ring-zones`, pinned on 2026-12-26: the gunner seated, the front
+/// gun's round stopped in the shield at rest, the order that turns the ring half way round, the
+/// rear gun's round stopped where the shield stands and the front gun's through its bare back,
+/// the engine met where it was, and the kept document's text. They move only when the Rapier
+/// version moves (the root `Cargo.toml`) or when the mount, the zones, the tick or the commands
+/// change on purpose: re-pin them then, natively and in CI's `wasm-hash` job.
+const RING_ZONES_HASHES: [&str; 19] = [
+    "d47071c2ae8b1859",
+    "ce7b3420e85671c5",
+    "0921e7ec12a5ac43",
+    "ad6b317e29d13af6",
+    "064a3424e567f5ae",
+    "72788109948eb50a",
+    "0be149315a63877e",
+    "fa907f700073ed56",
+    "b6d6c678cc8f2f0d",
+    "56293e184583e0dd",
+    "07031f98a25f7dc9",
+    "d341d1f6cc91ba1d",
+    "15303c2d994bfa83",
+    "2a186b56b6cdc619",
+    "9d8777a71dfefee7",
+    "eb9fc606b6c7b2c6",
+    "9540c17de7b7c753",
+    "93cb960395837811",
+    "1bbfd252be2179e7",
+];
+
+/// The zones under a mount (`ring-zones`) hash tick 0, the tick the gunner sat, each shot, the
+/// order, every second while the ring turns, and the kept document's text; the scenario itself
+/// checks what each round met.
+#[test]
+fn the_ring_zones_scenario_hashes_are_pinned_and_the_rounds_met_the_turned_shield() {
+    let o = outcome("ring-zones");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "gunner seated",
+            "tick 60",
+            "front at rest",
+            "order back",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "tick 480",
+            "tick 540",
+            "behind, ring at 180",
+            "tick 600",
+            "front, ring at 180",
+            "tick 660",
+            "engine from the front",
+            "kept document",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, RING_ZONES_HASHES, "golden hash changed");
 }
 
 /// The suspension scene's checkpoints: tick 0 and every 60 for fourteen seconds, and after each
