@@ -614,6 +614,38 @@ window did both on the frame that first showed it. Now its frames do neither.
   then, exactly what the read saw**; otherwise it reads the model itself. It is the same
   function over the same bytes, so the picture is the same with it and without. A read is
   spent by the upload; at most `MAX_MODELS_AHEAD` (256) wait.
+- **The images are decoded on the thread too** (2026-12-26). What a build decoded on its
+  frame is plain data work: an image's bytes become RGBA8 pixels, a road surface's images
+  are baked (averaged down, the wear darkened into them), a terrain layer's images are
+  averaged down. So the job that reads a file decodes it when it is an image (a decal's, a
+  road marking's, a sheet's, an interface icon's, a road's, a layer's), the job that reads a
+  model decodes the model's own images with it, and the job that reads a road's base image
+  bakes the road's surface and the one that reads a layer's base image reads the layer's
+  images: `gamecraft_render` offers the functions on plain data
+  (`decode_image_ahead`, `bake_surface_ahead`, `read_layer_ahead`, the same read and bake
+  the build uses) and `makes_of`, which says what a look's entities let a thread make (the
+  surfaces their roads show; the layers' images when they may have changed); the window's
+  reader runs them (`apps/gamecraft/src/asset_reader.rs`, `Make`). A surface's normal map
+  that another job reads is read again for the baking, by a want the host names
+  (`Host::asset_want`). The renderer takes each result **by its content**, as a read ahead
+  of a model: only while the bytes the making saw are the bytes the renderer holds then
+  (`WorldRenderer::provide_decoded_ahead`); otherwise the build decodes, bakes or reads the
+  thing itself, by the same functions over the same bytes, so the picture is the same. A
+  hostile file is the same error ahead as on the spot (the decode's size limits hold on the
+  thread too), and a job that panics is done again where it was asked, as ever.
+- **What waits is bounded** (`ImagesAhead::MAX_BYTES`, 256 MiB of encoded and decoded
+  bytes): an image waits decoded until its frame takes it, and a large game's models alone
+  decode to more. At the bound the smallest results waiting are dropped first, since they
+  are the cheapest to make again on the spot; a result dearer than the whole bound is not
+  kept. So the road materials and the layers (the dearest steps of a loading screen) wait,
+  and what does not fit is as before. Counted, not timed: `WorldRenderer::image_decodes`
+  says how many images, surfaces and layers a build took from a result ahead and how many it
+  made itself, what was dropped at the bound and what waits.
+- **Not moved:** the mip chains of the textures the build uploads, which VisionCraft draws
+  on the GPU inside the upload (out of this card: uploads); the mip chains the processor
+  makes for the interface's sprite images (`sprites.rs`: icons, held views), which are
+  small; the map sheet, which has its own stepping; and a road surface none of whose files
+  is in the hand-over (its wear changed alone), which its build bakes.
 - **Should the threads be gone** (none could be started, or one died), the thread that asks
   reads: slower, never wrong or stuck. `Game::frames_that_read_files` counts the frames that
   had to.
@@ -637,10 +669,10 @@ window did both on the frame that first showed it. Now its frames do neither.
   and a run must not (rule 3). A native host measures its pack when it opens; for a page to
   know as much, an export has to write the measurements beside the world *(planned)*.
 
-Not done here: a model's images are decoded by the build that uploads it, and a model with
-nodes left out or with parts apart is read by its build (the thread does not know them); the
-files a page fetches while it runs are read as models by the frame that uploads them, as it has
-no thread; and the cells' own files of a project opened
+Not done here: a model with nodes left out or with parts apart is read by its build (the
+thread does not know them), except a model with parts of its own, which its preparation reads
+once for its room and its upload; the files a page fetches while it runs are read as models by
+the frame that uploads them, as it has no thread; and the cells' own files of a project opened
 with `near` are still read by the first command that needs the rest.
 
 ## Step 2 *(planned)*

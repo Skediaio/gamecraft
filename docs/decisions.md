@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: A window decodes the images, bakes the road materials and reads the layers' images on its reading threads, and the build takes them by their content; what waits is bounded
+
+While a game loaded, a step of the loading screen still took long on the frame's own thread:
+a road material 0.25 to 0.43 s (two large images decoded, baked with the wear), what a model
+shows 0.14 to 0.2 s (its images decoded in the upload), the layers' and the decals' images.
+All of it is plain data work: bytes in, pixels out. Decided by the orchestrator's agent, as
+the models' reads of 2026-12-16:
+
+- **The threads are the window's, as before**; `gamecraft_render` starts none (rule 9) and
+  offers the functions on plain data: `decode_image_ahead`, `bake_surface_ahead` and
+  `read_layer_ahead` are the read and the bake the build uses, over the bytes the build
+  would read, and `makes_of` says what a look's entities let a thread make (the surfaces
+  their roads show; the layers' images when they may have changed). The window's reader
+  runs them in the job that reads the files (`apps/gamecraft/src/asset_reader.rs`): every
+  image file is decoded with its read, a model's own images with its model, a road's surface
+  in the job that reads its base image (the normal map read again for the baking, from a
+  want the host names), a layer's images in the job that reads its base image. The results
+  are handed over with the files, in the order asked, as part of the same batch.
+- **A result is taken by its content**, as a read ahead of a model is: only while the bytes
+  the making saw are the bytes the renderer holds then; otherwise the build decodes, bakes
+  or reads the thing itself, by the same functions over the same bytes. A picture made ahead
+  is one made on the spot to the pixel. Not chosen: trusting the order of arrival; a hash of
+  the files alone.
+- **What waits is bounded**: 256 MiB of encoded and decoded bytes. An image waits decoded
+  until its frame takes it, and a large game's models alone decode to more than that. At
+  the bound the smallest results go first (the cheapest to make again on the spot), so the
+  road materials and the layers wait and the rest is as before; a result dearer than the
+  whole bound is not kept. Not chosen: refusing the new (the road materials come last in a
+  hand-over, by path, and would never be made ahead); dropping the oldest (the models' images
+  fill a hand-over first and the frame would decode them again anyway).
+- **Hostile files stay errors**: the decode's size limits hold on the thread, and a broken
+  image ahead is the same sentence as on the spot; a job that panics is done again where it
+  was asked, as ever.
+- **Counted, not timed**: `WorldRenderer::image_decodes` (images, surfaces and layers taken
+  ahead against made on the frame, what was dropped, what waits).
+- **Not moved**: the mip chains of the uploaded textures (VisionCraft draws them on the GPU
+  in the upload), those the processor makes for the interface's sprite images (small), the
+  map sheet (its own stepping), a surface whose files were all handed over before (a wear
+  changed alone), and the page, which has no threads and stays as it is.
+
 ### 2026-12-26: Keys, the pointer and the pads are nobody's behind any screen that hides a world not yet seen
 
 - **One question for a start and for an opening** (`Game::behind_the_screen`,
