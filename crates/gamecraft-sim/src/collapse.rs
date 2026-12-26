@@ -182,6 +182,14 @@ impl Fallen {
         self.supports.iter().map(|(id, _)| *id)
     }
 
+    /// When the body has reached the ground, seconds from the tick it went down in: the
+    /// length of its swing ([`Swing::down_s`]). The picture swings a fall's clip in step
+    /// with the box by it (`gamecraft-render`, `collapse_pose`); nothing in the simulation
+    /// reads it back.
+    pub fn down_s(&self) -> f64 {
+        self.swing.down_s
+    }
+
     /// Whether the ordinary step of a character still moves it.
     fn walks(&self) -> bool {
         self.stage == FallStage::Floating
