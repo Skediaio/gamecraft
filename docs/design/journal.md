@@ -264,9 +264,13 @@ and the simulation's hot path free of lookups. What it costs:
   prefab. The file keeps it as `removed_components: [type, ...]` on the instance
   ([`Prefab::removed_of`]), read back by [`Prefab::without`]; a later `prefab.set` leaves those
   types out of the new prefab's components, so a changed prefab does not bring them back, and a
-  type the new prefab has not is nothing to remove any more. The file refuses a type that is no
-  component, one the prefab has not, one named twice, one that is also overridden, and the key
-  on an entity without a prefab. A child of an instance already had this
+  type the new prefab has not is nothing to remove any more, whichever way the prefab changed
+  (`prefab.set`, a later pack, a hand-edited file): the world loads as it did before the key
+  was written, and the next save leaves the key out. The file refuses a type that is no
+  component, one named twice, one that is also overridden, and the key on an entity without a
+  prefab. A project's save compares a line's `removed_components` with what the instance
+  lacks, as it does its `overrides`: a line that says it differently (an empty list, another
+  order, a type the prefab has not) is written anew, and one that says exactly it is kept. A child of an instance already had this
   (`ChildEdit::removed_components`). An instance with every type of its prefab writes no key, as
   before.
 - **An override equal to the prefab's component is no override.** Setting an instance's

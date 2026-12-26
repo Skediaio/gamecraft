@@ -15301,8 +15301,14 @@ the scene `ring-zones`).
   with every optional key since 2026-12-05).
 - **Refused, by name.** The same as for an entity without a prefab when another component
   needs the one removed (a `body` needs its `shape`); in a file: a type that is no component,
-  one the prefab has not, one named twice, one that is also overridden, and the key on an
-  entity without a prefab.
+  one named twice, one that is also overridden, and the key on an entity without a prefab.
+- **A type the prefab has not is nothing to take off** (repair of 2026-12-26, on review).
+  Prefabs change outside `prefab.set` too: a later pack replaces one without the type, or
+  somebody edits its file. Refusing the file then would stop the whole world from loading for
+  a crate the base pack placed honestly, a trap `overrides` never had. The world loads, the
+  instance is as the prefab, and the next save leaves the key out, as `prefab.set` already
+  did. A child's `removed_components` never had the trap: it removes what it finds and refuses
+  only a type that is no component.
 - **Not chosen.** A sentinel component meaning "absent": every reader would have to know it.
   Nor refusing the removal and pointing at `prefab.set`: a game asks for one crate without a
   health, not for every crate.
