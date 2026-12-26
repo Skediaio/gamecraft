@@ -15282,3 +15282,30 @@ Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds 
 Why: rule 2 (the world document holds the recipe, and a zone follows the mount it hangs under),
 rule 4 (what a round meets is what the picture draws), rule 11 (the same bits natively and as wasm:
 the scene `ring-zones`).
+
+### 2026-12-26: An instance may lack a component of its prefab; the loss is an override of the document
+
+- **Chosen.** `entity.remove_component` on an instance of a prefab works as on any entity:
+  during play it is one change, undo puts the component back, and a kept world writes the loss
+  as `removed_components: [type, ...]` on the instance. A later `prefab.set` leaves those types
+  out, so a changed prefab does not bring the component back; a type the new prefab has not is
+  nothing to remove any more. A child of an instance already worked this way
+  (`ChildEdit::removed_components`); the instance itself did not, and the whole script was
+  undone.
+- **The rule it keeps.** The document stays a recipe: nothing of a removed component is kept
+  but its type, as an override keeps only what differs. The materialised entity has no trace
+  of the component, so the simulation, the renderer, the cooked form and the network's
+  replicas read it as any entity and change nothing.
+- **No new format.** The key is optional and written only when there is something in it; an
+  instance with every type of its prefab writes the text it did, and the version stays 1 (as
+  with every optional key since 2026-12-05).
+- **Refused, by name.** The same as for an entity without a prefab when another component
+  needs the one removed (a `body` needs its `shape`); in a file: a type that is no component,
+  one the prefab has not, one named twice, one that is also overridden, and the key on an
+  entity without a prefab.
+- **Not chosen.** A sentinel component meaning "absent": every reader would have to know it.
+  Nor refusing the removal and pointing at `prefab.set`: a game asks for one crate without a
+  health, not for every crate.
+
+Why: rule 2 (the document is the recipe and holds the differences), rule 4 (nothing is hidden:
+`entity.get` says what an instance lacks), rule 6 (a running world takes the same commands).

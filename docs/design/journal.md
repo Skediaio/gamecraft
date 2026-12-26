@@ -258,11 +258,20 @@ and the simulation's hot path free of lookups. What it costs:
 
 - **Changing a prefab updates its instances.** `World::put_prefab` (`prefab.set`) takes each
   instance's overrides against the old prefab and applies them to the new one.
-- **An instance keeps every component type of its prefab.** Overrides can replace and add, not
-  remove, so a removal could not be written; `World::validate` refuses an instance without one
-  of its prefab's component types, naming the entity, the prefab and the type.
+- **An instance may lack a component type of its prefab (2026-12-26).** `entity.remove_component`
+  on an instance works as on any entity: while the world plays it is a change like any other,
+  and the entity's own rules refuse a component another one needs, as for an entity without a
+  prefab. The file keeps it as `removed_components: [type, ...]` on the instance
+  ([`Prefab::removed_of`]), read back by [`Prefab::without`]; a later `prefab.set` leaves those
+  types out of the new prefab's components, so a changed prefab does not bring them back, and a
+  type the new prefab has not is nothing to remove any more. The file refuses a type that is no
+  component, one the prefab has not, one named twice, one that is also overridden, and the key
+  on an entity without a prefab. A child of an instance already had this
+  (`ChildEdit::removed_components`). An instance with every type of its prefab writes no key, as
+  before.
 - **An override equal to the prefab's component is no override.** Setting an instance's
-  component to exactly the prefab's value makes it follow the prefab again.
+  component to exactly the prefab's value makes it follow the prefab again; putting a removed
+  component back the same way makes it no longer removed.
 
 Changes made while playing work the same way: a trigger that switches a beacon's light on
 changes the instance's components, and on `sim.stop {keep: true}` that light is written as an
