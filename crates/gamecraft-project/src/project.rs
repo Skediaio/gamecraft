@@ -1781,28 +1781,44 @@ fn removal_file(id: &str) -> Result<String, ProjectError> {
 }
 
 fn settled_by_line(raw: &LayerEntity) -> bool {
-    matches!(
-        (&raw.prefab, &raw.components, &raw.overrides),
-        (None, Some(_), None) | (Some(_), None, None)
-    )
+    // A line with `overrides` or `removed_components` is compared with the world below: a
+    // save writes an instance's differences as the world has them, not as the line does.
+    raw.overrides.is_none()
+        && raw.removed_components.is_none()
+        && matches!(
+            (&raw.prefab, &raw.components),
+            (None, Some(_)) | (Some(_), None)
+        )
 }
 
 /// Whether the line `raw` of the root pack's files is what a save writes again for `e`, the
 /// entity the world made of that line. The two differ only where the world says more than the
 /// line does ([`settled_by_line`]): an instance keeps only the overrides that change its
-/// prefab's components, in the order of those components.
+/// prefab's components, in the order of those components, and only the component types it
+/// lacks of the prefab, in the prefab's order (an empty list, another order or a type the
+/// prefab has not is written differently, so the line is made anew).
 fn settled(raw: &LayerEntity, e: &Entity, world: &World) -> bool {
-    settled_by_line(raw)
-        || match (raw.prefab.as_deref(), &raw.overrides) {
-            (Some(id), Some(given)) => {
-                raw.components.is_none()
-                    && !given.is_empty()
-                    && world
-                        .prefab(id)
-                        .is_some_and(|prefab| prefab.overrides_of(&e.components) == *given)
-            }
-            _ => false,
-        }
+    if settled_by_line(raw) {
+        return true;
+    }
+    let Some(id) = raw.prefab.as_deref() else {
+        return false;
+    };
+    if raw.components.is_some() {
+        return false;
+    }
+    let Some(prefab) = world.prefab(id) else {
+        return false;
+    };
+    let overrides_as_written = match &raw.overrides {
+        None => prefab.overrides_of(&e.components).is_empty(),
+        Some(given) => !given.is_empty() && prefab.overrides_of(&e.components) == *given,
+    };
+    let removed_as_written = match &raw.removed_components {
+        None => prefab.removed_of(&e.components).is_empty(),
+        Some(given) => !given.is_empty() && prefab.removed_of(&e.components) == *given,
+    };
+    overrides_as_written && removed_as_written
 }
 
 /// What the dependencies alone resolve to for `world`, normalised through a world document.
@@ -2360,6 +2376,221 @@ mod tests {
     fn the_root_packs_lines_are_kept_unless_the_world_says_more_than_they_do() {
         own_agrees(&hand_written(true), "p", 4);
         own_agrees(&hand_written(false), "p", 4);
+    }
+
+    /// A project whose root pack places a `crate` that lost its health, and a second pack
+    /// above it that replaces the prefab without a health: a game a mod changed under. The
+    /// world loads, the instance is as the prefab, and a save leaves the stale key out.
+    fn crate_project(second_without_health: bool) -> BTreeMap<String, PackSource> {
+        let health = r#", {"type": "health", "max": 100, "current": 100}"#;
+        let whole = format!(
+            r#"{{"id": "crate", "name": "Crate", "components": [{{"type": "shape", "kind": "box", "size": [1, 1, 1]}}{health}]}}"#
+        );
+        let world = r#"{"gamecraft_world": 1, "name": "W", "seed": 5, "default_layer": "main", "layers": ["main"], "terrain": {"cell_m": 4.0, "size_m": 256.0, "source": {"kind": "flat", "height_m": 0.0}}}"#;
+        let mut p: BTreeMap<String, PackSource> = BTreeMap::new();
+        p.insert(
+            "p".to_string(),
+            source(
+                "p",
+                &files(&[
+                    (
+                        "pack.json",
+                        r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"]}"#,
+                    ),
+                    ("worlds/w/world.json", world),
+                    ("prefabs/crate.json", &whole),
+                    (
+                        "worlds/w/layers/main.json",
+                        &layer(&[
+                            r#"{"id": "crate-1", "name": "Crate", "position": [2, 0, 2], "prefab": "crate", "removed_components": ["health"]}"#
+                                .to_string(),
+                        ]),
+                    ),
+                ]),
+            ),
+        );
+        if second_without_health {
+            p.insert(
+                "m".to_string(),
+                source(
+                    "m",
+                    &files(&[
+                        (
+                            "pack.json",
+                            r#"{"gamecraft_pack": 1, "id": "m", "name": "M", "worlds": ["w"], "depends": [{"id": "p"}]}"#,
+                        ),
+                        ("worlds/w/world.json", world),
+                        (
+                            "prefabs/crate.json",
+                            r#"{"id": "crate", "name": "Crate", "components": [{"type": "shape", "kind": "box", "size": [1, 1, 1]}]}"#,
+                        ),
+                    ]),
+                ),
+            );
+        }
+        p
+    }
+
+    #[test]
+    fn a_later_pack_that_replaces_the_prefab_without_the_type_still_loads() {
+        let packs = crate_project(false);
+        let root = "p";
+        let (_, world) = Project::load(root, &packs, None).unwrap();
+        let crate_id = world.find("Crate").unwrap();
+        let kinds: Vec<&str> = world
+            .entity(crate_id)
+            .unwrap()
+            .components
+            .iter()
+            .map(Component::kind)
+            .collect();
+        assert_eq!(kinds, ["shape"], "the base pack's crate lost its health");
+        // The mod replaces the prefab without a health: nothing to take off, and the world
+        // loads.
+        let packs = crate_project(true);
+        let (_, world) = Project::load("m", &packs, None).unwrap();
+        let crate_id = world.find("Crate").unwrap();
+        let kinds: Vec<&str> = world
+            .entity(crate_id)
+            .unwrap()
+            .components
+            .iter()
+            .map(Component::kind)
+            .collect();
+        assert_eq!(kinds, ["shape"]);
+        assert!(world.removed_components_of(crate_id).is_empty());
+        // A save leaves the stale key out: the line is written once, as the instance is,
+        // and the next save writes nothing.
+        let (project, world) = Project::load("m", &packs, None).unwrap();
+        let saving = project.plan_save(&world).unwrap();
+        let written: Vec<&str> = saving.plan.writes.keys().map(String::as_str).collect();
+        assert_eq!(
+            written,
+            ["worlds/w/layers/main.json"],
+            "the line with the stale key is written anew"
+        );
+        let text = &saving.plan.writes["worlds/w/layers/main.json"];
+        assert!(
+            text.contains("\"prefab\":\"crate\"") && !text.contains("removed_components"),
+            "{text}"
+        );
+        // The written files go into the mod's pack as a host would lay them on disk.
+        let mut packs_after = packs.clone();
+        let Some(mod_pack) = packs_after.get_mut("m") else {
+            panic!("the mod pack");
+        };
+        for (path, text) in &saving.plan.writes {
+            mod_pack.files.insert(path.clone(), text.clone());
+        }
+        let (project, after) = Project::load("m", &packs_after, None).unwrap();
+        let plan = project.plan_save(&after).unwrap().plan;
+        assert!(
+            plan.is_empty(),
+            "an unchanged save writes: {:?}, removes {:?}",
+            plan.writes.keys().collect::<Vec<_>>(),
+            plan.removes
+        );
+    }
+
+    /// A line whose `removed_components` a save would write differently (an empty list,
+    /// another order, a type the prefab has not) is made anew as the world has it; one that
+    /// says exactly what the instance lacks stays as it is.
+    #[test]
+    fn a_line_s_removed_components_are_compared_with_what_the_instance_lacks() {
+        let crate_line = |removed: &str| {
+            format!(
+                r#"{{"id": "crate-1", "name": "Crate", "position": [2, 0, 2], "prefab": "crate", "removed_components": {removed}}}"#
+            )
+        };
+        let with_line = |line: String| {
+            let mut packs: BTreeMap<String, PackSource> = BTreeMap::new();
+            packs.insert(
+                "p".to_string(),
+                source(
+                    "p",
+                    &files(&[
+                        (
+                            "pack.json",
+                            r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"]}"#,
+                        ),
+                        (
+                            "worlds/w/world.json",
+                            r#"{"gamecraft_world": 1, "name": "W", "seed": 5, "default_layer": "main", "layers": ["main"], "terrain": {"cell_m": 4.0, "size_m": 256.0, "source": {"kind": "flat", "height_m": 0.0}}}"#,
+                        ),
+                        (
+                            "prefabs/crate.json",
+                            r#"{"id": "crate", "name": "Crate", "components": [{"type": "shape", "kind": "box", "size": [1, 1, 1]}, {"type": "health", "max": 100, "current": 100}, {"type": "tags", "tags": ["crate"]}]}"#,
+                        ),
+                        ("worlds/w/layers/main.json", &layer(&[line])),
+                    ]),
+                ),
+            );
+            packs
+        };
+        // The prefab has a health and a tag: both can be lost, in the prefab's order. A
+        // line that says exactly what the instance lacks stays; one that says it otherwise
+        // is made anew, and then says it as the prefab orders it, or nothing when the
+        // instance lacks nothing.
+        for (written, normalised, said_after) in [
+            (r#"["health"]"#, 0, Some(vec!["health".to_string()])),
+            (
+                r#"["health", "tags"]"#,
+                0,
+                Some(vec!["health".to_string(), "tags".to_string()]),
+            ),
+            (r#"[]"#, 1, None),
+            (
+                r#"["tags", "health"]"#,
+                1,
+                Some(vec!["health".to_string(), "tags".to_string()]),
+            ),
+            (r#"["glow"]"#, 1, None),
+            (r#"["health", "glow"]"#, 1, Some(vec!["health".to_string()])),
+        ] {
+            let packs = with_line(crate_line(written));
+            let (_project, world) = Project::load("p", &packs, None).unwrap();
+            // The line as the world would write it now.
+            let entity = world.find("Crate").unwrap();
+            let entity = world.entity(entity).unwrap();
+            let prefab = world.prefab("crate").unwrap();
+            let as_written = LayerEntity::of(&world, entity, "crate-1", None);
+            assert_eq!(
+                as_written.removed_components.clone(),
+                said_after,
+                "{written}: what a save writes"
+            );
+            // The instance lost what the line said it lost, minus what the prefab has not.
+            let lost: Vec<&str> = entity
+                .components
+                .iter()
+                .map(Component::kind)
+                .filter(|k| *k != "shape")
+                .collect();
+            let _ = lost;
+            let _ = prefab;
+            NORMALISED_LINES.with(|n| n.set(0));
+            let (project, world) = Project::load("p", &packs, None).unwrap();
+            assert_eq!(
+                NORMALISED_LINES.with(|n| n.get()),
+                normalised,
+                "{written}: lines made anew from the world"
+            );
+            let own = &project.own.layers["main"].entries;
+            let line = match own.first() {
+                Some(Entry::Entity(e)) => e,
+                other => panic!("{written}: {other:?}"),
+            };
+            assert_eq!(
+                line.removed_components, said_after,
+                "{written}: the line as a save writes it"
+            );
+            let plan = project.plan_save(&world).unwrap().plan;
+            assert!(
+                plan.is_empty(),
+                "{written}: a second save writes {:?}",
+                plan.writes.keys().collect::<Vec<_>>()
+            );
+        }
     }
 
     /// A load round a view parses the cells of the round only, though the pack holds them
