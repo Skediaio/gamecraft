@@ -486,15 +486,6 @@ pub struct CoverWork {
     /// everything found everywhere. What a line costs before it looks at an entity, and what
     /// the grid's cells decide.
     pub boxed: u64,
-    /// The lines asked before in the same tick by the same character ([`LineMemory`]).
-    pub again: u64,
-    /// The lines another character asked before in the same tick, and had the same answer.
-    pub shared: u64,
-    /// The lines another character asked before in the same tick, and had another answer.
-    pub clash: u64,
-    /// The lines spent on places that could not have been the best by score, whatever their
-    /// way and their peek: what a search that stopped early would have saved.
-    pub thrown: u64,
 }
 
 /// The questions a line of a cover query asks ([`CoverWork`]).
@@ -530,10 +521,6 @@ impl CoverWork {
         looked: 0,
         met: 0,
         boxed: 0,
-        again: 0,
-        shared: 0,
-        clash: 0,
-        thrown: 0,
     };
 
     /// One weigh.
@@ -625,10 +612,6 @@ impl CoverWork {
             looked: self.looked.saturating_add(other.looked),
             met: self.met.saturating_add(other.met),
             boxed: self.boxed.saturating_add(other.boxed),
-            again: self.again.saturating_add(other.again),
-            shared: self.shared.saturating_add(other.shared),
-            clash: self.clash.saturating_add(other.clash),
-            thrown: self.thrown.saturating_add(other.thrown),
         }
     }
 
@@ -648,109 +631,12 @@ impl CoverWork {
             looked: self.looked.saturating_sub(other.looked),
             met: self.met.saturating_sub(other.met),
             boxed: self.boxed.saturating_sub(other.boxed),
-            again: self.again.saturating_sub(other.again),
-            shared: self.shared.saturating_sub(other.shared),
-            clash: self.clash.saturating_sub(other.clash),
-            thrown: self.thrown.saturating_sub(other.thrown),
         }
     }
 
     /// What a line of the question `line` cast `rays` times looked at in all.
     pub(crate) fn lines(line: Line, rays: u64, looked: ray::Looked) -> CoverWork {
         Self::rays(line, rays).plus(Self::looked_at(looked))
-    }
-}
-
-/// What the lines of the cover queries of one tick were asked and what was answered. The
-/// world does not move while the decisions of a tick are made ([`crate::Sim::step`]: they are
-/// all made from the world as the tick began, and applied after), so a line asked twice in a
-/// tick has the same answer the second time, whoever asks it, unless the one who asks stands
-/// on it himself (each passes through his own body). One for the tick, dropped with it: no
-/// state, in no hash, and a copy of a simulation starts without it.
-#[derive(Debug, Default)]
-pub(crate) struct LineMemory {
-    /// Every line asked in the tick, with the threat it came from and who asked it.
-    asked: std::cell::RefCell<BTreeSet<AskedLine>>,
-    /// The answer of whoever asked a line first, by line and threat.
-    first: std::cell::RefCell<BTreeMap<ThreatLine, Answer>>,
-}
-
-/// A line as the memory knows it: where it comes from and where it goes, each coordinate as
-/// its bits (the same line twice is the same bits).
-type LineKey = [u64; 6];
-/// A line and the threat entity it was cast from.
-type ThreatLine = (LineKey, Option<EntityId>);
-/// A line, its threat, and the character that asked it.
-type AskedLine = (LineKey, Option<EntityId>, Option<EntityId>);
-/// What a line said: whether something stands in the way, and which entity it was.
-type Answer = (bool, Option<EntityId>);
-
-/// Whether a line was asked before in the tick ([`LineMemory::asked`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Asked {
-    /// First time anybody asked it.
-    New,
-    /// The same character asked it before.
-    Again,
-    /// Another character asked it before, and had the same answer.
-    Shared,
-    /// Another character asked it before, and had another answer.
-    Clash,
-}
-
-impl Asked {
-    /// The count it is in.
-    const fn work(self) -> CoverWork {
-        match self {
-            Asked::New => CoverWork::ZERO,
-            Asked::Again => CoverWork {
-                again: 1,
-                ..CoverWork::ZERO
-            },
-            Asked::Shared => CoverWork {
-                shared: 1,
-                ..CoverWork::ZERO
-            },
-            Asked::Clash => CoverWork {
-                clash: 1,
-                ..CoverWork::ZERO
-            },
-        }
-    }
-}
-
-impl LineMemory {
-    /// Notes that `me` asked the line from `from` to `to`, of the threat `threat`, and that
-    /// `answer` is what it got: whether something stands in the way, and which entity.
-    fn asked(
-        &self,
-        from: [f64; 3],
-        to: [f64; 3],
-        threat: Option<EntityId>,
-        me: Option<EntityId>,
-        answer: Answer,
-    ) -> Asked {
-        let line = [
-            from[0].to_bits(),
-            from[1].to_bits(),
-            from[2].to_bits(),
-            to[0].to_bits(),
-            to[1].to_bits(),
-            to[2].to_bits(),
-        ];
-        let by_place = (line, threat);
-        if !self.asked.borrow_mut().insert((by_place.0, by_place.1, me)) {
-            return Asked::Again;
-        }
-        let first = self.first.borrow_mut().get(&by_place).copied();
-        match first {
-            Some(first) if first == answer => Asked::Shared,
-            Some(_) => Asked::Clash,
-            None => {
-                self.first.borrow_mut().insert(by_place, answer);
-                Asked::New
-            }
-        }
     }
 }
 
@@ -828,7 +714,6 @@ pub fn evaluate_kept(
             index,
             everywhere: &index.standing_everywhere(world),
         }),
-        None,
         &kept.solids,
         plants,
         ask,
@@ -838,15 +723,12 @@ pub fn evaluate_kept(
 
 /// The whole query (see the module docs) with the shapes and models `solids` of the world, its
 /// index and the plant species `plants` the engine handed over (empty: nothing conceals),
-/// adding what it did to `work` ([`CoverWork`]). `lines` is what the cover queries of the tick
-/// asked before ([`LineMemory`]); without one every line is cast. Empty without threats or
-/// with a position or sizes that are not finite.
-#[allow(clippy::too_many_arguments)]
+/// adding what it did to `work` ([`CoverWork`]). Empty without threats or with a position or
+/// sizes that are not finite.
 pub(crate) fn evaluate(
     world: &World,
     heights: Option<&HeightField>,
     standing: Option<Standing<'_>>,
-    lines: Option<&LineMemory>,
     solids: &Solids,
     plants: &BTreeMap<String, PlantSpecies>,
     ask: &CoverAsk<'_>,
@@ -891,7 +773,6 @@ pub(crate) fn evaluate(
         stopped: Cell::new(None),
         // The search itself, then what it did.
         work: Cell::new(CoverWork::SEARCH),
-        lines,
     };
     let found = picker.run();
     crate::profile::mark("cover: the rest");
@@ -905,9 +786,6 @@ struct Picker<'a> {
     index: Option<&'a SpatialIndex>,
     /// The index as the lines of this query ask it.
     standing: Option<Standing<'a>>,
-    /// What the cover queries of this tick asked of the lines before, if this is one of them
-    /// ([`LineMemory`]); `None` for the query of a caller.
-    lines: Option<&'a LineMemory>,
     solids: &'a Solids,
     plants: &'a BTreeMap<String, PlantSpecies>,
     ask: &'a CoverAsk<'a>,
@@ -1044,38 +922,26 @@ impl Picker<'_> {
     fn run(&self) -> Vec<CoverPoint> {
         let candidates = self.candidates();
         crate::profile::mark("cover: candidates");
-        // Beside every candidate, while it is sorted with it: the score it had before its way
-        // was looked for (the most it can gain from there is a peek), and the lines its
-        // weighing spent. They say at the end what was spent on places that could not win.
-        let mut beside: Vec<(f64, u64)> = Vec::new();
         let mut points: Vec<CoverPoint> = candidates
             .into_iter()
-            .filter_map(|seed| {
-                let rays_before = self.work.get().rays;
-                let found = match seed {
-                    Seed::Point { xz, source, around } => {
-                        // Where it sits, it sits: a seated body is weighed as it sits there.
-                        let body = match (source, self.seated) {
-                            (CoverSource::Here, Some(seated)) => Body::as_seated(self.ask, seated),
-                            _ => Body::as_asked(self.ask),
-                        };
-                        match around {
-                            // Behind a solid: the place for the body that fits behind it (a low
-                            // wall hides a crouched body where it sees a standing one).
-                            Some(owner) => self.behind_a_wall(xz, source, owner),
-                            None => self.weigh(xz, source, None, &body),
-                        }
+            .filter_map(|seed| match seed {
+                Seed::Point { xz, source, around } => {
+                    // Where it sits, it sits: a seated body is weighed as it sits there.
+                    let body = match (source, self.seated) {
+                        (CoverSource::Here, Some(seated)) => Body::as_seated(self.ask, seated),
+                        _ => Body::as_asked(self.ask),
+                    };
+                    match around {
+                        // Behind a solid: the place for the body that fits behind it (a low
+                        // wall hides a crouched body where it sees a standing one).
+                        Some(owner) => self.behind_a_wall(xz, source, owner),
+                        None => self.weigh(xz, source, None, &body),
                     }
-                    Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
-                };
-                beside.push((
-                    found.map_or(f64::NAN, |c| c.score),
-                    self.work.get().rays.saturating_sub(rays_before),
-                ));
-                found
+                }
+                Seed::Trunk { at, trunk, owner } => self.trunk_place(at, trunk, owner),
             })
             .collect();
-        sort_best_first_with(&mut points, &mut beside);
+        sort_best_first(&mut points);
         let search = self.ask.search_m;
         let w = self.concealment_weight();
         let checked = self.checked(&points);
@@ -1092,7 +958,7 @@ impl Picker<'_> {
                 - W_CROWDING * c.crowding
                 - if reachable { 0.0 } else { UNREACHABLE_PENALTY };
         }
-        sort_best_first_with(&mut points, &mut beside);
+        sort_best_first(&mut points);
         // The peeks, best first, of the candidates whose way was checked and that can be
         // reached: at most [`MAX_PEEK_CHECKS`], and with a `towards` every one of them (the
         // budget of a bound is at most twice the cycle's).
@@ -1120,18 +986,7 @@ impl Picker<'_> {
                 c.score += W_PEEK;
             }
         }
-        sort_best_first_with(&mut points, &mut beside);
-        // In hindsight: the lines spent on places that could not have been the best by score,
-        // even with a peek and a straight way ([`CoverWork::thrown`]).
-        let best = points.first().map_or(f64::NEG_INFINITY, score_key);
-        let thrown: u64 = beside
-            .into_iter()
-            .filter(|(could, _)| *could + W_PEEK < best)
-            .fold(0u64, |sum, (_, spent)| sum.saturating_add(spent));
-        self.count(CoverWork {
-            thrown,
-            ..CoverWork::ZERO
-        });
+        sort_best_first(&mut points);
         points
     }
 
@@ -1776,9 +1631,7 @@ impl Picker<'_> {
     }
 
     /// The threat's line of sight to `to` ([`ray::line_of_sight_in`]): the solid in the way,
-    /// if a shape or model blocks it. The threat and the character itself block nothing. The
-    /// line is named in the memory of the tick, if this is one of its queries
-    /// ([`LineMemory`]): whether it was asked before says how many lines a tick shares.
+    /// if a shape or model blocks it. The threat and the character itself block nothing.
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
         let me = self.ask.me;
         let (sight, looked) = ray::line_of_sight_standing_counted(
@@ -1790,18 +1643,6 @@ impl Picker<'_> {
             |id| Some(id) == me || Some(id) == t.entity,
         );
         self.count(CoverWork::line(Line::Sight, looked));
-        if let Some(lines) = self.lines {
-            // What the query reads of the line: whether something stands in the way, and
-            // which entity gives the cover.
-            let answer = sight.as_ref().map_or((true, None), |s| {
-                (
-                    s.blocked_by.is_some(),
-                    s.blocked_by.as_ref().and_then(|f| f.entity),
-                )
-            });
-            let asked = lines.asked(t.point, to, t.entity, me, answer);
-            self.count(asked.work());
-        }
         crate::profile::mark("cover: rays of sight");
         sight
     }
@@ -2060,27 +1901,9 @@ pub(crate) fn sees_body(
 }
 
 /// Sorts best first; equal scores (and any score that is not a number, last) keep their
-/// order. The search sorts with [`sort_best_first_with`]; the reference does with this.
-#[cfg(test)]
+/// order.
 fn sort_best_first(points: &mut [CoverPoint]) {
     points.sort_by(|a, b| score_key(b).total_cmp(&score_key(a)));
-}
-
-/// [`sort_best_first`], with `beside` (one entry a candidate) sorted along.
-fn sort_best_first_with(points: &mut Vec<CoverPoint>, beside: &mut Vec<(f64, u64)>) {
-    let mut order: Vec<usize> = (0..points.len()).collect();
-    order.sort_by(|&a, &b| {
-        let key = |i: usize| points.get(i).map_or(f64::NEG_INFINITY, score_key);
-        key(b).total_cmp(&key(a))
-    });
-    *points = order
-        .iter()
-        .filter_map(|&i| points.get(i).copied())
-        .collect();
-    *beside = order
-        .iter()
-        .filter_map(|&i| beside.get(i).copied())
-        .collect();
 }
 
 /// A candidate's score as it ranks: a score that is not a number ranks last.
@@ -2175,16 +1998,7 @@ mod tests {
                     let everywhere = index.map(|i| i.standing_everywhere(&world));
                     let index = index.zip(everywhere.as_deref());
                     let index = index.map(|(index, everywhere)| Standing { index, everywhere });
-                    let found = evaluate(
-                        &world,
-                        None,
-                        index,
-                        None,
-                        &kept.solids,
-                        &none,
-                        &ask,
-                        &mut work,
-                    );
+                    let found = evaluate(&world, None, index, &kept.solids, &none, &ask, &mut work);
                     (found, work)
                 };
                 let ((through, work), (walked, all)) = (asked(Some(&index)), asked(None));

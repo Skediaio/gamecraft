@@ -3984,7 +3984,6 @@ impl Sim {
                 index: &self.index,
                 everywhere: &self.index.standing_everywhere(&self.world),
             }),
-            None,
             &self.solids,
             &self.plants,
             ask,
@@ -5324,9 +5323,6 @@ impl Sim {
         };
         ids.sort_by_key(|id| waits(id).unwrap_or(u64::MAX));
         let cover_rays_left = core::cell::Cell::new(ai::COVER_RAYS_PER_TICK);
-        // What the tick's cover queries ask of the lines, shared by the decisions
-        // ([`cover::LineMemory`]): the world stands still while they are made.
-        let cover_lines = cover::LineMemory::default();
         let stopped = core::cell::RefCell::new(std::mem::take(&mut self.stopped));
         let moment = perception::Moment::new(&stopped);
         for id in ids {
@@ -5416,7 +5412,6 @@ impl Sim {
                 minds: &self.teams,
                 work: core::cell::Cell::new(cover::CoverWork::ZERO),
                 cover_rays_left: &cover_rays_left,
-                cover_lines: &cover_lines,
                 waits_since: brain.and_then(|b| b.ai.as_ref()?.cover_waits_since),
                 moment: &moment,
             };

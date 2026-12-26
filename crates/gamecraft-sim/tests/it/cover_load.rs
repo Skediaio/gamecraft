@@ -294,7 +294,7 @@ fn hills() -> World {
 }
 
 /// The columns of the table of the lines ([`the_lines_of_the_search_by_question`]).
-const LINES: [&str; 19] = [
+const LINES: [&str; 15] = [
     "searches a tick",
     "lines a tick",
     "lines a search",
@@ -307,17 +307,13 @@ const LINES: [&str; 19] = [
     "looked a line",
     "met a line",
     "boxes a line",
-    "again %",
-    "shared %",
-    "clash %",
-    "thrown %",
     "places a search",
     "solids a search",
     "ms",
 ];
 
 /// What one tick that searched for cover did, a column of [`LINES`] each.
-fn lines_of(w: gamecraft_sim::cover::CoverWork, ms: f64) -> [f64; 19] {
+fn lines_of(w: gamecraft_sim::cover::CoverWork, ms: f64) -> [f64; 15] {
     let rays = w.rays as f64;
     let share = |n: u64| 100.0 * n as f64 / rays;
     let searches = w.searches as f64;
@@ -334,21 +330,21 @@ fn lines_of(w: gamecraft_sim::cover::CoverWork, ms: f64) -> [f64; 19] {
         w.looked as f64 / rays,
         w.met as f64 / rays,
         w.boxed as f64 / rays,
-        share(w.again),
-        share(w.shared),
-        share(w.clash),
-        share(w.thrown),
         w.weighs as f64 / searches,
         w.solids as f64 / searches,
         ms,
     ]
 }
 
-/// The table of the lines of the search for cover: by the question they ask, what a line
-/// looks at, how many were asked before in the tick, and how many were spent on places that
-/// could not win any more; the middle and the worst of the ticks that searched, over the
-/// first 10 s, in a town, in the open, in a town of men with a shape, on hills and in a wood,
-/// at 24, 60 and 120 men. A line is counted, never timed; the ms are for the report.
+/// The table of the lines of the search for cover: by the question they ask, and what a line
+/// looks at and asks; the middle and the worst of the ticks that searched, over the first
+/// 10 s, in a town, in the open, in a town of men with a shape, on hills and in a wood, at 24,
+/// 60 and 120 men. A line is counted, never timed; the ms are for the report.
+///
+/// (The first measurement, of the 26th of December 2026, had four columns more: the lines
+/// asked before in a tick, and the lines thrown away on places that could not have been the
+/// best by score. Over a run the first were under two per cent of the lines and the second 46
+/// to 93; nothing is built on either, so both counters went again.)
 #[test]
 #[ignore = "a measurement: minutes in a release build"]
 fn the_lines_of_the_search_by_question() {
@@ -368,7 +364,7 @@ fn the_lines_of_the_search_by_question() {
             if scene == "wood" {
                 sim.set_plant_species(wood_species());
             }
-            let mut ticks: Vec<[f64; 19]> = Vec::new();
+            let mut ticks: Vec<[f64; 15]> = Vec::new();
             for _ in 0..10 * 60 {
                 let from = Instant::now();
                 sim.step(1);
@@ -393,14 +389,9 @@ fn the_lines_of_the_search_by_question() {
             }
             let all = sim.cover_work();
             println!(
-                "; in all: sight {} %, leaf {} %, again {} %, shared {} %, clash {} %, thrown {} %; a line \
-                 looked at {:.2}, asked {:.2} boxes",
+                "; in all: sight {} %, leaf {} %; a line looked at {:.2}, asked {:.2} boxes",
                 100.0 * all.sight as f64 / all.rays as f64,
                 100.0 * all.leaf as f64 / all.rays as f64,
-                100.0 * all.again as f64 / all.rays as f64,
-                100.0 * all.shared as f64 / all.rays as f64,
-                100.0 * all.clash as f64 / all.rays as f64,
-                100.0 * all.thrown as f64 / all.rays as f64,
                 all.looked as f64 / all.rays as f64,
                 all.boxed as f64 / all.rays as f64
             );

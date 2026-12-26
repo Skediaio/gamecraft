@@ -1443,7 +1443,6 @@ mod proof {
                         &s.world,
                         heights,
                         Some(standing),
-                        None,
                         &kept.solids,
                         &s.species,
                         &ask,
