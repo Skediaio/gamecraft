@@ -227,7 +227,10 @@ pub(crate) fn catalog_of(assets: &BTreeMap<String, gamecraft_project::ProjectAss
         .iter()
         .map(|(path, a)| {
             let dir = PathBuf::from(&a.location);
-            let summary = a.asset.is_model().then(|| measure(&dir, path));
+            let summary = a.asset.is_model().then(|| {
+                gamecraft_project::steps::step();
+                measure(&dir, path)
+            });
             let font = a.asset.is_font().then(|| read_font(&dir, path));
             (
                 path.clone(),

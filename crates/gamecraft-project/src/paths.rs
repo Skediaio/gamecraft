@@ -178,7 +178,7 @@ pub(crate) fn classify(path: &str, location: &str) -> Result<FileKind, ProjectEr
 }
 
 /// The path of a world's `world.json`, relative to its pack.
-pub(crate) fn world_path(world: &str) -> String {
+pub fn world_path(world: &str) -> String {
     format!("worlds/{world}/world.json")
 }
 

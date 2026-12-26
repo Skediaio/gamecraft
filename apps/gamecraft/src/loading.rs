@@ -40,6 +40,11 @@ use web_time::Instant;
 /// How long a frame makes plants before it draws: the window pumps its events at least this
 /// often, and one plant's generation more, while a world loads.
 pub const SLICE_MS: f64 = 12.0;
+/// The most a window lengthens a slice to, for its pictures to cost no more than
+/// [`PICTURES_SHARE`] of the loading: the bar still moves ten times a second.
+pub const LONG_SLICE_MS: f64 = 100.0;
+/// The share of a loading its pictures may take.
+pub const PICTURES_SHARE: f64 = 0.05;
 /// A whole rebuild of a world that is shown already keeps the old picture this long before
 /// the loading screen comes.
 pub const SHOW_AFTER_MS: f64 = 250.0;
@@ -168,6 +173,18 @@ impl Loader {
         for stage in &self.unforeseen {
             self.tracker.leave_out(*stage);
         }
+    }
+
+    /// Whether it reads the game of a window that has just opened, and nothing else yet.
+    fn reads_the_game(&self) -> bool {
+        self.tracker.progress().stage == Stage::Project
+    }
+
+    /// Goes on where `before` was: the bar never moves back, and the tips keep their turns.
+    fn go_on_from(&mut self, before: &Loader) {
+        let fraction = before.tracker.progress().fraction;
+        self.tracker = self.tracker.clone().beginning_at(fraction);
+        self.started = before.started;
     }
 
     /// Milliseconds since it began.
@@ -347,7 +364,11 @@ impl GameView {
         if let Some((done, total)) = game.start_progress() {
             if !self.starting() {
                 self.renderer_mut().cancel_preparation();
+                let opening = self.loader.take().filter(Loader::reads_the_game);
                 let mut loader = self.new_loader(Cause::Start);
+                if let Some(opening) = opening {
+                    loader.go_on_from(&opening);
+                }
                 if self.rebuild_count() > 0 && files.1 == 0 {
                     loader.start_alone();
                 }
@@ -443,9 +464,10 @@ impl GameView {
             loader.prepared(begun);
         }
         let clock = Instant::now();
+        let slice_ms = self.slice_ms();
         let renderer = self.renderer_mut();
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            renderer.prepare_some(&mut || clock.elapsed().as_secs_f64() * 1000.0 < SLICE_MS)
+            renderer.prepare_some(&mut || clock.elapsed().as_secs_f64() * 1000.0 < slice_ms)
         }));
         let ms = clock.elapsed().as_secs_f64() * 1000.0;
         let Some(loader) = self.loader.as_mut() else {
@@ -466,6 +488,42 @@ impl GameView {
         } else {
             LoadStep::Hold
         }
+    }
+
+    /// One frame of a window whose game is still being read ([`crate::opening`]): `done` of
+    /// `total` of it, and why it cannot be opened once that is known. The pipelines every
+    /// frame draws with are compiled meanwhile. The loading of the game that comes goes on
+    /// from here.
+    pub fn open_step(&mut self, (done, total): (u64, u64), failed: Option<&str>) -> LoadStep {
+        if let Some(mut compiler) = self.compiler.take() {
+            compiler.ask(self.renderer_mut().pipelines_ahead(None));
+            compiler.slice();
+            self.compiler = Some(compiler);
+        }
+        let loader = self.loader_for(Cause::Open);
+        loader.report(Stage::Project, done, total);
+        if let Some(why) = failed {
+            loader.fail(why);
+        }
+        LoadStep::Screen
+    }
+
+    /// How long the next slice of a loading may be, milliseconds: [`SLICE_MS`], and longer in
+    /// a window whose pictures cost more than [`PICTURES_SHARE`] of that
+    /// ([`Self::screen_took`]), while its loading screen shows.
+    pub fn slice_ms(&self) -> f64 {
+        let shows = self.loader.as_ref().is_some_and(Loader::shows);
+        // A page has slices of its own (`App::load_between_frames`).
+        if !shows || cfg!(target_arch = "wasm32") {
+            return SLICE_MS;
+        }
+        let work = self.screen_ms * (1.0 - PICTURES_SHARE) / PICTURES_SHARE;
+        work.clamp(SLICE_MS, LONG_SLICE_MS)
+    }
+
+    /// The window drew its loading screen and presented it in `ms` milliseconds.
+    pub fn screen_took(&mut self, ms: f64) {
+        self.screen_ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
     }
 
     /// The next loading's bar goes on from `fraction`: what the page's card showed of its files
@@ -768,7 +826,14 @@ impl GameView {
     /// The loading screen of `game` for the loading going on, as it is drawn now.
     pub fn loading_frame(&self, game: &Game) -> Option<LoadingFrame> {
         let loader = self.loader.as_ref()?;
-        Some(frame_of(game, &loader.progress()))
+        let mut frame = frame_of(game, &loader.progress());
+        if loader.failed() && loader.reads_the_game() {
+            // There is nothing to go back to.
+            let texts = game.session().catalog_texts();
+            let close = gamecraft_project::loading::CLOSE_KEY;
+            frame.back = gamecraft_project::locale::Translate::text(&texts, close, &[]);
+        }
+        Some(frame)
     }
 
     /// What the last loading screen could not draw (an image that is not there), and what is
@@ -949,6 +1014,22 @@ mod tests {
         assert_eq!((p.stage, p.done, p.total), (Stage::Scene, 0, 0));
         assert_eq!(p.fraction, start);
         assert!(l.builds());
+    }
+
+    #[test]
+    fn a_game_that_starts_as_it_opens_goes_on_with_the_bar_of_its_reading() {
+        let mut opening = Loader::new(Cause::Open);
+        opening.report(Stage::Project, 3, 4);
+        assert!(opening.reads_the_game());
+        let shown = opening.progress().fraction;
+        assert!(shown > 0.1, "{shown}");
+        let mut start = Loader::new(Cause::Start);
+        start.go_on_from(&opening);
+        start.report(Stage::Start, 0, 10);
+        assert!((start.progress().fraction - shown).abs() < 1e-9);
+        start.report(Stage::Start, 5, 10);
+        assert!(start.progress().fraction > shown);
+        assert!(!start.reads_the_game());
     }
 
     #[test]

@@ -109,6 +109,8 @@ pub fn loading_path(id: &str) -> String {
 /// What loading is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
+    /// The game's project being read: what its world is made of.
+    Project,
     /// The connection to a session being made.
     Connect,
     /// The session's world being received.
@@ -135,7 +137,8 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in the order loading goes through them.
-    pub const ALL: [Stage; 11] = [
+    pub const ALL: [Stage; 12] = [
+        Stage::Project,
         Stage::Connect,
         Stage::Snapshot,
         Stage::Start,
@@ -152,6 +155,7 @@ impl Stage {
     /// The stage as a command and a file name it.
     pub fn id(self) -> &'static str {
         match self {
+            Stage::Project => "project",
             Stage::Connect => "connect",
             Stage::Snapshot => "snapshot",
             Stage::Start => "start",
@@ -180,6 +184,7 @@ impl Stage {
     /// ones of a world with many plants (`docs/design/hud.md`, *Loading screens*).
     pub fn weight(self) -> f64 {
         match self {
+            Stage::Project => 0.3,
             Stage::Connect => 0.05,
             Stage::Snapshot => 0.1,
             Stage::Start => 0.3,
@@ -588,6 +593,9 @@ impl LoadingScreen {
 
 /// The key of the words of the button that leaves a failed loading.
 pub const BACK_KEY: &str = "loading.back";
+
+/// The key of the words of the button that closes the window when its game cannot be opened.
+pub const CLOSE_KEY: &str = "loading.close";
 
 /// The values of the loading bindings for `progress` under `title`.
 pub fn values(

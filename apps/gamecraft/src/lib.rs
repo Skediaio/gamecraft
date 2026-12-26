@@ -67,6 +67,9 @@ pub mod late;
 pub mod limited;
 pub mod loading;
 pub mod notices;
+/// A window that shows its loading screen while its game is read.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod opening;
 pub mod pad;
 pub mod pipelines;
 /// The grown plants of a page's world, kept in the browser from one visit to the next.

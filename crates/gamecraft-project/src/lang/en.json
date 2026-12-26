@@ -3,6 +3,8 @@
   "lang": "en",
   "messages": {
     "loading.back": "Back",
+    "loading.close": "Close",
+    "loading.stage.project": "Reading the game",
     "loading.stage.connect": "Connecting to the session",
     "loading.stage.snapshot": "Receiving the world",
     "loading.stage.start": "Starting the game",

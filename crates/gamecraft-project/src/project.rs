@@ -246,6 +246,44 @@ pub fn manifests(
     Ok(out)
 }
 
+/// The world that opens ([`Opening::world`]) of the packs in load `order`: `world`, else the
+/// first of the root, else of the nearest dependency that lists one.
+pub(crate) fn chosen_world(
+    root: &str,
+    order: &[String],
+    manifests: &BTreeMap<String, Manifest>,
+    world: Option<&str>,
+) -> Result<String, ProjectError> {
+    let mut worlds: Vec<String> = Vec::new();
+    for id in order {
+        let manifest = manifests
+            .get(id)
+            .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
+        for w in &manifest.worlds {
+            if !worlds.contains(w) {
+                worlds.push(w.clone());
+            }
+        }
+    }
+    match world {
+        Some(w) if worlds.iter().any(|x| x == w) => Ok(w.to_string()),
+        Some(w) => Err(ProjectError::new(format!(
+            "no pack of the project has the world `{w}`; the worlds are: {}",
+            list(&worlds)
+        ))),
+        None => order
+            .iter()
+            .rev()
+            .find_map(|id| manifests.get(id).and_then(|m| m.worlds.first().cloned()))
+            .ok_or_else(|| {
+                ProjectError::new(format!(
+                    "neither the pack `{root}` nor its dependencies list a world in `worlds`; \
+                     a game is a pack with worlds"
+                ))
+            }),
+    }
+}
+
 /// Which world of a project opens and the side of the cells it is saved in, known from the
 /// `pack.json` and `world.json` files alone ([`Project::opening`]): a host knows the grid
 /// before it reads any cell, so it can read the cells round a view first
@@ -280,36 +318,7 @@ impl Project {
     ) -> Result<Opening, ProjectError> {
         let manifests = manifests(packs)?;
         let order = dependency_order(root, &manifests)?;
-        let mut worlds: Vec<String> = Vec::new();
-        for id in &order {
-            let manifest = manifests
-                .get(id)
-                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
-            for w in &manifest.worlds {
-                if !worlds.contains(w) {
-                    worlds.push(w.clone());
-                }
-            }
-        }
-        let chosen = match world {
-            Some(w) if worlds.iter().any(|x| x == w) => w.to_string(),
-            Some(w) => {
-                return Err(ProjectError::new(format!(
-                    "no pack of the project has the world `{w}`; the worlds are: {}",
-                    list(&worlds)
-                )));
-            }
-            None => order
-                .iter()
-                .rev()
-                .find_map(|id| manifests.get(id).and_then(|m| m.worlds.first().cloned()))
-                .ok_or_else(|| {
-                    ProjectError::new(format!(
-                        "neither the pack `{root}` nor its dependencies list a world in `worlds`; \
-                         a game is a pack with worlds"
-                    ))
-                })?,
-        };
+        let chosen = chosen_world(root, &order, &manifests, world)?;
         // The world's fields merge in load order, as `resolve` merges them: the cell size is
         // whatever the last `world.json` that speaks of it says (a `null` drops it).
         let mut fields: Map<String, Value> = Map::new();

@@ -74,7 +74,13 @@ mod menu;
 mod net;
 // The window's saves by slot: the quick save (F5, F9) and a menu's.
 mod quick_save;
+#[cfg(not(target_arch = "wasm32"))]
+mod reading;
 mod starting;
+#[cfg(not(target_arch = "wasm32"))]
+pub use reading::ReadGame;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use reading::{project_access, world_file_access};
 // The pictures of the game master's catalog: asked for by the game, drawn by the view (a
 // native window's: a page draws no still).
 #[cfg(not(target_arch = "wasm32"))]
@@ -646,6 +652,7 @@ pub struct Game {
     /// loading screen is over a world the player has not seen yet ([`Game::hold_input`]).
     slices: bool,
     beginning: Option<starting::Beginning>,
+    slice_ms: f64,
     held: bool,
     input_held: bool,
     /// The threads that read the project's files for the view, joined when the game ends.
@@ -831,48 +838,7 @@ impl Game {
         world: Option<&str>,
         start: &Start,
     ) -> Result<Game, String> {
-        let dir = std::fs::canonicalize(dir)
-            .map_err(|e| format!("the project {} cannot be opened: {e}", dir.display()))?;
-        let read_root = dir
-            .parent()
-            .map_or_else(|| dir.clone(), std::path::Path::to_path_buf);
-        let mut host = Host::new(
-            World::new("Untitled", 0),
-            Access {
-                read_root: Some(read_root),
-                write_root: None,
-                max_world_bytes: None,
-                cache_beside_files: false,
-            },
-        );
-        let clock = Instant::now();
-        let mut params = json!({"path": dir.display().to_string()});
-        if let (Some(world), Some(map)) = (world, params.as_object_mut()) {
-            map.insert("world".into(), json!(world));
-        }
-        // The cells round the world's start view are read first (`project.open` with
-        // `at_start`; `docs/design/streaming.md`, *A window opens at the world's start*): the
-        // start is the player's character, the first in id order, so a window told to follow
-        // another character opens whole.
-        if let (None, Some(map)) = (&start.follow, params.as_object_mut()) {
-            map.insert("at_start".into(), json!(true));
-        }
-        let opened = host.execute("project.open", &params)?;
-        // A game plays the whole document: the rest of the cells is read before it starts.
-        host.read_the_rest()?;
-        let near = opened.get("near").filter(|near| !near.is_null()).cloned();
-        let (follow, asked) = resolve(start, host.session().current_world())?;
-        let mut game = Game::with_host(
-            host,
-            opened.get("timings_ms").cloned(),
-            clock.elapsed().as_secs_f64() * 1000.0,
-            follow,
-            asked,
-            start,
-        );
-        game.start.near = near;
-        game.sound_from_host();
-        Ok(game)
+        ReadGame::project(dir, world, start).map(|read| read.into_game(start))
     }
 
     /// The game a bundle names ([`crate::bundled::Game`]), read from the marker at `marker`:
@@ -886,39 +852,7 @@ impl Game {
         game: &crate::bundled::Game,
         start: &Start,
     ) -> Result<Game, String> {
-        let folder = || {
-            marker.parent().map_or_else(
-                || std::path::PathBuf::from("."),
-                std::path::Path::to_path_buf,
-            )
-        };
-        let opened = match (&game.project, &game.file) {
-            (Some(project), _) => {
-                Game::from_project_world(&folder().join(project), game.world.as_deref(), start)
-            }
-            (None, Some(file)) => {
-                // The interface's fonts beside the world file (`assets/fonts/`), as a web
-                // export's page fetches them.
-                let fonts = game.fonts();
-                let path = folder().join(file);
-                Game::from_world_file(&path, None, start).map(|mut opened| {
-                    opened.bundle_font_files(&path, fonts);
-                    opened
-                })
-            }
-            (None, None) => {
-                return Err(format!(
-                    "{}: the game bundle names neither a project nor a file",
-                    marker.display()
-                ));
-            }
-        };
-        opened.map(|mut opened| {
-            if let Some(root) = Self::exported_save_root(opened.host(), game) {
-                opened.host_mut().set_save_root(Some(root));
-            }
-            opened.titled(game.name.clone())
-        })
+        ReadGame::bundle(marker, game, start).map(|read| read.into_game(start))
     }
 
     /// The save root of an exported game: under the user's data folder, never in its bundle
@@ -954,28 +888,21 @@ impl Game {
     /// build's output; without one, the reason is told and nothing is played. The same packs
     /// read the files of the music tracks.
     #[cfg(not(target_arch = "wasm32"))]
-    fn sound_from_host(&mut self) {
-        let files = self.host.sound_files();
-        let bank = files.as_ref().map_or_else(Bank::own, |files| {
-            Bank::with_pack(files.sounds(), |path| files.read(path))
-        });
+    fn sound_from(&mut self, bank: Bank, files: Option<gamecraft_automation::SoundFiles>) {
         let loader = pack_loader(files);
         // The console says where the sound goes; the notices are the game's.
-        match crate::audio::backend::make() {
+        let mut audio = match crate::audio::backend::make() {
             Ok(backend) => {
-                let name = backend.name();
-                let mut audio = Audio::new(bank, backend);
-                audio.set_music_loader(loader);
-                self.set_audio(audio);
-                crate::say!("sound: through {name}");
+                crate::say!("sound: through {}", backend.name());
+                Audio::new(bank, backend)
             }
             Err(why) => {
-                let mut audio = Audio::silent(bank);
-                audio.set_music_loader(loader);
-                self.set_audio(audio);
                 crate::say!("sound: {why}");
+                Audio::silent(bank)
             }
-        }
+        };
+        audio.set_music_loader(loader);
+        self.set_audio(audio);
     }
 
     /// A game of the world file `path` (natively), opened as `file.open` opens it: its models
@@ -992,73 +919,7 @@ impl Game {
         pack: Option<&std::path::Path>,
         start: &Start,
     ) -> Result<Game, String> {
-        let path = std::fs::canonicalize(path)
-            .map_err(|e| format!("the world {} cannot be opened: {e}", path.display()))?;
-        let folder = |p: &std::path::Path| {
-            p.parent().map_or_else(
-                || std::path::PathBuf::from("/"),
-                std::path::Path::to_path_buf,
-            )
-        };
-        let pack_dir = match pack {
-            Some(dir) => {
-                if !dir.is_dir() {
-                    return Err(format!(
-                        "the pack `{}` does not exist; --pack names the folder of a pack (it \
-                         has a pack.json whose assets/ holds the world's models)",
-                        dir.display()
-                    ));
-                }
-                Some(
-                    std::fs::canonicalize(dir)
-                        .map_err(|e| format!("the pack {} cannot be opened: {e}", dir.display()))?,
-                )
-            }
-            None => gamecraft_automation::find_pack_above(&folder(&path), None),
-        };
-        let read_root = match &pack_dir {
-            Some(pack) => gamecraft_automation::common_ancestor(&folder(&path), &folder(pack)),
-            None => folder(&path),
-        };
-        let mut host = Host::new(
-            World::new("Untitled", 0),
-            Access {
-                read_root: Some(read_root),
-                write_root: None,
-                max_world_bytes: None,
-                cache_beside_files: false,
-            },
-        );
-        // Only a pack given (--pack) is the host's own; one found above the file is that
-        // file's.
-        if let (Some(dir), Some(_)) = (&pack_dir, pack) {
-            host = host.with_pack(dir.clone());
-        }
-        let clock = Instant::now();
-        let opened = host
-            .execute("file.open", &json!({"path": path.display().to_string()}))
-            .map_err(|e| format!("the world {}: {e}", path.display()))?;
-        let (follow, asked) = resolve(start, host.session().current_world())?;
-        let mut game = Game::with_host(
-            host,
-            None,
-            clock.elapsed().as_secs_f64() * 1000.0,
-            follow,
-            asked,
-            start,
-        );
-        game.sound_from_host();
-        // A world file whose ground could not be read beside it (a tile of its heightmap
-        // missing or bad): told once, naming the tile; the simulation's own error follows.
-        if let Some(error) = opened
-            .get("heightmap")
-            .and_then(|h| h.get("error"))
-            .and_then(Value::as_str)
-        {
-            game.told
-                .push(format!("The ground of this world is missing: {error}"));
-        }
-        Ok(game)
+        ReadGame::world_file(path, pack, start).map(|read| read.into_game(start))
     }
 
     /// A game on `host`'s document, the simulation started: the camera follows `follow` and
@@ -1144,6 +1005,7 @@ impl Game {
             own_shots: Vec::new(),
             slices: start.slices,
             beginning: None,
+            slice_ms: crate::loading::SLICE_MS,
             held: false,
             input_held: false,
             zones: (

@@ -265,7 +265,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "A loading screen in the picture's place, without loading anything: \
                      {screen?, stage?, done?, total?, fraction?, error?, title?, elapsed_s?}. \
                      `screen` is a loading screen's id (the project's `default` unless given: a \
-                     pack's loading/default.json, else the engine's); `stage` one of connect, \
+                     pack's loading/default.json, else the engine's); `stage` one of project, connect, \
                      snapshot, start, files, models, ground, plan, plants, scene, pipelines, done \
                      (plants unless given) with `done` of `total`; `fraction` 0 to 1 (else what a window \
                      opening a world shows at that stage); `error` a sentence, drawn with the \
@@ -833,7 +833,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "What the window is loading (docs/design/hud.md, Loading screens): while a world \
              opens, a session is joined or the scene is built whole again, the window draws \
              its loading screen and keeps pumping its events, and this says `loading` true \
-             with the `stage` (connect, snapshot, start, files, models, ground, plan, \
+             with the `stage` (project, connect, snapshot, start, files, models, ground, plan, \
              plants, scene, pipelines), `done` of `total` of the stage, `fraction` of the whole (0 to 1, \
              never moving back), \
              `elapsed_ms`, `error` (a sentence when it failed; the screen then has a Back \

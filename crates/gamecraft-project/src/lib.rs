@@ -52,6 +52,7 @@ pub mod bvh;
 pub mod canonical;
 pub mod catalogs;
 pub mod cells;
+pub mod cover;
 pub mod effects;
 mod error;
 pub mod features;
@@ -91,6 +92,7 @@ pub mod settings;
 pub mod skin;
 pub mod sound_catalog;
 pub mod sound_events;
+pub mod steps;
 /// Streaming: the cells of a project a host keeps resident around the viewer
 /// (`docs/design/streaming.md`).
 pub mod streaming;
@@ -168,7 +170,7 @@ pub use pack::{
 pub use palette::{CONTRAST_MIN, Chrome, Kind, MACHADO, Palette, Role, contrast, simulate};
 pub use paths::{
     MAX_ENTITY_KEY_CHARS, MAX_PLAIN_NAME_CHARS, MAX_PREFAB_FILE_CHARS, is_entity_key,
-    is_plain_name, is_prefab_file_id,
+    is_plain_name, is_prefab_file_id, world_path,
 };
 pub use player::{
     HostOffer, HostSettings, PlayerDefaults, PlayerRow, PlayerSetting, PlayerValue, ValueFrom,

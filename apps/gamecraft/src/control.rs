@@ -216,6 +216,20 @@ impl Control {
         self
     }
 
+    /// The frame it answers `view.screenshot` with, for the game's host.
+    pub fn frame(&self) -> &LatestFrame {
+        &self.frame
+    }
+
+    /// Whether anyone can drive the window through it.
+    pub fn is_driven(&self) -> bool {
+        #[cfg(unix)]
+        if self.socket.is_some() {
+            return true;
+        }
+        self.stdin.is_some()
+    }
+
     /// Reads stdin's lines on a thread until stdin ends (at most the protocol's request size
     /// each), calling `wake` for each one so the window answers it; too long a line, or one
     /// that is not UTF-8, comes through as its error.

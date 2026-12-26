@@ -146,6 +146,8 @@ pub struct GameView {
     pub(crate) asked_at: Option<u64>,
     /// Where the first loading's bar begins ([`Self::loading_goes_on_from`]).
     pub(crate) bar_so_far: Option<f64>,
+    /// How long the last picture of a loading screen took ([`GameView::slice_ms`]).
+    pub(crate) screen_ms: f64,
     /// The last loading, as it ended: what `view.loading` says after it.
     pub(crate) last_loading: Option<crate::loading::Loader>,
     /// The loads the game's menus had begun when a frame last looked ([`Game::menu_loads`]).
@@ -211,6 +213,7 @@ impl GameView {
             quality_changed: false,
             asked_at: None,
             bar_so_far: None,
+            screen_ms: 0.0,
             last_loading: None,
             menu_loads: 0,
             given_up: None,

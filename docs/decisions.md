@@ -15182,6 +15182,30 @@ inventory's layout, the images of reticles, and each model that only a command o
 Why: rule 2 (one reader, derived data checked), rule 4 (what an export cannot know is said),
 rule 16 (any pack).
 
+### 2026-12-26: The window opens before the project is read
+
+A large project showed nothing for seconds after its start, and one that could not be opened said so
+in a terminal nobody sees.
+
+- **Chosen.** The window opens at once and a thread reads the project. What the thread makes moves
+  to the window as plain data (`Host::detach`): a host's renderer, frame and network session are
+  handed to it later, on the window's thread, and never move.
+- **The pack's look first.** The few files a loading screen needs are read before the project, and
+  the first picture waits up to 150 ms for them: a screen that changes its look a moment after it
+  came is worse than one that comes a little later. A file of them that is wrong is left out there
+  and told by the open of the project, which reads every file.
+- **Errors in the window.** A project that cannot be opened is told on its own loading screen, with
+  a Close button. A window driven by a program closes at once with the sentence on standard error,
+  as before: a program does not press a button. Without a display, a broken project is now told as
+  "no window can be opened here" first.
+- **Pictures cost 5 %.** A slice of the loading is as long as nineteen pictures take, up to 100 ms.
+  Where the window only waits for threads that read files, pictures follow one another freely: they
+  take no time from work of its own.
+- **Not chosen.** Reading the project in slices on the window's thread, as the scene is prepared:
+  one layer file can be seconds of parsing.
+
+Why: rule 4 (an error is where it is looked for), rule 18.
+
 ### 2026-12-26: The mouse follows the picture through a sight that magnifies
 
 - **Chosen.** Through a sight that magnifies, a pixel of the mouse moves the middle of the picture

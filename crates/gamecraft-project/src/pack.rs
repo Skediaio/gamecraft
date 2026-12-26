@@ -341,6 +341,7 @@ pub(crate) fn parse_pack(
         pack.hud_texts.push(text);
     }
     for (path, text) in &source.files {
+        crate::steps::step();
         let file = pack.file(path);
         if path.starts_with("assets/") || path.starts_with("menus/") {
             continue;

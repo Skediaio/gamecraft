@@ -1586,7 +1586,7 @@ fn is_history(command: &str) -> bool {
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
 /// the world, queried with one read-only `SELECT`. Its rows are kept from one open of a
 /// project to the next while they are what the project's files load as.
-pub trait ProjectIndex {
+pub trait ProjectIndex: Send {
     /// Brings the rows up to date with the entities and prefabs of `world`, with their string
     /// ids, layers and packs from `project`, and answers what it wrote, as JSON. `content` is
     /// what the project's files load as (the host's number for them): the rows are then made

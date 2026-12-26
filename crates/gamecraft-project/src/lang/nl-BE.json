@@ -3,6 +3,8 @@
   "lang": "nl-BE",
   "messages": {
     "loading.back": "Terug",
+    "loading.close": "Sluiten",
+    "loading.stage.project": "Het spel lezen",
     "loading.stage.connect": "Verbinden met de sessie",
     "loading.stage.snapshot": "De wereld ontvangen",
     "loading.stage.start": "Het spel starten",
