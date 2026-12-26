@@ -839,3 +839,184 @@ fn stills_of_a_body_by_a_railing_a_doorway_a_slope_and_stairs() {
         );
     }
 }
+
+/// The mannequin with a clip of a fall in its file: `fall_back`, a second long, the hips
+/// turned a quarter about x from the first tick on so the body lies on its back with its
+/// trunk along +Z, its feet staying at the origin. Two keys: the rest, and that.
+fn fall_body() -> Vec<u8> {
+    let bytes = body();
+    let (text, bin) = gamecraft_project::model::split_glb(&bytes).expect("a glb");
+    let mut bin: Vec<u8> = bin.unwrap_or_default().to_vec();
+    let mut doc: serde_json::Value = serde_json::from_slice(text).expect("json");
+    fn node(doc: &serde_json::Value, name: &str) -> usize {
+        doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .position(|n| n["name"] == name)
+            .unwrap_or_else(|| panic!("the mannequin has a joint `{name}`"))
+    }
+    fn turn_of(doc: &serde_json::Value, node: usize) -> [f32; 4] {
+        doc["nodes"][node]["rotation"]
+            .as_array()
+            .map(|v| {
+                let mut t = [0.0f32; 4];
+                for (k, x) in v.iter().enumerate().take(4) {
+                    t[k] = x.as_f64().map_or(0.0, |x| x as f32);
+                }
+                t
+            })
+            .unwrap_or([0.0, 0.0, 0.0, 1.0])
+    }
+    let hips = node(&doc, "pelvis");
+    let rest = doc["nodes"][hips]["translation"].clone();
+    let at = [0.0f32, 0.25, 0.0];
+    let times = common::glb::accessor(&mut doc, &mut bin, "SCALAR", 2, &[0.0, 1.0]);
+    doc["accessors"][times]["min"] = serde_json::json!(0.0);
+    doc["accessors"][times]["max"] = serde_json::json!(1.0);
+    let from = rest
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|x| x.as_f64())
+                .map(|x| x as f32)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec![0.0; 3]);
+    let places = [from.as_slice(), &at].concat();
+    let place = common::glb::accessor(&mut doc, &mut bin, "VEC3", 2, &places);
+    let quarter = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array();
+    let turns = [glam::Quat::IDENTITY.to_array(), quarter].concat();
+    let turn = common::glb::accessor(&mut doc, &mut bin, "VEC4", 2, &turns);
+    // The rest pose's arms stand out from the body: the clip brings them in beside it, as a
+    // fall of the pack would, so the body fits the 0.6 m box.
+    let mut samplers = vec![
+        serde_json::json!({"input": times, "output": place}),
+        serde_json::json!({"input": times, "output": turn}),
+    ];
+    let mut channels = vec![
+        serde_json::json!({"sampler": 0, "target": {"node": hips, "path": "translation"}}),
+        serde_json::json!({"sampler": 1, "target": {"node": hips, "path": "rotation"}}),
+    ];
+    for (name, sign) in [("upperarm_l", 0.75f32), ("upperarm_r", -0.75)] {
+        let arm = node(&doc, name);
+        let rest = turn_of(&doc, arm);
+        let turned = glam::Quat::from_rotation_z(sign);
+        let end = (glam::Quat::from_array(rest) * turned).to_array();
+        let turns = [rest.as_slice(), end.as_slice()].concat();
+        let t = common::glb::accessor(&mut doc, &mut bin, "VEC4", 2, &turns);
+        samplers.push(serde_json::json!({"input": times, "output": t}));
+        channels.push(serde_json::json!({
+            "sampler": samplers.len() - 1,
+            "target": {"node": arm, "path": "rotation"}
+        }));
+    }
+    doc["animations"]
+        .as_array_mut()
+        .expect("animations")
+        .push(serde_json::json!({
+            "name": "fall_back",
+            "samplers": samplers,
+            "channels": channels
+        }));
+    doc["buffers"] = serde_json::json!([{"byteLength": bin.len()}]);
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// A fall of the pack: the model's own clip, played from the tick the body went down on the
+/// simulation's clock, the file's swing taken out and the record's frame put in, held on its
+/// last key (`docs/design/death.md`, *With a clip of the pack*). Through a real simulation, the
+/// clip handed over as the host hands it: at rest the record names the clip, every joint is
+/// inside the box the host measured, and the still is another picture than the engine's own
+/// fall. `fall-clip-rest.png`.
+#[test]
+fn a_clip_of_the_pack_is_played_from_the_record_and_ends_in_its_box() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let rig = mannequin();
+    let stance_clips = rig.stance.clone();
+    let sk = rig.skeleton;
+    let (mut world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    // The box of the clip, as the host measures it in its last key (gamecraft_project::
+    // clip_falls::last_key): not a number guessed here.
+    let glb = fall_body();
+    let (document, buffers) = {
+        let (_, bin) = gamecraft_project::model::split_glb(&glb).expect("a glb");
+        let bin = bin.unwrap_or_default();
+        let gltf = gltf::Gltf::from_slice(&glb).expect("the file reads");
+        let buffers: Vec<Option<Vec<u8>>> = std::iter::once(Some(bin.to_vec()))
+            .chain((1..gltf.buffers().len()).map(|_| None))
+            .collect();
+        (gltf.document, buffers)
+    };
+    let names = BTreeMap::new();
+    let source = gamecraft_project::retarget::Source::from_gltf(&document, &buffers, 0, 60.0)
+        .expect("the clip samples");
+    let measured = gamecraft_project::clip_falls::last_key(&source, &names)
+        .expect("the clip's last key has a head, feet and shoulders");
+    let size = measured.size;
+    // The clip the file holds, as the host read it: a fall on its back, the head going back,
+    // for a body that stood.
+    world.set_model_clips(gamecraft_world::ModelClips::from([(
+        BODY.to_string(),
+        vec![gamecraft_world::ModelClip {
+            name: "fall_back".into(),
+            duration_s: 1.0,
+            loops: false,
+            fall: Some(Box::new(gamecraft_world::ClipFall {
+                stance: vec![gamecraft_world::FallStance::Stand],
+                hit_from: gamecraft_world::BodySide::ALL.to_vec(),
+                moving: None,
+                head: gamecraft_world::BodySide::Back,
+                lies: gamecraft_world::LiesOn::Supine,
+                down_s: 1.0,
+                size: Some(size),
+            })),
+        }],
+    )]));
+    let sim = downed(world, &[who], &[0.0]);
+    let record = sim.fallen(who).expect("it fell");
+    assert_eq!(
+        (record.fall.as_str(), record.own),
+        ("fall_back", false),
+        "the record names the pack's clip, not the engine's own"
+    );
+    r.provide_asset(BODY, glb);
+    let world = sim.world().clone();
+    assert_eq!(
+        r.sync(&world, Some(&hf)),
+        Vec::<String>::new(),
+        "nothing is said"
+    );
+    r.set_bodies(motions(&sim));
+    let time = clock(&sim);
+    still(
+        &mut r,
+        camera([-1.9, 1.4, 1.5], [0.0, 0.25, 0.5]),
+        time,
+        "fall-clip-rest.png",
+    );
+    let fall = r.character_fall(who).expect("it has fallen");
+    assert_eq!(fall.clip.as_ref().map(|c| c.as_str()), Some("fall_back"));
+    let (out, worst) = worst_out(&r, who, &sk);
+    let start = gamecraft_render::collapse_pose::Start::of(&fall);
+    let stood = gamecraft_render::pose::Motion {
+        upright: 1.0,
+        reach_m: 1.5,
+        ..gamecraft_render::pose::Motion::default()
+    };
+    let from = sk.stance(&stance_clips, &stood);
+    let placed = gamecraft_render::collapse_pose::of_own(&sk, &fall, &from, &start, who, time);
+    assert!(
+        out <= OK_M,
+        "{worst} is {out} m out of the box the host measured, {size:?} (the engine's own fall \
+         would say {:?})",
+        placed.as_ref().map(|p| p.outside_m)
+    );
+}
