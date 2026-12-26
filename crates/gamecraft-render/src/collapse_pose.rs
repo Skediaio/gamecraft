@@ -975,9 +975,19 @@ pub mod own {
             let ankle = Vec3::new(was.x + side * 0.04, was.y, was.z);
             let pole = if prone { Vec3::Z } else { Vec3::NEG_Z };
             p.solve([hip, knee, foot], pole, ankle);
-            let out =
-                (45.0 + draw(id, 8 + u32::from(side < 0.0)) * 15.0) * if prone { 0.4 } else { 1.0 };
-            p.turn(knee, Quat::from_rotation_y((-side * out).to_radians()));
+            // On its back the feet fall outwards, away from each other; face down the toes come
+            // in and the heels out, which is the other way round for the body, so the leg turns
+            // the other way in its own frame (the box's left is the body's right then). Measured
+            // by `the_feet_of_a_body_at_rest_point_the_way_a_lying_body_s_do`.
+            let (out, way) = if prone {
+                (
+                    (45.0 + draw(id, 8 + u32::from(side < 0.0)) * 15.0) * 0.4,
+                    1.0,
+                )
+            } else {
+                (45.0 + draw(id, 8 + u32::from(side < 0.0)) * 15.0, -1.0)
+            };
+            p.turn(knee, Quat::from_rotation_y((way * side * out).to_radians()));
             // The foot lets go at the ankle: face down, the toes to the ground; on its back, the
             // toes fall away from the body towards the ground they point at, each foot by its
             // own share, so that it does not stand on its toes in the air.
@@ -1621,6 +1631,165 @@ mod tests {
         let (points, out, worst) = own_joints(skeleton, fall, start, id, share);
         assert!(out <= OUTSIDE_OK_M, "{id:?} at {share}: {worst}");
         assert!(points.iter().all(|p| p.is_finite()), "finite at {share}");
+    }
+
+    /// Where the toes point, at rest: the sideways component from the ankle to the ball of the
+    /// foot, in metres along the box's x (the body's left is +x), per foot: `(along x, along
+    /// y)` of the ball from the ankle. `(0, 0)` for a skeleton without that foot's joints.
+    fn toes_point(
+        skeleton: &Skeleton,
+        fall: &Fall,
+        start: &Start,
+        id: EntityId,
+    ) -> [(f32, f32); 2] {
+        let stance = stance_of(skeleton, &skeleton.rig.rest);
+        let from = skeleton.stance(&stance, &crate::pose::Motion::default());
+        let time = fall.since_s() + f64::from(fall.down_s);
+        let placed = of_own(skeleton, fall, &from, start, id, time).expect("a posed fall");
+        let globals = skeleton.rig.space(&placed.pose.locals);
+        let points = joints_in(skeleton, &globals, placed.fit);
+        let names = canonical(skeleton);
+        let of = |name: &str| {
+            skeleton
+                .joint(name)
+                .and_then(|j| names.iter().position(|&(c, _)| c == j))
+                .and_then(|at| points.get(at).copied())
+        };
+        let mut out = [(0.0f32, 0.0f32); 2];
+        for (k, (foot, ball)) in [("foot_l", "ball_l"), ("foot_r", "ball_r")]
+            .into_iter()
+            .enumerate()
+        {
+            if let (Some(ankle), Some(toe)) = (of(foot), of(ball)) {
+                out[k] = (toe.x - ankle.x, toe.y - ankle.y);
+            }
+        }
+        out
+    }
+
+    /// On its back a body's feet fall outwards, away from each other; face down the toes come
+    /// in and the heels out (`docs/design/death.md`, *Every fall ends in its own pose*). The
+    /// sideways component from the ankle to the ball of each foot, measured, for both feet and
+    /// for every way the head goes: positive outwards.
+    #[test]
+    fn the_feet_of_a_body_at_rest_point_the_way_a_lying_body_s_do() {
+        let skeleton = mannequin();
+        let mut bad = Vec::new();
+        for head_deg in [0.0f32, 37.0, 90.0, 143.0, 180.0, 244.0, 290.0] {
+            for (lies, wants_out) in [(LiesOn::Supine, true), (LiesOn::Prone, false)] {
+                let fall = fall(head_deg, lies);
+                let start = standing();
+                let [(l, _), (r, _)] = toes_point(&skeleton, &fall, &start, EntityId(7));
+                let left = if wants_out { l } else { -l };
+                let right = if wants_out { -r } else { r };
+                if !(left > 0.02 && right > 0.02) {
+                    bad.push(format!(
+                        "{lies:?}, head {head_deg}: the left foot's toes go {l:.3} and the \
+                         right's {:.3} along x; they must point {}",
+                        r,
+                        if wants_out {
+                            "out, away from each other"
+                        } else {
+                            "in, heels out"
+                        }
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("; "));
+    }
+
+    /// The length of every bone, joint to parent joint, in model metres: at rest in the file
+    /// against at rest after the fall, for its own fall and the slump. A pose turns its joints
+    /// and never moves one from its parent; the slump may scale the body by one factor, which
+    /// is every bone the same share, and is taken out. Within a millimetre.
+    #[test]
+    fn every_bone_keeps_its_length_through_the_fall() {
+        let skeleton = mannequin();
+        let rest = skeleton.globals(&Pose {
+            locals: skeleton.rig.rest.clone(),
+        });
+        // The nearest joint above each joint, through the nodes between.
+        let joint_of_node: Vec<Option<usize>> = (0..skeleton.rig.parents.len())
+            .map(|node| skeleton.joints.iter().position(|j| j.node == node))
+            .collect();
+        let parent_joint = |k: usize| -> Option<usize> {
+            let mut node = skeleton
+                .rig
+                .parents
+                .get(skeleton.joints[k].node)
+                .copied()
+                .flatten();
+            while let Some(n) = node {
+                if let Some(j) = joint_of_node.get(n).copied().flatten() {
+                    return Some(j);
+                }
+                node = skeleton.rig.parents.get(n).copied().flatten();
+            }
+            None
+        };
+        let bones = |globals: &[Mat4]| -> Vec<(String, f32)> {
+            (0..skeleton.joints.len())
+                .filter_map(|k| {
+                    let parent = parent_joint(k)?;
+                    let a = globals.get(k)?;
+                    let b = globals.get(parent)?;
+                    Some((
+                        skeleton.joints[k].name.clone(),
+                        (a.transform_point3(Vec3::ZERO) - b.transform_point3(Vec3::ZERO)).length(),
+                    ))
+                })
+                .collect()
+        };
+        let rest_bones = bones(&rest);
+        assert!(
+            rest_bones.len() > 50,
+            "the mannequin's bones: {}",
+            rest_bones.len()
+        );
+        let mut worst = (0.0f32, String::new());
+        for head_deg in [0.0f32, 90.0, 180.0, 290.0] {
+            for lies in [LiesOn::Supine, LiesOn::Prone, LiesOn::Side] {
+                for slump in [false, true] {
+                    let mut f = fall(head_deg, lies);
+                    if slump {
+                        f.slump = true;
+                        f.size = Vec3::new(0.42, 0.9, 0.42);
+                    }
+                    let start = standing();
+                    let id = EntityId(11);
+                    let stance = stance_of(&skeleton, &skeleton.rig.rest);
+                    let from = skeleton.stance(&stance, &crate::pose::Motion::default());
+                    let time = f.since_s() + f64::from(f.down_s);
+                    let placed =
+                        of_own(&skeleton, &f, &from, &start, id, time).expect("a posed fall");
+                    let now = bones(&skeleton.globals(&placed.pose));
+                    // The slump's one factor: the hips' bone against its rest.
+                    let factor = now
+                        .iter()
+                        .zip(&rest_bones)
+                        .find(|(a, b)| a.0 == b.0 && a.0 == "pelvis")
+                        .map_or(1.0, |(a, b)| if b.1 > 1e-6 { a.1 / b.1 } else { 1.0 });
+                    for ((name, was), (name_now, is)) in rest_bones.iter().zip(&now) {
+                        assert_eq!(name, name_now);
+                        let apart = (is - was * factor).abs();
+                        if apart > worst.0 {
+                            worst = (
+                                apart,
+                                format!(
+                                    "{name} at {lies:?} head {head_deg} slump {slump}: {is} against {was} × {factor}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.0 <= 0.001,
+            "a bone changed length by more than a millimetre: {}",
+            worst.1
+        );
     }
 
     /// A clip of one second, from the rest pose to the body lying on its back with its hips
