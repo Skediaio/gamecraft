@@ -1137,6 +1137,29 @@ impl Runoff {
         })
     }
 
+    /// The cells from the index `from` to the index `to`, both included, as they stand, in
+    /// the order of their index (the first index, then the second): a part of [`Self::read`]
+    /// found without passing the cells before it, for a host that follows a large layer a
+    /// part at a time. Nothing where `from` lies after `to`.
+    pub fn read_between(
+        &self,
+        from: [i64; 2],
+        to: [i64; 2],
+    ) -> impl Iterator<Item = RunoffRead> + '_ {
+        // An empty range, not a refused one, where the ends are the wrong way round.
+        let none = from > to;
+        let to = to.max(from);
+        self.cells
+            .range(from..=to)
+            .filter(move |_| !none)
+            .map(|(cell, live)| RunoffRead {
+                cell: *cell,
+                depth_m: live.volume_m3 / self.area,
+                level_m: live.ground_m + live.volume_m3 / self.area,
+                wetness: live.wetness,
+            })
+    }
+
     /// The cell that holds the point `x`, `z`, as it stands; `None` where the layer holds
     /// none.
     pub fn read_at(&self, x: f64, z: f64) -> Option<RunoffRead> {
@@ -1625,6 +1648,35 @@ mod tests {
         let mut hasher = StateHasher::new();
         layer.write_hash(&mut hasher);
         hasher.finish()
+    }
+
+    #[test]
+    fn a_part_of_the_layer_is_read_by_its_indices() {
+        let (mut world, _heights) = bowl(Some("asphalt"));
+        let (mut layer, heights) = layer_of(&mut world);
+        pour(&mut layer, &world, &heights, [-6.0, -6.0], 16.0);
+        run(&mut layer, &world, &heights, 600);
+        let all: Vec<RunoffRead> = layer.read().collect();
+        assert!(all.len() > 4, "the pit holds cells: {}", all.len());
+        // Every cell from the least index to the greatest is the whole layer, in its order.
+        let whole: Vec<RunoffRead> = layer
+            .read_between([i64::MIN, i64::MIN], [i64::MAX, i64::MAX])
+            .collect();
+        assert_eq!(whole, all);
+        // Both ends are included, and what lies outside is not read.
+        let (first, last) = (all[1].cell, all[all.len() - 2].cell);
+        let part: Vec<RunoffRead> = layer.read_between(first, last).collect();
+        assert_eq!(part.as_slice(), &all[1..all.len() - 1]);
+        // Ends the wrong way round read nothing, and so does a range no cell lies in.
+        assert_eq!(layer.read_between(last, first).count(), 0);
+        assert_eq!(
+            layer.read_between(first, [first[0], first[1] - 1]).count(),
+            0
+        );
+        assert_eq!(
+            layer.read_between([i64::MAX - 1, 0], [i64::MAX, 0]).count(),
+            0
+        );
     }
 
     #[test]

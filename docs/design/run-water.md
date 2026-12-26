@@ -500,19 +500,40 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
 - **A tile is signed by the cells it reads**; one whose signature is that of what stands is
   left alone, whatever the layer's revision.
 - **A bounded part at a sync.** A renderer that draws live frames makes the tiles that are
-  out of date again in the order they went out of date, until [`REDRAW_CELLS_PER_SYNC`]
-  cells were read (always one tile); what waits keeps the meshes it has, and a layer handed
-  meanwhile is looked at once they are made. A puddle that runs is a tile or two and is level
-  at every sync; a full layer is level within about a second. A renderer that only makes
-  pictures makes every tile at once: a picture is always of the whole layer.
+  out of date again nearest the eye first, until [`REDRAW_CELLS_PER_SYNC`] cells were read
+  or [`REDRAW_TILES_PER_SYNC`] tiles made (always one tile); what waits keeps the meshes it
+  has. A puddle that runs is a tile or two and is level at every sync. A renderer that only
+  makes pictures makes every tile at once: a picture is always of the whole layer.
+- **A running world's layer is walked, not handed over** (`WorldRenderer::follow_runoff`).
+  Full rain on ground that takes none of it fills the layer to its 32,768 cells within
+  seconds, all over the map, and the simulation moves it at every step. A copy of it and a
+  cut into tiles at each step is work in proportion to the layer, however little of it
+  draws. The renderer walks the layer instead, tile after tile in the order of the tiles'
+  indices, at most [`LOOK_CELLS_PER_SYNC`] cells and [`LOOK_TILES_PER_SYNC`] tiles a frame:
+  the next tile that holds a cell and the cells its meshes read are found by lookups in the
+  layer (`Runoff::read_between`), a fixed number of them a tile. A walk begins when the
+  layer moved since the last began; the walk after the layer came to rest leaves what is
+  drawn level with all of it. A frame's cost does not depend on what the layer holds; what
+  it holds decides how soon a change far from the eye shows (a full layer of scattered
+  films is walked in a few seconds, a pond in a few frames).
+- **Only what shows is made again.** A tile of a layer that is followed is made again when
+  other cells are in it, a cell began or ended to draw or went into another band, a depth
+  moved by more than [`REDRAW_DEPTH_M`] (a millimetre) or [`REDRAW_DEPTH_SHARE`] of itself,
+  or a soak by more than [`REDRAW_WETNESS`]: measured against what the tile was made from,
+  so small steps add up until they show (`runoff::shows`). Under rain every depth moves by
+  micrometres a step; signed by the bits of its cells, every tile that draws was made again
+  at every step. A layer handed whole (`set_runoff`: pictures, the document's water) keeps
+  the signature, so a picture never depends on what was drawn before.
+- **Tiles have no draw distance.** Each is drawn however far it is. What one would save is
+  in `docs/decisions.md` (2026-12-26); it is not built.
 - **The water is drawn over the soaked ground**: a tile's item has the bands as its first
   parts and the water as its last, and the renderer draws the blended parts of one item in
   their order.
 - **A build of the scene and a change of the ruts** leave the tiles drawn and put them all
   out of date: they are made again on the new ground, after the ruts, by the same rule.
 
-`WorldRenderer::runoff_tiles_made`, `runoff_cells_read`, `runoff_triangles_uploaded` and
-`runoff_tiles_waiting` count the work.
+`WorldRenderer::runoff_tiles_made`, `runoff_cells_read`, `runoff_cells_looked`,
+`runoff_triangles_uploaded` and `runoff_tiles_waiting` count the work.
 
 ## Tests
 
