@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: A falling character is down from its first tick, and what it stands on is not in its way
+
+Settled while the simulation of `design/death.md`, step 1, was made to pass its gate.
+
+- **Down from the first tick, asked by a game.** A falling character is down from the tick it
+  went down in, the whole fall long: no target for anybody's behaviour, on nobody's side in a
+  fight (a team's count has it among its down from that tick), and counted once. Nothing had to
+  change for it: the behaviours, the counts and the `down` event read the health, not the fall.
+  What a body carries on with is the speed it had before that tick, also when a command, a
+  clock or a bleeding downed it: the step of a body without input stops it at once, and the
+  fall, chosen at the end of the tick, now keeps the speed of the tick before.
+- **What the body stands on is not asked by the choice of a fall.** The box of a swing about
+  the sole carves the edge of what it pivots over as soon as the head goes below the feet, so a
+  man 0.2 m from a ledge had no room towards it and fell away from the edge. The choice now
+  asks every solid but the one under the sole; the swing still stops at that edge, as at a
+  wall, and the settling carries the body over. Not chosen: lifting the swing clear of the
+  edge, which moves every fall on a solid.
+- **The box of the engine's own fall is never under 2 cm any way** (`FALL_BOX_MIN_M`, the
+  least a clip's box may be) and never thicker than long. A character 1 mm tall had a box a
+  quarter of a metre thick, and the physics let it through the ground.
+- **A speed or a momentum that is not a number carries nobody on**: the fall goes on without a
+  drift. Nothing writes a number that is not one into the world.
+- **`character.lies` keeps the name of the engine's own fall too.** A kept world that named
+  it again by where the head lies said `fall_left` for a body that fell to the right: a body
+  may turn as it settles.
+
+Why: rule 3 (nothing without the block moves, to the hash), rule 4, rule 11, rule 12.
+
 ### 2026-12-25: A cell left is a move
 
 The two entries below wrote an instance in its place while it stayed in its ground cell and

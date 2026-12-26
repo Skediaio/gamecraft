@@ -65,6 +65,15 @@ would block a match, and moving people through moving bodies is a source of stuc
 (`Sim::goes_down`), not to dying: which of the two it is shows only later, on its clock. One that
 dies while it lies there does not fall again.
 
+**Down from the first tick** (a game asked for it, 2026-12-26). A falling character is down from
+the tick it went down in, the whole fall long, whatever its stage: it is no target for anybody's
+behaviour (a squad that aimed at it picks its next target in the tick after, as it does when
+nobody falls), it is on nobody's side in a fight (a team's count has it among its down from that
+tick, never among its able), and it is counted once (one `down` event; the fall and its coming to
+rest add none). What it carries on with is the speed it had before that tick, however it went
+down: a round keeps the step it was taking, and a command, a clock or a bleeding, which downs it
+before the tick's step, keeps the speed of the tick before.
+
 ## The parts both steps share
 
 ### The record
@@ -155,7 +164,8 @@ The choice is made once, at the end of the tick the character went down in, by t
 3. **Room.** For each of the first eight in turn, the heading as it is, then turned by 30 and 60
    degrees either way: the box is placed at five tilts from standing to lying and tested against
    what is solid. The first with room is taken; the body turns to that heading over the fall. A
-   void has room: a man at an edge may fall over it.
+   void has room: a man at an edge may fall over it. What he stands on is not asked: to the
+   choice it is the ground, and its edge is for the settling to find.
 4. **No room anywhere:** the body slumps where it stands, on a box as wide as its own disc and at
    most half its height. That is where it stood, so it fits.
 
@@ -286,7 +296,7 @@ Oracles in the simulation, on a flat floor unless said:
 11. Sixty-five deaths in one tick: the counts stay within the caps, and nothing panics.
 12. **Down from the first tick:** a squad that shoots a man picks its next target, and fires at it,
     at the same ticks with `collapse` as without it; nobody aims at him after the tick he went
-    down in, and he goes down once.
+    down in, he goes down once, and his team's count has him down while his body still falls.
 
 In the picture: at rest every joint is inside the box and 0.05 m of it; the engine's own fall ends
 in its box for all stances and headings; a picture from a fresh host equals one from a host that
@@ -309,6 +319,25 @@ The simulation, 2026-12-25 (`gamecraft-sim`: `collapse.rs`, `fall_world.rs`; the
   record is the simulation's, so an item transfer reaches to the sole as before; a treatment
   reaches to the nearest point of the body.
 - The weapon stays in the hands. That it leaves them and lies beside the body is not designed.
+
+Proven and repaired, 2026-12-26 (the gate below it):
+
+- **What the body stands on is not in its way** to the choice (`FallWorld::blocked`). The box of
+  a swing about the sole carves the edge of what it pivots over when the head goes below the
+  feet: asked of it, a man 0.2 m from a ledge had no room towards it and fell away from the edge.
+  The swing itself still stops there, as at a wall, and the settling carries the body over.
+- **A speed that is not a number carries nobody on**, and a body's momentum that is not neither
+  ([`Sim::going`]): the fall goes on without a drift, and nothing of the record is not a number.
+- **The box of the engine's own fall is never under 2 cm any way** (`FALL_BOX_MIN_M`) and never
+  thicker than long. A character 1 mm tall had a box a quarter of a metre thick, which the
+  physics let through the ground: it fell for good.
+- **A body downed by a command, a clock or a bleeding keeps the speed of the tick before** (the
+  step of a body without input stops it at once), and the record says from the first tick what it
+  carries on with.
+- `character.lies.fall` keeps the name of the engine's own fall too: where the head lies may be
+  another way than the one it went once the body settled. A file that keeps no name has the
+  engine's own, named again by where the head lies.
+- `measured.bin` is of format 2: a clip's measurements carry its `fall`.
 
 ### Size and risks
 
