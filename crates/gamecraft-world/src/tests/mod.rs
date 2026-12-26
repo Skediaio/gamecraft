@@ -45,6 +45,7 @@ mod prefab;
 mod prism;
 mod resident;
 mod river;
+mod ring_zones;
 mod road;
 mod road_junctions;
 mod runoff;
