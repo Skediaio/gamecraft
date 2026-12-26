@@ -105,6 +105,7 @@ mod reset;
 mod revive;
 mod righting;
 mod river_bed;
+mod ring_zones;
 mod road_cmds;
 mod road_flatten;
 mod road_junctions;

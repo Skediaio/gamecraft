@@ -52,16 +52,17 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a zone in the parameters' documentation.
-const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
-     ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, \
-     leak_l_per_s?, health_now?, fuel_l?, tyre_pressure_kpa?}";
+const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, \
+     faces_mm?, ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, \
+     capacity_l?, leak_l_per_s?, health_now?, fuel_l?, tyre_pressure_kpa?}";
 
 /// The fields of a zone, as its object in `zones` may name them.
-const ZONE_FIELDS: [&str; 17] = [
+const ZONE_FIELDS: [&str; 18] = [
     "name",
     "wheel",
     "box",
     "node",
+    "on",
     "part",
     "armour_mm",
     "faces_mm",
@@ -78,16 +79,21 @@ const ZONE_FIELDS: [&str; 17] = [
 ];
 
 const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, *Vehicle \
-     damage*): an array of {name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, \
-     ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces the whole \
-     list. `name` names the zone to the events and to vehicle.repair (a lowercase letter, then \
+     damage*): an array of {name, wheel | box: {at, size} | node, on?, part?, armour_mm?, \
+     faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces \
+     the whole list. `name` names the zone to the events and to vehicle.repair (a lowercase letter, then \
      lowercase letters, digits and `_`). A zone is a wheel's tyre (`wheel`: its place in \
      `wheels`), `box` {at, size}, a box in the entity's own frame (`at` its centre [x, y, z] \
      and `size` its extent, metres from the entity's base before its scale), or `node`, a named \
      node of the entity's model (`engine`, or `engine_collider` where the model follows the \
      convention of its collision nodes): the box around its triangles as the host measured the \
      asset, placed as the model is; a node the asset does not have gives no shape to meet. \
-     `part` is what it \
+     `on` (a box or a node) hangs the zone under the node of a seat's mount it names, the \
+     `ring` or the `cradle`: its shape is as the model rests and turns as that node does while \
+     the mount is served, with the ring's bearing (and with the cradle's elevation under \
+     `cradle`), so a gunner's shield turns with the mount when it points back; one node of one \
+     mount of the vehicle, never with `wheel`; left out, the zone is the hull's and does not \
+     turn. A change that leaves it under a node no mount names is refused. `part` is what it \
      is for: `engine` (no torque at no health), `fuel` (at no health the tank leaks \
      `leak_l_per_s` litres per second, 0 to 100 (0.1), of the `capacity_l` litres it starts \
      full with, above 0 to 1e5; at 0 litres the engine gives no torque) or `crew` (a round that \
@@ -277,7 +283,7 @@ fn zones_json(zones: Vec<gamecraft_sim::ZoneRead>) -> Value {
         zones
             .iter()
             .map(|zone| {
-                json!({
+                let mut shown = json!({
                     "name": zone.name,
                     "part": zone.part,
                     "hollow": zone.hollow,
@@ -289,7 +295,15 @@ fn zones_json(zones: Vec<gamecraft_sim::ZoneRead>) -> Value {
                     "fuel_l": zone.fuel_l,
                     "leaked_l": zone.leaked_l,
                     "tyre_pressure_kpa": zone.tyre_pressure_kpa,
-                })
+                });
+                // The node of a mount it hangs under: shown when it does, so that a world
+                // without one reads as it did.
+                if let Some(on) = zone.on.as_deref()
+                    && let Some(object) = shown.as_object_mut()
+                {
+                    object.insert("on".to_owned(), json!(on));
+                }
+                shown
             })
             .collect(),
     )
@@ -306,9 +320,9 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, \
-     eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
-     health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, \
-     fuel_l?, tyre_pressure_kpa?}], \
+     eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, faces_mm?, \
+     ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, \
+     health_now?, fuel_l?, tyre_pressure_kpa?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
      enter_prompt, wheel_substeps, anti_roll: [{wheels, n_per_m}], drivetrain, brakes, steering, \
      tracks, sound}";
