@@ -555,7 +555,8 @@ says of a body that it swims and whether its eye is under water with the rest of
 ### Down and alive, and getting up (2026-12-09)
 
 A character at health 0 lies on its side, as one that fell (its head to the left of where it
-faced, its side on the ground). Until this day
+faced, its side on the ground; since 2026-12-26 a character with `collapse` lies as its fall's
+record lays it, *A body that fell, as its record lays it* below). Until this day
 it looked the same whether it was dead or down and alive on its clock (`ballistics.md`, *Down,
 revive and die*), and a revived one was upright again in one tick. Built 2026-12-09 (roadmap
 M6, the open item of `ballistics.md`; `downpose.rs`): what a body down and alive does is made
@@ -772,8 +773,32 @@ takes them only for a host whose pictures draw a world on request (`Session::kee
 `Host::set_pictures` calls); a window and a server keep none. A track also has the body's last
 reloads (at most 4), so that a still blends one out that is over or was broken off
 (`held-weapon.md`, *A reload the body plays*). **Checked** by the CLI's
-`a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before`. **Open**: the pose a
-body gets up from is still the one the last picture had it lying in.
+`a_gait_is_where_its_tick_has_it_whatever_pictures_were_taken_before`. The pose a body gets up
+from is the one the last picture had it lying in: since 2026-12-26 that is the pose of its fall,
+in the box of its record (below).
+
+### A body that fell, as its record lays it (2026-12-26)
+
+`death.md`, *The picture*, built (`gamecraft-render`, `collapse_pose.rs`). A character with
+`collapse` that went down is no longer drawn on its left side at its position: the simulation's
+record is handed over with the body (`BodyMotion::fall`) and the picture poses the body by it.
+With a clip of the pack, the clip plays from the tick it went down on the simulation's clock,
+held on its last key, the file's own swing taken out and the record's frame put in; the pose is
+the clip's, to the bit. Without one, the engine's own fall from the stance the body stood in,
+ending inside the box the record lays; on its back the feet fall outwards, face down the toes
+come in, and every bone keeps its length. Down and alive it breathes over that last key as over
+any lying pose (`downpose::Life`), dead it lies still, and the `down` clip does nothing while
+the record is there. Getting up starts from that pose.
+
+What changes for a host: nothing in the commands. The window and the automation hand the record
+over with the posture; a picture taken through the eyes of a body that lies rolls with the body
+(`CameraView::rolled`, 30° at the most, level at rest). The picture at rest is a function of the
+record alone, so a viewer that comes late sees what one that watched the fall sees, to the pixel.
+
+Checked by `collapse_pose`'s unit tests and, through a real simulation, by
+`tests/collapse_picture.rs` and `tests/collapse_fall.rs`. **Open**: the eye on the free side of a
+wall (`collapse_pose::eye_off_the_wall` is written; no host gives it the solid query yet), and
+the engine's own fall is a stiff body, more a mannequin at rest than a person.
 
 ## Playing a clip by name
 

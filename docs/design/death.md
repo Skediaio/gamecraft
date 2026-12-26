@@ -357,6 +357,50 @@ Proven and repaired, 2026-12-26 (the gate below it):
   engine's own, named again by where the head lies.
 - `measured.bin` is of format 2: a clip's measurements carry its `fall`.
 
+The picture, 2026-12-26 (`gamecraft-render`: `collapse_pose.rs`, the fall's place in
+`renderer.rs`; the hosts: `BodyMotion::fall`, `BodyState::fall`; `CameraView::rolled`;
+`gamecraft_sim::stance::Laid::eye_roll_deg`). The picture still draws a body that fell on its
+left side at its position no longer: it follows the record.
+
+- **The record and the clock to a pose, pure**: `collapse_pose`. With a clip of the pack it is
+  played from `since_tick` on the simulation's clock and held on its last key, the file's own
+  swing taken out (`swing(share).frame⁻¹`) and the record's frame put in; the box the host
+  measured in that key is the box the body ends in. Without one, the engine's own fall: three
+  poses made from the skeleton with small differences per body (the knees give, the trunk goes to
+  the heading, the arms follow), from the stance the body stood in, ending in the record's box.
+  A model without a known skeleton is turned as a whole with the box.
+- **The instance of everything on a fallen body is the box** (`Fall::instance`): the body's, the
+  gear on its skeleton's and what its sockets place. The palette is the fit times the pose, in the
+  box's coordinates. Placed again from the bodies of every picture (`place_fallen`), before it is
+  posed: a host coming fresh, or one that hands the bodies over after the sync, draws the body in
+  one frame and not in two.
+- **A fall begins in the stance the record says**, not in the posture of the body that lies: two
+  read-only accessors, `Fallen::began_prone()` and `Fallen::began_in()`. The host hands the
+  posture of one that lies (`upright` 0) with the record, and the picture took that for the
+  start, so a body that stood was stood up from a crouch.
+- **The feet**: on its back they fall outwards, face down the toes come in and the heels out
+  (the box's left is the body's right then). Every bone keeps its length through the fall.
+- **The eye** goes with the box, at the height of its head end (the simulation's `Posture::eye`
+  already puts it there): its roll follows the shoulder line, held to 30° (`EYE_ROLL_HELD_DEG`)
+  while the body moves and level once it rests, in the window and in `view.render` alike. A box
+  end by a wall keeps the eye on the free side: `collapse_pose::eye_off_the_wall` is written and
+  unit-tested, and no host gives it the solid query it needs yet.
+- **The `down` clip does nothing while the character has a fall**; down and alive the body
+  breathes over the fall's last key (`stirs`), dead it lies still. `anim.play` is refused while
+  the record is there and a running play ends in that tick, as before.
+- Getting up starts from the pose last drawn (`downpose::Lying` keeps it with the box).
+
+Proven by `collapse_pose`'s unit tests (the oracle for every heading and stance, the feet, the
+bones, the clip's frame), and through a real simulation by `tests/collapse_picture.rs` (the six
+headings at rest inside their boxes; a fresh host draws what a watching host draws to the pixel;
+a resting body does not move and costs no instance writes; a character without the block as
+before; the eye; the card's scenes) and `tests/collapse_fall.rs` (one fall in six moments with a
+weapon and gear).
+
+What it is not, said with its numbers: the engine's own fall is a straight, stiff body, more a
+mannequin at rest than a person, and its differences per body are modest; the weapon stays in the
+hands and the gear follows the body; the eye off the wall waits for a host's solid query.
+
 ### Size and risks
 
 The simulation took 57 files, 9 of them new: `collapse.rs` and `fall_world.rs` in
