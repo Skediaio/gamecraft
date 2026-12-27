@@ -25,6 +25,10 @@ title. Below 1.0 a MINOR bump may break; a PATCH never does.
    A release (no hyphen in the tag) must be on `main`: its commit is checked to be an ancestor
    of `origin/main`. A pre-release may be on any branch.
 
+   Before the tag, when the last commit of the batch is the one the build server gated, make
+   the proof of its tree and put it on its ref (*The gate proof*): the release then skips the
+   gate on GitHub.
+
 The push of the tag starts the `release` workflow (`.github/workflows/release.yml`).
 
 ## What the pipeline checks
@@ -32,18 +36,29 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `native-audio`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails, so `publish` waits for it. |
+| `proof` | Does a proof of the full gate stand for the tree of the tagged commit? It fetches `refs/gate-proofs/<tree>` and runs `cargo xtask gate-proof check` on the file of that ref (`.github/scripts/gate-proof.sh`). Good: the proof is named in the summary, and `gate` is skipped. Missing, or wrong in any way: `gate` runs in full, as before. (*The gate proof*.) |
+| `gate` | The `ci` workflow on the tagged commit, without build caches: every job of the full gate (`check`, `gpu-build` and `gpu-tests` in sixteen shards, `wasm-hash`, `deny`); only `quick` and `quick-tests`, the jobs of a pull request, are skipped. `gate` fails when any of them fails. It is skipped only when a good proof stood for the same tree. |
+| `native-audio` | The window's sound: clippy, the command line, and the window's tests with the feature `native-audio` (ALSA). Always run, beside the gate: a proof stands in for the gate, never for it. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. It runs beside the gate, after `verify` alone: the gate is the same commit, checked in parallel. |
 | `build-windows` | `gamecraft-cli` and `gamecraft` for Windows x86_64, in release mode, built on a Windows runner with its own toolchain (`x86_64-pc-windows-msvc`, the linker of Visual Studio's build tools), and every game of `examples/exports.json` that lists the windows target as a Windows zip around that window (*The games of a release*). It runs beside the gate too, after `verify` alone. It is the one place where the programs and `xtask` are compiled for Windows. |
 | `export-games` | Every game of `examples/exports.json`, checked with the engine as an export checks a project, then exported for web and linux around the binaries `build` made; the Windows zips of `build-windows` are taken in. Then `SHA256SUMS` is written, over all of it. |
 | `page` | The web zip of one game (`skirmish`), checked against `SHA256SUMS`, unpacked and played in headless Chrome: `smoke.mjs` and `plants-smoke.mjs` of `apps/gamecraft/browser-smoke`. It is the file that is published, and nothing is built for the check. Every web export of a release holds the same window. |
-| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs the gate, `build`, `build-windows`, `export-games` and `page`, so it runs only when the gate and the check of the page passed and the binaries and the games of the three targets were made: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
+| `publish` | One GitHub release with every file, the games and the notes; a pre-release when the tag has a hyphen. It needs `native-audio`, `build`, `build-windows`, `export-games` and `page`, and the gate passed or a good proof stood in for it, so it runs only when the binaries and the games of the three targets were made, the page's check and the window's sound passed, and the gate is green or stood in for: a tag never yields half a release, and a failed gate publishes nothing although the binaries were built. |
 
-The jobs run as far apart as their inputs allow: `verify` first; then the gate, `build` and
-`build-windows` at the same time; `export-games` when the Linux binaries and the Windows zips
-are there, whatever the gate is doing; `page` after it; `publish` last, when the gate passed too.
-A release is as long as the longer of the gate and of the two builds, `export-games` and `page`,
+The jobs run as far apart as their inputs allow: `verify` first; then the gate, the window's
+sound, `build` and `build-windows` at the same time (the gate only when no good proof stood for
+the tree); `export-games` when the Linux binaries and the Windows zips are there, whatever the
+gate is doing; `page` after it; `publish` last, when the gate passed or its proof stood in. A
+release is as long as the longer of the gate and of the two builds, `export-games` and `page`,
 plus the minute of `publish`: not the sum of them.
+
+GitHub's rules about a job with `needs` make the conditions what they are: a job whose need was
+skipped is skipped too, unless its `if` names a status function and looks at the needs itself; a
+condition without a status function runs only after every need succeeded. So `gate`,
+`native-audio` and `publish` say `!cancelled()` and name every job they need, and `publish`
+demands "the gate succeeded, or the proof job succeeded and its proof is good" beside every
+build and the page's check. A test of `xtask` evaluates those conditions as GitHub does, under
+every run a release can be (`workflows.rs`).
 
 The `ci` workflow runs nothing on a push. A pull request's next push, or its being marked ready,
 cancels its run before it. In a workflow that is called the `github` context is the caller's, so
@@ -97,6 +112,77 @@ does, as the comment above the list says (`docs/development.md`).
 A failed check says what to do: the tag to use, or the version to set in the manifest. Every
 action the workflows use is pinned to the commit its version resolves to; to move one, change
 the SHA and the version in the comment together.
+
+## The gate proof
+
+A release run repeated on GitHub the whole gate (the `check`, `gpu-build`, `gpu-tests`, `wasm-hash`
+and `deny` jobs: about 280 of 450 job minutes) that the build server had run on the same tree the
+day before. A proof stands in for it: a small text file that says "every step of the gate ran on
+this tree, and passed", made by the build server and read by the release
+(`docs/decisions.md`, 2026-12-27).
+
+**What the gate is** is one list, in xtask: `cargo xtask gate-proof list` names the steps of the
+jobs of `ci.yml` that are not a pull request's, as ci.yml runs them. A test keeps the list equal
+to the file, as it keeps the shard count, so a step added to one side only fails. The picture
+tests are four steps of the proof, `gpu-tests-1` to `gpu-tests-4`, each `--shard N/4`: a shard
+is a way to spread the same tests over machines, so the proof's split need not be ci.yml's, and
+a test keeps that the four together hold every picture binary of the list exactly once. The
+window's sound (`native-audio`) is not in the list: it needs ALSA's development files, stays a
+job of the release, and always runs there.
+
+**Making a proof**, on the build server, in a checkout whose `HEAD` is the commit to release:
+
+```sh
+cargo xtask gate-proof run --out gate-proof.txt
+```
+
+It refuses a dirty tree (a proof is of a tree as it is committed) and a Rust that is not the
+version the workflows pin. It checks the tree out clean, with `git archive`, into the target
+directory (`target/gate-proof/<tree>/`), so nothing of the checkout but the tree is tested, and
+runs every step there: `cargo xtask ci --no-gpu-tests` with `GAMECRAFT_REQUIRE_GPU=1` and
+`GAMECRAFT_REQUIRE_CLI=1`, the picture binaries and the picture tests in four steps, `cargo
+xtask wasm-hash`, and `cargo deny` with the arguments the cargo-deny action gives it. Every step runs
+and its result is kept even when one fails; a step that follows a failed one is not run. A step
+that skipped itself for lack of an adapter, a tool or a file is a failure of the proof, never a
+pass: the tests fail instead of skipping, a proof with no tests where tests are due is refused,
+and one that names no adapter too. `--jobs N` runs independent steps side by side (the default
+is 1). The log of every step is kept beside the checkout.
+
+The file is written only when every step passed and the proof passes the same `check` the
+release runs. **What it says:** the format version, the id of the tree, the commit, the date, the
+toolchain, the adapter the picture tests ran on, the hash of the list, and a line a step with its
+exit code and the tests that ran, failed and were ignored. It names no host, no path, no user and
+no job. It says what was run, not what was found: a test that passed on the build server is
+taken to pass on GitHub.
+
+**Putting it where the release reads it.** The proof lives on a ref of its own, one a tree:
+
+```sh
+cargo xtask gate-proof publish gate-proof.txt
+```
+
+prints the git commands that make one commit of the file (with no parent, on no branch) and push
+it to `refs/gate-proofs/<tree>`; it runs nothing, the push is yours, with the owner's go. Run
+them in a clone of the repository. A proof made again for the same tree replaces the one on the
+ref with `--force`. Check a proof wherever it is: `cargo xtask gate-proof check <file> --tree
+<id>` says a sentence a fault (another tree, another list, another format, a missing step, a
+failed or skipped one, no tests where tests are due, a toolchain that is not the pinned one, a
+file that is not text or far too large) and ends 1, or says what the proof is and ends 0. The
+file is hostile input: it never panics, and a test of xtask feeds it every fault and mangled
+bytes.
+
+**What the release does with it.** The `proof` job, after `verify`, fetches the ref of the tagged
+commit's tree and runs the check. Good: `gate` is skipped and the run's summary names the proof.
+Anything else, missing, wrong, or the job itself failing: `gate` runs in full, as before, and
+`publish` demands it passed. So a release is never weaker than it was, and a proof is a saving
+only when it is good.
+
+**What it does not say.** The proof has the trust of a push and no more: who can push a ref can
+make a proof, and who can push can change the workflow too, so a signature would protect little
+that push access does not (`docs/decisions.md`, 2026-12-27). It guards against honest mistakes: a
+gate claimed and not run, run on another tree, or run with a step skipped. One gate on one tree:
+the last commit of a batch is the one that is gated, and the proof of its tree is the one that
+stands.
 
 ## A dry run
 

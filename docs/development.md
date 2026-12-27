@@ -45,8 +45,16 @@ changes). The full gate is T2, `cargo xtask ci`, on the build server before a me
 `check` job, the pictures as `cargo xtask gpu-tests --shard N/M` in sixteen shards
 (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`) with
 `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner; and what
-`cargo xtask ci` does not do: the tests of the window's sound and `cargo deny`. Beside the gate a
-release builds the programs for Windows and plays one of its pages in a browser.
+`cargo xtask ci` does not do: `cargo deny`. Beside the gate a release runs the tests of the
+window's sound (`native-audio`, its own job), builds the programs for Windows and plays one of
+its pages in a browser.
+A release need not run the gate on GitHub when the build server gated the same tree the day
+before: `cargo xtask gate-proof` makes the proof of that, a small file that says every step of
+the gate ran on a tree and passed, which the release reads and checks (`docs/releasing.md`, *The
+gate proof*). The gate it covers is one list in `xtask/src/gate_proof.rs`, kept equal to the
+jobs of `ci.yml` by a test; `cargo xtask ci` covers less than the list (it has no `wasm-hash`
+and no `cargo deny`), so the proof is made with `gate-proof run`, in a clean checkout of the
+tree, not from a `ci` that passed.
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its

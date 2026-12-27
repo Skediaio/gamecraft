@@ -1,10 +1,19 @@
 name: release
 
-# A pushed tag `v*` is a release (docs/releasing.md), in seven jobs:
+# A pushed tag `v*` is a release (docs/releasing.md), in nine jobs:
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
-#   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, native-audio, deny), on the
+#   proof   does a proof of the full gate stand for the tree of the tagged commit? It fetches
+#           `refs/gate-proofs/<tree>` and runs `cargo xtask gate-proof check` on it
+#           (.github/scripts/gate-proof.sh). Good: `gate` is skipped. Missing or wrong in any
+#           way, or the job fails: `gate` runs in full, as before.
+#   gate    the gate of ci.yml (check, gpu-build and gpu-tests shards, wasm-hash, deny), on the
 #           tagged commit and without build caches; the job is done when all of those passed.
+#           It is skipped only when a good proof stood for the same tree, and `publish` demands
+#           the one or the other.
+#   native-audio
+#           the window's sound: clippy, the command line, and the window's tests with the
+#           feature (ALSA). Always run, beside the gate: a proof stands in for the gate only.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
 #           SHA256SUMS over all of them. It runs beside the gate, not after it: it needs the
 #           verified tag only. Nothing it makes leaves the workflow before the gate passed.
@@ -20,14 +29,15 @@ name: release
 #   page    one of those web zips, unpacked and played in headless Chrome: what a player
 #           downloads is what is checked, and the window is not built for it once more.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It needs
-#           the gate, the binaries of both systems, the games and the page's check, so it runs
-#           only when the gate and that check passed and everything before it was made: a tag
-#           never yields half a release, and a failed gate publishes nothing although the
-#           binaries were built.
+#           the native-audio job, the binaries of both systems, the games and the page's check,
+#           and the gate passed OR a good proof: it runs only then, so a tag never yields half
+#           a release, and a failed gate publishes nothing although the binaries were built.
 #
-# The graph: verify -> gate; verify -> build; verify -> build-windows; build and build-windows
-# -> export-games -> page; gate and page -> publish. The gate and the two builds run at the
-# same time.
+# The graph: verify -> proof; verify -> gate; verify -> native-audio; verify -> build; verify ->
+# build-windows; build and build-windows -> export-games -> page; proof, gate, native-audio,
+# build, build-windows, export-games and page -> publish. The gate and the two builds run at the
+# same time. A skipped `needs` skips what follows unless its `if` says otherwise (GitHub), so
+# `gate`, `native-audio` and `publish` name `!cancelled()` and every job they need.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
 # publishing: the binaries, the AppImage, the games and the notes are workflow artefacts then.
 # Every artefact is kept five days: what is published is on the release page, and the rest is
@@ -91,14 +101,81 @@ jobs:
         id: tag
         run: echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
 
-  gate:
+  proof:
     needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      good: ${{ steps.proof.outputs.good }}
+      stood_in: ${{ steps.proof.outputs.stood_in }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0"
+      - name: The tree of the tagged commit
+        id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Does a proof of the full gate stand for this tree?
+        # `cargo xtask` builds xtask, a minute; the check itself reads one small file. The
+        # fetch reads the repository as anyone does (no credential is kept here), so a ref
+        # that cannot be read is a proof that is not there. The script never fails on a
+        # missing or wrong proof: it writes `good=false`, and the gate below runs in full
+        # (docs/releasing.md, The gate proof).
+        id: proof
+        env:
+          GATE_PROOF_TREE: ${{ steps.tree.outputs.tree }}
+        run: GATE_PROOF_XTASK="cargo xtask" .github/scripts/gate-proof.sh
+      - name: The proof that stood in, in the summary
+        # Through `env:`: what a proof says is free text (the adapter's name, the toolchain),
+        # and `${{ }}` in a `run:` is expanded before the shell reads the line.
+        if: steps.proof.outputs.good == 'true'
+        env:
+          STOOD_IN: ${{ steps.proof.outputs.stood_in }}
+        run: echo "$STOOD_IN" >> "$GITHUB_STEP_SUMMARY"
+
+  gate:
+    needs: [verify, proof]
+    if: >-
+      !cancelled()
+      && needs.verify.result == 'success'
+      && needs.proof.outputs.good != 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.verify.outputs.tag }}
       no_cache: true
+
+  # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
+  # files, which the other jobs do not have: this job keeps it compiling and clippy-clean. It
+  # is a job of the release and always runs: a proof stands in for the gate, never for it.
+  native-audio:
+    needs: [verify]
+    if: >-
+      !cancelled()
+      && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+      - name: ALSA (cpal)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
+      # The window's `kindle_isle_peers` and `relay_page` tests start the command line beside its
+      # own binary: a run of the window's tests alone does not build another package's binary, as
+      # the workspace's does, so it is built first, in the same debug profile (the release of
+      # showcase.42 failed here, 2026-12-20).
+      - run: cargo build --locked -p gamecraft-cli
+      - run: cargo test -p gamecraft --features native-audio
 
   build:
     # Beside the gate: this job needs the verified tag only, and publish needs the gate too.
@@ -379,9 +456,24 @@ jobs:
           retention-days: 5
 
   publish:
-    needs: [gate, build, build-windows, export-games, page]
+    needs: [proof, gate, native-audio, build, build-windows, export-games, page]
     # A pushed tag publishes. A dispatch publishes only with dry_run false.
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    # A skipped `needs` skips what follows unless its `if` says otherwise, and a condition
+    # without a status function runs only after every need succeeded. So this names
+    # `!cancelled()` and every job: publish when the binaries, the games and the page's check
+    # were made and passed, and the gate passed OR a good proof stood in for it. A gate that
+    # failed, or was cancelled for any other reason, publishes nothing although the binaries
+    # were built (docs/releasing.md, The gate proof).
+    if: >-
+      !cancelled()
+      && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
+      && needs.native-audio.result == 'success'
+      && needs.build.result == 'success'
+      && needs.build-windows.result == 'success'
+      && needs.export-games.result == 'success'
+      && needs.page.result == 'success'
+      && (needs.gate.result == 'success'
+          || (needs.proof.result == 'success' && needs.proof.outputs.good == 'true'))
     permissions:
       contents: write
     runs-on: ubuntu-latest

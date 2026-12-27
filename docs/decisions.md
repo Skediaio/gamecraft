@@ -8,6 +8,55 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A release takes over the proof of the gate the build server ran on the same tree
+
+A release run repeated on GitHub the whole gate (about 280 of 450 job minutes) that the build
+server had run on the same tree the day before. The owner wants few GitHub minutes and no weaker
+releases.
+
+- **A proof is a small text file bound to the tree id**: the format version, the tree, the
+  commit, the date, the toolchain, the adapter, the hash of the list, and a line a step with its
+  exit code and its tests run, failed and ignored. No host, no path, no user, no job. It lives on
+  a ref of its own, `refs/gate-proofs/<tree>`, as one commit with no parent.
+- **One list of what the gate is**, in xtask, which both sides read: the steps of the jobs of
+  `ci.yml` that are not a pull request's, and what each runs on the build server (the hash of
+  the list is over both). A test keeps the list equal to the file, as it keeps
+  the shard count, so a step added to one side only fails. The sixteen picture shards of
+  ci.yml are four steps of the proof, each `--shard N/4`: a shard is a way to spread the same
+  tests over machines, so the proof's split need not be ci.yml's; a test keeps that the four
+  together hold every picture binary exactly once (the first version ran one shard of sixteen
+  on that proof, found in review).
+- **The window's sound stays a job of the release**, always run, and `publish` demands it: it
+  needs ALSA's development files, which the build server has not. It moved from `ci.yml` to
+  `release.yml` for that, its own job beside the gate.
+- **`cargo xtask gate-proof run`** refuses a dirty tree and a toolchain that is not the pinned
+  one, checks the tree out clean inside the target directory, runs every step there and keeps
+  all the results, and writes the file only when every step passed. A step that skipped itself
+  for lack of an adapter, a tool or a file fails the proof: the tests fail instead of skipping,
+  and `check` refuses a proof with no tests where tests are due, or with no adapter named.
+- **`check` refuses** another tree, another list, another format, a missing step, a failed or
+  skipped one, and a file that is not text or far too large; the file is hostile input and never
+  panics. **`publish`** prints the git commands and runs nothing: pushing is ours.
+- **The release** has a `proof` job after `verify`. A good proof skips `gate` and is named in the
+  summary. Missing, wrong in any way, or the job itself failing: the full gate, as before, and
+  `publish` demands "native-audio green AND (the proof good OR the gate succeeded)", never
+  passing on a gate that failed or was cancelled. Its logic is proved without a run on GitHub:
+  a test evaluates the very `if:` conditions of the file under every run a release can be, and
+  the job's script runs against a local bare repository for a good, a missing, another tree's
+  and a broken proof.
+- **The same trust as a push.** No key and no separate account: who can push can change the
+  workflow already, so a signature protects little that push access does not. The proof guards
+  against honest mistakes: a gate claimed and not run, run on another tree, or run with a step
+  skipped.
+- **One gate on one tree:** the last commit of a batch is the one that is gated, and a proof of
+  another tree stands for nothing.
+- Not chosen: a hash crate for the list (git's `hash-object` over the list's text is the hash),
+  and a signature.
+
+Why: a commit is built and checked before it is tagged; a hosted runner's hours spent on doing
+again what the build server did find nothing the first did not (2026-12-26, *A release builds
+only once what it ships*).
+
 ### 2026-12-26: A falling character is down from its first tick, and what it stands on is not in its way
 
 Settled while the simulation of `design/death.md`, step 1, was made to pass its gate.

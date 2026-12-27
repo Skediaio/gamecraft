@@ -5,7 +5,9 @@ name: ci
 # the two light jobs run, `quick` and `quick-tests`. The full gate is `cargo xtask ci` on the
 # build server before a merge (AGENTS.md, *Merging*); here it runs only where the release
 # pipeline calls this workflow (release.yml), on the tag's ref and without the build caches: a
-# release is built from a clean checkout.
+# release is built from a clean checkout. The window's sound (`native-audio`) is checked by a
+# job of the release's own, beside the gate: a proof of the gate may stand in for this workflow,
+# never for that job.
 on:
   # Marked ready runs the same light jobs as a draft, once more: on the merge of the head into
   # main as it is at that moment.
@@ -266,32 +268,6 @@ jobs:
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --root ~/.wasm-bindgen
       - run: echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
       - run: cargo xtask wasm-hash
-
-  # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
-  # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.
-  native-audio:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ inputs.ref || '' }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: "1.100.0"
-          components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: inputs.no_cache != true
-      - name: ALSA (cpal)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
-      # The window's `kindle_isle_peers` and `relay_page` tests start the command line beside its
-      # own binary: a run of the window's tests alone does not build another package's binary, as
-      # the workspace's does, so it is built first, in the same debug profile (the release of
-      # showcase.42 failed here, 2026-12-20).
-      - run: cargo build --locked -p gamecraft-cli
-      - run: cargo test -p gamecraft --features native-audio
 
   deny:
     if: github.event_name != 'pull_request'
