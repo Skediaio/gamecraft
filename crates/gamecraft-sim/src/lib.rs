@@ -2532,6 +2532,13 @@ impl Sim {
         &self.runoff
     }
 
+    /// The water on the ground, to let go of the step's arrays for a test
+    /// ([`Runoff::forget_the_arrays`]).
+    #[doc(hidden)]
+    pub fn runoff_mut(&mut self) -> &mut Runoff {
+        &mut self.runoff
+    }
+
     /// Pours `volume_m3` of water on the ground at the point `at` of the ground plane
     /// ([`Runoff::pour`], the `water.pour` command): into the cell the layer holds there, else
     /// where the ground is and no water stands. An error names what is wrong and gives nothing.

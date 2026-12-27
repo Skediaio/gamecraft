@@ -1377,6 +1377,16 @@ impl Runoff {
         }
     }
 
+    /// Lets go of the step's arrays, as every path that changes the cells, their ground or
+    /// what they keep of their faces does ([`Arrays::kept`]); the next step makes them
+    /// again. For a test only: it runs one layer that keeps them against one that never
+    /// does, over the same things done to both (`tests/it/runoff_twin.rs`). Not hidden from
+    /// the crate's users on purpose: nothing it does is wrong, only slower.
+    #[doc(hidden)]
+    pub fn forget_the_arrays(&mut self) {
+        self.arrays.kept = false;
+    }
+
     /// The cells as they stand, in the order of their index.
     pub fn read(&self) -> impl Iterator<Item = RunoffRead> + '_ {
         self.cells.iter().map(|(cell, live)| RunoffRead {
