@@ -8,6 +8,7 @@
 use crate::gate_proof::{InCi, Step};
 use crate::gpu_tests::SHARD_COUNT;
 use crate::workflow_expr::{Run, job_runs};
+use crate::{WINDOWS_STEP, WINDOWS_TARGET};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CI: &str = include_str!("../../.github/workflows/ci.yml");
@@ -1436,5 +1437,49 @@ fn what_a_proof_says_never_stands_in_a_shell_line() {
     assert!(
         proof.contains("STOOD_IN: ${{ steps.proof.outputs.stood_in }}"),
         "the sentence is passed through `env:`:\\n{proof}"
+    );
+}
+
+/// The Windows check runs on both sides (2026-12-27): xtask did not compile for
+/// `x86_64-pc-windows-msvc` while a release's Windows job ran it there, and every release stood
+/// still on `cargo xtask export --list`. So the job `quick` of ci.yml installs the target and
+/// runs [`WINDOWS_STEP`], and `cargo xtask ci` runs it as its last step ([`crate::run_ci`]).
+/// A test keeps the three equal: a target the job lacks fails the check instead of skipping it.
+#[test]
+fn the_windows_check_of_xtask_runs_in_the_quick_job_and_in_ci() {
+    let quick = block(CI, 2, "quick");
+    let targets = quick
+        .lines()
+        .find(|line| line.trim_start().starts_with("targets:"))
+        .unwrap_or_else(|| panic!("ci.yml: the job `quick` names no targets:\n{quick}"));
+    let targets: Vec<&str> = targets
+        .split_once(':')
+        .map(|(_, list)| list)
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    assert!(
+        targets.contains(&WINDOWS_TARGET),
+        "ci.yml: the job `quick` does not install `{WINDOWS_TARGET}` ({targets:?}); \
+         the Windows check cannot run there"
+    );
+    assert!(
+        quick
+            .lines()
+            .any(|line| line.trim() == format!("- run: {WINDOWS_STEP}")),
+        "ci.yml: the job `quick` does not run `{WINDOWS_STEP}`:\n{quick}"
+    );
+    // The last step of `cargo xtask ci` is the same text, so both sides run one command, and
+    // it is not left out of the gate a proof stands for (the proof runs `ci` as its `check`).
+    let steps = crate::ci_steps(crate::CiFlags {
+        with_gpu: false,
+        nextest: false,
+    });
+    assert_eq!(
+        steps.last().map(|(name, _)| *name),
+        Some(WINDOWS_STEP),
+        "`cargo xtask ci` does not end with the Windows check: {:?}",
+        steps.iter().map(|(name, _)| *name).collect::<Vec<_>>()
     );
 }

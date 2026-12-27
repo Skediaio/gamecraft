@@ -6,6 +6,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 
 - A recent stable Rust toolchain with `rustfmt` and `clippy` (1.100 at the time of writing).
 - The wasm target: `rustup target add wasm32-unknown-unknown`.
+- The Windows target, for the check that xtask builds where a release runs it (a check needs no
+  linker): `rustup target add x86_64-pc-windows-msvc`.
 - For pictures: a GPU that wgpu can use, or a software Vulkan adapter (on Debian and Ubuntu the
   package `mesa-vulkan-drivers`). Everything but pictures works without one.
 - For sound natively (optional): `cargo build -p gamecraft --features native-audio` needs
@@ -39,8 +41,8 @@ disambiguate; a bare name selects all matching binaries.
 
 GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing on a
 push. On a pull request, draft or ready, it runs only the light jobs `quick` and `quick-tests`
-(formatting, clippy, layers, wasm and the tests of xtask and of the crates the pull request
-changes). The full gate is T2, `cargo xtask ci`, on the build server before a merge
+(formatting, clippy, layers, wasm, the Windows check of xtask and the tests of xtask and of
+the crates the pull request changes). The full gate is T2, `cargo xtask ci`, on the build server before a merge
 (`AGENTS.md`, *Merging*). On GitHub it runs only for a release (`docs/releasing.md`): T1 as the
 `check` job, the pictures as `cargo xtask gpu-tests --shard N/M` in sixteen shards
 (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`) with
@@ -77,6 +79,7 @@ cargo xtask gpu-build gpu-artifacts   # build once into a new directory
 ./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
+cargo xtask windows   # cargo check --locked -p xtask --target x86_64-pc-windows-msvc: xtask builds for a release's Windows job
 cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
