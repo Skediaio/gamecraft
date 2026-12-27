@@ -1609,12 +1609,22 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   wall of the zone it names, one other zone of the vehicle: a windscreen in a cab's wall, a
   port in a gun shield. Where a round crosses a face of that wall at a point that lies in the
   opening, the wall's armour is not paid and the opening's own is, once, whichever way the
-  round goes, in or from inside out ([`vehicle_damage::in_opening`], `next`, `meet`). The
-  point lies in the opening where the opening's box is on the normal of the face through that
-  point, within [`vehicle_damage::OPENING_IN_WALL_M`] (5 cm) of the face on either side: the
-  opening may be flush with the wall, a hair proud of it or sunk in it, as a windscreen is set
-  in a frame within the thickness of a vehicle's wall; further than a hand's width from the
-  face it is a sheet standing before the wall or inside the zone, and the wall is whole there.
+  round goes, in or from inside out ([`vehicle_damage::in_opening`], `next`, `meet`). Two
+  things must hold where the round crosses the face. The point lies in the opening: the
+  opening's box is on the normal of the face through that point, within
+  [`vehicle_damage::OPENING_IN_WALL_M`] (5 cm) of the face on either side, so the opening may
+  be flush with the wall, a hair proud of it or sunk in it, as a windscreen is set in a frame
+  within the thickness of a vehicle's wall. And the round's own line meets the opening's box
+  within the wall: from that point, forward or back, no further along its path than the slant
+  makes of `OPENING_IN_WALL_M`, that is `OPENING_IN_WALL_M / cos(angle)` (review of
+  2026-12-27). The footprint alone was not enough: a slanted round that crossed the face
+  within it and passed the sunk glass beside its edge went in for nothing, free armour for
+  every slanted round, a slit round every windscreen; and where a pane reached to the edge of
+  the cab, the strip of the side wall beside its thickness was a hole for a round from the
+  side. Both pay the wall now, once. The line alone is not enough either: a round that leaves
+  a pane standing proud of the wall through its side crosses the wall's plane beside the pane,
+  where the wall is whole, and pays it. Further than a hand's width from the face an opening
+  is a sheet standing before the wall or inside the zone, not an opening in it.
   The face is crossed for nothing: a `vehicle_hit` with `outcome` `through` and a `damage` of
   0, nothing turned, nothing lost, and what is behind takes what the round has left. An
   opening is hollow whatever its `part`: the round that goes through it goes on into the zone
@@ -1627,10 +1637,18 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   what it was, right up to its edge: a round that crosses the face 2 mm beside a pane pays the
   wall, 2 mm within it the pane alone. A round that enters a pane sunk in the wall aslant and
   leaves it through its side into the zone has paid the pane once, along its path through the
-  glass, and nothing of the wall, which it crossed within the opening. A round that enters a
-  pane standing proud of the wall aslant, leaves it through its side before the wall's plane
-  and crosses that plane beside the pane pays the pane and then the wall, which is whole
-  there. The wall is met where a mount turned it when both hang under its node (`on`).
+  glass, and nothing of the wall, which it crossed within the opening. A sunk pane passed
+  aslant: the round crosses the face 8 mm within the glass's footprint and passes the glass
+  3 mm beside its edge, and pays the wall once, along its slanted path (17 / cos 20 mm), the
+  glass untouched; from inside out the same line is the cabin's way out, and pays nothing, as
+  any way out of the cabin does. A pane that reaches to the cab's side: the strip of the side
+  wall behind its thickness is paid once by a round from the side, the glass untouched, with
+  the pane shot out and repaired alike; a round from the side through the glass's thickness
+  itself meets the glass first, on the face it shares with the side wall (an opening wins a
+  face it shares with its wall), and pays it along its thickness, once, the wall behind being
+  crossed in the opening. A round that enters a pane standing proud of the wall aslant,
+  leaves it through its side before the wall's plane and crosses that plane beside the pane
+  pays the pane and then the wall, which is whole there. The wall is met where a mount turned it when both hang under its node (`on`).
   Refused, naming `vehicle.zones[i].opens` and the names there are: on a tyre; a name that is
   no zone of the vehicle; the zone itself; a chain, a pane in a pane or a loop of them; a tyre
   as the wall; and more than one zone of that name. A change that renames the wall or takes
@@ -1798,11 +1816,15 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   left through its side is paid once, along 18 mm of glass, and the wall nothing; a proud
   pane's slanted round that crosses the wall beside it ends in the wall, as a wall is met; a
   pane and its wall under a ring's node turn with it and the left gun's round pays the pane
-  where the ring turned it; and over a sweep of 471 seeded rounds through the whole
-  simulation, and of 3,600 seeded rays through the walk itself (three depths of the pane, two
-  cards, from outside and from within), what is met is what the geometry of the two boxes
-  says by hand, each zone paid at most once, never two walls and never none, the rays that
-  come within 4 mm of the pane's edge left out as too close to call. The engine's
+  where the ring turned it; a sunk pane passed aslant pays the wall, and from inside out is
+  the cabin's way out; a pane to the cab's side pays the side wall to a round from the side,
+  the glass whole, shot out and repaired alike; and over a sweep of 471 seeded rounds through
+  the whole simulation, and of 3,492 seeded rays through the walk itself (three depths of the
+  pane, two cards, from outside and from within), what is met is what the geometry of the two
+  boxes says by hand, each zone paid at most once, never two walls and never none: a round
+  that went in through the wall as through a hole and went on, having paid nothing, is
+  counted, and there are 0; the rays that come within 4 mm of the pane's edge are left out as
+  too close to call. The engine's
   `pane_zones`: `opens` in `zones` by `entity.add`, `vehicle.add` and `vehicle.set`, shown
   by `entity.get`, `vehicle.inspect`, `sim.state` and `vehicle.repair`; every refusal by
   name; the wall not renamed nor taken away while the world plays; the round naming the

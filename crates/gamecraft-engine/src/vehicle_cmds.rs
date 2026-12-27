@@ -96,10 +96,13 @@ const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, 
      mount of the vehicle, never with `wheel`; left out, the zone is the hull's and does not \
      turn. A change that leaves it under a node no mount names is refused. `opens` (a box or a \
      node) makes the zone an opening in the wall of the zone it names: a windscreen in a cab's \
-     wall, a port in a gun shield. Where a round crosses a face of that wall within the \
-     opening, the wall's armour is not paid and the opening's own is, once, whichever way the \
-     round goes; a round that goes through it goes on into the zone whatever its `part`, and an \
-     opening shot out is a hole that costs nothing. Outside the opening the wall is what it was. \
+     wall, a port in a gun shield. Where a round crosses a face of that wall at a point that \
+     lies in the opening, and the round's own line meets the opening within the wall, the \
+     wall's armour is not paid and the opening's own is, once, whichever way the round goes; a \
+     round that goes through it goes on into the zone whatever its `part`, and an opening shot \
+     out is a hole that costs nothing. A slanted round that crosses within the footprint and \
+     passes a sunk pane beside its edge pays the wall. Outside the opening the wall is what it \
+     is. \
      Never with `wheel`, never the zone itself, never a zone that is an opening itself, and \
      never a name more than one zone has; a change that renames the wall or takes it away is \
      refused. `part` is what it \

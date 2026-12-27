@@ -2247,10 +2247,13 @@ meet). Exactly one of the three. `opens` (a box or a node; since 2026-12-27) mak
 an opening in the wall of the zone it names, one other zone of the vehicle: a windscreen in \
 a cab's wall, a port in a gun shield. Where a round crosses a face of that wall at a point that \
 lies in the opening (which must stand within 5 cm of the face, flush, a hair proud or sunk in \
-it), the wall's armour is not paid and the opening's own is, once, whichever way the round goes, \
-in or out; a round that goes through it goes on into the zone whatever its `part`, and an \
-opening shot out is a hole a round goes through for nothing. Outside the opening the wall is \
-what it was, right up to its edge. Never with `wheel`, never the zone itself, never a zone that \
+it), and the round's own line meets the opening within the wall (no further along its path than \
+the slant makes of those 5 cm), the wall's armour is not paid and the opening's own is, once, \
+whichever way the round goes, in or out; a round that goes through it goes on into the zone \
+whatever its `part`, and an opening shot out is a hole a round goes through for nothing. A \
+slanted round that crosses within the footprint and passes a sunk pane beside its edge pays \
+the wall, as does a round from the side that meets a side wall beside the pane's thickness. \
+Outside the opening the wall is what it was, right up to its edge. Never with `wheel`, never the zone itself, never a zone that \
 is an opening itself (a pane in a pane), and never a name more than one zone has; a change \
 that renames the wall or takes it away is refused. `on` hangs a box or a node zone under the node of a seat's \
 mount it names, its `ring` or its `cradle`: the zone's shape is as the model rests and turns as \
