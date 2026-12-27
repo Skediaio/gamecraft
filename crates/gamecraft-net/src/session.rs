@@ -398,10 +398,10 @@ pub struct SeatStats {
     pub checks_matched: u64,
     /// Answers whose hash differed.
     pub checks_differed: u64,
-    /// Checks whose answer never came: a check is sent for the one before it that still waited
-    /// ([`SeatStats::checks_sent`], every `check_ticks`), and that one's answer was lost on the
-    /// way (2026-12-27: it was in no count, and nothing said the seat's interest was not
-    /// compared for it).
+    /// Checks whose answer never came: lost on the way, or later than the next check (one is
+    /// sent every `check_ticks` for the one before it that still waited,
+    /// [`SeatStats::checks_sent`]), or the seat left while it waited. Until 2026-12-27 these
+    /// were in no count, and nothing said the seat's interest was not compared for them.
     pub checks_unanswered: u64,
     /// Times every entity was sent whole again because checks in a row differed.
     pub repairs: u64,
@@ -1293,6 +1293,11 @@ impl NetServer {
         seat.inputs.clear();
         seat.newest_input = None;
         seat.first_input = None;
+        // A check that waited when the seat left is answered no more: counted, as one whose
+        // answer was lost.
+        if seat.check.is_some() {
+            count(&mut seat.stats.checks_unanswered, 1);
+        }
         seat.check = None;
         seat.check_misses = 0;
         if let Some(bytes) = &cells {

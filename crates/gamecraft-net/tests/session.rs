@@ -2580,3 +2580,61 @@ fn a_check_whose_answer_is_on_its_way_is_waiting_and_one_whose_answer_is_lost_is
         "{interest}"
     );
 }
+
+#[test]
+fn a_seat_that_returns_with_a_check_still_waiting_keeps_the_count_whole() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let config = SessionConfig {
+        check_ticks: 30,
+        timeout_ticks: 30,
+        ..session_config()
+    };
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    host.net.connect(ClientId(1)).unwrap();
+    let mut peers = vec![peer(
+        1,
+        NetClient::new(hello("ana", Role::Player), world.clone()).unwrap(),
+        clean(3),
+        1,
+    )];
+    run(&mut host, &mut peers, 1..=30, |_, now, client| {
+        (client.state() == ClientState::Seated).then(|| walk(0, now))
+    });
+    // The check of tick 30 is out; its answer needs six ticks. The player drops now.
+    let token = peers[0].client.welcome().unwrap().token;
+    let out = host.net.seat_stats(1).unwrap().checks_sent;
+    assert_eq!(out, 1, "one check out");
+    step_alone(&mut host, 31..=200);
+    assert_eq!(host.absent, vec![1]);
+    // It comes back by its token, on a new connection, and the session goes on past more checks.
+    host.net.connect(ClientId(2)).unwrap();
+    let returning = Hello {
+        token,
+        ..hello("ana", Role::Player)
+    };
+    let mut peers = vec![peer(
+        2,
+        NetClient::new(returning, world.clone()).unwrap(),
+        clean(3),
+        2,
+    )];
+    run(&mut host, &mut peers, 201..=300, |_, now, client| {
+        (client.state() == ClientState::Seated).then(|| walk(0, now))
+    });
+    assert_eq!(peers[0].client.state(), ClientState::Seated);
+    let state = host.net.state_json(300);
+    let interest = &state["seats"][0]["interest"];
+    eprintln!("RETURNED: {interest}");
+    let sent = interest["checks_sent"].as_u64().unwrap();
+    let matched = interest["matched"].as_u64().unwrap();
+    let differed = interest["differed"].as_u64().unwrap();
+    let waiting = interest["waiting"].as_u64().unwrap();
+    let unanswered = interest["unanswered"].as_u64().unwrap();
+    assert_eq!(
+        sent,
+        matched + differed + waiting + unanswered,
+        "{interest}: a check that waited when the seat left is in a count"
+    );
+    assert!(unanswered >= 1, "{interest}");
+}
