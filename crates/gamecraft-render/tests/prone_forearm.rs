@@ -446,21 +446,16 @@ type Tri = ([Vec3; 3], u16);
 
 /// The triangles of the viewer's own body, the head and the neck hidden, each with the joint
 /// that carries its first vertex.
-fn own_body(scene: &Scene, drawn: &StancePose, left_out: Option<Vec3>) -> Vec<Tri> {
+fn own_body(scene: &Scene, drawn: &StancePose) -> Vec<Tri> {
     let sk = &scene.rig().skeleton;
+    let globals = sk.rig.space(&drawn.pose.locals);
     let mut hidden = vec![false; sk.joints.len()];
     for j in sk.head_and_neck() {
         if let Some(h) = hidden.get_mut(j) {
             *h = true;
         }
     }
-    let globals = sk.globals(&drawn.pose);
-    // As the renderer hides them: at the eye when the body came forward under the view, else
-    // at each joint.
-    let palette = match left_out {
-        Some(eye) => sk.palette_hiding_at(&globals, drawn.fit, &hidden, eye),
-        None => sk.palette_hiding(&globals, drawn.fit, &hidden),
-    };
+    let palette = sk.palette_hiding(&globals, drawn.fit, &hidden);
     let mut out = Vec::new();
     for prim in &scene.body.prims {
         if prim.joints.is_empty() {
@@ -546,14 +541,12 @@ struct Seen {
     reached: bool,
     /// The support elbow over the ground under it, metres.
     elbow_over_ground: f32,
-    /// How far the body came forward under the view, metres.
-    shoulders_m: f32,
+    /// How far the weapon came towards the eye along its bore, metres.
+    pull_m: f32,
     /// How near the own body's skin comes to the eye, metres, and how many of its triangles
     /// are within [`NEAR_SKIN_M`] of it: the camera must not be in the chest.
     nearest_skin_m: f32,
     near_skin: usize,
-    /// How far the weapon came towards the eye, metres.
-    pull_m: f32,
     /// How far the support shoulder dropped, degrees.
     shoulder_sag_deg: f32,
     /// The support elbow's height below the line from its shoulder to its wrist, metres
@@ -686,31 +679,22 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
     let bend = foot.y - elbow.y;
 
     // The skin, and the rays.
-    // The eye in the model's axes, for the hidden head's point.
-    let eye_in_model = drawn
-        .fit
-        .as_dmat4()
-        .inverse()
-        .transform_point3(motion.eye().as_dvec3())
-        .as_vec3();
-    let tris: Vec<Tri> = own_body(
-        scene,
-        &drawn,
-        (report.shoulders_m > 0.0).then_some(eye_in_model),
-    )
-    .into_iter()
-    .map(|(t, j)| ([to_world(t[0]), to_world(t[1]), to_world(t[2])], j))
-    .collect();
+    let tris: Vec<Tri> = own_body(scene, &drawn)
+        .into_iter()
+        .map(|(t, j)| ([to_world(t[0]), to_world(t[1]), to_world(t[2])], j))
+        .collect();
     let eye = to_world(motion.eye());
     // The skin the eye can meet: not the head's and the neck's, which the first person draws
-    // as nothing (a point a tenth of a millimetre, left out at the eye).
+    // as nothing (a point a tenth of a millimetre at each of their joints, behind the eye).
     let hidden: Vec<u16> = sk.head_and_neck().into_iter().map(|j| j as u16).collect();
     let skin: Vec<Tri> = tris
         .iter()
         .filter(|(_, j)| !hidden.contains(j))
         .cloned()
         .collect();
-    let all_tris: Vec<&Tri> = tris.iter().collect();
+    // The rays too meet only that skin: the hidden points lie behind the eye, within the near
+    // plane (1 cm), and are not in the picture.
+    let all_tris: Vec<&Tri> = skin.iter().collect();
     let (arm, rest): (Vec<&Tri>, Vec<&Tri>) = all_tris
         .clone()
         .into_iter()
@@ -777,7 +761,6 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
         hands: [report.right_miss_m, report.left_miss_m],
         reached: report.left_reached,
         elbow_over_ground,
-        shoulders_m: report.shoulders_m,
         pull_m: report.pull_m,
         shoulder_sag_deg: report.shoulder_sag_deg,
         nearest_skin_m: skin
@@ -818,7 +801,7 @@ fn line(s: &Seen) -> String {
     format!(
         "{:<44} arm {:>4.1} % (upper {:>4.1}, window {:>2}) body {:>4.1} % | before sight {:>3} \
          muzzle {:>3} | hands {:.3} {:.3} {:>7} | elbow {:+.3} m over the ground, {:.3} m \
-         below the line | body {:.3} m, weapon {:.3} m, shoulder sag {:.1} deg | skin near {:.3} m, \
+         below the line | weapon {:.3} m, shoulder sag {:.1} deg | skin near {:.3} m, \
          {} within 4 cm | bones {:.4} {:.4}",
         s.name,
         s.arm * 100.0,
@@ -832,7 +815,6 @@ fn line(s: &Seen) -> String {
         if s.reached { "reached" } else { "short" },
         s.elbow_over_ground,
         s.bend,
-        s.shoulders_m,
         s.pull_m,
         s.shoulder_sag_deg,
         s.nearest_skin_m,
