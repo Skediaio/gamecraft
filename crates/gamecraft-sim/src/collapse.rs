@@ -45,12 +45,15 @@ pub const CORPSE_THICKNESS_M: f64 = 0.25;
 pub const FALL_PROBES_A_TICK: u64 = 4096;
 /// Most bodies that settle at once; past it a body rests where its fall ended.
 pub const SETTLING_MAX: usize = 64;
-/// Most ticks a body settles before it rests where it is (2026-12-27). A body with ground
-/// under it rests within 150 ticks of its swing's end, and one that stands on its end and is
-/// tipped may wait [`STILL_TICKS`] after each of its [`TIPS_MAX`] tips and once more: 480 at
-/// the most. What is not at rest by 600 is not coming to rest on its own: a body beyond the
-/// edge of the world, where nothing holds it, or one that goes on sliding. It then rests
-/// where it is and costs nothing more, instead of falling to [`FALL_FLOOR_M`] for 857 ticks.
+/// Most ticks a body settles from the last time it was let go before it rests where it is
+/// (2026-12-27). A body with ground under it rests within 150 ticks of its swing's end, and
+/// one that stands on its end and is tipped may wait [`STILL_TICKS`] after each of its
+/// [`TIPS_MAX`] tips and once more: 480 at the most. What is not at rest by 600 is not coming
+/// to rest on its own: a body beyond the edge of the world, where nothing holds it, or one
+/// that goes on sliding. It then rests where it is and costs nothing more, instead of falling
+/// to [`FALL_FLOOR_M`] for 857 ticks. The tick it is counted from is the record's
+/// ([`Fallen::settling_since`]), so it is in the state: a simulation built again from its
+/// records counts from the same tick.
 pub const SETTLING_TICKS_MAX: u64 = 600;
 /// How long the engine's own falls take to reach the ground, and a slump, seconds.
 const OWN_DOWN_S: f64 = 0.9;
@@ -180,6 +183,10 @@ pub struct Fallen {
     swing: Swing,
     /// Since when it has not moved, and where that is.
     still: (u64, [f64; 3]),
+    /// The tick it began to settle at, the last time: what bounds its settling
+    /// ([`SETTLING_TICKS_MAX`]). It is part of the record, so a simulation built again from
+    /// its records (a save loaded, a state taken over) counts from the same tick.
+    settling_since: u64,
     tips: u8,
     /// The position this gave its entity: another one is a command's.
     position: [f64; 3],
@@ -1034,6 +1041,7 @@ impl Sim {
             ground: [0.0; 5],
             swing,
             still: (self.tick, going.sole),
+            settling_since: self.tick,
             tips: 0,
             position: entity.position,
         };
@@ -1148,7 +1156,6 @@ impl Sim {
                         mass_kg,
                         record.velocity,
                         groups,
-                        self.tick,
                     );
                     if !let_go {
                         self.rest(room, fall_world, id, record, groups);
@@ -1199,6 +1206,7 @@ impl Sim {
         record.velocity = Velocity::default();
         record.supports.clear();
         record.still = (self.tick, record.pose.position);
+        record.settling_since = self.tick;
         record.tips = 0;
     }
 
@@ -1260,6 +1268,7 @@ impl Sim {
             None => {
                 record.stage = FallStage::Settling;
                 record.still = (self.tick, record.pose.position);
+                record.settling_since = self.tick;
             }
         }
     }
@@ -1381,10 +1390,7 @@ impl Sim {
         }
         record.pose = pose;
         record.velocity = velocity;
-        if fall_world
-            .settling_for(id, self.tick)
-            .is_some_and(|ticks| ticks >= SETTLING_TICKS_MAX)
-        {
+        if self.tick.saturating_sub(record.settling_since) >= SETTLING_TICKS_MAX {
             // Long enough: it rests where it is, whatever holds it or does not.
             self.rest(room, fall_world, id, record, groups);
             return;
@@ -1628,6 +1634,7 @@ impl Sim {
                     down_s: OWN_DOWN_S,
                 },
                 still: (self.tick, lies.at),
+                settling_since: self.tick,
                 tips: 0,
                 position: entity.position,
             };
@@ -1659,6 +1666,10 @@ impl Sim {
             hasher.write_bool(f.rested);
             hasher.write_u64(u64::from(f.tips));
             hasher.write_u64(f.still.0);
+            if f.stage == FallStage::Settling {
+                // The bound follows from the state only while it can still end the settling.
+                hasher.write_u64(f.settling_since);
+            }
             let s = &f.swing;
             let numbers = [f.to_deg, s.yaw_deg, s.to_deg, s.end_yaw_deg, s.down_s];
             for v in numbers

@@ -379,6 +379,89 @@ fn the_death_tick(worlds: impl Fn(u64) -> (World, Vec<(EntityId, EntityId)>)) ->
     median
 }
 
+/// A large map for the deaths measured in its middle: 2049 by 2049 samples a metre apart
+/// (a heightmap: the most a map may be), flat at 0, with `count` men on a lattice of 1.5 m
+/// about the origin, each with a gun behind him.
+fn a_large_map(count: u64) -> World {
+    use gamecraft_world::Heightmap;
+    let mut world = World::new("a large map", 2026_1227);
+    let tiles = Heightmap::from_samples(2049, 2049, |_, _| 0.0).unwrap();
+    let content = Heightmap::content_text(tiles.content_hash());
+    world.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 1.0,
+        source: TerrainSource::Heightmap {
+            cols: 2049,
+            rows: 2049,
+            content,
+            tiles,
+        },
+        ..Terrain::default()
+    });
+    let side = (count as f64).sqrt().ceil() as u64;
+    for n in 0..count {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Man {n}"),
+                position: [
+                    1.5 * (n % side) as f64 - 0.75 * side as f64,
+                    0.0,
+                    1.5 * (n / side) as f64 - 0.75 * side as f64,
+                ],
+                components: vec![
+                    Component::Character(Character::falling()),
+                    Component::Health(common::health(100.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world
+}
+
+/// The deaths measured in the middle of a large map: one and sixty-five, the tick they go
+/// down in and a tick of settling, against a tick of standing. The ground is read for the
+/// walls at the edge only, so none of it is read here.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn deaths_in_the_middle_of_a_large_map() {
+    for count in [1u64, 65] {
+        let us = |s: f64| s * 1e6;
+        let mut sim = Sim::new(a_large_map(count)).unwrap();
+        sim.step(30);
+        let mut standing = Vec::new();
+        for _ in 0..30 {
+            let start = Instant::now();
+            sim.step(1);
+            standing.push(us(start.elapsed().as_secs_f64()));
+        }
+        let standing = median_of(&mut standing);
+        let mut deaths = Vec::new();
+        let mut settling = Vec::new();
+        for seed in 0..5 {
+            let mut world = a_large_map(count);
+            world.seed = seed;
+            let mut sim = Sim::new(world).unwrap();
+            sim.step(30);
+            kill_all(&mut sim);
+            let start = Instant::now();
+            sim.step(1);
+            deaths.push(us(start.elapsed().as_secs_f64()) - standing);
+            for _ in 0..40 {
+                let start = Instant::now();
+                sim.step(1);
+                settling.push(us(start.elapsed().as_secs_f64()) - standing);
+            }
+        }
+        println!(
+            "  {count} in the middle of a 2049 by 2049 map: the death tick {:.0} us, a settling \
+             tick {:.0} us, over a standing tick of {standing:.0} us (median of 5)",
+            median_of(&mut deaths),
+            median_of(&mut settling)
+        );
+    }
+}
+
 /// One death beside a mesh of 65,000 triangles: between two great walls (the corridor of
 /// [`corridors`]), on the floor of a house facing its front wall, on a step facing up the
 /// stairs, and beside a dense statue facing it; and sixty-five at once between the walls. With

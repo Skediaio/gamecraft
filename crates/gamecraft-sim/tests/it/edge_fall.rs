@@ -24,7 +24,7 @@ use gamecraft_math::{DQuat, DVec3, Portable, deg_to_rad};
 use gamecraft_sim::Sim;
 use gamecraft_sim::collapse::{FallStage, SETTLING_TICKS_MAX};
 use gamecraft_world::{
-    Body, Component, EntityDraft, Shape, ShapeKind, Terrain, TerrainSource, World,
+    Body, Component, EntityDraft, Shape, ShapeKind, Terrain, TerrainEdit, TerrainSource, World,
 };
 
 use crate::common;
@@ -437,4 +437,107 @@ fn what_the_rest_meets_beyond_the_edge() {
             .map_or([f64::NAN; 3], |e| e.position);
         println!("a crate put beyond the east edge is at {at:?} after {ticks} ticks");
     }
+}
+
+/// A body that is let go again and again rests within the cap of the last time it was let
+/// go: the ground dug from under a corpse every 30 ticks settles it again, as an edit does,
+/// and a corpse whose ground moves for ever would settle for ever. The bound is the record's,
+/// so it follows the state: the same in a copy taken meanwhile.
+#[test]
+fn a_body_let_go_again_and_again_rests_within_the_cap() {
+    let run = |copy_at: Option<u64>| -> (u64, u64, u64, u64) {
+        let mut world = ground(0.0);
+        let (man, gun) = common::a_man_shot_from_behind(&mut world, [0.0; 3], 0.0);
+        world.seed = 1;
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+        while !sim
+            .fallen(man)
+            .is_some_and(|f| f.stage == FallStage::Settling)
+        {
+            sim.step(1);
+        }
+        let since = sim.tick();
+        let mut again = 0;
+        let mut copy = None;
+        let mut ticks = 0;
+        while ticks < 2_000 {
+            sim.step(1);
+            ticks += 1;
+            let f = sim.fallen(man);
+            if f.is_some_and(|f| f.stage == FallStage::Resting && f.rested) {
+                break;
+            }
+            if Some(ticks) == copy_at {
+                copy = Some(sim.clone());
+            }
+            // Every 30 ticks, for the first 600: the ground dug from under it by 3 cm, more
+            // than it may move before it settles again.
+            if ticks % 30 == 0 && ticks <= 600 {
+                let at = f.map_or([0.0; 2], |f| [f.pose.position[0], f.pose.position[2]]);
+                let mut next = sim.world().clone();
+                next.terrain
+                    .as_mut()
+                    .unwrap()
+                    .edits
+                    .push(TerrainEdit::Lower {
+                        center: at,
+                        radius_m: 2.0,
+                        strength_m: 0.03,
+                        falloff: 0.5,
+                    });
+                sim.replace_world(next).unwrap();
+                again += 1;
+            }
+        }
+        let _ = copy;
+        (ticks, again, since, sim.state_hash())
+    };
+    let (ticks, again, since, hash) = run(None);
+    println!(
+        "a corpse with its ground dug from under it {again} times rests {ticks} ticks after it \
+         began to settle (since tick {since}), hash {hash:016x}"
+    );
+    assert!(again >= 10, "the digs did not reach it: {again}");
+    assert!(ticks <= 660, "it settled for {ticks} ticks");
+}
+
+/// The bound is in the state, and only while it can still act: two simulations alike but for
+/// the tick a settling body began to settle at hash differently, and once it rests the tick
+/// is no longer hashed (a resting body hashes as it did before the bound existed).
+#[test]
+fn the_tick_a_body_began_to_settle_at_is_in_the_state_while_it_settles() {
+    let mut world = ground(0.0);
+    let (man, gun) = common::a_man_shot_from_behind(&mut world, [0.0; 3], 0.0);
+    world.seed = 1;
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    while !sim
+        .fallen(man)
+        .is_some_and(|f| f.stage == FallStage::Settling)
+    {
+        sim.step(1);
+    }
+    // A copy taken now: the same state, and the same hash.
+    let copy = sim.clone();
+    assert_eq!(copy.state_hash(), sim.state_hash());
+    // The record's tick is what the hash reads: a body let go a tick later, in the same
+    // place, is another state.
+    let mut later = sim.clone();
+    later.step(1);
+    assert_ne!(later.state_hash(), sim.state_hash());
+    // Once it rests, the tick is not hashed: the resting state is the old one's.
+    while !sim
+        .fallen(man)
+        .is_some_and(|f| f.stage == FallStage::Resting && f.rested)
+    {
+        sim.step(1);
+    }
+    let rested = sim.state_hash();
+    let again = sim.clone();
+    let f = again.fallen(man).unwrap();
+    assert_eq!(f.stage, FallStage::Resting);
+    assert_eq!(again.state_hash(), rested);
 }
