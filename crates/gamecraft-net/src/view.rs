@@ -107,6 +107,80 @@ impl Pose {
             velocity,
         }
     }
+
+    /// The pose a share `f` (0 to 1) of the way from `a` to `b`: the position on the straight
+    /// line between them, each angle the shorter way round, the velocity on the line. A share
+    /// that is not a number is the start. For poses a host built besides the states a client
+    /// received, as the pose a body rests in, which a replica carries no flag for
+    /// ([`crate::NetClient::fallen_at`]); between two states [`Pose::between`] is exact in
+    /// their integers.
+    pub fn lerp(a: &Pose, b: &Pose, f: f64) -> Pose {
+        let f = if f.is_finite() {
+            f.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut position = [0.0; 3];
+        let mut velocity = [0.0; 3];
+        for axis in 0..3 {
+            if let (Some(p), Some(v), Some(pa), Some(pb), Some(va), Some(vb)) = (
+                position.get_mut(axis),
+                velocity.get_mut(axis),
+                a.position.get(axis),
+                b.position.get(axis),
+                a.velocity.get(axis),
+                b.velocity.get(axis),
+            ) {
+                *p = if f == 0.0 {
+                    *pa
+                } else if f == 1.0 {
+                    *pb
+                } else {
+                    pa + (pb - pa) * f
+                };
+                *v = va + (vb - va) * f;
+            }
+        }
+        let mut rotation_deg = [0.0; 3];
+        for (axis, out) in rotation_deg.iter_mut().enumerate() {
+            let Some((ta, tb)) = a.rotation_deg.get(axis).zip(b.rotation_deg.get(axis)) else {
+                continue;
+            };
+            let (ta, tb) = (ta * TURN / 360.0, tb * TURN / 360.0);
+            // The shorter way round: a difference of at most half a turn either way.
+            let mut d = tb - ta;
+            if d > TURN / 2.0 {
+                d -= TURN;
+            } else if d < -TURN / 2.0 {
+                d += TURN;
+            }
+            let deg = turns_to_deg(ta + d * f);
+            *out = if axis == 0 { deg } else { signed(deg) };
+        }
+        Pose {
+            position,
+            rotation_deg,
+            velocity,
+        }
+    }
+
+    /// The box this pose is, as the simulation writes a pose: a position in metres and the
+    /// turn of its yaw, pitch and roll as a unit quaternion. For a fallen body, whose replica
+    /// carries the frame of its box in the angles a rigid body's would be
+    /// ([`crate::replica::FLAG_LYING`]).
+    pub fn frame(&self) -> gamecraft_sim::physics::Pose {
+        let [yaw, pitch, roll] = self.rotation_deg;
+        gamecraft_sim::physics::Pose {
+            position: self.position,
+            rotation: gamecraft_math::Orientation {
+                yaw_deg: yaw,
+                pitch_deg: pitch,
+                roll_deg: roll,
+            }
+            .quaternion()
+            .to_array(),
+        }
+    }
 }
 
 /// The states a client received, by entity, each with the server's tick it is of.
@@ -178,6 +252,29 @@ impl Timeline {
         }
     }
 
+    /// The states `tick` lies between, each with the server's tick it is of, of which
+    /// [`Timeline::pose`] is made: for a host that reads more off them than a pose, as which
+    /// flag they carry. `None` for an entity without states.
+    pub fn around(&self, id: EntityId, tick: u64) -> Option<Around<'_>> {
+        let track = self.samples.get(&id)?;
+        let after = track.iter().position(|(t, _)| *t >= tick);
+        match after {
+            None => track
+                .back()
+                .map(|(tick, replica)| Around::Past(*tick, replica)),
+            Some(0) => track
+                .front()
+                .map(|(tick, replica)| Around::Before(*tick, replica)),
+            Some(index) => {
+                let (t1, b) = track.get(index)?;
+                let (t0, a) = track.get(index.saturating_sub(1))?;
+                let span = t1.saturating_sub(*t0).max(1);
+                let f = tick.saturating_sub(*t0) as f64 / span as f64;
+                Some(Around::Between((*t0, a), (*t1, b), f))
+            }
+        }
+    }
+
     /// `world` with every entity of the timeline that it has placed at its pose of `tick`:
     /// the client's world as it is shown. An entity the world does not hold is skipped.
     pub fn place(&self, world: &mut World, tick: u64) {
@@ -193,6 +290,17 @@ impl Timeline {
             }
         }
     }
+}
+
+/// The states a tick lies between ([`Timeline::around`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Around<'a> {
+    /// Before the first state received: that one.
+    Before(u64, &'a Replica),
+    /// Between two states, and where, 0 to 1.
+    Between((u64, &'a Replica), (u64, &'a Replica), f64),
+    /// Past the newest state received: that one.
+    Past(u64, &'a Replica),
 }
 
 #[cfg(test)]

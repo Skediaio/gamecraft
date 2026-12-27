@@ -976,7 +976,7 @@ impl Joined {
         let mut reached = states.partition_point(|(_, tick, _)| *tick <= predictor.tick());
         session.swap_running(predictor.session_mut());
         let predicted_already = states.get(..reached).unwrap_or(&[]);
-        let caught = caught_up(predictor, catch_up, predicted_already);
+        let caught = caught_up(predictor, catch_up, predicted_already, &falls(&self.client));
         session.swap_running(predictor.session_mut());
         caught?;
         // The tick the prediction steps to: the server's when it is behind, the next one
@@ -1032,7 +1032,8 @@ impl Joined {
             )?;
             let input = planned.as_ref().or(input);
             session.swap_running(predictor.session_mut());
-            let stepped = predicted(predictor, input, proxies).and_then(|answer| {
+            let falls = self.client.falls_at(self.client.render_tick());
+            let stepped = predicted(predictor, input, proxies, &falls).and_then(|answer| {
                 let mut compared = Ok(());
                 while let Some((_, tick, exact)) = states.get(reached)
                     && *tick <= predictor.tick()
@@ -1116,6 +1117,9 @@ impl Joined {
                 let _ = session.set_character_state(*id, &state);
             }
         }
+        // What the server said of the bodies that fell, as the client shows them: the proxies'
+        // simulation makes no fall of its own.
+        session.give_falls(falls(&self.client));
         let answer = session
             .run("sim.step", &json!({ "ticks": 1, "hash": false }))
             .map_err(|e| NetError::Predict(format!("the client's world did not step: {e}")))?;
@@ -1130,9 +1134,11 @@ fn caught_up(
     predictor: &mut Predictor,
     catch_up: Vec<Option<Map<String, Value>>>,
     states: &[(EntityId, u64, Exact)],
+    falls: &BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
 ) -> Result<(), NetError> {
     for input in catch_up {
         let tick = predictor.tick().saturating_add(1);
+        predictor.give_falls(falls.clone());
         predictor.predict(tick, input.as_ref(), Vec::new())?;
     }
     for (_, at, exact) in states {
@@ -1142,14 +1148,25 @@ fn caught_up(
 }
 
 /// The predictor's work of one tick, while it holds the window's simulation: the tick itself
-/// with its input and where the others are shown. The answer is the window's step's.
+/// with its input, where the others are shown and where the bodies that fell lie. The answer
+/// is the window's step's.
 fn predicted(
     predictor: &mut Predictor,
     input: Option<&Map<String, Value>>,
     proxies: &[(EntityId, Pose)],
+    falls: &BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
 ) -> Result<Option<Value>, NetError> {
+    predictor.give_falls(falls.clone());
     predictor.predict(predictor.tick().saturating_add(1), input, proxies.to_vec())?;
     Ok(predictor.stepped().cloned())
+}
+
+/// What the server said of every body that fell, as the client shows it at its render
+/// tick: what the prediction and the proxies hold of a fall, in place of what they held
+/// (`Session::give_falls`). The server decides how a body falls; a client's simulation
+/// makes none of its own.
+fn falls(client: &NetClient) -> BTreeMap<EntityId, gamecraft_sim::collapse::Fallen> {
+    client.falls_at(client.render_tick())
 }
 
 /// The client's state, as `net.state` writes it.

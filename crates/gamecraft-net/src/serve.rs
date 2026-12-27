@@ -200,6 +200,8 @@ impl Serving {
         };
         let replicas = capture(sim);
         self.net.note_owners(now, sim);
+        // What the fallen bodies' records say: told to the seats with their next records.
+        self.net.note_falls(sim);
         let world = session.current_world();
         let mut lost = Vec::new();
         for (conn, packet) in self.net.send(now, world, &replicas) {

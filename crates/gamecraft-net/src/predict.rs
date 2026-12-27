@@ -275,6 +275,9 @@ fn playing(world: World) -> Result<Session, NetError> {
     session
         .run("sim.start", &json!({}))
         .map_err(|e| NetError::Predict(format!("the client's world does not play: {e}")))?;
+    // The server decides how a body falls: this simulation makes none, and holds the ones
+    // its host writes into it (`Session::give_falls`, of `NetClient::falls_at`).
+    session.set_falls_given(true);
     Ok(session)
 }
 
@@ -317,6 +320,15 @@ impl Predictor {
     /// The tick the prediction has reached.
     pub fn tick(&self) -> u64 {
         self.tick
+    }
+
+    /// Writes what the server said of the falls of the ticks into the prediction, as a host
+    /// does before every tick ([`Session::give_falls`], of [`crate::NetClient::falls_at`]):
+    /// the records it shows now, whole, so a body that fell is where the server has it and
+    /// one that is up again holds no record. The prediction's simulation makes no fall of its
+    /// own ([`Predictor::start`]).
+    pub fn give_falls(&mut self, falls: BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>) {
+        self.session.give_falls(falls);
     }
 
     /// What was counted.

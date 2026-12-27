@@ -35,6 +35,8 @@ use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_RADIUS_M, Residency, StreamingSettings,
 };
 use gamecraft_sim::Sim;
+use gamecraft_sim::collapse::{FallStage, Fallen};
+use gamecraft_sim::physics::Velocity;
 use gamecraft_world::{Entity, EntityId, SoilLayer, SoilSample, Terrain, TerrainSource, World};
 use serde_json::{Map, Value, json};
 
@@ -44,6 +46,7 @@ use crate::control::{
     Refusal, Role, SessionPacket, Welcome,
 };
 use crate::echo::Echo;
+use crate::fall::{FALL_TICK_SLACK, FallWord};
 use crate::interest::CHECK_MISSES_TO_REPAIR;
 use crate::knowledge::{Knowledge, KnowledgeIndex};
 use crate::lagcomp::{DEFAULT_MAX_REWIND_TICKS, HISTORY_TICKS, PoseHistory};
@@ -57,9 +60,10 @@ use crate::packet::{
 use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
 use crate::replica::Replica;
+use crate::replica::{cms_to_mps, mm_to_m, turn_to_deg};
 use crate::resident::{Standing, check_agreement, resident_cells, standing_cell};
 use crate::server::{ClientId, MAX_OWNED, PeerStats, Server, ServerConfig};
-use crate::view::{INTERP_TICKS, Timeline};
+use crate::view::{Around, INTERP_TICKS, Pose, Timeline};
 
 /// How many owner states a client keeps for its host at most: a host that never takes them
 /// does not make the client grow.
@@ -82,6 +86,9 @@ const SENT_INPUTS_KEPT: usize = 1024;
 /// are entities) travels in several messages, each far under the channel's caps
 /// (`reliable::MAX_MESSAGE_BYTES`, and the units a sender may run ahead).
 const RECORDS_PER_MESSAGE: usize = 256;
+
+/// The most falls in one message of the reliable channel ([`RECORDS_PER_MESSAGE`]).
+const FALLS_PER_MESSAGE: usize = 64;
 
 /// How the session runs. Every number is data (AGENTS.md rule 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,6 +377,13 @@ pub struct SeatStats {
     pub records_sent: u64,
     /// Moving entities the client was told to drop.
     pub records_dropped: u64,
+    /// Falls the seat was told ([`crate::fall`]): once at the fall, and once more when the
+    /// body came to rest.
+    pub falls_sent: u64,
+    /// Falls the seat was told are over: the character is up again, gone, or out of its sight.
+    pub falls_dropped: u64,
+    /// Their bytes, as the words were written.
+    pub fall_bytes: u64,
     /// Session packets sent.
     pub session_packets: u64,
     /// Their bytes.
@@ -494,6 +508,9 @@ struct Seat {
     first_input: Option<u64>,
     /// The record of each moving entity the client holds, as it was sent.
     records: BTreeMap<EntityId, Entity>,
+    /// The fall of each character it holds that the client was told, as it was sent: nothing
+    /// for one whose fall it was told is over, and for one it was told nothing of.
+    falls: BTreeMap<EntityId, FallWord>,
     /// The seat's resident cells, by the streamer's rule round its view points
     /// ([`crate::resident`]): `None` while it looked at nothing, when it holds everything.
     residency: Option<Residency>,
@@ -736,6 +753,8 @@ pub struct NetServer {
     /// The exact states of the characters seats play, with the tick they are of
     /// ([`NetServer::note_owners`]).
     owner_states: BTreeMap<EntityId, (u64, Exact)>,
+    /// What every fallen body's record says, as the last step left it ([`NetServer::note_falls`]).
+    falls: BTreeMap<EntityId, FallWord>,
     /// Events waiting for the next session packets ([`NetServer::emit`]).
     pending_events: Vec<NetEvent>,
     /// The newest message of the session the host noted ([`NetServer::note_messages`]).
@@ -809,6 +828,7 @@ impl NetServer {
             last_environment_check: 0,
             last_soil_flush: 0,
             owner_states: BTreeMap::new(),
+            falls: BTreeMap::new(),
             pending_events: Vec::new(),
             message_seq: 0,
             showing: Vec::new(),
@@ -1174,6 +1194,7 @@ impl NetServer {
                     newest_input: None,
                     first_input: None,
                     records: BTreeMap::new(),
+                    falls: BTreeMap::new(),
                     residency: None,
                     statics: BTreeMap::new(),
                     check: None,
@@ -2212,6 +2233,7 @@ impl NetServer {
             out.extend(self.replication.send(now, replicas));
             let _ = self.sync_document(now, world, None, journal);
             self.sync_records(world);
+            self.sync_falls();
         }
         let resend = self.config.resend_ticks;
         let budget = self.config.session_budget_bytes;
@@ -2819,6 +2841,75 @@ impl NetServer {
             .collect();
     }
 
+    /// Reads what every fallen body's record says off `sim`, the server's running simulation
+    /// after the step ([`FallWord`]): the next replication's cadence tells each seat the falls
+    /// of the bodies it holds ([`NetServer::sync_falls`]). A host calls it after each step, as
+    /// it calls [`NetServer::note_owners`]; a host that does not tells no seat of a fall.
+    pub fn note_falls(&mut self, sim: &Sim) {
+        self.falls = sim
+            .all_fallen()
+            .iter()
+            .map(|(id, fallen)| (*id, FallWord::of(fallen)))
+            .collect();
+    }
+
+    /// Tells every seat the falls of the bodies it holds, as their records are now
+    /// ([`NetServer::note_falls`]): a fall it was not told of, a body that came to rest since
+    /// it was told, and that a body is up again, gone or out of the seat's sight. Each word
+    /// travels once per change over the reliable channel: nothing of a body at rest once the
+    /// seat acknowledged it, and nothing at all of a character that stands
+    /// (`docs/design/networking.md`, *In a shared game*).
+    fn sync_falls(&mut self) {
+        let mut overflowing = Vec::new();
+        for (seat_id, seat) in self.seats.iter_mut() {
+            let Some(conn) = seat.conn else {
+                continue;
+            };
+            let Ok(relevant) = self.replication.relevant(conn) else {
+                continue;
+            };
+            let mut changes: Vec<(EntityId, Option<FallWord>)> = Vec::new();
+            for (id, word) in &self.falls {
+                if !relevant.contains(id) || seat.falls.get(id) == Some(word) {
+                    continue;
+                }
+                seat.falls.insert(*id, word.clone());
+                changes.push((*id, Some(word.clone())));
+                count(&mut seat.stats.falls_sent, 1);
+            }
+            let over: Vec<EntityId> = seat
+                .falls
+                .keys()
+                .filter(|id| !relevant.contains(*id) || !self.falls.contains_key(*id))
+                .copied()
+                .collect();
+            for id in over {
+                seat.falls.remove(&id);
+                changes.push((id, None));
+                count(&mut seat.stats.falls_dropped, 1);
+            }
+            let mut pushed = Ok(());
+            for chunk in changes.chunks(FALLS_PER_MESSAGE) {
+                if pushed.is_err() {
+                    break;
+                }
+                pushed = Message::Falls(chunk.to_vec()).encode().and_then(|bytes| {
+                    count(&mut seat.stats.fall_bytes, bytes.len() as u64);
+                    seat.outbox.push(&bytes)
+                });
+            }
+            if pushed.is_err() {
+                overflowing.push(*seat_id);
+            }
+        }
+        for seat in overflowing {
+            self.make_absent_because(
+                seat,
+                Some("the server let this seat go: it could not keep up with its records"),
+            );
+        }
+    }
+
     /// The seats, in seat order: id, role, state and the entities it plays.
     pub fn seats(&self) -> Vec<(u32, Role, SeatState, Vec<EntityId>)> {
         self.seats
@@ -2890,6 +2981,9 @@ impl NetServer {
                         "edits": s.doc_edits,
                         "records_sent": s.records_sent,
                         "records_dropped": s.records_dropped,
+                        "falls_sent": s.falls_sent,
+                        "falls_dropped": s.falls_dropped,
+                        "fall_bytes": s.fall_bytes,
                         "records_held": seat.records.len(),
                         "static_records_sent": s.static_records_sent,
                         "static_records_dropped": s.static_records_dropped,
@@ -3055,6 +3149,11 @@ pub struct NetClientStats {
     pub terrain_edits: u64,
     /// Strokes they named.
     pub terrain_strokes: u64,
+    /// Falls the server told this seat ([`crate::fall`]): at their beginning, and again once
+    /// the body rested.
+    pub falls_received: u64,
+    /// Falls the server told this seat are over.
+    pub falls_released: u64,
 }
 
 /// A client's side of a session.
@@ -3116,10 +3215,77 @@ pub struct NetClient {
     /// ([`crate::resident`]): `None` until it was told (a seat that looked at nothing holds
     /// everything).
     resident: Option<ResidentCells>,
+    /// What the server said of the fall of each character it was told of ([`crate::fall`]):
+    /// the fall, and the pose the body rests in once it was said to.
+    falls: BTreeMap<EntityId, FallWord>,
     /// Where the host that runs this client shows its own character, ahead of the server's
     /// states: a window's prediction ([`NetClient::show_position`]).
     shown: Option<(EntityId, [f64; 3])>,
 }
+
+/// How a state of `at` shows a body whose fall the client was told of: the box its replica
+/// carries while it moves; else the pose the server said it rests in, where the fall began and
+/// one was said; else the body standing where the replica has it, in the box it began in. A
+/// state that still moves the body is history once `stale` says so: a body at rest is sent no
+/// more, and its last state is the last that moved it. The pose, and the stage the body is in.
+fn fall_shown(at: u64, replica: &Replica, word: &FallWord, stale: bool) -> (Pose, FallStage) {
+    if let Some(stage) = replica.fall_stage() {
+        if stale && word.rest.is_some() {
+            return (rest_shown(word), FallStage::Resting);
+        }
+        return (
+            Pose {
+                position: replica.position(),
+                rotation_deg: replica.rotation.map(turn_to_deg),
+                velocity: replica.velocity_cms.map(cms_to_mps),
+            },
+            stage,
+        );
+    }
+    match word.rest {
+        Some(_) if at >= word.since_tick => (rest_shown(word), FallStage::Resting),
+        _ => {
+            // Standing: the box it began in, upright over where its feet are.
+            let said = word.said();
+            let mut position = replica.position();
+            if let (Some(y), Some(length)) = (position.get_mut(1), said.began_in.get(1)) {
+                *y += 0.5 * *length;
+            }
+            let mut rotation_deg = [0.0; 3];
+            if let (Some(out), Some(yaw)) = (rotation_deg.first_mut(), replica.rotation.first()) {
+                *out = turn_to_deg(*yaw);
+            }
+            (
+                Pose {
+                    position,
+                    rotation_deg,
+                    velocity: [0.0; 3],
+                },
+                FallStage::Falling,
+            )
+        }
+    }
+}
+
+/// The pose the server said a body rests in.
+fn rest_shown(word: &FallWord) -> Pose {
+    let Some(rest) = word.rest else {
+        return Pose {
+            position: [0.0; 3],
+            rotation_deg: [0.0; 3],
+            velocity: [0.0; 3],
+        };
+    };
+    Pose {
+        position: rest.at_mm.map(mm_to_m),
+        rotation_deg: rest.turn.map(turn_to_deg),
+        velocity: [0.0; 3],
+    }
+}
+
+/// A state that moves a body is history this many packets after the render tick left it
+/// behind: at most two packets' interval, for a state is of every third tick.
+const STALE_AFTER_TICKS: u64 = 2 * 3;
 
 impl NetClient {
     /// A client that will say `hello`, holding `world`: the document of the project it opened,
@@ -3158,6 +3324,7 @@ impl NetClient {
             now: 0,
             echo_answers: Vec::new(),
             resident: None,
+            falls: BTreeMap::new(),
             shown: None,
             stats: NetClientStats::default(),
         })
@@ -3244,17 +3411,86 @@ impl NetClient {
 
     /// The client's world at the server's tick `tick`: the document it holds with every
     /// moving entity it holds placed where it was then, interpolated between the states
-    /// around that tick (`view`). Nothing in it is stepped: the proxies are where the server
-    /// put them.
+    /// around that tick (`view`); a body that fell is where its fall has its feet, turned as
+    /// its entity is ([`NetClient::fallen_at`]). Nothing in it is stepped: the proxies are
+    /// where the server put them.
     pub fn world_at(&self, tick: u64) -> World {
         let mut world = self.world.clone();
         self.timeline.place(&mut world, tick);
+        for id in self.falls.keys().copied().collect::<Vec<_>>() {
+            let (Some(fallen), Some(entity)) = (self.fallen_at(id, tick), world.entity_mut(id))
+            else {
+                continue;
+            };
+            entity.position = fallen.feet();
+            entity.rotation_y_deg = fallen.yaw_deg();
+            entity.pitch_deg = 0.0;
+            entity.roll_deg = 0.0;
+        }
         world
     }
 
     /// The client's world as it is shown: at the render tick ([`NetClient::render_tick`]).
     pub fn shown_world(&self) -> World {
         self.world_at(self.render_tick())
+    }
+
+    /// What the server said of the fall of `id`, if it said of one and did not say it is over
+    /// ([`crate::fall`]).
+    pub fn fall(&self, id: EntityId) -> Option<&FallWord> {
+        self.falls.get(&id)
+    }
+
+    /// Every character this client was told of a fall, in id order.
+    pub fn falls(&self) -> &BTreeMap<EntityId, FallWord> {
+        &self.falls
+    }
+
+    /// The record of the fall of `id` as this client shows it at `tick`: what a host writes
+    /// into a simulation whose falls are given (`gamecraft_sim::Sim::give_fall`) and what
+    /// [`NetClient::world_at`] places the entity by. The frame is the replicas' while the body
+    /// moves, on the line between the two states around the tick as every pose is; the pose
+    /// the server said it rests in once it does; and before the tick the character went down
+    /// in, the body standing where its replica has it, for a fall begins in the stance the
+    /// record says. `None` for a character this client was told nothing of.
+    pub fn fallen_at(&self, id: EntityId, tick: u64) -> Option<Fallen> {
+        let word = self.falls.get(&id)?;
+        // A body that came to rest is sent no more: its last state is the last that moved it.
+        // Once the render tick is a window past that state, the body is where the word says it
+        // rests, wherever that last state had it.
+        let stale_from = self
+            .timeline
+            .newest_tick()
+            .saturating_sub(self.interp_ticks)
+            .saturating_sub(STALE_AFTER_TICKS);
+        let (before, after, f) = match self.timeline.around(id, tick)? {
+            Around::Before(at, replica) | Around::Past(at, replica) => (
+                fall_shown(at, replica, word, at < stale_from),
+                fall_shown(at, replica, word, at < stale_from),
+                0.0,
+            ),
+            Around::Between((t0, a), (t1, b), f) => (
+                fall_shown(t0, a, word, t0 < stale_from),
+                fall_shown(t1, b, word, t1 < stale_from),
+                f,
+            ),
+        };
+        let stage = if f < 0.5 { before.1 } else { after.1 };
+        let shown = Pose::lerp(&before.0, &after.0, f);
+        let velocity = Velocity {
+            linear: shown.velocity,
+            angular: [0.0; 3],
+        };
+        Some(Fallen::given(&word.said(), stage, shown.frame(), velocity))
+    }
+
+    /// The record of every fall this client was told of, as it shows them at `tick`
+    /// ([`NetClient::fallen_at`]): what a host writes into its simulation each tick.
+    pub fn falls_at(&self, tick: u64) -> BTreeMap<EntityId, Fallen> {
+        self.falls
+            .keys()
+            .filter_map(|id| self.fallen_at(*id, tick).map(|fallen| (*id, fallen)))
+            .collect()
     }
 
     /// Where the client is in the handshake.
@@ -3552,6 +3788,7 @@ impl NetClient {
                 }
                 Ok(())
             }
+            Message::Falls(falls) => self.apply_falls(falls),
             Message::Request { .. } => Err(NetError::Malformed {
                 what: "reliable message",
                 detail: "a server sends no requests".to_string(),
@@ -3740,6 +3977,46 @@ impl NetClient {
         }
     }
 
+    /// Keeps what the server said of the falls of `falls` ([`crate::fall`]): the word of a
+    /// fall, or that it is over and nothing is held of it. A fall said to begin more than
+    /// [`FALL_TICK_SLACK`] ticks after the newest tick the server named is refused: it cannot
+    /// have; the others of the message are kept.
+    fn apply_falls(&mut self, falls: Vec<(EntityId, Option<FallWord>)>) -> Result<(), NetError> {
+        let newest = self.replication.server_tick();
+        let mut first_error = None;
+        for (id, word) in falls {
+            match word {
+                None => {
+                    if self.falls.remove(&id).is_some() {
+                        count(&mut self.stats.falls_released, 1);
+                    }
+                }
+                Some(word) => {
+                    if word.since_tick > newest.saturating_add(FALL_TICK_SLACK) {
+                        first_error.get_or_insert(NetError::Malformed {
+                            what: "reliable message",
+                            detail: format!(
+                                "the fall of entity {} is said to begin at tick {}, {} ticks \
+                                 after the server's {}; a fall cannot begin in the future",
+                                id.0,
+                                word.since_tick,
+                                word.since_tick.saturating_sub(newest),
+                                newest
+                            ),
+                        });
+                        continue;
+                    }
+                    self.falls.insert(id, word);
+                    count(&mut self.stats.falls_received, 1);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// The packets to send at tick `now`. Until seated: a hello every [`HELLO_EVERY_TICKS`].
     /// Seated: with `input`, the input for the server's tick `input.0` (the parameters of
     /// `sim.input` without the entity) with those not yet acknowledged; without, an
@@ -3885,6 +4162,9 @@ impl NetClient {
                     .terrain
                     .as_ref()
                     .map_or(0, |terrain| terrain.edits.len()),
+                "falls_held": self.falls.len(),
+                "falls_received": self.stats.falls_received,
+                "falls_released": self.stats.falls_released,
             },
             "channel": {
                 "pending_units": self.outbox.pending(),
