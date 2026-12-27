@@ -36,8 +36,8 @@ Every box test of a fall went through it and read one bit of the answer.
   took a fixed body's mass from its mesh (4.5 ms a wall) each time it stood it there, and a
   circle's question to a mesh footprint tested every triangle of its cell. Both are gone.
 - **Not in this change:** the round that kills. Its ray tests every triangle of every great mesh
-  near it on each substep (`ray::cut_mesh`), 2.2 ms a death, 150 ms for sixty-five at once: now
-  the larger share beside great meshes. The fix is to cut through the placed triangles the
+  near it on each substep (`ray::cut_mesh`), 2.2 ms a death, 110 to 118 ms of the 184 to 211 for
+  sixty-five at once: now the larger share beside great meshes. The fix is to cut through the placed triangles the
   simulation keeps once per fixed mesh, with a grid; it is a seam through `combat::Field`, and
   is proposed, not built (`docs/design/death.md`, *Cost*).
 

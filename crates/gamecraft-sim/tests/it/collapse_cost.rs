@@ -709,12 +709,31 @@ fn a_box_test_at_the_poses_of_a_fall() {
     }
 }
 
-/// The stages of the tick one man goes down in between mesh walls of 65,522 triangles, by
-/// the simulation's own marks (`gamecraft_sim::profile`): where the tick goes.
+/// The stages of the tick the men go down in between mesh walls of 65,522 triangles, one and
+/// sixty-five at once, by the simulation's own marks (`gamecraft_sim::profile`): where the tick
+/// goes.
 #[cfg(feature = "profile")]
 #[test]
 #[ignore = "a measurement: it asserts nothing"]
 fn the_stages_of_the_death_tick() {
+    println!("sixty-five at once:");
+    stages_of(|seed| {
+        let (mut world, men) = common::corridors(8, 65);
+        world.seed = seed;
+        (world, men)
+    });
+    println!("one:");
+    stages_of(|seed| {
+        let (mut world, men) = common::corridors(1, 1);
+        world.seed = seed;
+        (world, men)
+    });
+}
+
+/// The stages of the tick the men of `worlds(seed)` go down in between great walls, by the
+/// simulation's own marks, for three seeds: the whole tick and every stage over 50 µs.
+#[cfg(feature = "profile")]
+fn stages_of(worlds: impl Fn(u64) -> (World, Vec<(EntityId, EntityId)>)) {
     gamecraft_sim::profile::set_hook(Some(Box::new(|stage| {
         let now = Instant::now();
         let last = STAGE_START.with(|t| t.replace(Some(now)));
@@ -723,21 +742,18 @@ fn the_stages_of_the_death_tick() {
         }
     })));
     for seed in 0..3 {
-        let (mut world, men) = common::corridors(1, 1);
+        let (mut world, men) = worlds(seed);
         world.seed = seed;
         let mut sim = Sim::new(world).unwrap();
         sim.step(30);
-        let yaw_deg = sim
-            .world()
-            .entity(men[0].0)
-            .map_or(0.0, |e| e.rotation_y_deg);
-        sim.fire(men[0].1, Some(yaw_deg), Some(0.0)).unwrap();
+        for (man, gun) in &men {
+            let yaw_deg = sim.world().entity(*man).map_or(0.0, |e| e.rotation_y_deg);
+            sim.fire(*gun, Some(yaw_deg), Some(0.0)).unwrap();
+        }
         STAGES.with(|stages| stages.borrow_mut().clear());
         STAGE_START.with(|t| t.set(Some(Instant::now())));
         let start = Instant::now();
         sim.step(1);
-        let whole = start - start;
-        let _ = whole;
         let whole = start.elapsed();
         println!("seed {seed}: the tick {:.0} us", whole.as_secs_f64() * 1e6);
         let mut sum = 0.0;

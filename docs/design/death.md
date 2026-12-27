@@ -315,12 +315,13 @@ round that kills**, which is not the fall's: on each of its eight substeps the r
 through `ray::cut_mesh` for every great mesh near it, which places the mesh's triangles again
 from the document and tests every one (1.5 ms a ray through a wall of 65,522). The shot alone,
 into a man it cannot down, costs 2.3 ms between the walls and 0.14 ms without them
-(`the_tick_of_the_shot_alone`). For sixty-five at once that is about 150 of the 212 ms. Open, and
-another cause than this page's: let the flight cut through the triangles the simulation keeps
-placed once for each fixed mesh ([`crate::solid`]`::Footprint::Mesh`), with a grid to visit only
-the cells the ray leads through. It changes no answer (the same placed triangles, the same
-crossing test, the same order), but it is a seam through `combat::Field` into the ray, so it is
-proposed in the report of 2026-12-27 and not built here.
+(`the_tick_of_the_shot_alone`). For sixty-five at once (`the_stages_of_the_death_tick`, three
+seeds, load 10 to 13): the tick 184 to 211 ms, of which the flights 110 to 118 and the falls 67 to
+92. Open, and another cause than this page's: let the flight cut through the triangles the
+simulation keeps placed once for each fixed mesh ([`crate::solid`]`::Footprint::Mesh`), with a
+grid to visit only the cells the ray leads through. It changes no answer (the same placed
+triangles, the same crossing test, the same order), but it is a seam through `combat::Field` into
+the ray, so it is proposed in the report of 2026-12-27 and not built here.
 
 `FALL_PROBES_A_TICK` bounds the count of box tests, not their time. A death near a great mesh
 meets it at most once a heading (the first tilt that meets ends the heading), so at most 40 such
