@@ -1042,6 +1042,32 @@ pub struct Found {
     pub attachment: Option<Vec<String>>,
 }
 
+/// What a line looked at (AGENTS.md rule 18): the entities it was tested against, and of
+/// those how many it met. The ground is not an entity. A line that stops at the first thing
+/// in its way ([`is_blocked`]) meets at most one, and does not look at the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Looked {
+    /// The entities tested against the line.
+    pub tested: usize,
+    /// The entities the line met, each once (a model of many parts is one entity).
+    pub met: usize,
+    /// The boxes asked whether the line passes through them, before any entity was tested
+    /// ([`crate::index::Reach::met_by`]): the members of the cells the line crossed, and what
+    /// is found everywhere. A line that walks every entity asks none.
+    pub boxed: usize,
+}
+
+impl Looked {
+    /// The two added, count by count (saturating: a line never overflows).
+    pub(crate) fn plus(self, other: Looked) -> Looked {
+        Looked {
+            tested: self.tested.saturating_add(other.tested),
+            met: self.met.saturating_add(other.met),
+            boxed: self.boxed.saturating_add(other.boxed),
+        }
+    }
+}
+
 impl Found {
     /// [`Found`] for a hit on the entity's own surfaces: no attachment.
     pub(crate) fn of(hit: RayHit, entity: Option<EntityId>) -> Found {
@@ -1090,8 +1116,8 @@ impl Strike<'_> {
 /// ([`World::model_boxes`]) of every entity, solid or not, except those `skip` names; on a tie
 /// the terrain, then the lowest id (an entity's shape before its plant before its model). A hit
 /// whose point is not finite is no hit. With what a projectile needs of the hit ([`Strike`]):
-/// the exit of the solid and the material the surface names, when it names one. With how many
-/// entities were looked at: the work, counted.
+/// the exit of the solid and the material the surface names, when it names one. With what was
+/// looked at ([`Looked`]): the work, counted.
 fn cast_among<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
@@ -1100,8 +1126,9 @@ fn cast_among<'w>(
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Strike<'w>>, usize) {
-    let (mut best, mut tested): (Option<Strike<'w>>, usize) = (None, 0);
+) -> (Option<Strike<'w>>, Looked) {
+    let mut best: Option<Strike<'w>> = None;
+    let mut looked = Looked::default();
     if let Some(field) = heights
         && let Some(t) = field.raycast(origin, dir, max_m)
     {
@@ -1128,7 +1155,7 @@ fn cast_among<'w>(
         if (rules.skip)(e.id) || world.is_stowed(e.id) {
             continue;
         }
-        tested += 1;
+        looked.tested += 1;
         if let Some(road) = e.road() {
             roads.push((e, road));
         }
@@ -1141,14 +1168,17 @@ fn cast_among<'w>(
         }
         // What the entity's own surfaces are made of, as its `material` component says.
         let own = e.made_of().map(|m| m.material.as_str());
-        let consider = |met: Option<(RayHit, Option<RayHit>)>,
-                        material: Option<&'w str>,
-                        attachment: Option<&[&str]>,
-                        best: &mut Option<Strike<'w>>| {
+        // Whether the line met this entity at all, near enough or not: looked at and met.
+        let mut met_this = false;
+        let mut consider = |met: Option<(RayHit, Option<RayHit>)>,
+                            material: Option<&'w str>,
+                            attachment: Option<&[&str]>,
+                            best: &mut Option<Strike<'w>>| {
             let Some((hit, exit)) = met else { return };
             if hit.distance_m > max_m {
                 return;
             }
+            met_this = true;
             // A walk in id order kept the first of equal distances: the lowest id. The
             // terrain's is kept over any entity's.
             let nearer = best.as_ref().is_none_or(|b| {
@@ -1189,6 +1219,9 @@ fn cast_among<'w>(
             };
             consider(cut(met), material.or(own), attachment, &mut best);
         });
+        if met_this {
+            looked.met += 1;
+        }
     }
     if let Some(field) = heights
         && !roads.is_empty()
@@ -1198,6 +1231,7 @@ fn cast_among<'w>(
                 || (t == b.found.hit.distance_m && b.found.entity.is_some_and(|other| id < other))
         })
     {
+        looked.met += 1;
         let [x, _, z] = along(origin, dir, t);
         // A road is the terrain's where it lies: the ground's material under it.
         best = Some(Strike {
@@ -1218,11 +1252,11 @@ fn cast_among<'w>(
                 .iter()
                 .all(|c| c.is_finite())
         }),
-        tested,
+        looked,
     )
 }
 
-/// [`cast_among`] over every entity of the world, and how many were looked at.
+/// [`cast_among`] over every entity of the world, with what was looked at.
 fn cast_all<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
@@ -1230,7 +1264,7 @@ fn cast_all<'w>(
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Strike<'w>>, usize) {
+) -> (Option<Strike<'w>>, Looked) {
     cast_among(world, heights, world.entities(), origin, dir, max_m, rules)
 }
 
@@ -1285,7 +1319,7 @@ pub fn cast_counted(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> (Option<Found>, usize) {
-    let (found, tested) = cast_among_indexed(
+    let (found, looked) = cast_among_indexed(
         world,
         heights,
         index,
@@ -1298,7 +1332,7 @@ pub fn cast_counted(
             standing: None,
         },
     );
-    (found.map(Strike::into_found), tested)
+    (found.map(Strike::into_found), looked.tested)
 }
 
 /// [`cast_in`] for a projectile: the same nearest hit, with where the ray leaves the solid it
@@ -1333,7 +1367,7 @@ pub fn strike_in_with_plants<'w>(
     skip: impl Fn(EntityId) -> bool,
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> Option<Strike<'w>> {
-    cast_among_indexed(
+    let (found, _) = cast_among_indexed(
         world,
         heights,
         index,
@@ -1345,12 +1379,12 @@ pub fn strike_in_with_plants<'w>(
             plants,
             standing: None,
         },
-    )
-    .0
+    );
+    found
 }
 
 /// [`cast_counted`] with the entities `rules` names skipped and the plants `rules` says hit,
-/// through a [`SpatialIndex`] when that is cheaper than every entity.
+/// through a [`SpatialIndex`] when that is cheaper than every entity; with what was looked at.
 fn cast_among_indexed<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
@@ -1359,21 +1393,25 @@ fn cast_among_indexed<'w>(
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Strike<'w>>, usize) {
-    let candidates = match &rules.standing {
+) -> (Option<Strike<'w>>, Looked) {
+    let (candidates, boxed) = match &rules.standing {
         Some(standing) => standing.ray_candidates(origin, dir, max_m),
-        None => index.and_then(|i| i.ray_candidates(origin, dir, max_m)),
+        None => index.map_or((None, 0), |i| i.ray_candidates_counted(origin, dir, max_m)),
     };
     match candidates {
-        Some(ids) => cast_among(
-            world,
-            heights,
-            ids.iter().filter_map(|&id| world.entity(id)),
-            origin,
-            dir,
-            max_m,
-            rules,
-        ),
+        Some(ids) => {
+            let (found, mut looked) = cast_among(
+                world,
+                heights,
+                ids.iter().filter_map(|&id| world.entity(id)),
+                origin,
+                dir,
+                max_m,
+                rules,
+            );
+            looked.boxed = boxed;
+            (found, looked)
+        }
         None => cast_all(world, heights, origin, dir, max_m, rules),
     }
 }
@@ -1389,7 +1427,7 @@ pub fn cast_counted_with_plants(
     max_m: f64,
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> (Option<Found>, usize) {
-    let (found, tested) = cast_among_indexed(
+    let (found, looked) = cast_among_indexed(
         world,
         heights,
         index,
@@ -1402,7 +1440,7 @@ pub fn cast_counted_with_plants(
             standing: None,
         },
     );
-    (found.map(Strike::into_found), tested)
+    (found.map(Strike::into_found), looked.tested)
 }
 
 /// A hit this close to the far end of a line of sight does not block it (the ground or the
@@ -1460,7 +1498,8 @@ pub(crate) struct Between<'a> {
 /// Whether something stands on the line from `from` to `to`: `true` exactly where
 /// [`line_of_sight_in`] names something in the way or cannot measure the line. It asks no more
 /// than that: it is done at the first thing it finds, near or far, and looks at the ground last.
-/// With the entity it stopped at, when it was one, and how many it was tested against.
+/// With the entity it stopped at, when it was one, and what it looked at ([`Looked`]): the one
+/// it stopped at is the one it met.
 pub(crate) fn is_blocked(
     world: &World,
     heights: Option<&HeightField>,
@@ -1468,12 +1507,21 @@ pub(crate) fn is_blocked(
     from: [f64; 3],
     to: [f64; 3],
     between: &Between<'_>,
-) -> (bool, Option<EntityId>, usize) {
+) -> (bool, Option<EntityId>, Looked) {
     let whole_question = || {
-        let (sight, looked) =
-            line_of_sight_counted(world, heights, Some(index), from, to, between.skip);
-        let blocked = sight.is_none_or(|s| s.blocked_by.is_some());
-        (blocked, None, looked)
+        let (sight, looked) = line_of_sight_in_rule(
+            world,
+            heights,
+            Some(index),
+            from,
+            to,
+            &Rules {
+                skip: between.skip,
+                plants: &no_plants,
+                standing: None,
+            },
+        );
+        (sight.is_none_or(|s| s.blocked_by.is_some()), None, looked)
     };
     let delta = sub(to, from);
     let Some(dir) = normalize(delta).filter(|_| delta.iter().all(|c| c.is_finite())) else {
@@ -1484,6 +1532,7 @@ pub(crate) fn is_blocked(
         return whole_question();
     }
     let mut looked = 0;
+    let mut boxed = 0usize;
     // The roads lie on the ground together: cast against at the end, as one.
     let mut roads: Vec<(&Entity, &Road)> = Vec::new();
     let mut stops = |id: EntityId| {
@@ -1502,28 +1551,49 @@ pub(crate) fn is_blocked(
     if let Some(last) = between.last
         && stops(last)
     {
-        return (true, Some(last), looked);
+        return (
+            true,
+            Some(last),
+            Looked {
+                tested: looked,
+                met: 1,
+                boxed,
+            },
+        );
     }
     let mut by = None;
-    let walked = index.along(from, dir, reach, |id| {
+    let (walked, cells) = index.along_counted(from, dir, reach, |id| {
         if stops(id) {
             by = Some(id);
         }
         by.is_none()
     });
+    boxed = boxed.saturating_add(cells);
     if walked.is_none() && by.is_none() {
         return whole_question();
     }
+    let asked = crate::index::Line::new(from, dir, reach);
     let by = by.or_else(|| {
         between
             .everywhere
             .iter()
-            .filter(|(_, reach_of)| reach_of.met_by(from, dir, reach))
+            .filter(|(_, reach_of)| {
+                boxed += 1;
+                reach_of.met_along(&asked)
+            })
             .map(|(id, _)| *id)
             .find(|id| stops(*id))
     });
     if by.is_some() {
-        return (true, by, looked);
+        return (
+            true,
+            by,
+            Looked {
+                tested: looked,
+                met: 1,
+                boxed,
+            },
+        );
     }
     roads.sort_unstable_by_key(|(e, _)| e.id);
     roads.dedup_by_key(|(e, _)| e.id);
@@ -1531,7 +1601,15 @@ pub(crate) fn is_blocked(
         field.raycast(from, dir, reach).is_some()
             || (!roads.is_empty() && raycast_roads(field, &roads, from, dir, reach).is_some())
     });
-    (blocked, None, looked)
+    (
+        blocked,
+        None,
+        Looked {
+            tested: looked,
+            met: 0,
+            boxed,
+        },
+    )
 }
 
 /// Whether a ray meets the shape or the model's collider of `e` within `max_m`, as
@@ -1566,7 +1644,9 @@ fn stands_in(
 }
 
 /// [`line_of_sight_in`] among many lines of one moment: the same answer, without a look at
-/// every character ([`Standing`]).
+/// every character ([`Standing`]). For the tests: the reference search of the cover casts it,
+/// and the tests of the index; a query of the cover asks [`line_of_sight_standing_counted`].
+#[cfg(test)]
 pub(crate) fn line_of_sight_standing(
     world: &World,
     heights: Option<&HeightField>,
@@ -1575,6 +1655,18 @@ pub(crate) fn line_of_sight_standing(
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Sight> {
+    line_of_sight_standing_counted(world, heights, standing, from, to, skip).0
+}
+
+/// [`line_of_sight_standing`], and what the line looked at ([`Looked`]): the work, counted.
+pub(crate) fn line_of_sight_standing_counted(
+    world: &World,
+    heights: Option<&HeightField>,
+    standing: Option<Standing<'_>>,
+    from: [f64; 3],
+    to: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> (Option<Sight>, Looked) {
     line_of_sight_in_rule(
         world,
         heights,
@@ -1587,7 +1679,6 @@ pub(crate) fn line_of_sight_standing(
             standing,
         },
     )
-    .0
 }
 
 /// [`line_of_sight_in`], and how many entities were looked at in all.
@@ -1599,7 +1690,7 @@ pub fn line_of_sight_counted(
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> (Option<Sight>, usize) {
-    line_of_sight_in_rule(
+    let (sight, looked) = line_of_sight_in_rule(
         world,
         heights,
         index,
@@ -1610,7 +1701,8 @@ pub fn line_of_sight_counted(
             plants: &no_plants,
             standing: None,
         },
-    )
+    );
+    (sight, looked.tested)
 }
 
 /// [`line_of_sight_counted`] with plants hit too and nobody skipped, as
@@ -1623,7 +1715,7 @@ pub fn line_of_sight_counted_with_plants(
     to: [f64; 3],
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> (Option<Sight>, usize) {
-    line_of_sight_in_rule(
+    let (sight, looked) = line_of_sight_in_rule(
         world,
         heights,
         index,
@@ -1634,11 +1726,12 @@ pub fn line_of_sight_counted_with_plants(
             plants,
             standing: None,
         },
-    )
+    );
+    (sight, looked.tested)
 }
 
 /// [`line_of_sight_counted`] with the entities `rules` names skipped and the plants `rules`
-/// says hit.
+/// says hit, and what the line looked at.
 fn line_of_sight_in_rule(
     world: &World,
     heights: Option<&HeightField>,
@@ -1646,10 +1739,10 @@ fn line_of_sight_in_rule(
     from: [f64; 3],
     to: [f64; 3],
     rules: &Rules<'_>,
-) -> (Option<Sight>, usize) {
+) -> (Option<Sight>, Looked) {
     let delta = sub(to, from);
     if delta.iter().any(|c| !c.is_finite()) {
-        return (None, 0);
+        return (None, Looked::default());
     }
     let Some(dir) = normalize(delta) else {
         return (
@@ -1658,21 +1751,21 @@ fn line_of_sight_in_rule(
                 blocked_by: None,
                 direction: [0.0; 3],
             }),
-            0,
+            Looked::default(),
         );
     };
     // The length along the unit direction, exact for the axis-aligned cases.
     let distance = dot(dir, delta);
     if !distance.is_finite() {
-        return (None, 0);
+        return (None, Looked::default());
     }
     let reach = distance - LINE_OF_SIGHT_END_TOLERANCE_M;
-    let (blocked_by, tested) = if reach > 0.0 {
-        let (found, tested) = cast_among_indexed(world, heights, index, from, dir, reach, rules);
-        (found.map(Strike::into_found), tested)
+    let (blocked_by, looked) = if reach > 0.0 {
+        let (found, looked) = cast_among_indexed(world, heights, index, from, dir, reach, rules);
+        (found.map(Strike::into_found), looked)
     } else {
         // Shorter than the tolerance: only a start inside a shape blocks.
-        let (found, tested) = cast_among_indexed(
+        let (found, looked) = cast_among_indexed(
             world,
             heights,
             index,
@@ -1685,7 +1778,7 @@ fn line_of_sight_in_rule(
             found
                 .map(Strike::into_found)
                 .filter(|f| f.hit.distance_m == 0.0 && f.entity.is_some()),
-            tested,
+            looked,
         )
     };
     (
@@ -1694,7 +1787,7 @@ fn line_of_sight_in_rule(
             blocked_by,
             direction: dir,
         }),
-        tested,
+        looked,
     )
 }
 

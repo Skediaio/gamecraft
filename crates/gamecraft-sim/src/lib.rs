@@ -1649,13 +1649,12 @@ pub struct Sim {
     /// How many actuators' motors the steps have told a speed so far
     /// ([`TickWork::actuator_commands`]).
     actuator_commands: u64,
-    /// The lines the cover queries of the behaviours have cast in the ticks so far: the work
-    /// ([`Sim::cover_rays`]). A query of a caller's is a read and is not counted.
-    cover_rays: u64,
-    /// The places those queries have weighed so far: the work ([`Sim::cover_weighs`]).
-    cover_weighs: u64,
-    /// The solids those queries have looked at so far: the work ([`Sim::cover_solids`]).
-    cover_solids: u64,
+    /// What the cover queries of the behaviours did in the ticks so far, count by count: the
+    /// work of a run ([`Sim::cover_work`]; its rays and weighs are [`Sim::cover_rays`] and
+    /// [`Sim::cover_weighs`]). A query of a caller's is a read and is not counted.
+    cover_work: cover::CoverWork,
+    /// What they did in the last tick, count by count ([`Sim::tick_cover_work`]).
+    tick_cover: cover::CoverWork,
     /// What the lines of sight stopped at in the ticks before: where the next look first. No
     /// state ([`perception::Stopped`]).
     stopped: perception::Stopped,
@@ -2232,9 +2231,8 @@ impl Sim {
             character_tests: 0,
             poses_written: 0,
             actuator_commands: 0,
-            cover_rays: 0,
-            cover_weighs: 0,
-            cover_solids: 0,
+            cover_work: cover::CoverWork::ZERO,
+            tick_cover: cover::CoverWork::ZERO,
             stopped: perception::Stopped::default(),
             held_looks: 0,
             held_solid_tests: 0,
@@ -4420,25 +4418,40 @@ impl Sim {
         self.tick_work
     }
 
-    /// The lines the cover queries of the behaviours have cast in the ticks since the start
+    /// The lines the cover queries of the behaviours have asked in the ticks since the start
     /// ([`cover::CoverWork::rays`]): the work of a run, for a test that divides by its
     /// ticks, as [`Sim::solid_tests`] is read. The ticks' [`TickWork::cover_rays`] added up;
     /// a query of a caller's ([`Sim::cover`], `query.cover`) is a read and counts nowhere.
     pub fn cover_rays(&self) -> u64 {
-        self.cover_rays
+        self.cover_work.rays
     }
 
     /// The places the cover queries of the behaviours have weighed in the ticks since the
     /// start ([`cover::CoverWork::weighs`]): the work of a run. The ticks'
     /// [`TickWork::cover_weighs`] added up.
     pub fn cover_weighs(&self) -> u64 {
-        self.cover_weighs
+        self.cover_work.weighs
     }
 
     /// The solids the behaviours' cover queries have looked at since the start
     /// ([`cover::CoverWork::solids`]): the work of a run, in no hash.
     pub fn cover_solids(&self) -> u64 {
-        self.cover_solids
+        self.cover_work.solids
+    }
+
+    /// What the behaviours' cover queries did in the ticks since the start, count by count
+    /// ([`cover::CoverWork`]): the lines by the question they ask, what they looked at, how
+    /// many were asked before in a tick. The work of a run, in no hash; the rays and weighs
+    /// are [`Sim::cover_rays`] and [`Sim::cover_weighs`].
+    pub fn cover_work(&self) -> cover::CoverWork {
+        self.cover_work
+    }
+
+    /// What the behaviours' cover queries did in the last tick, count by count
+    /// ([`cover::CoverWork`]): the run's before it taken from the run's after it. Nothing
+    /// before the first tick ([`cover::CoverWork::ZERO`]).
+    pub fn tick_cover_work(&self) -> cover::CoverWork {
+        self.tick_cover
     }
 
     /// How many characters the held check has looked at in the ticks since the start
@@ -5434,10 +5447,8 @@ impl Sim {
         }
         self.stopped = stopped.into_inner();
         decided.sort_unstable_by_key(|(id, ..)| *id);
-        // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_rays`]).
-        self.cover_rays = self.cover_rays.saturating_add(cover_work.rays);
-        self.cover_weighs = self.cover_weighs.saturating_add(cover_work.weighs);
-        self.cover_solids = self.cover_solids.saturating_add(cover_work.solids);
+        // The cover queries of the tick's decisions are the run's sums' ([`Sim::cover_work`]).
+        self.cover_work = self.cover_work.plus(cover_work);
         // Asked for, giving way and climbing again from this tick on: what the last tick
         // asked is gone.
         self.wanted.clear();
@@ -6365,7 +6376,7 @@ impl Sim {
             let looks_before = self.task_looks;
             let poses_before = self.poses_written;
             let commands_before = self.actuator_commands;
-            let (rays_before, weighs_before) = (self.cover_rays, self.cover_weighs);
+            let cover_before = self.cover_work;
             let (held_looks_before, held_tests_before) = (self.held_looks, self.held_solid_tests);
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
@@ -7017,8 +7028,8 @@ impl Sim {
                 character_tests: self.character_tests.saturating_sub(characters_before),
                 physics: self.physics.last_work(),
                 task_looks: self.task_looks.saturating_sub(looks_before),
-                cover_rays: self.cover_rays.saturating_sub(rays_before),
-                cover_weighs: self.cover_weighs.saturating_sub(weighs_before),
+                cover_rays: self.cover_work.rays.saturating_sub(cover_before.rays),
+                cover_weighs: self.cover_work.weighs.saturating_sub(cover_before.weighs),
                 runoff_cells: if runoff_stepped {
                     self.runoff.work().cells as u64
                 } else {
@@ -7034,6 +7045,7 @@ impl Sim {
                 poses_written: self.poses_written.saturating_sub(poses_before),
                 actuator_commands: self.actuator_commands.saturating_sub(commands_before),
             };
+            self.tick_cover = self.cover_work.minus(cover_before);
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
             profile::mark("tick end");
         }

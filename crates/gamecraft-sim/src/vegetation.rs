@@ -583,22 +583,33 @@ pub fn visibility(
     from: [f64; 3],
     to: [f64; 3],
 ) -> f64 {
+    visibility_counted(world, index, species, from, to).0
+}
+
+/// [`visibility`], and what the line looked at ([`ray::Looked`]).
+pub(crate) fn visibility_counted(
+    world: &World,
+    index: Option<&SpatialIndex>,
+    species: &BTreeMap<String, PlantSpecies>,
+    from: [f64; 3],
+    to: [f64; 3],
+) -> (f64, ray::Looked) {
     if species.is_empty() || from.iter().any(|v| !v.is_finite()) {
-        return 1.0;
+        return (1.0, ray::Looked::default());
     }
     let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     if delta.iter().any(|v| !v.is_finite()) {
-        return 1.0;
+        return (1.0, ray::Looked::default());
     }
     let Some(dir) = ray::normalize(delta) else {
-        return 1.0;
+        return (1.0, ray::Looked::default());
     };
     // The length along the unit direction, exact for the axis-aligned cases.
     let reach = dir[0] * delta[0] + dir[1] * delta[1] + dir[2] * delta[2];
     if !(reach.is_finite() && reach > 0.0) {
-        return 1.0;
+        return (1.0, ray::Looked::default());
     }
-    visibility_along(world, index, species, from, dir, reach)
+    visibility_along_counted(world, index, species, from, dir, reach)
 }
 
 /// [`visibility`] along a ray: from `from` along the unit `dir` up to `reach` metres, the
@@ -612,17 +623,34 @@ pub fn visibility_along(
     dir: [f64; 3],
     reach: f64,
 ) -> f64 {
+    visibility_along_counted(world, index, species, from, dir, reach).0
+}
+
+/// [`visibility_along`], and what the line looked at ([`ray::Looked`]): the plants it was
+/// tested against, and how many it went into (a crown it enters, a stretch of a hedge).
+pub(crate) fn visibility_along_counted(
+    world: &World,
+    index: Option<&SpatialIndex>,
+    species: &BTreeMap<String, PlantSpecies>,
+    from: [f64; 3],
+    dir: [f64; 3],
+    reach: f64,
+) -> (f64, ray::Looked) {
     if species.is_empty() || !(reach.is_finite() && reach > 0.0) {
-        return 1.0;
+        return (1.0, ray::Looked::default());
     }
     let leaf_fraction = world.environment.leaf_fraction.unwrap_or(1.0);
     let hedges = has_hedges(species);
     let mut halves: Vec<HalfHedge> = Vec::new();
+    let mut looked = ray::Looked::default();
     let mut depth = |e: &Entity| -> f64 {
+        looked.tested += 1;
         if hedges && in_a_hedge(world, index, e, species, leaf_fraction, &mut halves) {
             return 0.0;
         }
-        depth_in(e, species, leaf_fraction, from, dir, reach)
+        let depth = depth_in(e, species, leaf_fraction, from, dir, reach);
+        looked.met += usize::from(depth > 0.0);
+        depth
     };
     let mut total: f64 = match index.and_then(|i| i.ray_candidates(from, dir, reach)) {
         Some(ids) => ids
@@ -635,16 +663,17 @@ pub fn visibility_along(
     if hedges {
         for leaf in through_hedges(&halves, from, dir, reach) {
             total += leaf.depth;
+            looked.met += 1;
         }
     }
     if total == 0.0 {
-        return 1.0;
+        return (1.0, looked);
     }
     let left = (-total).pexp();
     if left.is_finite() {
-        left.clamp(0.0, 1.0)
+        (left.clamp(0.0, 1.0), looked)
     } else {
-        0.0
+        (0.0, looked)
     }
 }
 

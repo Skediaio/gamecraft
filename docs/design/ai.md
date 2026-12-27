@@ -345,7 +345,20 @@ more round the corners of the solid in the way) and a peek (one, and up to twelv
 that steps sideways). What the behaviours' queries did in the ticks is the tick's work
 (`sim.state`'s `work`: `cover_rays` and `cover_weighs`) and the sums of the run
 (`Sim::cover_rays`, `Sim::cover_weighs`); a `query.cover` of a caller's is a read and counts
-nowhere. The counts are in no hash, and the same on every machine for the same ticks. A bare
+nowhere. The counts are in no hash, and the same on every machine for the same ticks.
+
+**What a line is, and what it asks** (2026-12-26). `Sim::cover_work` and `Sim::tick_cover_work`
+count the same work count by count (`cover::CoverWork`), beside the two a tick's `work` lists
+(those two a wasmcheck scenario pins, so they stay as they are): the searches; every line by
+the question it asks, which add up to the lines — `sight` (the line that names what stands
+between a threat and the eyes or the chest of a place), `relief` (from the highest ground
+within the arrival slack), `leaf` (through the leaves), `way` and `peek` (whether the way, or
+the eyes from a peek, are clear) and `seen` ("does it see me" where the character stands); and
+what the lines look at — `looked`, the entities they are tested against, `met`, those they go
+into, and `boxed`, the boxes they ask whether the line passes through them before any entity
+is tested: every member of every cell of the grid the line crossed, and everything the index
+finds everywhere (the characters). The last is what a line costs before it looks at anything:
+in a town a line asks 110 to 150 boxes and tests 1 to 2 entities, in the open none. A bare
 field with one low wall and one threat, searched 10 m around, is 41 weighs: 33 candidates, and
 the wall's eight places weighed again crouched; and 82 rays of sight besides those of the ways
 and the peeks (`cover_work.rs`). Over a run: a guard behind a low wall for 20 s (`ai-low-wall`)

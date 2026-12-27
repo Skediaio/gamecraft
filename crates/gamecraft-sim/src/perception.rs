@@ -375,7 +375,7 @@ impl Sight<'_> {
                 *kept = by;
             }
         }
-        (blocked, looked)
+        (blocked, looked.tested)
     }
 }
 

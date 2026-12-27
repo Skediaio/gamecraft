@@ -448,15 +448,61 @@ fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// ([`crate::TickWork::cover_rays`], [`crate::TickWork::cover_weighs`]) and the sums of the
 /// run ([`crate::Sim::cover_rays`], [`crate::Sim::cover_weighs`]); a query of a caller's
 /// ([`crate::Sim::cover_counted`]) is a read and counts nowhere. In no hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CoverWork {
-    /// The lines cast.
+    /// The lines asked: the six questions below added up.
     pub rays: u64,
     /// The places weighed.
     pub weighs: u64,
     /// The solids looked at to say which lie near the character and whether a place is free:
     /// what a query costs beside its rays, and what must not grow with the size of the world.
     pub solids: u64,
+    /// The searches: one a query that came to weigh a place.
+    pub searches: u64,
+    /// The lines that name what stands between a threat and a place: to its eyes, and to its
+    /// chest where the eyes are hidden ([`Picker::sight`]). The threat looks for the nearest
+    /// hit, to say which solid gives the cover.
+    pub sight: u64,
+    /// The yes-or-no lines from the highest ground within [`ARRIVAL_SLACK_M`] of a place the
+    /// relief hides ([`Picker::weigh`]).
+    pub relief: u64,
+    /// The lines through the leaves, for the concealment of a place.
+    pub leaf: u64,
+    /// The yes-or-no lines of the way to a place, straight or round a corner.
+    pub way: u64,
+    /// The yes-or-no lines of a peek.
+    pub peek: u64,
+    /// The yes-or-no lines of "does it see me" where the character stands
+    /// ([`sees_body`]).
+    pub seen: u64,
+    /// The entities the lines were tested against: what a line costs, and what must not grow
+    /// with the size of the world. The ground is not an entity.
+    pub looked: u64,
+    /// Of those, the entities the lines met: a line whose box an entity lies on without being
+    /// hit is looked at for nothing (`looked - met`).
+    pub met: u64,
+    /// The boxes the lines asked whether they pass through them, before any entity was tested
+    /// ([`crate::index::Reach::met_by`]): every member of every cell a line crossed, and
+    /// everything found everywhere. What a line costs before it looks at an entity, and what
+    /// the grid's cells decide.
+    pub boxed: u64,
+}
+
+/// The questions a line of a cover query asks ([`CoverWork`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Line {
+    /// The threat's line to the eyes or the chest of a place, naming what is in the way.
+    Sight,
+    /// Whether the threat sees a place from the highest ground within the arrival slack.
+    Relief,
+    /// What the leaves leave of the threat's sight of a place.
+    Leaf,
+    /// Whether the way to a place is clear.
+    Way,
+    /// Whether the eyes see the threat from a peek.
+    Peek,
+    /// Whether a threat sees the character where it stands.
+    Seen,
 }
 
 impl CoverWork {
@@ -465,12 +511,16 @@ impl CoverWork {
         rays: 0,
         weighs: 0,
         solids: 0,
-    };
-
-    /// One ray.
-    const RAY: CoverWork = CoverWork {
-        rays: 1,
-        ..CoverWork::ZERO
+        searches: 0,
+        sight: 0,
+        relief: 0,
+        leaf: 0,
+        way: 0,
+        peek: 0,
+        seen: 0,
+        looked: 0,
+        met: 0,
+        boxed: 0,
     };
 
     /// One weigh.
@@ -478,6 +528,65 @@ impl CoverWork {
         weighs: 1,
         ..CoverWork::ZERO
     };
+
+    /// One search.
+    const SEARCH: CoverWork = CoverWork {
+        searches: 1,
+        ..CoverWork::ZERO
+    };
+
+    /// One line of the question `line`.
+    const fn ray(line: Line) -> CoverWork {
+        // A match, not `==`: comparing is not allowed in a constant function.
+        let (sight, relief, leaf, way, peek, seen) = match line {
+            Line::Sight => (1, 0, 0, 0, 0, 0),
+            Line::Relief => (0, 1, 0, 0, 0, 0),
+            Line::Leaf => (0, 0, 1, 0, 0, 0),
+            Line::Way => (0, 0, 0, 1, 0, 0),
+            Line::Peek => (0, 0, 0, 0, 1, 0),
+            Line::Seen => (0, 0, 0, 0, 0, 1),
+        };
+        CoverWork {
+            rays: 1,
+            sight,
+            relief,
+            leaf,
+            way,
+            peek,
+            seen,
+            ..CoverWork::ZERO
+        }
+    }
+
+    /// So many lines of the question `line`.
+    const fn rays(line: Line, rays: u64) -> CoverWork {
+        let one = Self::ray(line);
+        CoverWork {
+            rays,
+            sight: one.sight * rays,
+            relief: one.relief * rays,
+            leaf: one.leaf * rays,
+            way: one.way * rays,
+            peek: one.peek * rays,
+            seen: one.seen * rays,
+            ..CoverWork::ZERO
+        }
+    }
+
+    /// What the lines looked at.
+    const fn looked_at(looked: ray::Looked) -> CoverWork {
+        CoverWork {
+            looked: looked.tested as u64,
+            met: looked.met as u64,
+            boxed: looked.boxed as u64,
+            ..CoverWork::ZERO
+        }
+    }
+
+    /// One line of the question `line`, and what it looked at.
+    const fn line(line: Line, looked: ray::Looked) -> CoverWork {
+        Self::ray(line).plus(Self::looked_at(looked))
+    }
 
     /// So many solids looked at.
     fn solids(count: usize) -> CoverWork {
@@ -488,12 +597,46 @@ impl CoverWork {
     }
 
     /// The two added, count by count (saturating: a query never overflows).
-    pub fn plus(self, other: CoverWork) -> CoverWork {
+    pub const fn plus(self, other: CoverWork) -> CoverWork {
         CoverWork {
             rays: self.rays.saturating_add(other.rays),
             weighs: self.weighs.saturating_add(other.weighs),
             solids: self.solids.saturating_add(other.solids),
+            searches: self.searches.saturating_add(other.searches),
+            sight: self.sight.saturating_add(other.sight),
+            relief: self.relief.saturating_add(other.relief),
+            leaf: self.leaf.saturating_add(other.leaf),
+            way: self.way.saturating_add(other.way),
+            peek: self.peek.saturating_add(other.peek),
+            seen: self.seen.saturating_add(other.seen),
+            looked: self.looked.saturating_add(other.looked),
+            met: self.met.saturating_add(other.met),
+            boxed: self.boxed.saturating_add(other.boxed),
         }
+    }
+
+    /// `other` taken away, count by count (saturating at nothing): what was done since.
+    pub fn minus(self, other: CoverWork) -> CoverWork {
+        CoverWork {
+            rays: self.rays.saturating_sub(other.rays),
+            weighs: self.weighs.saturating_sub(other.weighs),
+            solids: self.solids.saturating_sub(other.solids),
+            searches: self.searches.saturating_sub(other.searches),
+            sight: self.sight.saturating_sub(other.sight),
+            relief: self.relief.saturating_sub(other.relief),
+            leaf: self.leaf.saturating_sub(other.leaf),
+            way: self.way.saturating_sub(other.way),
+            peek: self.peek.saturating_sub(other.peek),
+            seen: self.seen.saturating_sub(other.seen),
+            looked: self.looked.saturating_sub(other.looked),
+            met: self.met.saturating_sub(other.met),
+            boxed: self.boxed.saturating_sub(other.boxed),
+        }
+    }
+
+    /// What a line of the question `line` cast `rays` times looked at in all.
+    pub(crate) fn lines(line: Line, rays: u64, looked: ray::Looked) -> CoverWork {
+        Self::rays(line, rays).plus(Self::looked_at(looked))
     }
 }
 
@@ -628,7 +771,8 @@ pub(crate) fn evaluate(
         threats: &threats,
         seated,
         stopped: Cell::new(None),
-        work: Cell::new(CoverWork::ZERO),
+        // The search itself, then what it did.
+        work: Cell::new(CoverWork::SEARCH),
     };
     let found = picker.run();
     crate::profile::mark("cover: the rest");
@@ -1436,7 +1580,10 @@ impl Picker<'_> {
                 let Some(bit) = u32::try_from(i).ok().and_then(|i| 1u32.checked_shl(i)) else {
                     continue;
                 };
-                if by_relief & bit != 0 && (self.sees(t, eyes_short) || self.sees(t, chest_short)) {
+                if by_relief & bit != 0
+                    && (self.sees(t, eyes_short, Line::Relief)
+                        || self.sees(t, chest_short, Line::Relief))
+                {
                     hidden = hidden.saturating_sub(1);
                 }
             }
@@ -1486,9 +1633,8 @@ impl Picker<'_> {
     /// The threat's line of sight to `to` ([`ray::line_of_sight_in`]): the solid in the way,
     /// if a shape or model blocks it. The threat and the character itself block nothing.
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
-        self.count(CoverWork::RAY);
         let me = self.ask.me;
-        let sight = ray::line_of_sight_standing(
+        let (sight, looked) = ray::line_of_sight_standing_counted(
             self.world,
             self.heights,
             self.standing,
@@ -1496,21 +1642,23 @@ impl Picker<'_> {
             to,
             |id| Some(id) == me || Some(id) == t.entity,
         );
+        self.count(CoverWork::line(Line::Sight, looked));
         crate::profile::mark("cover: rays of sight");
         sight
     }
 
     /// Whether the threat sees `to`: a clear line of sight, the threat and the character
-    /// itself blocking nothing.
-    fn sees(&self, t: &Threat, to: [f64; 3]) -> bool {
+    /// itself blocking nothing. A yes-or-no line of the question `line`: done at the first
+    /// thing in the way.
+    fn sees(&self, t: &Threat, to: [f64; 3], line: Line) -> bool {
         let Some(standing) = self.standing else {
             return self.sight(t, to).is_some_and(|s| s.blocked_by.is_none());
         };
-        self.count(CoverWork::RAY);
+        self.count(CoverWork::ray(line));
         let me = self.ask.me;
         let skip = |id| Some(id) == me || Some(id) == t.entity;
         let mut stopped = self.stopped.get();
-        let open = is_open(
+        let (open, looked) = is_open(
             self.world,
             self.heights,
             standing,
@@ -1519,6 +1667,7 @@ impl Picker<'_> {
             &mut stopped,
         );
         self.stopped.set(stopped);
+        self.count(CoverWork::looked_at(looked));
         crate::profile::mark("cover: rays of sight");
         open
     }
@@ -1545,8 +1694,15 @@ impl Picker<'_> {
                 let seen = [eyes, chest]
                     .into_iter()
                     .map(|to| {
-                        self.count(CoverWork::RAY);
-                        vegetation::visibility(self.world, self.index, self.plants, t.point, to)
+                        let (seen, looked) = vegetation::visibility_counted(
+                            self.world,
+                            self.index,
+                            self.plants,
+                            t.point,
+                            to,
+                        );
+                        self.count(CoverWork::line(Line::Leaf, looked));
+                        seen
                     })
                     .fold(0.0, f64::max);
                 if seen.is_finite() { 1.0 - seen } else { 0.0 }
@@ -1566,10 +1722,13 @@ impl Picker<'_> {
         let me = self.ask.me;
         let from = [a[0], a[1] + KNEE_HEIGHT_M, a[2]];
         let to = [b[0], b[1] + KNEE_HEIGHT_M, b[2]];
-        self.count(CoverWork::RAY);
-        match ray::line_of_sight_standing(self.world, None, self.standing, from, to, |id| {
-            Some(id) == me || self.solids.of_owner(id).next().is_none()
-        }) {
+        let skip = |id: EntityId| Some(id) == me || self.solids.of_owner(id).next().is_none();
+        // Without the index as the lines of a moment ask it, the whole question is asked: the
+        // way is a line of this query all the same.
+        let (sight, looked) =
+            ray::line_of_sight_standing_counted(self.world, None, self.standing, from, to, skip);
+        self.count(CoverWork::line(Line::Way, looked));
+        match sight {
             Some(s) => match s.blocked_by {
                 None => Ok(()),
                 Some(found) => Err(found.entity),
@@ -1584,11 +1743,13 @@ impl Picker<'_> {
         let Some(standing) = self.standing else {
             return self.clear(a, b).is_ok();
         };
-        self.count(CoverWork::RAY);
+        self.count(CoverWork::ray(Line::Way));
         let me = self.ask.me;
         let skip = |id| Some(id) == me || self.solids.of_owner(id).next().is_none();
         let line = [a, b].map(|p| [p[0], p[1] + KNEE_HEIGHT_M, p[2]]);
-        is_open(self.world, None, standing, line, &skip, stopped)
+        let (open, looked) = is_open(self.world, None, standing, line, &skip, stopped);
+        self.count(CoverWork::looked_at(looked));
+        open
     }
 
     /// Whether it can walk to `to`, round which corners (one or two of the solid in the way),
@@ -1660,7 +1821,7 @@ impl Picker<'_> {
     fn peek(&self, p: [f64; 3], eye_m: f64) -> Option<[f64; 3]> {
         let t = self.threats.first()?;
         let eye = |f: [f64; 3]| [f[0], f[1] + eye_m, f[2]];
-        if self.sees(t, eye(p)) {
+        if self.sees(t, eye(p), Line::Peek) {
             return Some(p);
         }
         let (dx, dz) = (t.point[0] - p[0], t.point[2] - p[2]);
@@ -1682,7 +1843,7 @@ impl Picker<'_> {
                 {
                     continue;
                 }
-                if self.sees(t, eye(r)) {
+                if self.sees(t, eye(r), Line::Peek) {
                     return Some(q);
                 }
             }
@@ -1693,7 +1854,7 @@ impl Picker<'_> {
 
 /// Whether nothing stands on the line `[from, to]` but those `skip` names: yes or no, done at the
 /// first thing it stops at ([`ray::is_blocked`]). `stopped` is what a line like it stopped at,
-/// asked first, and is left as what this one stopped at.
+/// asked first, and is left as what this one stopped at. With what the line looked at.
 fn is_open(
     world: &World,
     heights: Option<&HeightField>,
@@ -1701,22 +1862,22 @@ fn is_open(
     [from, to]: [[f64; 3]; 2],
     skip: &dyn Fn(EntityId) -> bool,
     stopped: &mut Option<EntityId>,
-) -> bool {
+) -> (bool, ray::Looked) {
     let between = ray::Between {
         skip,
         everywhere: standing.everywhere,
         last: *stopped,
     };
-    let (blocked, by, _) = ray::is_blocked(world, heights, standing.index, from, to, &between);
+    let (blocked, by, looked) = ray::is_blocked(world, heights, standing.index, from, to, &between);
     if by.is_some() {
         *stopped = by;
     }
-    !blocked
+    (!blocked, looked)
 }
 
 /// Whether the threat `t` sees a body with its eyes and its chest where they are given, as the
 /// query weighs a place: a clear line to either, the threat and `me` itself blocking nothing;
-/// and the rays it cast to say so (one when it sees the eyes, else two).
+/// and the work of the lines it cast to say so (one when it sees the eyes, else two).
 pub(crate) fn sees_body(
     world: &World,
     heights: Option<&HeightField>,
@@ -1727,11 +1888,16 @@ pub(crate) fn sees_body(
 ) -> (bool, CoverWork) {
     let skip = |id| id == me || Some(id) == t.entity;
     let mut stopped = None;
-    let mut sees = |to| is_open(world, heights, standing, [t.point, to], &skip, &mut stopped);
+    let mut looked = ray::Looked::default();
+    let mut sees = |to| {
+        let (open, found) = is_open(world, heights, standing, [t.point, to], &skip, &mut stopped);
+        looked = looked.plus(found);
+        open
+    };
     if sees(eyes) {
-        return (true, CoverWork::RAY);
+        return (true, CoverWork::line(Line::Seen, looked));
     }
-    (sees(chest), CoverWork::RAY.plus(CoverWork::RAY))
+    (sees(chest), CoverWork::lines(Line::Seen, 2, looked))
 }
 
 /// Sorts best first; equal scores (and any score that is not a number, last) keep their
@@ -1748,6 +1914,12 @@ fn score_key(c: &CoverPoint) -> f64 {
         c.score
     }
 }
+
+/// The search as it was before its lines were made fewer and cheaper: for the tests only,
+/// the reference [`evaluate`] is held against, answer for answer.
+#[cfg(test)]
+#[path = "cover_reference.rs"]
+pub(crate) mod reference;
 
 #[cfg(test)]
 mod tests {

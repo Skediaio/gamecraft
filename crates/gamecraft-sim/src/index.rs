@@ -356,8 +356,15 @@ pub(crate) enum Reach {
     Within([f64; 3], [f64; 3]),
     /// Not known, or not kept: any ray through its cells may meet it.
     Anywhere,
-    /// A plant and nothing else: leaves, which no line of sight stops at.
+    /// A plant of a hedge kind and nothing else: leaves, which no line of sight stops at, read
+    /// with those of its neighbours in the hedge, from each plant half way to the next
+    /// ([`crate::vegetation`]). Any ray through its cells may pass that slab, so it is looked
+    /// at wherever its cells are crossed.
     Leaves,
+    /// A plant that stands on its own, in this box from the ground it stands on to the top of
+    /// its crown: looked at for its leaves and its trunk by a ray that passes through the box,
+    /// and no line of sight stops at it.
+    Plant([f64; 3], [f64; 3]),
 }
 
 /// How much wider than the member its box is, metres: far more than the rounding of a hit.
@@ -367,8 +374,10 @@ impl Reach {
     /// The box of `e`. Kept only for what the index is told of whenever it moves: a door
     /// swings, an item is picked up and laid down and a character walks without it, so any ray
     /// may meet those; so it may a rigid body, which a query of what moves meets by the
-    /// collider of the physics, a road, whose ground the terrain says, and a plant, whose
-    /// leaves are read with those of its neighbours in a hedge.
+    /// collider of the physics, and a road, whose ground the terrain says. A plant of a
+    /// hedge kind is [`Reach::Leaves`]: its leaves are read with those of its neighbours. A
+    /// plant that stands on its own gets the box of [`Reach::plant`] where it is put in
+    /// ([`SpatialIndex::insert`]), which says no line of sight stops at it.
     fn of(world: &World, e: &Entity, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
         if e.plant().is_some() && e.shape().is_none() && e.model().is_none() && e.road().is_none() {
             return Reach::Leaves;
@@ -403,35 +412,137 @@ impl Reach {
         }
     }
 
+    /// The box a ray must pass through to meet the plant `e`, of the species `species`, where
+    /// it stands: its `footprint` on the ground, from the ground it stands on to the top of
+    /// its crown ([`crate::vegetation::crown`]) or of its trunk
+    /// ([`crate::felling::trunk_of`]), the plant's growth and the entity's scale applied.
+    /// Everything a ray reads of the plant lies in it: its crown, its trunk, the cylinder a
+    /// query hits a whole plant as. `Anywhere` where that is not so: a trunk wider than the
+    /// footprint, or a number that is not one.
+    fn plant(e: &Entity, species: &PlantSpecies, footprint: Option<([f64; 2], [f64; 2])>) -> Reach {
+        let (Some(plant), Some((lo, hi))) = (e.plant(), footprint) else {
+            return Reach::Anywhere;
+        };
+        let [x, y, z] = e.position;
+        let size = plant.growth * e.scale.middle();
+        let reach = |of: f64| of * size;
+        let [width, height] = species.size_m;
+        // The trunk of a species that has one; the footprint is the crown's width.
+        let trunk = reach(species.trunk_radius_m.unwrap_or(0.0));
+        let top = reach(height).max(reach(species.crown_base_m));
+        // The trunk stands within the footprint, on both axes.
+        let holds = |from: f64, at: f64, to: f64| at - from >= trunk && to - at >= trunk;
+        let m = BOX_MARGIN_M;
+        let inside = y.is_finite()
+            && top.is_finite()
+            && top >= 0.0
+            && trunk.is_finite()
+            && trunk >= 0.0
+            && reach(width).is_finite()
+            && holds(lo[0], x, hi[0])
+            && holds(lo[1], z, hi[1]);
+        if !inside {
+            return Reach::Anywhere;
+        }
+        Reach::Plant(
+            [lo[0] - m, y - m, lo[1] - m],
+            [hi[0] + m, y + top + m, hi[1] + m],
+        )
+    }
+
+    /// Whether a line of sight may stop at it: every member but a plant, whose leaves no line
+    /// stops at ([`Reach::Leaves`], [`Reach::Plant`]).
+    fn stops_a_line(&self) -> bool {
+        !matches!(self, Reach::Leaves | Reach::Plant(..))
+    }
+
     /// Whether the upright box from the corner `lo` to the corner `hi` may meet it.
     fn meets(&self, lo: [f64; 3], hi: [f64; 3]) -> bool {
-        let Reach::Within(low, high) = self else {
-            return true;
+        let (low, high) = match self {
+            Reach::Within(low, high) | Reach::Plant(low, high) => (low, high),
+            _ => return true,
         };
         // Apart on one axis; a corner that is no number is apart from nothing.
         !(lo.iter().zip(high).any(|(lo, high)| lo > high)
             || hi.iter().zip(low).any(|(hi, low)| hi < low))
     }
 
-    /// Whether the segment from `origin` along `dir` up to `max_m` may meet it.
+    /// Whether the segment from `origin` along `dir` up to `max_m` may meet it, with a
+    /// division on each axis: what [`Reach::met_along`] answers is held against in the tests.
+    #[cfg(test)]
     pub(crate) fn met_by(&self, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> bool {
-        let Reach::Within(lo, hi) = self else {
-            return true;
-        };
-        let (mut from, mut to) = (0.0f64, max_m);
-        for ((o, d), (lo, hi)) in origin.iter().zip(&dir).zip(lo.iter().zip(hi)) {
-            if *d == 0.0 {
-                if o < lo || o > hi {
-                    return false;
-                }
-                continue;
-            }
-            let (a, b) = ((lo - o) / d, (hi - o) / d);
-            from = from.max(a.min(b));
-            to = to.min(a.max(b));
-        }
-        from <= to
+        self.met_along(&Line::new(origin, dir, max_m))
     }
+
+    /// Whether the line `line` may meet it: where it enters the box and where it leaves, on
+    /// each axis, with the line's own numbers worked out once ([`Line`]). The same boxes
+    /// [`Reach::met_by`] names, but for a line that passes within a rounding of a box's edge;
+    /// every box keeps a centimetre ([`BOX_MARGIN_M`]) around anything a ray can hit, so what
+    /// is hit is the same.
+    pub(crate) fn met_along(&self, line: &Line) -> bool {
+        let (lo, hi) = match self {
+            Reach::Within(lo, hi) | Reach::Plant(lo, hi) => (*lo, *hi),
+            _ => return true,
+        };
+        // Axis by axis, with no iterator between them: a line through a district asks
+        // hundreds of boxes, and the walk of a chain of zips cost more than the arithmetic.
+        let [ox, oy, oz] = line.origin;
+        let [dx, dy, dz] = line.dir;
+        let [ix, iy, iz] = line.inv;
+        let [lx, ly, lz] = lo;
+        let [hx, hy, hz] = hi;
+        let (mut from, mut to) = (0.0f64, line.max_m);
+        slab(ox, dx, ix, lx, hx, &mut from, &mut to)
+            && slab(oy, dy, iy, ly, hy, &mut from, &mut to)
+            && slab(oz, dz, iz, lz, hz, &mut from, &mut to)
+            && from <= to
+    }
+}
+
+/// A line through the index as its boxes are asked ([`Reach::met_along`]): where it starts,
+/// its unit direction, how far it is asked, and on each axis the reciprocal of its direction
+/// (0 where the direction is), worked out once for the many boxes a line asks. A box is asked
+/// with two multiplications where it was with two divisions (2026-12-26: a line through a
+/// district asked 187 boxes and spent two thirds of its time on them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Line {
+    /// Where the line starts.
+    pub origin: [f64; 3],
+    /// Its unit direction.
+    pub dir: [f64; 3],
+    /// How far it is asked, metres.
+    pub max_m: f64,
+    /// `1 / dir` on each axis, 0 where the direction is.
+    inv: [f64; 3],
+}
+
+impl Line {
+    /// The line from `origin` along the unit `dir`, asked up to `max_m`.
+    pub(crate) fn new(origin: [f64; 3], dir: [f64; 3], max_m: f64) -> Line {
+        let inv = dir.map(|d| if d == 0.0 { 0.0 } else { 1.0 / d });
+        Line {
+            origin,
+            dir,
+            max_m,
+            inv,
+        }
+    }
+}
+
+/// One axis of the slab test ([`Reach::met_along`]): the line is at `o` on the axis, goes
+/// `d` along it (`inv` its reciprocal, 0 where `d` is), and the box spans `lo` to `hi`. The
+/// stretch of the line that may lie in the box narrows from `from` to `to` (in metres along
+/// the line); `false` where the line is beside the box on this axis.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn slab(o: f64, d: f64, inv: f64, lo: f64, hi: f64, from: &mut f64, to: &mut f64) -> bool {
+    if d == 0.0 {
+        return o >= lo && o <= hi;
+    }
+    let (a, b) = ((lo - o) * inv, (hi - o) * inv);
+    *from = from.max(a.min(b));
+    *to = to.min(a.max(b));
+    true
 }
 
 /// How high what a ray meets of `e` reaches, from its lowest point to its highest: its shape
@@ -645,7 +756,20 @@ impl SpatialIndex {
             Placed::Everywhere => (Place::Everywhere, Vec::new()),
             Placed::Cells(cells) => (Place::Cells, cells),
         };
-        let reach = Reach::of(world, e, footprint);
+        // A plant and nothing else: of a hedge kind its leaves are one slab with those of its
+        // neighbours, so any ray through its cells may read it; on its own it is met through
+        // the box around its crown, as a shape is through its box, so a leaf line looks at
+        // the plants whose box it passes only (2026-12-26: before, every plant of every cell
+        // it crossed).
+        let alone = e
+            .plant()
+            .filter(|_| e.shape().is_none() && e.model().is_none() && e.road().is_none())
+            .and_then(|plant| self.plants.get(&plant.species))
+            .filter(|species| !species.hedge);
+        let reach = match alone {
+            Some(species) => Reach::plant(e, species, footprint),
+            None => Reach::of(world, e, footprint),
+        };
         // The world holds at most a million entities: a member always fits.
         let Some(slot) = self
             .free
@@ -793,30 +917,53 @@ impl SpatialIndex {
         dir: [f64; 3],
         max_m: f64,
     ) -> Option<Vec<EntityId>> {
-        self.candidates_with(self.everywhere(), origin, dir, max_m)
+        self.ray_candidates_counted(origin, dir, max_m).0
     }
 
-    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere.
-    fn candidates_with(
+    /// [`SpatialIndex::ray_candidates`], and how many boxes the cells it crossed asked
+    /// ([`Reach::met_by`]): what a line costs beside the entities it tests. What is found
+    /// everywhere is added without a box: the index keeps none for it ([`Standing`] does).
+    pub(crate) fn ray_candidates_counted(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        max_m: f64,
+    ) -> (Option<Vec<EntityId>>, usize) {
+        let (found, boxed) = self.candidates_counted(self.everywhere(), origin, dir, max_m);
+        (found.map(|(ids, _)| ids), boxed)
+    }
+
+    /// [`SpatialIndex::ray_candidates`] with `everywhere` for what is found everywhere, and
+    /// how many boxes the cells crossed asked: `None` (and no count) when walking the cells
+    /// would be more work than looking at every entity.
+    fn candidates_counted(
         &self,
         everywhere: impl Iterator<Item = EntityId>,
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
-    ) -> Option<Vec<EntityId>> {
+    ) -> (Option<(Vec<EntityId>, usize)>, usize) {
         let mut out = Vec::new();
-        self.walk(origin, dir, max_m, |slots| {
+        let mut boxed = 0usize;
+        let line = Line::new(origin, dir, max_m);
+        let walked = self.walk(origin, dir, max_m, |slots| {
             out.extend(
                 self.members_of(slots)
-                    .filter(|m| m.reach.met_by(origin, dir, max_m))
+                    .filter(|m| {
+                        boxed += 1;
+                        m.reach.met_along(&line)
+                    })
                     .map(|m| m.id),
             );
             true
-        })?;
+        });
+        if walked.is_none() {
+            return (None, boxed);
+        }
         out.extend(everywhere);
         out.sort_unstable();
         out.dedup();
-        Some(out)
+        (Some((out, boxed)), boxed)
     }
 
     /// The members in the cells a ray from `origin` along the unit `dir` up to `max_m` crosses,
@@ -825,18 +972,26 @@ impl SpatialIndex {
     /// found everywhere are not among them ([`SpatialIndex::standing_everywhere`]). `None` when
     /// walking the cells would be more work than looking at every entity: then what it visited
     /// is not all.
-    pub(crate) fn along(
+    pub(crate) fn along_counted(
         &self,
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
         mut visit: impl FnMut(EntityId) -> bool,
-    ) -> Option<()> {
-        self.walk(origin, dir, max_m, |slots| {
+    ) -> (Option<()>, usize) {
+        let mut boxed = 0usize;
+        let line = Line::new(origin, dir, max_m);
+        let walked = self.walk(origin, dir, max_m, |slots| {
             self.members_of(slots)
-                .filter(|m| m.reach != Reach::Leaves && m.reach.met_by(origin, dir, max_m))
+                .filter(|m| {
+                    m.reach.stops_a_line() && {
+                        boxed += 1;
+                        m.reach.met_along(&line)
+                    }
+                })
                 .all(|m| visit(m.id))
-        })
+        });
+        (walked, boxed)
     }
 
     /// The members found everywhere, each with its box: for a character the one around it as it
@@ -1023,13 +1178,20 @@ impl Standing<'_> {
         origin: [f64; 3],
         dir: [f64; 3],
         max_m: f64,
-    ) -> Option<Vec<EntityId>> {
+    ) -> (Option<Vec<EntityId>>, usize) {
+        // The boxes asked: those found everywhere, then those of the cells crossed.
+        let mut boxed = 0usize;
+        let line = Line::new(origin, dir, max_m);
         let near = self
             .everywhere
             .iter()
-            .filter(|(_, reach)| reach.met_by(origin, dir, max_m))
+            .filter(|(_, reach)| {
+                boxed += 1;
+                reach.met_along(&line)
+            })
             .map(|(id, _)| *id);
-        self.index.candidates_with(near, origin, dir, max_m)
+        let (found, cells) = self.index.candidates_counted(near, origin, dir, max_m);
+        (found.map(|(ids, _)| ids), boxed.saturating_add(cells))
     }
 }
 
@@ -1195,7 +1357,7 @@ mod tests {
                 let dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
                 let max_m = dir.iter().map(|v| v * v).sum::<f64>().sqrt();
                 let dir = dir.map(|v| v / max_m);
-                looked += standing.ray_candidates(from, dir, max_m).unwrap().len();
+                looked += standing.ray_candidates(from, dir, max_m).0.unwrap().len();
                 without += index.ray_candidates(from, dir, max_m).unwrap().len();
             }
         }
@@ -1313,6 +1475,411 @@ mod tests {
             })
             .unwrap();
         assert!(footprint(&world, world.entity(other).unwrap()).is_none());
+    }
+
+    /// A plant that stands on its own is met through the box around its crown: a line for the
+    /// leaves looks at the plants whose box it passes, not at every plant of the cells it
+    /// crosses (2026-12-26: before, every plant of every 32 m cell it crossed, 23 where 3 were
+    /// on the line), and reads what a walk over every plant reads, to the bit. A plant of a
+    /// hedge kind is looked at wherever its cells are crossed still: its leaves are one slab
+    /// with those of its neighbours, and a line between two of them is read the same.
+    #[test]
+    fn a_line_for_the_leaves_looks_at_the_plants_whose_box_it_passes() {
+        let bush = PlantSpecies {
+            size_m: [3.0, 3.0],
+            crown_base_m: 0.0,
+            trunk_radius_m: None,
+            density_per_m: 4.0,
+            deciduous: false,
+            hedge: false,
+        };
+        let hedge = PlantSpecies {
+            size_m: [0.6, 1.8],
+            crown_base_m: 0.0,
+            trunk_radius_m: None,
+            density_per_m: 6.0,
+            deciduous: false,
+            hedge: true,
+        };
+        let mut species = BTreeMap::from([("bush".to_string(), bush)]);
+        let mut world = World::new("wood", 3);
+        let plant = |world: &mut World, species: &str, at: [f64; 3]| {
+            world
+                .add_entity(EntityDraft {
+                    position: at,
+                    components: vec![Component::Plant(Plant {
+                        species: species.to_string(),
+                        seed: 0,
+                        growth: 1.0,
+                        leaf_density_per_m: None,
+                        felled: None,
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap()
+        };
+        // Twenty bushes over the three cells the line crosses, in rows clear of it, and three
+        // on it.
+        for i in 0..5 {
+            for z in [3.0, 8.0, 23.0, 28.0] {
+                plant(&mut world, "bush", [-8.0 + 10.0 * f64::from(i), 0.0, z]);
+            }
+        }
+        for x in [-4.0, 9.0, 25.0] {
+            plant(&mut world, "bush", [x, 0.0, 16.0]);
+        }
+        let index = SpatialIndex::build_with_plants(&world, Arc::new(species.clone()));
+        let (from, to) = ([-10.0, 1.2, 16.0], [42.0, 1.2, 16.0]);
+        let (seen, looked) =
+            crate::vegetation::visibility_counted(&world, Some(&index), &species, from, to);
+        assert_eq!(
+            looked.tested, 3,
+            "the bushes on the line, not those around it"
+        );
+        assert_eq!(looked.met, 3, "and the line goes into each of the three");
+        assert_eq!(
+            seen,
+            crate::vegetation::visibility(&world, None, &species, from, to)
+        );
+        // A line over the rows beside it: no bush at all.
+        let beside = ([-10.0, 1.2, 13.5], [42.0, 1.2, 13.5]);
+        let (seen, looked) = crate::vegetation::visibility_counted(
+            &world,
+            Some(&index),
+            &species,
+            beside.0,
+            beside.1,
+        );
+        assert_eq!((looked.tested, seen), (0, 1.0));
+        // A hedge of segments 0.8 m apart with one missing (a gap of 1.6 m: one hedge still,
+        // [`crate::vegetation::HEDGE_GAP_M`]), and a line that crosses it aslant, one through
+        // the gap and one along it.
+        species.insert("hedge".to_string(), hedge);
+        for k in 0..24 {
+            if k == 10 {
+                continue;
+            }
+            plant(&mut world, "hedge", [-6.0 + 0.8 * f64::from(k), 0.0, 24.0]);
+        }
+        let index = SpatialIndex::build_with_plants(&world, Arc::new(species.clone()));
+        for (from, to) in [
+            ([-10.0, 1.0, 20.0], [42.0, 1.0, 27.0]),
+            ([2.0, 1.0, 27.0], [2.0, 1.0, 20.0]),
+            ([-10.0, 1.0, 24.0], [42.0, 1.0, 24.0]),
+        ] {
+            let seen = crate::vegetation::visibility(&world, Some(&index), &species, from, to);
+            assert_eq!(
+                seen,
+                crate::vegetation::visibility(&world, None, &species, from, to),
+                "{from:?} to {to:?}"
+            );
+        }
+        let seen = crate::vegetation::visibility(
+            &world,
+            Some(&index),
+            &species,
+            [-10.0, 1.0, 24.0],
+            [42.0, 1.0, 24.0],
+        );
+        assert!(seen < 0.5, "along a hedge little is seen: {seen}");
+    }
+
+    /// A box asked with the line's reciprocals ([`Reach::met_along`]) is the box asked with
+    /// its divisions ([`Reach::met_by`]): over lines of every kind, a line that starts inside
+    /// the box, one that runs along a face, one beside it, one behind it, one on the axes.
+    #[test]
+    fn a_box_is_the_same_asked_with_the_reciprocals_of_the_line() {
+        let mut rng = gamecraft_math::Rng::new(5);
+        fn place(rng: &mut gamecraft_math::Rng) -> [Reach; 4] {
+            let c = [
+                rng.range(-50.0, 50.0),
+                rng.range(-3.0, 12.0),
+                rng.range(-50.0, 50.0),
+            ];
+            let half = [
+                rng.range(0.0, 9.0),
+                rng.range(0.0, 5.0),
+                rng.range(0.0, 9.0),
+            ];
+            let (lo, hi) = (
+                [c[0] - half[0], c[1] - half[1], c[2] - half[2]],
+                [c[0] + half[0], c[1] + half[1], c[2] + half[2]],
+            );
+            [
+                Reach::Within(lo, hi),
+                Reach::Plant(lo, hi),
+                Reach::Anywhere,
+                Reach::Leaves,
+            ]
+        }
+        let mut asked = 0;
+        for i in 0..20_000 {
+            let boxes = place(&mut rng);
+            let mut from = [
+                rng.range(-60.0, 60.0),
+                rng.range(-5.0, 15.0),
+                rng.range(-60.0, 60.0),
+            ];
+            let mut to = [
+                rng.range(-60.0, 60.0),
+                rng.range(-5.0, 15.0),
+                rng.range(-60.0, 60.0),
+            ];
+            match i % 7 {
+                // On an axis, and the other two.
+                1 => to = [from[0] + rng.range(-70.0, 70.0), from[1], from[2]],
+                2 => to = [from[0], from[1] + rng.range(-20.0, 20.0), from[2]],
+                3 => to = [from[0], from[1], from[2] + rng.range(-70.0, 70.0)],
+                // Into the first box, and from inside it.
+                4 => {
+                    let Reach::Within(lo, hi) = boxes[0] else {
+                        continue;
+                    };
+                    to = [
+                        (lo[0] + hi[0]) / 2.0,
+                        (lo[1] + hi[1]) / 2.0,
+                        (lo[2] + hi[2]) / 2.0,
+                    ];
+                }
+                5 => {
+                    let Reach::Within(lo, hi) = boxes[0] else {
+                        continue;
+                    };
+                    let inside = [
+                        (lo[0] + hi[0]) / 2.0,
+                        (lo[1] + hi[1]) / 2.0,
+                        (lo[2] + hi[2]) / 2.0,
+                    ];
+                    to = [inside[0] + 30.0, inside[1] + 0.5, inside[2] - 20.0];
+                }
+                // Along a face of the first box: half a centimetre within its margin and
+                // a centimetre without.
+                6 => {
+                    let Reach::Within(lo, hi) = boxes[0] else {
+                        continue;
+                    };
+                    let y = lo[1] - if i % 14 == 6 { 0.005 } else { 0.02 };
+                    let z = (lo[2] + hi[2]) / 2.0;
+                    from = [lo[0] - 20.0, y, z];
+                    to = [hi[0] + 20.0, y, z];
+                }
+                _ => {}
+            }
+            let Some(dir) =
+                crate::ray::normalize([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+            else {
+                continue;
+            };
+            let reach = rng.range(0.0, 200.0);
+            let line = Line::new(from, dir, reach);
+            for reach_of in boxes {
+                assert_eq!(
+                    reach_of.met_by(from, dir, reach),
+                    reach_of.met_along(&line),
+                    "{reach_of:?} from {from:?} along {dir:?} up to {reach}"
+                );
+                asked += 1;
+            }
+        }
+        assert!(asked > 70_000, "{asked}");
+    }
+
+    /// What a line through a district costs, part by part (`MEN` characters with a shape stand
+    /// in it; 0 without): the walk over the cells, their members' boxes, the characters' boxes,
+    /// and the whole line. A measurement for a report, not asserted: a shared build server's
+    /// clock is not one. The members' boxes are asked twice, with the divisions
+    /// ([`Reach::met_by`]) and with the line's reciprocals ([`Reach::met_along`]), on the same
+    /// lines.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_line_through_a_district_costs() {
+        use gamecraft_math::Rng;
+        use std::time::Instant;
+        let mut world = World::new("district", 5);
+        let mut rng = Rng::new(11);
+        let solid = |world: &mut World, size: [f64; 3], at: [f64; 2]| {
+            world
+                .add_entity(EntityDraft {
+                    position: [at[0], 0.0, at[1]],
+                    components: vec![Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size,
+                        solid: true,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        };
+        for i in -5..5 {
+            for j in -5..5 {
+                let (cx, cz) = ((f64::from(i) + 0.5) * 20.0, (f64::from(j) + 0.5) * 20.0);
+                solid(&mut world, [12.0, 6.0, 12.0], [cx, cz]);
+                for _ in 0..12 {
+                    let along = rng.range(-7.5, 7.5);
+                    let off = if rng.range(0.0, 1.0) < 0.5 { -7.5 } else { 7.5 };
+                    let at = if rng.range(0.0, 1.0) < 0.5 {
+                        [cx + along, cz + off]
+                    } else {
+                        [cx + off, cz + along]
+                    };
+                    let tall = if rng.range(0.0, 1.0) < 0.5 { 1.0 } else { 1.9 };
+                    solid(&mut world, [rng.range(0.5, 2.0), tall, 0.4], at);
+                }
+            }
+        }
+        let men = std::env::var("MEN")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        for _ in 0..men {
+            world
+                .add_entity(EntityDraft {
+                    position: [rng.range(-95.0, 95.0), 0.0, rng.range(-95.0, 95.0)],
+                    components: vec![
+                        Component::Character(gamecraft_world::Character::default()),
+                        Component::Shape(Shape {
+                            kind: ShapeKind::Box,
+                            size: [0.5, 1.8, 0.3],
+                            solid: false,
+                            ..Shape::default()
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let index = SpatialIndex::build(&world);
+        let everywhere = index.standing_everywhere(&world);
+        let standing = Standing {
+            index: &index,
+            everywhere: &everywhere,
+        };
+        let mut lines = Vec::new();
+        for _ in 0..2000 {
+            let from = [
+                rng.range(-95.0, 95.0),
+                rng.range(0.8, 2.2),
+                rng.range(-95.0, 95.0),
+            ];
+            let to = [
+                rng.range(-95.0, 95.0),
+                rng.range(0.8, 2.2),
+                rng.range(-95.0, 95.0),
+            ];
+            let Some(dir) =
+                crate::ray::normalize([to[0] - from[0], to[1] - from[1], to[2] - from[2]])
+            else {
+                continue;
+            };
+            let (dx, dy, dz) = (to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+            let reach = (dx * dx + dy * dy + dz * dz).sqrt();
+            lines.push((from, to, dir, reach));
+        }
+        let full = |from: [f64; 3], to: [f64; 3]| {
+            crate::ray::line_of_sight_standing_counted(
+                &world,
+                None,
+                Some(standing),
+                from,
+                to,
+                |_| false,
+            )
+        };
+        let candidates =
+            |from: [f64; 3], dir: [f64; 3], reach: f64| standing.ray_candidates(from, dir, reach);
+        let men_only = |from: [f64; 3], dir: [f64; 3], reach: f64| {
+            standing
+                .everywhere
+                .iter()
+                .filter(|(_, r)| r.met_by(from, dir, reach))
+                .count()
+        };
+        let walk_only =
+            |from: [f64; 3], dir: [f64; 3], reach: f64| index.walk(from, dir, reach, |_| true);
+        let walk_members = |from: [f64; 3], dir: [f64; 3], reach: f64| {
+            index.walk(from, dir, reach, |slots| {
+                for m in slots
+                    .iter()
+                    .filter_map(|s| index.members.get(*s as usize).and_then(Option::as_ref))
+                {
+                    std::hint::black_box(m.reach.met_by(from, dir, reach));
+                }
+                true
+            })
+        };
+        let walk_members_recip = |from: [f64; 3], dir: [f64; 3], reach: f64| {
+            let line = Line::new(from, dir, reach);
+            index.walk(from, dir, reach, |slots| {
+                for m in slots
+                    .iter()
+                    .filter_map(|s| index.members.get(*s as usize).and_then(Option::as_ref))
+                {
+                    std::hint::black_box(m.reach.met_along(&line));
+                }
+                true
+            })
+        };
+        let men_recip = |from: [f64; 3], dir: [f64; 3], reach: f64| {
+            let line = Line::new(from, dir, reach);
+            standing
+                .everywhere
+                .iter()
+                .filter(|(_, r)| r.met_along(&line))
+                .count()
+        };
+        let (mut boxed, mut tested, mut hits, mut candidates_n) = (0usize, 0usize, 0usize, 0usize);
+        for &(from, to, dir, reach) in &lines {
+            let (c, b) = candidates(from, dir, reach);
+            boxed += b;
+            candidates_n += c.map_or(0, |c| c.len());
+            let (_, looked) = full(from, to);
+            tested += looked.tested;
+            hits += usize::from(looked.met > 0);
+        }
+        let n = lines.len();
+        println!(
+            "LINECOST {} solids, {} men, {n} lines: a line asks {:.1} boxes, {} candidates, tests {:.2} entities, blocked {:.0} %",
+            index.len(),
+            men,
+            boxed as f64 / n as f64,
+            candidates_n as f64 / n as f64,
+            tested as f64 / n as f64,
+            100.0 * hits as f64 / n as f64
+        );
+        fn time(name: &str, n: usize, mut part: impl FnMut(usize)) {
+            let mut best = f64::INFINITY;
+            for _ in 0..7 {
+                let from = Instant::now();
+                for i in 0..n {
+                    part(i);
+                }
+                let us = from.elapsed().as_secs_f64() * 1e6 / n as f64;
+                best = best.min(us);
+            }
+            println!("LINECOST   {name}: {:.3} us a line", best);
+        }
+        time("the whole line", n, |i| {
+            std::hint::black_box(full(lines[i].0, lines[i].1));
+        });
+        time("candidates (men, cells, members, sort)", n, |i| {
+            std::hint::black_box(candidates(lines[i].0, lines[i].2, lines[i].3));
+        });
+        time("men only", n, |i| {
+            std::hint::black_box(men_only(lines[i].0, lines[i].2, lines[i].3));
+        });
+        time("the walk over cells only", n, |i| {
+            std::hint::black_box(walk_only(lines[i].0, lines[i].2, lines[i].3));
+        });
+        time("the walk and the members' boxes, divided", n, |i| {
+            std::hint::black_box(walk_members(lines[i].0, lines[i].2, lines[i].3));
+        });
+        time("the walk and the members' boxes, reciprocals", n, |i| {
+            std::hint::black_box(walk_members_recip(lines[i].0, lines[i].2, lines[i].3));
+        });
+        time("men only, reciprocals", n, |i| {
+            std::hint::black_box(men_recip(lines[i].0, lines[i].2, lines[i].3));
+        });
     }
 
     #[test]

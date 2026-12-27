@@ -23,7 +23,7 @@ use gamecraft_world::{Component, Shape, ShapeKind, Terrain, TerrainSource, World
 const TICKS: usize = 5 * 60;
 
 /// An open field: the ground of the town and nothing on it.
-fn open_field() -> World {
+pub fn open_field() -> World {
     let mut w = World::new("field", 5);
     w.terrain = Some(Terrain {
         size_m: 1024.0,
@@ -37,7 +37,7 @@ fn open_field() -> World {
 }
 
 /// Gives every man a shape of his own, as a soldier of a game has a model.
-fn embodied(w: &mut World) {
+pub fn embodied(w: &mut World) {
     let men: Vec<_> = w
         .entities()
         .filter(|e| e.character().is_some())

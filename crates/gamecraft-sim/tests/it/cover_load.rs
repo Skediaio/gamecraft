@@ -20,9 +20,9 @@ use common::add_shape;
 use gamecraft_math::Rng;
 use gamecraft_sim::ai::COVER_RAYS_PER_TICK;
 use gamecraft_sim::cover::{CoverAsk, DEFAULT_CONCEALMENT_WEIGHT, Threat};
-use gamecraft_sim::{CoverPhase, Sim, Stance};
+use gamecraft_sim::{CoverPhase, PlantSpecies, Sim, Stance};
 use gamecraft_world::{
-    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Health, Launcher,
+    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Health, Launcher, Plant,
     ShapeKind, Terrain, TerrainSource, World,
 };
 
@@ -232,6 +232,168 @@ fn many_men_come_under_fire_at_once() {
             println!(
                 "LOAD   a tick without a search: median {:.2} ms, worst {:.2} ms",
                 quiet.0, quiet.1
+            );
+        }
+    }
+}
+
+/// A wood: the open field with a bush every so often over the fight, one to about 85 m².
+fn wood() -> World {
+    let mut w = crate::sight_load::open_field();
+    let mut rng = Rng::new(77);
+    for i in 0..260 {
+        let at = [rng.range(-110.0, 110.0), 0.0, rng.range(-80.0, 60.0)];
+        w.add_entity(EntityDraft {
+            name: format!("bush {i}"),
+            position: at,
+            components: vec![Component::Plant(Plant {
+                species: "bush".into(),
+                seed: u64::try_from(i).unwrap(),
+                growth: 1.0,
+                leaf_density_per_m: None,
+                felled: None,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    }
+    w
+}
+
+/// The species of the wood: a bush 3 m wide and tall whose leaves are 4 per metre.
+fn wood_species() -> std::sync::Arc<std::collections::BTreeMap<String, PlantSpecies>> {
+    std::sync::Arc::new(std::collections::BTreeMap::from([(
+        "bush".to_string(),
+        PlantSpecies {
+            size_m: [3.0, 3.0],
+            crown_base_m: 0.0,
+            trunk_radius_m: None,
+            density_per_m: 4.0,
+            deciduous: false,
+            hedge: false,
+        },
+    )]))
+}
+
+/// Hills: the open field as rolling land, 12 m of relief over features of 60 m.
+fn hills() -> World {
+    let mut w = crate::sight_load::open_field();
+    w.terrain = Some(Terrain {
+        size_m: 1024.0,
+        cell_m: 4.0,
+        source: TerrainSource::Noise {
+            seed: 5,
+            relief_m: 12.0,
+            feature_m: 60.0,
+            octaves: 3,
+            roughness: 0.5,
+        },
+        ..Default::default()
+    });
+    w
+}
+
+/// The columns of the table of the lines ([`the_lines_of_the_search_by_question`]).
+const LINES: [&str; 15] = [
+    "searches a tick",
+    "lines a tick",
+    "lines a search",
+    "sight %",
+    "relief %",
+    "leaf %",
+    "way %",
+    "peek %",
+    "seen %",
+    "looked a line",
+    "met a line",
+    "boxes a line",
+    "places a search",
+    "solids a search",
+    "ms",
+];
+
+/// What one tick that searched for cover did, a column of [`LINES`] each.
+fn lines_of(w: gamecraft_sim::cover::CoverWork, ms: f64) -> [f64; 15] {
+    let rays = w.rays as f64;
+    let share = |n: u64| 100.0 * n as f64 / rays;
+    let searches = w.searches as f64;
+    [
+        searches,
+        rays,
+        rays / searches,
+        share(w.sight),
+        share(w.relief),
+        share(w.leaf),
+        share(w.way),
+        share(w.peek),
+        share(w.seen),
+        w.looked as f64 / rays,
+        w.met as f64 / rays,
+        w.boxed as f64 / rays,
+        w.weighs as f64 / searches,
+        w.solids as f64 / searches,
+        ms,
+    ]
+}
+
+/// The table of the lines of the search for cover: by the question they ask, and what a line
+/// looks at and asks; the middle and the worst of the ticks that searched, over the first
+/// 10 s, in a town, in the open, in a town of men with a shape, on hills and in a wood, at 24,
+/// 60 and 120 men. A line is counted, never timed; the ms are for the report.
+///
+/// (The first measurement, of the 26th of December 2026, had four columns more: the lines
+/// asked before in a tick, and the lines thrown away on places that could not have been the
+/// best by score. Over a run the first were under two per cent of the lines and the second 46
+/// to 93; nothing is built on either, so both counters went again.)
+#[test]
+#[ignore = "a measurement: minutes in a release build"]
+fn the_lines_of_the_search_by_question() {
+    for scene in ["town", "field", "town, men with a shape", "hills", "wood"] {
+        for men in [24, 60, 120] {
+            let mut w = match scene {
+                "field" => crate::sight_load::open_field(),
+                "hills" => hills(),
+                "wood" => wood(),
+                _ => town(false),
+            };
+            fight(&mut w, men);
+            if scene.ends_with("shape") {
+                crate::sight_load::embodied(&mut w);
+            }
+            let mut sim = Sim::new(w).unwrap();
+            if scene == "wood" {
+                sim.set_plant_species(wood_species());
+            }
+            let mut ticks: Vec<[f64; 15]> = Vec::new();
+            for _ in 0..10 * 60 {
+                let from = Instant::now();
+                sim.step(1);
+                let ms = from.elapsed().as_secs_f64() * 1000.0;
+                sim.take_events();
+                sim.take_fired();
+                let work = sim.tick_cover_work();
+                if work.searches > 0 {
+                    ticks.push(lines_of(work, ms));
+                }
+            }
+            print!(
+                "LINES {scene}, {men} men: {} ticks searched of 600; ",
+                ticks.len()
+            );
+            for (k, what) in LINES.iter().enumerate() {
+                let (middle, worst) = middle_and_worst(ticks.iter().map(|t| t[k]).collect());
+                if k > 0 {
+                    print!("; ");
+                }
+                print!("{what} {middle:.2} (worst {worst:.2})");
+            }
+            let all = sim.cover_work();
+            println!(
+                "; in all: sight {} %, leaf {} %; a line looked at {:.2}, asked {:.2} boxes",
+                100.0 * all.sight as f64 / all.rays as f64,
+                100.0 * all.leaf as f64 / all.rays as f64,
+                all.looked as f64 / all.rays as f64,
+                all.boxed as f64 / all.rays as f64
             );
         }
     }
