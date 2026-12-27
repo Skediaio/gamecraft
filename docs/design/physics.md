@@ -1558,9 +1558,9 @@ them: off they are nothing, on they are refused, by name, where there is nothing
 ### Vehicle damage (2026-12-08)
 
 A vehicle takes hits by zone: the `vehicle` component lists `zones: [{name, wheel | box: {at,
-size} | node, on?, part?, armour_mm?, faces_mm?, ricochet_deg?, health?, torque_at_health?,
-puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, fuel_l?,
-tyre_pressure_kpa?}]`,
+size} | node, on?, opens?, part?, armour_mm?, faces_mm?, ricochet_deg?, health?,
+torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?,
+fuel_l?, tyre_pressure_kpa?}]`,
 at most 32, in the entity's own frame (the format is `control-protocol.md`, `vehicle.add`). A
 zone is a wheel's tyre (`wheel`: its place in `wheels`, a cylinder of the wheel's radius about
 its axle, standing where the component hangs it at rest), `box` {at, size} (a box, metres
@@ -1577,9 +1577,9 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
 - **Meeting a zone.** A vehicle with zones is no wall to a round: the chassis is left out of
   what a round meets (`combat::Field::zoned`), and the round meets the zones instead, the
   nearest face first, as it meets surfaces ([`penetrate::segment`]): each face it enters. The
-  face it leaves a hollow zone (`crew`) through is no meeting: a round inside the cabin pays
-  nothing to get out, and goes on from just inside the wall it came in by (the same face is
-  not met twice). Where there is no zone the round passes, out of the far side or into
+  face it leaves a hollow zone (`crew`, or an opening, `opens`) through is no meeting: a round
+  inside the cabin pays nothing to get out, and goes on from just inside the wall it came in
+  by (the same face is not met twice). Where there is no zone the round passes, out of the far side or into
   whatever is behind. Inside the cabin it meets the seated characters as it meets any body
   (their hit zones, or a body without zones). A round that starts inside a zone (a muzzle in
   the cabin) pays nothing to enter.
@@ -1605,6 +1605,38 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   that slipped through meets the zone at its rest, as the hull's (`vehicle_damage::turned_of`
   gives nothing). A zone without `on` is the hull's and every path of it is the old one, to
   the bit: no pinned hash moves. `vehicle.inspect` and `sim.state` show `on` where it is set.
+- **An opening in a wall (2026-12-27).** `opens` makes a box or a node zone an opening in the
+  wall of the zone it names, one other zone of the vehicle: a windscreen in a cab's wall, a
+  port in a gun shield. Where a round crosses a face of that wall at a point that lies in the
+  opening, the wall's armour is not paid and the opening's own is, once, whichever way the
+  round goes, in or from inside out ([`vehicle_damage::in_opening`], `next`, `meet`). The
+  point lies in the opening where the opening's box is on the normal of the face through that
+  point, within [`vehicle_damage::OPENING_IN_WALL_M`] (5 cm) of the face on either side: the
+  opening may be flush with the wall, a hair proud of it or sunk in it, as a windscreen is set
+  in a frame within the thickness of a vehicle's wall; further than a hand's width from the
+  face it is a sheet standing before the wall or inside the zone, and the wall is whole there.
+  The face is crossed for nothing: a `vehicle_hit` with `outcome` `through` and a `damage` of
+  0, nothing turned, nothing lost, and what is behind takes what the round has left. An
+  opening is hollow whatever its `part`: the round that goes through it goes on into the zone
+  with the share of its energy the opening's armour left, turned by the seeded cone as any
+  armour turns it, and the wall it then leaves the zone through is no meeting, as the cabin's
+  way out. An opening wins a face it shares with its wall, so a pane flush with the wall is
+  met first (`next`). An opening that is disabled, shot out, keeps its place as a hole: a
+  round through it pays nothing, and nothing of the wall, and a light round that glass stops
+  goes through the hole; `vehicle.repair` puts the glass back. Outside the opening the wall is
+  what it was, right up to its edge: a round that crosses the face 2 mm beside a pane pays the
+  wall, 2 mm within it the pane alone. A round that enters a pane sunk in the wall aslant and
+  leaves it through its side into the zone has paid the pane once, along its path through the
+  glass, and nothing of the wall, which it crossed within the opening. A round that enters a
+  pane standing proud of the wall aslant, leaves it through its side before the wall's plane
+  and crosses that plane beside the pane pays the pane and then the wall, which is whole
+  there. The wall is met where a mount turned it when both hang under its node (`on`).
+  Refused, naming `vehicle.zones[i].opens` and the names there are: on a tyre; a name that is
+  no zone of the vehicle; the zone itself; a chain, a pane in a pane or a loop of them; a tyre
+  as the wall; and more than one zone of that name. A change that renames the wall or takes
+  it away is refused as any invalid document is, so an opening never points at nothing. A
+  vehicle without `opens` is met as before, to the bit: no pinned hash moves.
+  `vehicle.inspect`, `sim.state` and `vehicle.repair` show `opens` where it is set.
 - **The rule of the armour.** A round meets the armour of the face it enters: `armour_mm`
   (0), or what `faces_mm` says of that face ({front, back, right, left, top, bottom}; front is
   -z, right +x). Along its path the armour is thicker as the path is more oblique:
@@ -1625,7 +1657,7 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   `penetrate::MAX_DEFLECTION_MRAD`), and from then on it tumbles as after any surface. What
   it left in the zone is its damage: all it had where it ends (a solid zone: the round's flight
   ends there, `hit` says the vehicle and the zone), the share the armour took where it goes on
-  (the cabin): `energy x damage_per_joule`, off the zone's health.
+  (the cabin, an opening): `energy x damage_per_joule`, off the zone's health.
 - **What a hurt zone does** (`vehicle_damage::VehicleDamage`, kept by the entity's vehicle, not
   its body: it outlives a body made again by `vehicle.set` while the zones are the same, and
   goes with the component). A zone at no health is disabled, until `vehicle.repair` mends it:
@@ -1755,7 +1787,26 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   seats, *Seats*) until its tyre runs out, said
   once on the tick the closed form names from the air the document kept; the kept document's
   text, every second of both runs and the readings hashed, the same bits natively and as
-  wasm.
+  wasm. An opening in a wall (`tests/it/pane_zones.rs` of the sim, and the unit sweep of
+  `vehicle_damage`): a windscreen of 17 mm in the front wall of a cab of 17 mm; a heavy round
+  whose card goes through 17 mm and not through 34 pays the windscreen and crosses the cab
+  for nothing, from outside in and from inside out, and what is behind takes what one wall
+  leaves (800 x sqrt(0.32), about 450 m/s); a light round that goes through neither stops in
+  the windscreen; a windscreen shot out is a hole that a heavy and a light round go through
+  for nothing, and stops the light one again once repaired; beside it the wall is paid up to
+  2 mm from its edge and the pane alone is paid 2 mm within it; a pane entered aslant and
+  left through its side is paid once, along 18 mm of glass, and the wall nothing; a proud
+  pane's slanted round that crosses the wall beside it ends in the wall, as a wall is met; a
+  pane and its wall under a ring's node turn with it and the left gun's round pays the pane
+  where the ring turned it; and over a sweep of 471 seeded rounds through the whole
+  simulation, and of 3,600 seeded rays through the walk itself (three depths of the pane, two
+  cards, from outside and from within), what is met is what the geometry of the two boxes
+  says by hand, each zone paid at most once, never two walls and never none, the rays that
+  come within 4 mm of the pane's edge left out as too close to call. The engine's
+  `pane_zones`: `opens` in `zones` by `entity.add`, `vehicle.add` and `vehicle.set`, shown
+  by `entity.get`, `vehicle.inspect`, `sim.state` and `vehicle.repair`; every refusal by
+  name; the wall not renamed nor taken away while the world plays; the round naming the
+  windscreen and then the cab with no wall paid twice; a kept world keeps `opens`.
 - **Open.** Fire: a tank at no health leaks, and whether it burns is an event and a point a
   game decides (a `vehicle_disabled` is what a trigger has today). No spall behind armour, no
   overpressure, no cumulation: a shaped charge's card would be a number at one speed like any
@@ -1763,9 +1814,12 @@ cabin goes on into it; a zone with a `wheel` is a tyre whatever its `part`.
   deflection in armour is a seeded cone, not a function of the obliquity. A vehicle without a
   dynamic body (a static
   prop with a `vehicle` component) keeps a chassis that stops rounds: the zones are met only
-  of a vehicle the physics drives. *(Closed 2026-12-20: partial damage of an engine, less
-  torque by `torque_at_health`, and of a wheel, a slow puncture by `puncture_below` and
-  `leak_kpa_per_s`; and a kept world keeps `health_now`, `fuel_l` and `tyre_pressure_kpa`.)*
+  of a vehicle the physics drives. An opening is a box in the wall of a box: a hollow shape
+  that is not a box, a pane drawn broken once it is shot out, and armour per face of a wall
+  instead of per zone wait for a pack that needs them (`decisions.md`, 2026-12-27). *(Closed
+  2026-12-20: partial damage of an engine, less torque by `torque_at_health`, and of a wheel,
+  a slow puncture by `puncture_below` and `leak_kpa_per_s`; and a kept world keeps
+  `health_now`, `fuel_l` and `tyre_pressure_kpa`.)*
 
 ### Seats (2026-12-05)
 
