@@ -8,7 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
-### 2026-12-27: A layer of thin films is passed over once a step, and the flow looks at the cells that can run only
+### 2026-12-27: Water that is placed is never kept out by a film, and a rule that lets films sleep is refused
+
+On a large impermeable map under full rain the water layer is at its cap within seconds
+(2 s on 8 km of asphalt: a visit of the rain gives the rain of a whole sweep), and from then on
+it is a layer of films of 2 to 5 mm over 0.8 % of the map. Two things were wrong with that, and
+`water.pour` answered `Full` while a spring's water was counted as refused: a game master
+could not place a pond while it rained.
+
+**Taken:** a full layer makes room for water that is placed. When a pour, a source or the
+document's cells at a take-over need a cell the layer does not hold, the cell that holds the
+least water under the drawn depth (5 mm) gives way, ties to the lower index; its water and what
+its soil held count as `evaporated_m3`, and the ledger closes. At most 256 cells give way in a
+step; never the cell a source stands on, nor one the step gave to; the candidates are found in
+one pass over the cells a step (a first build passed over the cells once per cell and made
+the worst step 5.5 s; the one pass makes it 28 ms). The flow makes room the same way for a cell
+it makes out of water that holds the drawn depth or more, and only when that cell receives the
+drawn depth or more: built as first read, without that second condition, the 126 drawn cells of
+the case pushed out 256 films a step and the layer of 2 to 5 mm became one of 3 µm in 15 s.
+The rain's visits and the flow out of films are refused as before. The drawn depth is a
+constant of `gamecraft-world` (`RUNOFF_DRAWN_M`), since the simulation may not depend on the
+renderer; the renderer's `DRAW_AT_M` is that constant.
+
+**Weighed and refused:** a rule that a film under the drawn depth sleeps (is not looked at by
+the flow unless it or a neighbour holds 5 mm). It reached 1.23 ms a step in the case (from
+4.5), but rain would stand up to 5 mm deep on every slope and not run off, and tyres would lose
+grip for longer; and it wins 3 ms in the most extreme world only. The step costs about 4.5 ms
+every third tick there: good enough. It would also have moved the five pins and two of the 113
+wasm-check scenes.
+
+No pin moves with the rule taken: the pins' worlds never reach the cap. Open still, and its
+own card (`rainlumps`): the rain itself fills the cap in 2 s, and 92 % of it is refused.
+
 
 The entry of 2026-12-26 below, *The water layer steps over its cells in arrays*, left the
 films for a card of their own. The case, counted and timed stage by stage in

@@ -229,11 +229,24 @@ the terrain or came under a water, as on a take-over.
 ## The grid and its caps
 
 - **Cells:** at most [`RUNOFF_CELLS_MAX`] (32 768: a square of 724 m at 4 m, 1.4 km at 8 m).
-  Past it a new cell is refused: a pour is an error that says so, a source's or the rain's water
-  is counted in `refused_m3` and not given. A cell that dries whole makes room again. The cap is
-  the bound on the work: a step is at most `RUNOFF_CELLS_MAX` cells, each with its four faces
-  looked at (a face between two held cells once), a soak and a dry, with lists kept from step
-  to step, so a step allocates nothing.
+  Past it a new cell is refused: a source's or the rain's water is counted in `refused_m3` and
+  not given. A cell that dries whole makes room again. The cap is the bound on the work: a step
+  is at most `RUNOFF_CELLS_MAX` cells, each with its four faces looked at (a face between two
+  held cells once), a soak and a dry, with lists kept from step to step, so a step allocates
+  nothing.
+- **A full layer makes room for water that is placed** (since 2026-12-27; `RUNOFF_DRAWN_M`,
+  `RUNOFF_GIVE_WAY_MAX`). When the layer is full and a cell is needed by a pour, a source or
+  the document's cells at a take-over, the cell that holds the least water under the drawn depth
+  gives way (ties to the lower index): its water, and what its soil held, count as `evaporated_m3`,
+  and the ledger closes. At most `RUNOFF_GIVE_WAY_MAX` (256) cells give way in a step, never the
+  cell a source stands on nor one the step gave to, and the candidates are found in one pass over
+  the cells a step. The flow makes room the same way for a cell it makes out of water that holds
+  the drawn depth or more, and only for a cell that receives the drawn depth or more: a puddle
+  spreading shows where it goes, a film smearing into its neighbours by micrometres does not
+  push a film out. The rain's visits, and the flow out of a cell under the drawn depth, are
+  refused as before: films do not push out films. Where nothing under the drawn depth is left a
+  pour is an error that says so. The number is the world's, and the renderer takes it from there:
+  the simulation may not depend on the renderer.
 - **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*).
 - **Sources:** entities, so at most `MAX_ENTITIES`, each one lookup a step.
 - **The cell size:** data, 1 to 64 m. The work grows with the square of the resolution, and a
@@ -645,6 +658,15 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   step of a layer whose cells are those of the step before passes over them once, and looks
   at no cell under the film beside none over it (`tests/it/runoff_cost.rs`, which also counts
   and times the full layer of films, under rain and through its drying).
+- **Placed water is never kept out by a film** (`gamecraft-sim`, `it/runoff_placed`): on 8 km
+  of asphalt under full rain, the layer full, a pour of 50 m³ and a spring of 1 m³/s on dry
+  ground 2 km out both stand as a pond that spreads, and the ledger closes; the rain and the
+  films push no cell out; a thousand springs at once make no more than `RUNOFF_GIVE_WAY_MAX`
+  cells give way in a step; a layer where every cell holds the drawn depth refuses a pour and
+  says why; two runs from a snapshot in between are one hash; a source's cell never gives way
+  for another. And the arrays the step keeps are laid against arrays made again before every
+  tick (`tests/it/runoff_twin.rs`): three thousand things from a seed, three seeds, one state
+  hash, ledger and revision after every tick.
 - **Downhill in every direction** (`gamecraft-sim`, `it/runoff_dirs`; the unit tests of
   `runoff`). A plane tilted 5 % down to the west, to the north, to the east and to the south,
   with a rim 5 m high along its high edge and its two side edges, takes a pour of 16 m³ two
@@ -694,3 +716,7 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
 - Waves and a current within a puddle, and water that runs along a road's camber.
 - The picture of a soaked road: a road's look is not darkened by the layer, only the ground
   around it.
+- The rain fills the cap in seconds on a large impermeable map (a visit gives the rain of a
+  whole sweep, 16 mm on 8 km of asphalt; from 2 s in, 92 % of it is refused): the card
+  `rainlumps`. A rule that lets films sleep was weighed on 2026-12-27 and refused
+  (`decisions.md`).
