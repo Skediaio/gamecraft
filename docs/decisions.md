@@ -14494,7 +14494,10 @@ followed repeated the record, which was then no longer new, so nothing asked aga
   longer resimulates from that tick, the tick stays as it was stepped and the peers part at
   it. On a link a session steps on the barrier keeps every new record within the window, so
   this means a peer of another build or a bug, and it is not left to the hash of the tick to
-  say so later. A record beyond the window that is what the tick stepped with is nothing.
+  say so later. A record beyond the window that is what the tick stepped with is nothing, and
+  a late join keeps what it replayed as what those ticks stepped with (2026-12-27: it kept
+  nothing, so every record the others sent again for a replayed tick was "beyond", and every
+  late join said so while every hash matched).
 - **A parting is said at once too.** `desync` was a field of `net.state` only; it is now the
   first thing `warning` says (naming the peer, the tick and both hashes), and a host is told
   of it once (`PeerEvent::Desync`, a line the window shows and the CLI prints). The session is

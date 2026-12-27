@@ -876,6 +876,17 @@ impl Rollback {
     /// The late join's replay ended on the hash it was told: the confirmed tick is the head's.
     fn caught_up(&mut self, head: ConfirmedHash) {
         self.joined_late = true;
+        // What the replayed ticks stepped with is the log this peer was given, kept as every
+        // peer keeps it when a tick is confirmed ([`Rollback::settle`]): a record a peer sends
+        // again for one of them is compared with it ([`Rollback::differs_from_log`]), and is
+        // no news when it is the same. Until 2026-12-27 a late join's log stayed empty for
+        // them, so every such record differed from "idle", and the joiner said `beyond_window`
+        // though nothing was lost.
+        for (tick, records) in &self.stepped {
+            if log_keeps(*tick) && !records.is_empty() {
+                self.log.entry(*tick).or_insert_with(|| records.clone());
+            }
+        }
         self.confirmed = Some(head);
         self.hashes.insert(head.tick, head.hash);
         self.stats.catch_up_ticks = self.stats.catch_up_ticks.saturating_add(head.tick);
@@ -4747,6 +4758,121 @@ mod tests {
         });
     }
 
+    /// A late joiner is told a record of a tick it replayed, below its ring: the same as the
+    /// log it replayed, it is no loss and is not said; another than that log, it is said as
+    /// before, with the peer and the tick. Until 2026-12-27 the joiner kept no log of what it
+    /// replayed, so every such record differed from "idle", and every late join said
+    /// `beyond_window` (72 runs of 72 in `gamecraft-net`'s tests/relay_dig.rs).
+    #[test]
+    fn a_late_joiner_is_not_told_beyond_the_window_for_what_it_replayed() {
+        let (beyond, _) = late_joiner_told(|same| same.clone());
+        assert_eq!(beyond, None, "the record the joiner replayed is no loss");
+    }
+
+    #[test]
+    fn a_late_joiner_is_told_beyond_the_window_for_a_record_that_is_not_what_it_replayed() {
+        let (beyond, warning) = late_joiner_told(|same| EntityInput {
+            entity: same.entity,
+            input: Input {
+                run: !same.input.run,
+                ..same.input.clone()
+            },
+            look_follows: same.look_follows,
+        });
+        let beyond = beyond.expect("said at once");
+        assert_eq!(beyond.peer, 0);
+        let warning = warning.expect("a sentence").to_owned();
+        assert!(
+            warning.contains(&format!("record of peer 0 for tick {}", beyond.tick)),
+            "{warning}"
+        );
+    }
+
+    /// `a` and `b` play thirty frames over the link, `c` joins late on their head and replays
+    /// their log; then a packet of `a` comes to `c` with a record for a tick of that log, well
+    /// under `c`'s ring: the one the log says, changed as `change` says. `c` goes on with the
+    /// others. What `c` said of it, and the sentence.
+    fn late_joiner_told(
+        change: impl Fn(&EntityInput) -> EntityInput,
+    ) -> (Option<BeyondWindow>, Option<String>) {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        };
+        let mut t = three_in(three_characters(), settings, false);
+        let mut wire: Wire = Vec::new();
+        let mut frame = 0_u64;
+        let record = |who: char, at: u64| match who {
+            'a' => Some(records(at).0),
+            'b' => records(at).1,
+            'c' => Some(record_c(at)),
+            _ => panic!("no such peer"),
+        };
+        for _ in 1..=30 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
+        }
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        let mut c = Session::new(t.world.clone());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_peer_joined(1, None).unwrap();
+        c.rollback_catch_up(log.clone(), head)
+            .expect("the snapshot replays to its hash");
+        t.a.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.b.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.a.rollback_known_through(2, head.tick).unwrap();
+        t.b.rollback_known_through(2, head.tick).unwrap();
+        t.c = c;
+        // A record of a character `a` plays, under the joiner's ring: a packet of `a` carries
+        // only those. The packet says a tick past all `a` sent meanwhile, so it is not stale.
+        let kept = log
+            .iter()
+            .find(|kept| {
+                kept.tick + ROLLBACK_WINDOW_TICKS < head.tick
+                    && kept.records.iter().any(|record| record.entity == t.scout)
+            })
+            .unwrap_or_else(|| panic!("the log holds a record under the ring: {log:?}"));
+        let same = kept
+            .records
+            .iter()
+            .find(|record| record.entity == t.scout)
+            .cloned()
+            .expect("a's record");
+        let mut sent = head.tick + 40;
+        sent += 1;
+        t.c.rollback_deliver(
+            0,
+            said(
+                sent,
+                sent,
+                frame + 1,
+                false,
+                vec![TickInputs {
+                    tick: kept.tick,
+                    records: vec![change(&same)],
+                }],
+            ),
+        );
+        // The joiner steps on with the others: its host reads its inbox by a step.
+        for _ in 31..=40 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, u64::MAX, &record);
+        }
+        let rollback = t.c.rollback().unwrap();
+        (
+            rollback.beyond_window(),
+            rollback.warning().map(|kept| kept.to_owned()),
+        )
+    }
+
     /// The same over a terrain, with records that turn (`right`, `yaw_deg`): the world and
     /// the records of the relay's test.
     #[test]
@@ -4784,106 +4910,108 @@ mod tests {
         });
     }
 
+    /// The frames a packet is on the link of the late-join tests.
+    const LINK_FRAMES: u64 = 3;
+    type Wire = Vec<(u64, usize, usize, PeerPacket)>;
+    // A frame of the peers that play: each is given the record of the tick it is about
+    // to step (the reference's frame), steps it unless it waits for another, and sends.
+    fn frame_all(
+        t: &mut Three,
+        wire: &mut Wire,
+        frame: u64,
+        with_c: bool,
+        until: u64,
+        record: &impl Fn(char, u64) -> Option<Value>,
+    ) {
+        for which in ['a', 'b', 'c'] {
+            if which == 'c' && !with_c {
+                continue;
+            }
+            let (id, who) = match which {
+                'a' => (t.scout, 'a'),
+                'b' => (t.walker, 'b'),
+                'c' => (t.cara, 'c'),
+                _ => panic!("no such peer"),
+            };
+            let mut own = match which {
+                'a' => std::mem::replace(&mut t.a, Session::new(three_characters())),
+                'b' => std::mem::replace(&mut t.b, Session::new(three_characters())),
+                'c' => std::mem::replace(&mut t.c, Session::new(three_characters())),
+                _ => panic!("no such peer"),
+            };
+            let at = own.rollback().unwrap().tick() + 1;
+            // What a host does: a peer that waits for another within the window steps
+            // nothing this frame but reads what came; one that is behind the present
+            // (the joiner) steps several ticks without input until it plays from
+            // `CATCH_UP_BEHIND_TICKS` behind it.
+            let (ticks, plays) = host_step(&own, at, until);
+            let given = record(who, at).filter(|_| plays && ticks > 0);
+            if let Some(given) = given {
+                own.run("sim.input", &with_entity(given.clone(), id))
+                    .unwrap();
+                t.inputs.push((at, who, given));
+            }
+            own.run("sim.step", &json!({"ticks": ticks})).unwrap();
+            let from = own.rollback().unwrap().seat();
+            for (seat, packet) in own.rollback_take_outbox() {
+                push_wired(&mut *wire, frame, from, seat, packet);
+            }
+            match which {
+                'a' => t.a = own,
+                'b' => t.b = own,
+                'c' => t.c = own,
+                _ => {}
+            }
+        }
+        deliver_wired(t, wire, frame);
+    }
+    // What the link does with a packet, seeded: one in twenty is lost, one in ten
+    // comes a frame late, one in a hundred comes twice (the second a frame later).
+    fn push_wired(wire: &mut Wire, frame: u64, from: usize, seat: usize, packet: PeerPacket) {
+        let index = wire.len() as u64;
+        let mut rng = gamecraft_math::Rng::new(
+            index.rotate_left(17) ^ frame ^ (from as u64) << 8 ^ (seat as u64) << 16,
+        );
+        let roll = rng.below(20);
+        if roll == 0 {
+            return;
+        }
+        let late = u64::from(roll == 1);
+        wire.push((frame + LINK_FRAMES + late, from, seat, packet.clone()));
+        if rng.below(100) == 0 {
+            wire.push((frame + LINK_FRAMES + late + 1, from, seat, packet));
+        }
+    }
+    // What is due by `frame` goes to its peers, oldest first.
+    fn deliver_wired(t: &mut Three, wire: &mut Wire, frame: u64) {
+        wire.sort_by_key(|(at, ..)| *at);
+        wire.retain(|(at, from, to, packet)| {
+            if *at <= frame {
+                let other: &mut Session = match (from, to) {
+                    (0, 1) | (2, 1) => &mut t.b,
+                    (0, 2) | (1, 2) => &mut t.c,
+                    (1, 0) | (2, 0) => &mut t.a,
+                    _ => panic!("no such pair of seats: {from} to {to}"),
+                };
+                other.rollback_deliver(*from, packet.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// Three seats over a link of [`LINK_FRAMES`]; `a` and `b` play thirty frames, `c`
     /// joins late on the head they confirmed and goes on behind them.
     fn late_join_over_slow_link(world: World, record: impl Fn(char, u64) -> Option<Value>) {
-        const LINK_FRAMES: u64 = 3;
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
             ..RollbackSettings::default()
         };
         let mut t = three_in(world, settings, false);
-        type Wire = Vec<(u64, usize, usize, PeerPacket)>;
         let mut wire: Wire = Vec::new();
         let mut frame = 0_u64;
-        // A frame of the peers that play: each is given the record of the tick it is about
-        // to step (the reference's frame), steps it unless it waits for another, and sends.
-        fn frame_all(
-            t: &mut Three,
-            wire: &mut Wire,
-            frame: u64,
-            with_c: bool,
-            until: u64,
-            record: &impl Fn(char, u64) -> Option<Value>,
-        ) {
-            for which in ['a', 'b', 'c'] {
-                if which == 'c' && !with_c {
-                    continue;
-                }
-                let (id, who) = match which {
-                    'a' => (t.scout, 'a'),
-                    'b' => (t.walker, 'b'),
-                    'c' => (t.cara, 'c'),
-                    _ => panic!("no such peer"),
-                };
-                let mut own = match which {
-                    'a' => std::mem::replace(&mut t.a, Session::new(three_characters())),
-                    'b' => std::mem::replace(&mut t.b, Session::new(three_characters())),
-                    'c' => std::mem::replace(&mut t.c, Session::new(three_characters())),
-                    _ => panic!("no such peer"),
-                };
-                let at = own.rollback().unwrap().tick() + 1;
-                // What a host does: a peer that waits for another within the window steps
-                // nothing this frame but reads what came; one that is behind the present
-                // (the joiner) steps several ticks without input until it plays from
-                // `CATCH_UP_BEHIND_TICKS` behind it.
-                let (ticks, plays) = host_step(&own, at, until);
-                let given = record(who, at).filter(|_| plays && ticks > 0);
-                if let Some(given) = given {
-                    own.run("sim.input", &with_entity(given.clone(), id))
-                        .unwrap();
-                    t.inputs.push((at, who, given));
-                }
-                own.run("sim.step", &json!({"ticks": ticks})).unwrap();
-                let from = own.rollback().unwrap().seat();
-                for (seat, packet) in own.rollback_take_outbox() {
-                    push_wired(&mut *wire, frame, from, seat, packet);
-                }
-                match which {
-                    'a' => t.a = own,
-                    'b' => t.b = own,
-                    'c' => t.c = own,
-                    _ => {}
-                }
-            }
-            deliver_wired(t, wire, frame);
-        }
-        // What the link does with a packet, seeded: one in twenty is lost, one in ten
-        // comes a frame late, one in a hundred comes twice (the second a frame later).
-        fn push_wired(wire: &mut Wire, frame: u64, from: usize, seat: usize, packet: PeerPacket) {
-            let index = wire.len() as u64;
-            let mut rng = gamecraft_math::Rng::new(
-                index.rotate_left(17) ^ frame ^ (from as u64) << 8 ^ (seat as u64) << 16,
-            );
-            let roll = rng.below(20);
-            if roll == 0 {
-                return;
-            }
-            let late = u64::from(roll == 1);
-            wire.push((frame + LINK_FRAMES + late, from, seat, packet.clone()));
-            if rng.below(100) == 0 {
-                wire.push((frame + LINK_FRAMES + late + 1, from, seat, packet));
-            }
-        }
-        // What is due by `frame` goes to its peers, oldest first.
-        fn deliver_wired(t: &mut Three, wire: &mut Wire, frame: u64) {
-            wire.sort_by_key(|(at, ..)| *at);
-            wire.retain(|(at, from, to, packet)| {
-                if *at <= frame {
-                    let other: &mut Session = match (from, to) {
-                        (0, 1) | (2, 1) => &mut t.b,
-                        (0, 2) | (1, 2) => &mut t.c,
-                        (1, 0) | (2, 0) => &mut t.a,
-                        _ => panic!("no such pair of seats: {from} to {to}"),
-                    };
-                    other.rollback_deliver(*from, packet.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-        }
         // Thirty frames of `a` and `b` over the link.
         for _ in 1..=30 {
             frame += 1;

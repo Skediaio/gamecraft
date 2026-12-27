@@ -410,6 +410,15 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
             "{who}: the last tick confirmed: {state}"
         );
         assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
+        // Nothing came too late for anybody: every hash matched, so no record was lost, and
+        // the joiner stepped every tick of the log it was given. A late joiner used to say
+        // `beyond_window` in every run, though nothing was lost: a record the others sent
+        // again for a tick it had already replayed, below its ring, counted as beyond.
+        assert_eq!(
+            state["beyond_window"],
+            Value::Null,
+            "{who}: a record said beyond the window though nothing was lost: {state}"
+        );
     }
     // The oracle of what they stepped is the log of one of them, replayed on a session alone.
     let log = a.session.rollback().unwrap().log_since(1);
