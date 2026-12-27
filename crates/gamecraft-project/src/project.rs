@@ -2552,22 +2552,12 @@ mod tests {
             // The line as the world would write it now.
             let entity = world.find("Crate").unwrap();
             let entity = world.entity(entity).unwrap();
-            let prefab = world.prefab("crate").unwrap();
             let as_written = LayerEntity::of(&world, entity, "crate-1", None);
             assert_eq!(
                 as_written.removed_components.clone(),
                 said_after,
                 "{written}: what a save writes"
             );
-            // The instance lost what the line said it lost, minus what the prefab has not.
-            let lost: Vec<&str> = entity
-                .components
-                .iter()
-                .map(Component::kind)
-                .filter(|k| *k != "shape")
-                .collect();
-            let _ = lost;
-            let _ = prefab;
             NORMALISED_LINES.with(|n| n.set(0));
             let (project, world) = Project::load("p", &packs, None).unwrap();
             assert_eq!(
