@@ -65,7 +65,9 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
              moves nothing else; a binding that is already there changes nothing. A binding \
              that names no trigger keeps, with `replace`, the way the action had, as a key \
              picked in the controls list does (the trigger of its binding on the same device, \
-             else of its first one); added, it is a plain press. One that names a trigger, a \
+             else of its first one; on the wheel, where a hold or a long press can never act, a \
+             press, or a toggle where the action has a way that stays on); added, it is a plain \
+             press. One that names a trigger, a \
              `press` included, gets it. A key does \
              what the user chose: a pack's or the engine's binding of the same input and \
              modifiers to another action gives way (`took_from` names the actions, \
@@ -93,7 +95,9 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                     T::Boolean,
                     "Make it the action's only binding. A binding that names no trigger then \
                      keeps the way the action had (the controls list's pick): the trigger of \
-                     its binding on the same device, else of its first binding, else a press.",
+                     its binding on the same device, else of its first binding, else a press; \
+                     a hold or a long press kept on the wheel becomes a press, or a toggle \
+                     where the action has a way that stays on, for a notch has no length.",
                 )
                 .default(json!(false)),
             ],

@@ -694,13 +694,15 @@ fn a_pack_declares_its_own_actions_which_are_listed_bound_and_rebound_as_the_eng
     }
 }
 
-/// The keys picked in the table below, one for a device. No controls ships with them (F4, the
-/// middle button and the pad's Mode button), so a pick takes no key from another action and
-/// what comes of it is the pick alone.
-const PICKS: [(&str, &str); 3] = [
+/// The keys picked in the table below, one for a device, and a notch of the wheel (a key no
+/// shipped button has without Ctrl). No controls ships with them (F4, the middle button, the
+/// pad's Mode button and the plain wheel for a button), so a pick takes no key from another
+/// action and what comes of it is the pick alone.
+const PICKS: [(&str, &str); 4] = [
     ("F4", "keyboard"),
     ("MouseMiddle", "mouse"),
     ("PadMode", "pad"),
+    ("WheelUp", "wheel"),
 ];
 
 /// A pack's controls as Courier's are (`examples/courier/project/controls.json`): the crouch
@@ -738,7 +740,7 @@ fn written(bindings: &[Value]) -> String {
 /// device, else of its first binding anywhere, else a press.
 fn the_way_it_had(shipped: &[Value], key: &str) -> String {
     let device = Input::parse(key).map(|i| i.device());
-    shipped
+    let way = shipped
         .iter()
         .find(|b| {
             Input::parse(b["input"].as_str().unwrap()).is_some_and(|i| Some(i.device()) == device)
@@ -746,7 +748,19 @@ fn the_way_it_had(shipped: &[Value], key: &str) -> String {
         .or_else(|| shipped.first())
         .and_then(|b| b["trigger"].as_str())
         .unwrap_or("press")
-        .to_owned()
+        .to_owned();
+    // The wheel has no length: a notch can never be a hold or a long press, so what is kept
+    // there is what a notch can do (`ActionMap::kept_trigger`).
+    if key == "WheelUp" && matches!(way.as_str(), "hold" | "long_press") {
+        let stays_on = shipped.iter().any(|b| {
+            matches!(
+                b["trigger"].as_str(),
+                Some("click" | "toggle" | "double_tap")
+            )
+        });
+        return if stays_on { "toggle" } else { "press" }.to_owned();
+    }
+    way
 }
 
 /// What one walk of the controls found: the table's lines, a line for every pick or reset that
@@ -852,9 +866,9 @@ fn walk(h: &mut Host) -> Walk {
     walk
 }
 
-/// The table of the controls list: for every action it shows, on the keyboard, the mouse and
-/// the pad, what it is bound to as it ships and after a key is picked for it there, over the
-/// engine's defaults and over a pack that toggles the crouch. **The pick changes the key, never
+/// The table of the controls list: for every action it shows, on the keyboard, the mouse,
+/// the pad and the wheel, what it is bound to as it ships and after a key is picked for it
+/// there, over the engine's defaults and over a pack that toggles the crouch. **The pick changes the key, never
 /// the trigger** (`docs/design/controls.md`, *A pick keeps the way*). Until 2026-12-27 a pick
 /// made the action a plain press: Courier's crouch, a toggle on C, was a hold on the key picked
 /// for it, and the row still showed a bare key.

@@ -430,6 +430,16 @@ it was written, always: the plain binding the list wrote for a toggle action bef
 a press still, for that is what the player saved. The pick makes the picked key the action's
 only one, on every device: the other keys it had go, as before.
 
+**The wheel has no length** (2026-12-27). A notch is a press and a release at one instant
+(`Resolver::wheel`). Through the resolver a `press` is on for a tick, a `release` and a `tap`
+fire once, a `click` and a `toggle` flip on every notch and a `double_tap` on the second notch
+within its time; a `hold` and a `long_press` need the key to stay down and never act. So a way
+of a hold or a long press, kept on the wheel, would be a key that does nothing: picked on the
+wheel it becomes what a notch can do, a `toggle` where the action has a way that stays on (a
+`click`, a `toggle` or a `double_tap` among its bindings, as `free_look` has), else a `press`.
+`focus` (a hold) is fired once by a notch; `free_look` (a hold and a double tap) is toggled by
+one. A way that acts on a notch stays as it is: `aim` keeps its click on the wheel too.
+
 ### A pack's own actions
 
 A game's layout needs about twenty actions the engine has none for (radio, voice, inventory,

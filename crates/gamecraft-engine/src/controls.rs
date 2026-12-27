@@ -3349,12 +3349,34 @@ impl ActionMap {
     /// keeps the pad's way and a mouse button the mouse's, where the two differ (`aim`: a click
     /// on the mouse, a press on the pad), and a key picked for an action that has none on the
     /// keyboard keeps the first way it had.
+    ///
+    /// **The wheel has no length**: a notch is a press and a release at one instant, and a
+    /// `hold` or a `long_press` never comes of it. Picked on the wheel, such a way becomes what
+    /// a notch can do: a `toggle` where the action has a way that stays on (a `click`, a
+    /// `toggle` or a `double_tap` among its bindings, as `free_look` has), else a `press`. A
+    /// `click`, a `toggle`, a `double_tap`, a `tap` and a `release` act on a notch as they are,
+    /// and stay.
     pub fn kept_trigger(&self, action: &str, input: Input) -> Trigger {
         let (list, _) = self.bindings_of(action);
-        list.iter()
+        let kept = list
+            .iter()
             .find(|b| b.input.device() == input.device())
             .or_else(|| list.first())
-            .map_or(Trigger::Press, |b| b.trigger)
+            .map_or(Trigger::Press, |b| b.trigger);
+        if input.kind() == InputKind::Wheel && matches!(kept, Trigger::Hold | Trigger::LongPress) {
+            let stays_on = list.iter().any(|b| {
+                matches!(
+                    b.trigger,
+                    Trigger::Click | Trigger::Toggle | Trigger::DoubleTap
+                )
+            });
+            return if stays_on {
+                Trigger::Toggle
+            } else {
+                Trigger::Press
+            };
+        }
+        kept
     }
 
     /// Takes bindings off `action` in the user layer: those of the same input and modifiers
@@ -5125,6 +5147,99 @@ mod tests {
         assert!(Binding::names_trigger(
             &json!({"input": "KeyC", "trigger": "toggle"})
         ));
+    }
+
+    /// What a notch of the wheel does through the resolver, by trigger. A notch is a press and
+    /// a release at one instant: a `press` is on for a tick, a `release` and a `tap` fire once,
+    /// a `click` and a `toggle` flip a latch on every notch and a `double_tap` on the second
+    /// notch within its time, and a `hold` and a `long_press` never act, for they need the key
+    /// to stay down.
+    #[test]
+    fn what_a_notch_of_the_wheel_does_by_trigger() {
+        let mut table = Vec::new();
+        for trigger in Trigger::ALL {
+            let mut map = ActionMap::defaults();
+            map.bind("reload", Binding::trigger(Input::WheelUp, *trigger), true)
+                .unwrap();
+            let mut r = Resolver::new(&map);
+            r.wheel(Input::WheelUp, 10.0);
+            let first = r.level("reload");
+            r.ticked();
+            let after_tick = r.level("reload");
+            // The second notch within the time of a double tap.
+            r.wheel(Input::WheelUp, 200.0);
+            let second = r.level("reload");
+            r.ticked();
+            // Long after: a hold or a long press that was due would be on or have fired.
+            r.advance(1000.0);
+            let late = r.level("reload");
+            table.push((trigger.name(), [first, after_tick, second, late]));
+        }
+        for (name, levels) in &table {
+            println!(
+                "| `{name}` | {} |",
+                levels
+                    .iter()
+                    .map(|on| if *on { "on" } else { "off" })
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            );
+        }
+        let shown = |trigger: Trigger| {
+            table
+                .iter()
+                .find(|(name, _)| *name == trigger.name())
+                .map_or([false; 4], |(_, levels)| *levels)
+        };
+        assert_eq!(shown(Trigger::Press), [true, false, true, false]);
+        assert_eq!(shown(Trigger::Release), [true, false, true, false]);
+        assert_eq!(shown(Trigger::Tap), [true, false, true, false]);
+        assert_eq!(shown(Trigger::Click), [true, true, false, false]);
+        assert_eq!(shown(Trigger::Toggle), [true, true, false, false]);
+        assert_eq!(shown(Trigger::DoubleTap), [false, false, true, true]);
+        // What a notch can never do.
+        assert_eq!(shown(Trigger::Hold), [false, false, false, false]);
+        assert_eq!(shown(Trigger::LongPress), [false, false, false, false]);
+    }
+
+    /// A notch of the wheel picked for an action whose way is a hold or a long press keeps what
+    /// a notch can do: a press where the action has no way that stays on (`focus`: a notch
+    /// fires it once), a toggle where it has one (`free_look`: a notch flips it and it stays);
+    /// a way that acts on a notch stays as it is (`aim`: a click).
+    #[test]
+    fn a_notch_picked_for_a_hold_keeps_what_a_notch_can_do() {
+        let mut map = crouch_toggles();
+        // Off the wheel a hold is kept: the mouse's own button, the wheel's device.
+        assert_eq!(map.kept_trigger("focus", Input::MouseMiddle), Trigger::Hold);
+        // `focus`: on while a key is held; a notch fires it once.
+        assert_eq!(map.kept_trigger("focus", Input::WheelUp), Trigger::Press);
+        map.pick("focus", Binding::press(Input::WheelUp)).unwrap();
+        assert_eq!(ways(&map, "focus"), [(Input::WheelUp, Trigger::Press)]);
+        let mut r = Resolver::new(&map);
+        r.wheel(Input::WheelUp, 10.0);
+        assert!(r.take_fired().contains(&"focus".to_owned()), "fired once");
+        assert!(!r.level("focus"), "and off again: nothing is held");
+        // `free_look`: a hold and a double tap; a notch toggles it, and it stays on.
+        assert_eq!(
+            map.kept_trigger("free_look", Input::WheelUp),
+            Trigger::Toggle
+        );
+        map.pick("free_look", Binding::press(Input::WheelUp))
+            .unwrap();
+        assert_eq!(ways(&map, "free_look"), [(Input::WheelUp, Trigger::Toggle)]);
+        let mut r = Resolver::new(&map);
+        r.wheel(Input::WheelUp, 10.0);
+        r.ticked();
+        assert!(r.level("free_look"), "on after a notch");
+        r.wheel(Input::WheelUp, 500.0);
+        assert!(!r.level("free_look"), "off after the next");
+        // A way that acts on a notch stays: the aim's click, the crouch's toggle.
+        assert_eq!(map.kept_trigger("aim", Input::WheelUp), Trigger::Click);
+        map.pick("aim", Binding::press(Input::WheelUp)).unwrap();
+        assert_eq!(ways(&map, "aim"), [(Input::WheelUp, Trigger::Click)]);
+        assert_eq!(map.kept_trigger("crouch", Input::WheelUp), Trigger::Toggle);
+        // Bound to nothing: a press.
+        assert_eq!(map.kept_trigger("prone", Input::WheelUp), Trigger::Press);
     }
 
     /// Only a choice takes a key: a list the player touched has the keys of the layer below

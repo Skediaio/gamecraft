@@ -21,7 +21,10 @@ developer as a recommendation.
 - **Which way, when the action had several**: the trigger of its binding on the device of the
   picked key, else that of its first binding, else a press. So a pad's button picked for `aim`
   stays a press and a mouse button stays a click, as each device had it, and a key picked for a
-  device the action had none on keeps the first way it had. The repair sits where a pick
+  device the action had none on keeps the first way it had. **On the wheel** a kept `hold` or
+  `long_press` would be a key that does nothing (a notch is a press and a release at one
+  instant), so it becomes what a notch can do: a `toggle` where the action has a way that
+  stays on (`free_look`), else a `press` (`focus`: a notch fires it once). The repair sits where a pick
   becomes a binding, in `input.bind` with `replace` (`ActionMap::pick`), not in the list's
   screen: a command and the list give the same, and the clash the list asks about is asked
   about the binding that will really be made.
