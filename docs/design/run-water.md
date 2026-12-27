@@ -483,20 +483,50 @@ runs: a cell wholly under the surface is still one quad.
 
 ### The step's cost
 
-A step of the layer works on its cells in the order of their index, copied out as arrays
+A step of the layer works on its cells in the order of their index, as arrays
 (`Runoff::step`): the four neighbours of each are found by one pass over that order
-(`neighbours`), the flow is done on the copy, and it is written back in one pass, so the map
-of cells is asked only for the rain's visits and for the cells a step makes. What a face to
-ground the layer holds no cell of finds there (the ground's height, or that it is off the
-terrain or under a water) is kept with the cell (`Beside`) and let go when a world is taken
-over and, near ground that moved, when the ground moves: derived, never hashed, compared,
-written or sent. `Work::lookups` and `Work::probes` count what is left; at a full layer they
-are the rain's 256 visits and nothing (`tests/it/runoff_pins.rs`, which also pins the step
-bit for bit against the way it was).
+(`neighbours`), the flow is done on the arrays, and they are written back in one pass, so the
+map of cells is asked only for the rain's visits, for the cells a step makes, and for the
+cells given to since. What a face to ground the layer holds no cell of finds there (the
+ground's height, or that it is off the terrain or under a water) is kept with the cell
+(`Beside`) and let go when a world is taken over and, near ground that moved, when the ground
+moves: derived, never hashed, compared, written or sent.
+
+- **The arrays are kept from step to step** (`Arrays`). A step whose cells are those of the
+  step before takes them as they are: the map is not copied out and the neighbours are not
+  found again. A layer at its cap under rain is so at every step, since the rain makes no
+  cell and none leaves. The sources, the rain, a pour and the document name the cell they
+  gave to, and the step looks each up once. A take-over, ground that moved, a regrid, or a
+  step that made or emptied a cell lets the arrays go, and the next step copies out and links
+  as before.
+- **The flow looks at the cells that can run only**: those that hold the film or more, and
+  those beside one that does. A cell with less gives nothing over a face, and is given
+  nothing by a neighbour that holds less than the film too; it soaks and dries as before.
+  After the rain, as the films fall below the film one by one, the flow's work falls with
+  them.
+- **The empty cells leave as they are written back.** The pass that writes the cells back
+  notes those left with neither water nor soak, and they are removed by their index;
+  nearly always there are none, and the map is not gone through again.
+- **A visit of the rain on ground the layer is too full for is refused where it stands**, as
+  `offer` would find it after reading the ground again; the ledger and the revision count
+  it as before. A face known to be ground is left alone when the layer is full, before its
+  place is worked out; a drop still spills.
+- **A flux is small**: what a cell gives and where it goes, 32 bytes, where it carried the
+  cell it made and was 128. A step of a full layer of films finds 26,000 of them.
+
+`Work::lookups` and `Work::probes` count what is left of asking the map and the ground,
+`Work::passes` the cells gone through in passes over the whole layer, and `Work::flowed` the
+cells the flow looked at. At a full layer under rain they are 256, 0, the cells once and all
+but those under the film (`tests/it/runoff_pins.rs`, which pins the step bit for bit against
+the way it was, and `tests/it/runoff_cost.rs`, which counts and times the case of the films).
 
 That brought a step of a full layer from about 108 ms to about 10 ms in a test build on one
-machine. What is left is arithmetic over every cell and face of the layer, most of them
-films too thin to run or to draw; letting those rest is a change of results and is not made.
+machine (2026-12-26), and passing over its cells once instead of four times, with the rest
+above, from about 6 to about 4.5 ms in the same build on the same machine while it was
+measured (2026-12-27; under a heavier load both read half as much again). What is left is
+the faces: 26,000 between cells of 2 to 5 mm, each a square root and a thimbleful, then the
+write back and the transfers. Most of the layer is films too thin to draw; letting those
+sleep is a change of results and is not made (`docs/decisions.md`, 2026-12-27).
 
 ### Tile by tile
 
@@ -611,7 +641,10 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   where the soak crosses their bounds; the stack of bands is as dark as `DAMP_ALPHAS` says.
   A cell is at most 8 x 8 sub-cells of four triangles, a dry cell beside a wet one the same.
 - **Work counted:** a step at the cap is at most `RUNOFF_CELLS_MAX * 4` faces and
-  `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work.
+  `RAIN_VISITS_PER_STEP` visits; a step over ground that holds nothing does no flow work; a
+  step of a layer whose cells are those of the step before passes over them once, and looks
+  at no cell under the film beside none over it (`tests/it/runoff_cost.rs`, which also counts
+  and times the full layer of films, under rain and through its drying).
 - **Downhill in every direction** (`gamecraft-sim`, `it/runoff_dirs`; the unit tests of
   `runoff`). A plane tilted 5 % down to the west, to the north, to the east and to the south,
   with a rim 5 m high along its high edge and its two side edges, takes a pour of 16 m³ two
