@@ -856,6 +856,81 @@ fn require_binary(dir: &Path, g: &Gpu) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Whether `a` and `b` are one file: the same file, or a link to it. Where nothing says so,
+/// never: the file is put there whole then, which is right as well.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_a: &Path, _b: &Path) -> bool {
+    false
+}
+
+/// Puts the file `from` at `to`, whole. One file is left alone: a file copied onto itself is
+/// emptied. Else `from` is copied to a temporary file beside `to` and renamed over it, so `to`
+/// is never a truncated or a half file whatever ends the copy (an error, a full disk), and a
+/// program that is running `to` goes on with the file it started from. The temporary file's
+/// name has this process and the try in it, and is made as new: two restores at once never
+/// write one file.
+fn put_file(from: &Path, to: &Path) -> Result<(), String> {
+    if same_file(from, to) {
+        return Ok(());
+    }
+    let parent = to
+        .parent()
+        .ok_or_else(|| format!("Invalid path `{}`.", to.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create `{}`: {e}", parent.display()))?;
+    let name = to.file_name().unwrap_or_default();
+    let mut temp = None;
+    for attempt in 0..100u32 {
+        let beside = parent.join(format!(
+            ".{}.{}.{}.restore",
+            name.to_string_lossy(),
+            std::process::id(),
+            attempt
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&beside)
+        {
+            Ok(_) => {
+                temp = Some(beside);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Cannot write beside `{}`: {error}", to.display())),
+        }
+    }
+    let Some(temp) = temp else {
+        return Err(format!(
+            "Cannot find a name beside `{}` to put it there whole: a hundred are taken.",
+            to.display()
+        ));
+    };
+    let put = std::fs::copy(from, &temp).and_then(|_| std::fs::rename(&temp, to));
+    if put.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    put.map_err(|e| format!("Cannot put `{}` at `{}`: {e}", from.display(), to.display()))
+}
+
+/// Puts what the build kept in `support/` of `dir` where cargo builds it in `root`, by the path
+/// it has from the workspace: the programs that tests start by their path
+/// (`CARGO_BIN_EXE_gamecraft-cli`) are not among the picture binaries, and a machine that only
+/// downloads them has none. The build linked them ([`link_or_copy`]), so where they were built
+/// the support file is the program itself: it is left alone there. Else it is put there whole
+/// and at once ([`put_file`]): the picture steps restore at the same time, and one of them may
+/// be running the program. A copy onto its own link emptied the programs of the first real
+/// proof run (2026-12-27): every picture test that runs the command line ended in 0.00 s with
+/// `Exec format error`.
 fn restore_support(dir: &Path, root: &Path, relative: &Path) -> Result<(), String> {
     let source = dir.join("support").join(relative);
     if !source.exists() {
@@ -873,7 +948,7 @@ fn restore_support(dir: &Path, root: &Path, relative: &Path) -> Result<(), Strin
         {
             restore_support(dir, root, &path)?;
         } else {
-            copy_file(&entry.path(), &root.join(path))?;
+            put_file(&entry.path(), &root.join(path))?;
         }
     }
     Ok(())
@@ -1013,6 +1088,184 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "second");
         assert!(link_or_copy(&dir.join("none"), &to).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scratch folder of this process, with what a build and a picture step see of one program:
+    /// the support folder of the build, the checkout it restores into, and the program's path
+    /// from the workspace, in the target directory of the picture steps.
+    struct Restored {
+        dir: PathBuf,
+        gpu: PathBuf,
+        root: PathBuf,
+        relative: PathBuf,
+    }
+
+    impl Restored {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gamecraft-xtask-restore-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("gpu/support")).unwrap();
+            std::fs::create_dir_all(dir.join("checkout")).unwrap();
+            Self {
+                gpu: dir.join("gpu"),
+                root: dir.join("checkout"),
+                relative: PathBuf::from("target/gpu/debug/program"),
+                dir,
+            }
+        }
+
+        /// The program where a picture test starts it: cargo's path in the step's target directory.
+        fn built(&self) -> PathBuf {
+            self.root.join(&self.relative)
+        }
+
+        /// The same program in the support folder of the build.
+        fn support(&self) -> PathBuf {
+            self.gpu.join("support").join(&self.relative)
+        }
+
+        /// What a picture step does before its first test.
+        fn restore(&self) -> Result<(), String> {
+            restore_support(&self.gpu, &self.root, Path::new(""))
+        }
+    }
+
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A program of the build is linked into the support folder, so on the machine that built
+    /// it the support file is the program of the target directory itself. A picture step there
+    /// restores it onto its own link, and the program must keep its bytes: a file copied onto
+    /// itself is emptied. The first real proof run (2026-12-27) started every picture test that
+    /// runs the command line with `Exec format error` in 0.00 s, and its programs stood at
+    /// 0 bytes.
+    #[test]
+    fn a_program_restored_onto_its_own_link_keeps_its_bytes() {
+        let restored = Restored::new("own-link");
+        let bytes: Vec<u8> = (0..1 << 20).map(|n| (n % 251) as u8).collect();
+        std::fs::create_dir_all(restored.built().parent().unwrap()).unwrap();
+        std::fs::write(restored.built(), &bytes).unwrap();
+        link_or_copy(&restored.built(), &restored.support()).unwrap();
+        restored.restore().unwrap();
+        let kept = std::fs::read(restored.built()).unwrap();
+        assert!(
+            !kept.is_empty(),
+            "the program was emptied by the restore of its own link"
+        );
+        assert_eq!(kept, bytes);
+    }
+
+    /// The picture steps restore at the same time, and a test of one reads the program while
+    /// another step puts it there (a machine that got the programs from the build's archive
+    /// holds them as files of their own, as a hosted runner does). The program is put there
+    /// whole and at once: a reader meets the old file or the new one, never a half one, and two
+    /// restores never write one file.
+    #[test]
+    fn two_restores_at_once_over_a_program_that_is_being_read_put_it_there_whole() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+        let restored = Restored::new("at-once");
+        let size = 32 << 20;
+        let (old, new) = (vec![0xa5u8; size], vec![0x5au8; size]);
+        for (path, bytes) in [(restored.built(), &old), (restored.support(), &new)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        // Three rounds of two restores at once: a barrier a round, started together. What the
+        // threads borrow lives as long as the scope, so outside it.
+        let barriers: Vec<Barrier> = (0..3).map(|_| Barrier::new(2)).collect();
+        let (to, gpu, root) = (restored.built(), &restored.gpu, &restored.root);
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut reads = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    let len = std::fs::metadata(&to).map(|meta| meta.len()).unwrap_or(0);
+                    assert_eq!(
+                        len as usize, size,
+                        "the program is {len} bytes long while it is restored: a half file"
+                    );
+                    let read = std::fs::read(&to).unwrap();
+                    assert!(
+                        read == old || read == new,
+                        "{} bytes read while it is restored: neither the old nor the new program",
+                        read.len()
+                    );
+                    reads += 1;
+                }
+                reads
+            });
+            for barrier in &barriers {
+                let both: Vec<_> = (0..2)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            restore_support(gpu, root, Path::new(""))
+                        })
+                    })
+                    .collect();
+                for one in both {
+                    one.join().unwrap().unwrap();
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            assert!(reader.join().unwrap() > 0);
+        });
+        assert_eq!(std::fs::read(restored.built()).unwrap(), new);
+        let left = std::fs::read_dir(restored.built().parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .any(|name| name.starts_with('.'));
+        assert!(
+            !left,
+            "a temporary file of a restore was left beside the program"
+        );
+    }
+
+    /// The first program on `PATH` of this name, if a test needs one to run.
+    fn program_on_path(name: &str) -> Option<PathBuf> {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())
+        })
+    }
+
+    /// A picture test of one step runs the program while another step restores it: the new file
+    /// is written beside the running one and renamed over it, so the running one goes on (a
+    /// copy written over a running program fails with "Text file busy") and the next test starts
+    /// the new one.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_is_running_is_replaced_without_disturbing_it() {
+        let Some(cat) = program_on_path("cat") else {
+            panic!("no `cat` on PATH: the test runs a program of its own");
+        };
+        let restored = Restored::new("running");
+        let new = vec![0x5au8; 1 << 16];
+        std::fs::create_dir_all(restored.built().parent().unwrap()).unwrap();
+        std::fs::create_dir_all(restored.support().parent().unwrap()).unwrap();
+        std::fs::copy(cat, restored.built()).unwrap();
+        std::fs::write(restored.support(), &new).unwrap();
+        // `cat` reads a pipe nobody writes to: it runs until the pipe is closed.
+        let mut child = Command::new(restored.built())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let restored_error = restored.restore();
+        drop(child.stdin.take());
+        let status = child.wait().unwrap();
+        restored_error.expect("the restore of a program that runs failed");
+        assert!(status.success(), "the program that ran ended with {status}");
+        assert_eq!(std::fs::read(restored.built()).unwrap(), new);
     }
 
     /// The programs of the shards are built without debug information, every one of the list and
