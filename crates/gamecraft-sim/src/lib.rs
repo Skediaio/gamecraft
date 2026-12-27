@@ -310,6 +310,7 @@ pub mod patrol;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
+pub mod placed;
 pub mod profile;
 mod queries;
 pub mod ray;
@@ -3983,6 +3984,7 @@ impl Sim {
             revealed: &self.revealed,
             tick: self.tick,
             moment: None,
+            solids: &self.solids,
         }
     }
 
@@ -4058,7 +4060,17 @@ impl Sim {
             .iter()
             .filter(|t| {
                 let heights = self.heights.as_deref();
-                cover::sees_body(&self.world, heights, standing, id, t, [eye, chest]).0
+                let _casting = crate::placed::casting(crate::placed::Caster::Sight);
+                cover::sees_body(
+                    &self.world,
+                    heights,
+                    standing,
+                    id,
+                    t,
+                    [eye, chest],
+                    Some(&self.solids),
+                )
+                .0
             })
             .collect();
         let off = |to: [f64; 3]| {
@@ -4316,6 +4328,7 @@ impl Sim {
             zone_health: None,
             plants: &self.plants,
             down: &[],
+            solids: &self.solids,
         }
     }
 
@@ -5933,6 +5946,7 @@ impl Sim {
                 &mut self.physics,
                 &zoned,
                 &self.mounts,
+                &self.solids,
                 &mut self.downs,
                 &self.water,
                 &cast,
@@ -7349,6 +7363,7 @@ impl Sim {
     /// `None` when nothing is under it within that, or the surface names no material. The
     /// character's own entity is not a surface.
     pub fn surface_under(&self, id: EntityId, position: [f64; 3]) -> Option<String> {
+        let _casting = crate::placed::casting(crate::placed::Caster::Ground);
         let origin = [
             position[0],
             position[1] + sound::SURFACE_PROBE_UP_M,
@@ -7357,14 +7372,16 @@ impl Sim {
         if !origin.iter().all(|c| c.is_finite()) {
             return None;
         }
-        ray::strike_in(
+        ray::strike_in_solids(
             &self.world,
             self.heights.as_deref(),
             Some(&self.index),
+            Some(&self.solids),
             origin,
             [0.0, -1.0, 0.0],
             sound::SURFACE_PROBE_UP_M + sound::SURFACE_PROBE_DOWN_M,
             |other| other == id,
+            &|_| None,
         )
         .and_then(|struck| struck.material.map(str::to_owned))
     }

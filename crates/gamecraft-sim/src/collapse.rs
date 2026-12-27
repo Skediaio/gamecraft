@@ -21,13 +21,15 @@
 //! order of falls that suit equally well, from the world's seed, the entity and the tick.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use gamecraft_math::{
     DQuat, DVec3, Portable, Rng, StateHasher, deg_to_rad, wrap_deg_signed, yaw_forward,
 };
 use gamecraft_world::limits::{FALL_BOX_MAX_M, FALL_BOX_MIN_M};
 use gamecraft_world::{
-    BodySide, Character, ClipFall, Collapse, Entity, EntityId, FallStance, Lies, LiesOn, World,
+    BodySide, Character, ClipFall, Collapse, Entity, EntityId, FallStance, HeightField, Lies,
+    LiesOn, World,
 };
 
 use crate::fall_world::{Around, FallWorld, stood};
@@ -43,6 +45,16 @@ pub const CORPSE_THICKNESS_M: f64 = 0.25;
 pub const FALL_PROBES_A_TICK: u64 = 4096;
 /// Most bodies that settle at once; past it a body rests where its fall ended.
 pub const SETTLING_MAX: usize = 64;
+/// Most ticks a body settles from the last time it was let go before it rests where it is
+/// (2026-12-27). A body with ground under it rests within 150 ticks of its swing's end, and
+/// one that stands on its end and is tipped may wait [`STILL_TICKS`] after each of its
+/// [`TIPS_MAX`] tips and once more: 480 at the most. What is not at rest by 600 is not coming
+/// to rest on its own: a body beyond the edge of the world, where nothing holds it, or one
+/// that goes on sliding. It then rests where it is and costs nothing more, instead of falling
+/// to [`FALL_FLOOR_M`] for 857 ticks. The tick it is counted from is the record's
+/// ([`Fallen::settling_since`]), so it is in the state: a simulation built again from its
+/// records counts from the same tick.
+pub const SETTLING_TICKS_MAX: u64 = 600;
 /// How long the engine's own falls take to reach the ground, and a slump, seconds.
 const OWN_DOWN_S: f64 = 0.9;
 const SLUMP_DOWN_S: f64 = 0.7;
@@ -171,6 +183,10 @@ pub struct Fallen {
     swing: Swing,
     /// Since when it has not moved, and where that is.
     still: (u64, [f64; 3]),
+    /// The tick it began to settle at, the last time: what bounds its settling
+    /// ([`SETTLING_TICKS_MAX`]). It is part of the record, so a simulation built again from
+    /// its records (a save loaded, a state taken over) counts from the same tick.
+    settling_since: u64,
     tips: u8,
     /// The position this gave its entity: another one is a command's.
     position: [f64; 3],
@@ -630,7 +646,9 @@ impl Room<'_> {
         let (placed, lifted) = swing.place(share, at, self.ground);
         let [from, to] = swing.tilt_deg;
         let at_deg = from + (to - from) * share * share;
-        if lifted > LIFT_MAX_M {
+        if lifted > LIFT_MAX_M || !inside_the_world(self.around.heights, &placed) {
+            // Too far to lift, or the edge of the world: as a character's centre stays inside
+            // the terrain (`Surroundings::clamp_horizontal`), a body stays inside it.
             return Some(Blocked { by: None, at_deg });
         }
         fall_world
@@ -726,6 +744,30 @@ impl Room<'_> {
 /// Half of a box, less the skin it may be in a solid by.
 fn inside(size: [f64; 3]) -> [f64; 3] {
     size.map(|v| (0.5 * v - SKIN_M).max(0.25 * v))
+}
+
+/// Whether the whole box `placed` lies inside the terrain square, a skin over its border at
+/// most: where a walking character's centre stays (`Surroundings::clamp_horizontal`), made
+/// for a box, which a wall just outside the ground holds wholly inside
+/// ([`crate::fall_world`]). Without a terrain it lies inside everywhere, and a square that is
+/// no square (`min` past `max`) holds nobody in.
+fn inside_the_world(heights: Option<&Arc<HeightField>>, placed: &Placed) -> bool {
+    heights.is_none_or(|h| {
+        let [x0, z0] = h.min();
+        let [x1, z1] = h.max();
+        if !(x0 <= x1 && z0 <= z1) {
+            return true;
+        }
+        let (x0, x1, z0, z1) = (x0 - SKIN_M, x1 + SKIN_M, z0 - SKIN_M, z1 + SKIN_M);
+        placed.corners().all(|corner| {
+            corner.x.is_finite()
+                && corner.z.is_finite()
+                && x0 <= corner.x
+                && corner.x <= x1
+                && z0 <= corner.z
+                && corner.z <= z1
+        })
+    })
 }
 
 /// Whether any of the bodies still swings or settles.
@@ -999,6 +1041,7 @@ impl Sim {
             ground: [0.0; 5],
             swing,
             still: (self.tick, going.sole),
+            settling_since: self.tick,
             tips: 0,
             position: entity.position,
         };
@@ -1163,6 +1206,7 @@ impl Sim {
         record.velocity = Velocity::default();
         record.supports.clear();
         record.still = (self.tick, record.pose.position);
+        record.settling_since = self.tick;
         record.tips = 0;
     }
 
@@ -1185,7 +1229,9 @@ impl Sim {
         let on = [sole[0] + dx, sole[2] + dz];
         let free = |at: [f64; 2]| {
             let (placed, lifted) = record.swing.place(share, at, room.ground);
-            let whole = placed.is_finite() && lifted <= LIFT_MAX_M;
+            let whole = placed.is_finite()
+                && lifted <= LIFT_MAX_M
+                && inside_the_world(room.around.heights, &placed);
             // Before the first part whose room was looked at, the box is where it stood.
             let met = share >= ROOM_AT[0]
                 && fall_world
@@ -1222,6 +1268,7 @@ impl Sim {
             None => {
                 record.stage = FallStage::Settling;
                 record.still = (self.tick, record.pose.position);
+                record.settling_since = self.tick;
             }
         }
     }
@@ -1343,6 +1390,11 @@ impl Sim {
         }
         record.pose = pose;
         record.velocity = velocity;
+        if self.tick.saturating_sub(record.settling_since) >= SETTLING_TICKS_MAX {
+            // Long enough: it rests where it is, whatever holds it or does not.
+            self.rest(room, fall_world, id, record, groups);
+            return;
+        }
         let ground = (room.ground)(now.centre.x, now.centre.z, now.centre.y);
         let depth = Waters::depth_with(
             &self.water,
@@ -1582,6 +1634,7 @@ impl Sim {
                     down_s: OWN_DOWN_S,
                 },
                 still: (self.tick, lies.at),
+                settling_since: self.tick,
                 tips: 0,
                 position: entity.position,
             };
@@ -1613,6 +1666,10 @@ impl Sim {
             hasher.write_bool(f.rested);
             hasher.write_u64(u64::from(f.tips));
             hasher.write_u64(f.still.0);
+            if f.stage == FallStage::Settling {
+                // The bound follows from the state only while it can still end the settling.
+                hasher.write_u64(f.settling_since);
+            }
             let s = &f.swing;
             let numbers = [f.to_deg, s.yaw_deg, s.to_deg, s.end_yaw_deg, s.down_s];
             for v in numbers

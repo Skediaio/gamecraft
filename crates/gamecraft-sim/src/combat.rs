@@ -814,6 +814,10 @@ pub(crate) struct Field<'a> {
     /// their side ([`Posture::body_capsule`]). One that a round downs falls at the end of the
     /// tick, so the other rounds of that tick meet it standing.
     pub(crate) down: &'a [EntityId],
+    /// The solids of the running world and, with them, the placed triangles of the models
+    /// that stand still: a round's ray cuts a `trimesh` collider through them
+    /// ([`crate::placed`]) instead of placing the mesh again.
+    pub(crate) solids: &'a crate::solid::Solids,
 }
 
 /// The trunk a round meets the entity `e` as, where it meets one at all: [`trunk_of`] for a
@@ -1026,10 +1030,11 @@ pub(crate) fn impact<'f, 'c>(
 ) -> Option<Strike<'f>> {
     let world = field.world;
     let left_out = |id: EntityId| Some(id) == skip || field.zoned.contains(&id);
-    let mut best = ray::strike_in_with_plants(
+    let mut best = ray::strike_in_solids(
         world,
         field.heights,
         Some(field.index),
+        Some(field.solids),
         from,
         dir,
         len,
@@ -1268,7 +1273,7 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]); `mounts` is where the mounts stand, so that a
-/// zone under a mount's node is turned as its mount is. The characters are
+/// zone under a mount's node is turned as its mount is `solids` is the running world's solids, with the placed triangles of the models that stand still: a round's ray cuts a `trimesh` collider through them ([`crate::placed`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
 /// a surface ([`Waters::crossing`]) and where a round lies under one ([`Waters::submerged`]):
@@ -1295,6 +1300,7 @@ pub(crate) fn fly(
     zones: &mut impl ZoneHealth,
     zoned: &[EntityId],
     mounts: &BTreeMap<crate::mounts::MountAt, crate::mounts::MountState>,
+    solids: &crate::solid::Solids,
     downs: &mut BTreeMap<EntityId, Downed>,
     waters: &Waters,
     cast: &Cast<'_>,
@@ -1302,6 +1308,7 @@ pub(crate) fn fly(
     tick: u64,
     p: &mut Projectile,
 ) -> (Vec<EventKind>, bool) {
+    let _casting = crate::placed::casting(crate::placed::Caster::Rounds);
     let mut events = Vec::new();
     let mut near = Vec::new();
     let mut wounds = Vec::new();
@@ -1431,6 +1438,7 @@ pub(crate) fn fly(
                     zone_health: Some(&*zones),
                     plants,
                     down,
+                    solids,
                 },
                 cast,
                 p,
@@ -1966,6 +1974,7 @@ mod cells_tests {
                         zone_health: None,
                         plants: &no_plants,
                         down: &down,
+                        solids: &crate::solid::Solids::default(),
                     };
                     let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
                     let hit = impact(

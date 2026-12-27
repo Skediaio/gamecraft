@@ -321,6 +321,80 @@ pub fn great_wall() -> TriMesh {
     TriMesh::new(points, triangles.into_iter().flatten().collect())
 }
 
+/// The mesh of a great room: 36 m long, 3 m wide and 3 m high, its floor at y = 0, from
+/// x = -4.5 to 31.5 and z = 0 to 3: six faces of 73 by 73 cells (63,948 triangles). A round
+/// fired along it from end to end passes through the room's box for two ticks and a half, and
+/// every substep of that is a cast at the mesh.
+pub fn great_room() -> TriMesh {
+    let (lo, hi) = (-4.5, 31.5);
+    let n = 73;
+    joined(&[
+        quad(
+            [lo, 0.0, 0.0],
+            [hi, 0.0, 0.0],
+            [hi, 0.0, 3.0],
+            [lo, 0.0, 3.0],
+            n,
+        ),
+        quad(
+            [lo, 3.0, 0.0],
+            [hi, 3.0, 0.0],
+            [hi, 3.0, 3.0],
+            [lo, 3.0, 3.0],
+            n,
+        ),
+        quad(
+            [lo, 0.0, 0.0],
+            [hi, 0.0, 0.0],
+            [hi, 3.0, 0.0],
+            [lo, 3.0, 0.0],
+            n,
+        ),
+        quad(
+            [lo, 0.0, 3.0],
+            [hi, 0.0, 3.0],
+            [hi, 3.0, 3.0],
+            [lo, 3.0, 3.0],
+            n,
+        ),
+        quad(
+            [lo, 0.0, 0.0],
+            [lo, 0.0, 3.0],
+            [lo, 3.0, 3.0],
+            [lo, 3.0, 0.0],
+            n,
+        ),
+        quad(
+            [hi, 0.0, 0.0],
+            [hi, 0.0, 3.0],
+            [hi, 3.0, 3.0],
+            [hi, 3.0, 0.0],
+            n,
+        ),
+    ])
+}
+
+/// A world of flat ground whose one solid entity is a great room ([`great_room`]), a crate far
+/// off ([`a_crate_far_off`]) and a gun at the room's west end, a hand's width from its floor
+/// ([`gun`]): a round it fires east (yaw 270) flies through the room's box to its far end. The
+/// world and the gun.
+pub fn a_great_room() -> (World, EntityId) {
+    let mut world = World::new("a round through a great room", 2026_1227);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let mut measured = Measured::default();
+    measured.mesh("models/room.glb", "room_collider", great_room());
+    mesh_entity(&mut world, "the room", "models/room.glb", [0.0; 3]);
+    measured.give(&mut world);
+    a_crate_far_off(&mut world);
+    let gun = gun(&mut world, [-4.0, 0.0, 1.5], 0.0);
+    (world, gun)
+}
+
 /// A model entity `name` that shows `asset` with the `trimesh` collider, solid, at `at`.
 pub fn mesh_entity(world: &mut World, name: &str, asset: &str, at: [f64; 3]) -> EntityId {
     world

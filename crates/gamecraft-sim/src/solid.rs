@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{
-    ConvexHull, Entity, EntityId, HeightField, ModelBox, ModelPart, ShapeKind, TriMesh, World,
+    ConvexHull, Entity, EntityId, HeightField, ModelBox, ModelPart, ShapeKind, World,
     prism::{contains, nearest_edge},
 };
 
 use crate::STEP_HEIGHT_M;
 use crate::derived::Derived;
 use crate::index::SpatialIndex;
+use crate::placed::{PlacedMesh, Triangle};
 
 /// Below this horizontal distance, metres, two centres count as one point and a push takes the
 /// fixed +X axis instead of the (undefined) direction between them.
@@ -99,8 +100,11 @@ enum Footprint {
 /// space under a bridge are free where they are.
 #[derive(Clone, Debug, PartialEq)]
 struct Mesh {
-    /// The triangles that are something (every corner finite, some area), on the world axes.
-    triangles: Vec<[[f64; 3]; 3]>,
+    /// The mesh's triangles on the world axes, in the order of its indices: shared with the
+    /// placed copy a ray cuts ([`PlacedMesh`]), so a solid model keeps them once. Those that
+    /// are nothing (a corner that is not finite, no area) are met by nothing: the grid
+    /// leaves them out.
+    triangles: Arc<[Triangle]>,
     /// The grid over the box around them: for each cell, in row-major order, the triangles
     /// whose shadow crosses it, in index order.
     grid: Vec<Vec<u32>>,
@@ -188,14 +192,21 @@ pub(crate) struct Solid {
 /// as it was taken over, in id order, each knowing the entity it is on, and the ground they
 /// were made from. Shared by every copy of the simulation ([`crate::derived`]): a copy copies
 /// a pointer, and a take-over makes them its own again ([`Solids::add`], [`Solids::renew`]).
-/// The panels of the doors and the solids of the moving bodies are the ticks' and are kept
-/// apart, in [`Solids`].
+/// With them, made at the same moments, the placed triangles of the models with a `trimesh`
+/// collider that stand still, for a ray to cut ([`Solids::placed_meshes_of`]). The panels of
+/// the doors and the solids of the moving bodies are the ticks' and are kept apart, in
+/// [`Solids`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Fixed {
     /// The solids, in id order, an entity's shape before its model.
     solids: Vec<Solid>,
     /// The entity of each solid, in the same order: sorted.
     owners: Vec<EntityId>,
+    /// The placed triangles of every model with a `trimesh` collider on an entity that is
+    /// neither a body nor a character nor a door, by entity in id order and, of one entity,
+    /// in the order the world gives its meshes: what a ray cuts instead of placing the
+    /// mesh again. Shared with the solids of a solid model.
+    meshes: Vec<(EntityId, Arc<PlacedMesh>)>,
     /// The entities with a solid whose ring of places can lie far from it
     /// ([`Solid::rings_wide`]), sorted: few, and found without the index ([`Solids::ringed`]).
     wide: Vec<EntityId>,
@@ -207,13 +218,13 @@ pub(crate) struct Fixed {
 impl Fixed {
     /// How many elements the fixed solids hold: the solids and their owners.
     pub(crate) fn count(&self) -> usize {
-        self.solids.len() + self.owners.len()
+        self.solids.len() + self.owners.len() + self.meshes.len()
     }
 
-    /// Adds the solids of `e` to a fresh `Fixed`, where [`Solids::add`] and [`Solids::renew`]
-    /// read them: `false` when there are none. A door's panel is where its swing has it
-    /// ([`Solids::set_door`]), not where the entity was made: a door gets no fixed solid, at
-    /// a whole take-over nor at a listed one.
+    /// Adds the solids and the placed meshes of `e` to a fresh `Fixed`, where [`Solids::add`]
+    /// and [`Solids::renew`] read them: `false` when there are none. A door's panel is where
+    /// its swing has it ([`Solids::set_door`]), not where the entity was made: a door gets no
+    /// fixed solid and no placed mesh, at a whole take-over nor at a listed one.
     fn filling(&mut self, world: &World, e: &Entity) -> bool {
         if e.door().is_some() {
             return false;
@@ -224,10 +235,53 @@ impl Fixed {
             self.owners.push(e.id);
             added = true;
         }
-        for solid in Solid::from_model(world, e) {
-            self.solids.push(solid);
-            self.owners.push(e.id);
-            added = true;
+        let still = e.character().is_none() && e.body().is_none();
+        // A solid model's parts are solids; a `trimesh` collider's triangles are kept placed
+        // for a ray, whether the model is solid or not.
+        let solid_model = still && e.model().is_some_and(|m| m.solid);
+        let for_a_ray = still && PlacedMesh::kept_for(world, e);
+        let centre = [e.position[0], e.position[2]];
+        if solid_model || for_a_ray {
+            let mut solids: Vec<Solid> = Vec::new();
+            let mut meshes: Vec<Arc<PlacedMesh>> = Vec::new();
+            world.model_parts_placed(e, &mut |part, material| match part {
+                ModelPart::Box(b) => {
+                    if solid_model && let Some(s) = Solid::from_box(&b) {
+                        solids.push(s);
+                    }
+                }
+                ModelPart::Hull(hull) => {
+                    if solid_model && let Some(s) = Solid::from_hull(&hull) {
+                        solids.push(s);
+                    }
+                }
+                ModelPart::Mesh(mesh) => {
+                    // Placed once: the ray's copy, which the solid shares.
+                    let placed = for_a_ray.then(|| Arc::new(PlacedMesh::of(&mesh, material)));
+                    if let Some(placed) = &placed {
+                        meshes.push(Arc::clone(placed));
+                    }
+                    if solid_model
+                        && let Some(s) = Solid::from_triangles(
+                            placed.map_or_else(
+                                || mesh.triangles().filter(Solid::something).collect(),
+                                |placed| placed.shared(),
+                            ),
+                            centre,
+                        )
+                    {
+                        solids.push(s);
+                    }
+                }
+            });
+            added |= !solids.is_empty() || !meshes.is_empty();
+            self.solids.extend(solids);
+            self.meshes
+                .extend(meshes.into_iter().map(|mesh| (e.id, mesh)));
+            self.owners.extend(std::iter::repeat_n(
+                e.id,
+                self.solids.len() - self.owners.len(),
+            ));
         }
         added
     }
@@ -250,9 +304,9 @@ pub(crate) struct Solids {
 }
 
 impl Solids {
-    /// Adds the solids of `e`: its solid shape, then its model's boxes. Called for the
-    /// entities of a world in id order, where the rest is derived from them
-    /// ([`Sim::replace_world`]).
+    /// Adds the solids of `e`: its solid shape, then its model's boxes; and the placed
+    /// triangles of its `trimesh` collider, for a ray. Called for the entities of a world in
+    /// id order, where the rest is derived from them ([`Sim::replace_world`]).
     pub(crate) fn add(&mut self, world: &World, e: &Entity) {
         let mut now = Fixed {
             ground: self.fixed.ground.clone(),
@@ -261,14 +315,15 @@ impl Solids {
         if !now.filling(world, e) {
             return;
         }
-        // Only now are the solids made this simulation's own: an entity without solids copies
-        // nothing.
+        // Only now are the solids made this simulation's own: an entity without solids or
+        // placed meshes copies nothing.
         let fixed = self.fixed.own();
         if now.solids.iter().any(Solid::rings_wide) {
             fixed.wide.push(e.id);
         }
         fixed.solids.extend(now.solids);
         fixed.owners.extend(now.owners);
+        fixed.meshes.extend(now.meshes);
     }
 
     /// The ground the solids are made from: that of the prisms on it is made again when it
@@ -299,29 +354,43 @@ impl Solids {
 
     /// Brings the solids from the entities they were made for to those of `world` for the
     /// entities `ids` (in id order): the solids each had go out and the ones it has now come
-    /// in where they belong. The same as adding every entity of `world` in id order, and one
-    /// pass over the solids whatever the number of `ids`.
+    /// in where they belong, and so with the placed meshes of a ray. The same as adding
+    /// every entity of `world` in id order, and one pass over the solids whatever the number
+    /// of `ids`.
     pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
-        // What each entity has now, and whether any of them had a solid. When none did and
-        // none does (a change that touches characters only) there is nothing to renew: checked
-        // before anything is made this simulation's own, so a copy's solids stay shared.
+        // What each entity has now, and whether any of them had a solid or a placed mesh.
+        // When none did and none does (a change that touches characters only) there is
+        // nothing to renew: checked before anything is made this simulation's own, so a
+        // copy's solids stay shared.
         let mut had = false;
         let mut now: Vec<(EntityId, Vec<Solid>)> = Vec::new();
+        let mut now_meshes: Vec<(EntityId, Vec<Arc<PlacedMesh>>)> = Vec::new();
         for &id in ids {
             let from = self.fixed.owners.partition_point(|&owner| owner < id);
             let to = self.fixed.owners.partition_point(|&owner| owner <= id);
             had |= to > from;
+            had |= self.has_placed_meshes(id);
             if let Some(entity) = world.entity(id) {
                 let mut fixed = Fixed {
                     ground: self.fixed.ground.clone(),
                     ..Fixed::default()
                 };
                 if fixed.filling(world, entity) {
-                    now.push((id, fixed.solids));
+                    if !fixed.solids.is_empty() {
+                        now.push((id, fixed.solids));
+                    }
+                    if !fixed.meshes.is_empty() {
+                        let meshes = fixed
+                            .meshes
+                            .into_iter()
+                            .map(|(_, mesh)| mesh)
+                            .collect::<Vec<_>>();
+                        now_meshes.push((id, meshes));
+                    }
                 }
             }
         }
-        if !had && now.is_empty() {
+        if !had && now.is_empty() && now_meshes.is_empty() {
             return;
         }
         let fixed = self.fixed.own();
@@ -332,6 +401,27 @@ impl Solids {
                 .map(|(id, _)| *id),
         );
         fixed.wide.sort_unstable();
+        // The placed meshes as they stand, taken out whole (each is a pointer).
+        let mut old_meshes = std::mem::take(&mut fixed.meshes).into_iter().peekable();
+        let mut now_meshes = now_meshes.into_iter().peekable();
+        let mut meshes: Vec<(EntityId, Arc<PlacedMesh>)> =
+            Vec::with_capacity(old_meshes.len() + now_meshes.len());
+        for &id in ids {
+            while old_meshes.peek().is_some_and(|(owner, _)| *owner < id) {
+                if let Some(entry) = old_meshes.next() {
+                    meshes.push(entry);
+                }
+            }
+            // What the entity had goes out; what it has now comes in below.
+            while old_meshes.peek().is_some_and(|(owner, _)| *owner == id)
+                && old_meshes.next().is_some()
+            {}
+            if let Some((_, added)) = now_meshes.next_if(|&(there, _)| there == id) {
+                meshes.extend(added.into_iter().map(|mesh| (id, mesh)));
+            }
+        }
+        meshes.extend(old_meshes);
+        fixed.meshes = meshes;
         let mut solids = Vec::with_capacity(fixed.solids.len());
         let mut owners = Vec::with_capacity(fixed.owners.len());
         // The solids as they stand, taken out whole: each that stays is moved, not copied
@@ -500,6 +590,34 @@ impl Solids {
         let from = self.fixed.owners.partition_point(|&o| o < id);
         let to = self.fixed.owners.partition_point(|&o| o <= id);
         self.fixed.solids.get(from..to).into_iter().flatten()
+    }
+
+    /// The placed triangles of the `trimesh` collider of the model of the entity `id`, in the
+    /// order the world gives its meshes, where the entity stands still and has any: what a
+    /// ray cuts instead of placing the mesh again ([`crate::placed`]). Empty for a body, a
+    /// character, a door, and an entity whose model keeps no placed copy.
+    pub(crate) fn placed_meshes_of(&self, id: EntityId) -> impl Iterator<Item = &Arc<PlacedMesh>> {
+        let (from, to) = self.placed_range(id);
+        self.fixed
+            .meshes
+            .get(from..to)
+            .into_iter()
+            .flatten()
+            .map(|(_, mesh)| mesh)
+    }
+
+    /// Whether the entity `id` has placed meshes ([`Solids::placed_meshes_of`]).
+    pub(crate) fn has_placed_meshes(&self, id: EntityId) -> bool {
+        let (from, to) = self.placed_range(id);
+        to > from
+    }
+
+    /// Where the entity `id`'s placed meshes are in [`Fixed::meshes`], sorted as they are.
+    fn placed_range(&self, id: EntityId) -> (usize, usize) {
+        (
+            self.fixed.meshes.partition_point(|(owner, _)| *owner < id),
+            self.fixed.meshes.partition_point(|(owner, _)| *owner <= id),
+        )
     }
 
     /// Those of [`Solids::with_owners`] whose ring of places `clearance` metres outside them
@@ -675,39 +793,6 @@ impl Solid {
         solid.finite().then_some(solid)
     }
 
-    /// The solid of an entity's model: a solid model on an entity that is not a character, one
-    /// per part of its collider ([`World::model_parts_placed`]: the asset's bounding box,
-    /// each part of its own geometry with the `mesh` collider, or each hull of a `convex`
-    /// collider), scaled and turned by the entity.
-    pub(crate) fn from_model(world: &World, entity: &Entity) -> Vec<Solid> {
-        let solid = entity.model().is_some_and(|m| m.solid)
-            && entity.character().is_none()
-            && entity.body().is_none();
-        let mut out: Vec<Solid> = Vec::new();
-        if solid {
-            world.model_parts_placed(entity, &mut |part, _| match part {
-                ModelPart::Box(b) => {
-                    if let Some(s) = Self::from_box(&b) {
-                        out.push(s);
-                    }
-                }
-                ModelPart::Hull(hull) => {
-                    if let Some(s) = Self::from_hull(&hull) {
-                        out.push(s);
-                    }
-                }
-                ModelPart::Mesh(mesh) => {
-                    if let Some(s) =
-                        Self::from_mesh(&mesh, [entity.position[0], entity.position[2]])
-                    {
-                        out.push(s);
-                    }
-                }
-            });
-        }
-        out
-    }
-
     /// The solid of a convex hull on the world axes ([`gamecraft_world::ConvexHull`]): by its
     /// corners and the triangles between them, as a tipped box is, around the mean of its
     /// outline. `None` when a corner is not finite, a triangle names a corner that does not
@@ -731,12 +816,34 @@ impl Solid {
 
     /// The solid of the triangles of a collision mesh on the world axes
     /// ([`gamecraft_world::TriMesh`]), around the entity's position on the ground plane.
-    /// `None` when no triangle is something.
-    fn from_mesh(mesh: &TriMesh, centre: [f64; 2]) -> Option<Solid> {
-        let mesh = Mesh::of(mesh, centre);
+    /// `None` when no triangle is something. For the tests of the solids: a simulation's
+    /// solids are made with the placed triangles of a ray ([`Fixed::filling`]).
+    #[cfg(test)]
+    fn from_mesh(mesh: &gamecraft_world::TriMesh, centre: [f64; 2]) -> Option<Solid> {
+        Self::from_triangles(mesh.triangles().filter(Self::something).collect(), centre)
+    }
+
+    /// Whether the `triangle` is something to meet: every corner finite, and some area. One
+    /// that is not is no solid of it, and no crossing of a ray.
+    fn something(triangle: &Triangle) -> bool {
+        if triangle.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let [a, b, c] = *triangle;
+        let normal = cross3(sub3(b, a), sub3(c, a));
+        dot3(normal, normal) > 0.0
+    }
+
+    /// The solid of `triangles` on the world axes, a model's collision mesh as the world
+    /// placed it (shared with the copy a ray cuts, [`PlacedMesh`]; or only the triangles that
+    /// are something, from [`Solid::from_mesh`]), around `centre` on the ground plane. `None`
+    /// when no triangle is something.
+    fn from_triangles(triangles: Arc<[Triangle]>, centre: [f64; 2]) -> Option<Solid> {
+        let mesh = Mesh::of(triangles, centre);
         let (bottom, top) = mesh
             .triangles
             .iter()
+            .filter(|triangle| Self::something(triangle))
             .flatten()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), corner| {
                 (low.min(corner[1]), high.max(corner[1]))
@@ -1723,25 +1830,24 @@ impl Prism {
 }
 
 impl Mesh {
-    /// The mesh of the triangles that are something in `mesh`, its grid over the box around
-    /// them and its reach from `centre` (the entity's position). A triangle with a corner
-    /// that is not finite or without area is left out.
-    fn of(mesh: &TriMesh, centre: [f64; 2]) -> Mesh {
-        let mut triangles: Vec<[[f64; 3]; 3]> = Vec::with_capacity(mesh.triangle_count());
+    /// The mesh of the `triangles` of a model's collision mesh on the world axes (kept as
+    /// they are, in the order of the mesh's indices), its grid over the box around those that
+    /// are something and its reach from `centre` (the entity's position). A triangle with a
+    /// corner that is not finite or without area ([`Solid::something`]) is left out of the
+    /// grid: nothing meets it.
+    fn of(triangles: Arc<[Triangle]>, centre: [f64; 2]) -> Mesh {
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
         let mut reach = 0.0f64;
-        for triangle in mesh.triangles() {
-            if triangle.iter().flatten().any(|v| !v.is_finite()) {
+        let mut kept: Vec<u32> = Vec::with_capacity(triangles.len());
+        for (n, triangle) in triangles.iter().enumerate() {
+            if !Solid::something(triangle) {
                 continue;
             }
-            let [a, b, c] = triangle;
-            let normal = cross3(sub3(b, a), sub3(c, a));
-            if dot3(normal, normal) <= 0.0 {
-                continue;
+            if let Ok(n) = u32::try_from(n) {
+                kept.push(n);
             }
-            triangles.push(triangle);
-            for corner in &triangle {
+            for corner in triangle {
                 for (k, value) in [(0usize, corner[0]), (1, corner[2])] {
                     if let (Some(low), Some(high)) = (lo.get_mut(k), hi.get_mut(k)) {
                         *low = low.min(value);
@@ -1751,7 +1857,7 @@ impl Mesh {
                 reach = reach.max(distance([corner[0], corner[2]], centre).sqrt());
             }
         }
-        let bounds = if triangles.is_empty() {
+        let bounds = if kept.is_empty() {
             (centre, centre)
         } else {
             (lo, hi)
@@ -1770,8 +1876,10 @@ impl Mesh {
         let cols = along(bounds.1[0] - bounds.0[0]);
         let rows = along(bounds.1[1] - bounds.0[1]);
         let mut grid: Vec<Vec<u32>> = vec![Vec::new(); cols.saturating_mul(rows)];
-        for (n, triangle) in triangles.iter().enumerate() {
-            let Ok(n) = u32::try_from(n) else { continue };
+        for n in kept {
+            let Some(triangle) = triangles.get(n as usize) else {
+                continue;
+            };
             let [a, b, c] = *triangle;
             let x0 = a[0].min(b[0]).min(c[0]);
             let x1 = a[0].max(b[0]).max(c[0]);
@@ -2329,7 +2437,7 @@ fn push_from_rect(lx: f64, lz: f64, hx: f64, hz: f64, radius: f64) -> Option<(f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_world::{Component, Door, EntityDraft, Shape};
+    use gamecraft_world::{Component, Door, EntityDraft, Shape, TriMesh};
 
     #[test]
     fn rect_push_from_a_face_and_a_corner() {

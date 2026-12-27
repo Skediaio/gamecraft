@@ -8,6 +8,98 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A body over the edge of the world stays inside it, as a character does, and a settling is bounded
+
+A corpse whose middle went beyond the last cell of the terrain had no floor under it and
+fell to `FALL_FLOOR_M`: 857 ticks of settling, a kilometre down, then rest. Measured over
+eighteen places at the four edges and the corner of a 64 m terrain, flat and on a slope
+(`gamecraft-sim`, `tests/it/edge_fall.rs`): fifteen fell to −998 m and rested after 893 to 950
+ticks; three hung at the rim with a corner a metre and a half under the ground. Nothing ended a
+settling that did not come to rest.
+
+- **The same answer as a walking character.** With a terrain a character's centre stays
+  inside the terrain square; without one it falls to `FALL_FLOOR_M` and rests there. A loose
+  thing and a vehicle meet nothing beyond the edge: a crate put there is at −1,313 m after a
+  thousand ticks and never rests. The three differ, and the character's is taken. For a box
+  the rule is that its whole stays inside: the choice of a fall and its swing refuse a place
+  any corner of whose box lies beyond the square, and the fall's world lays a wall just outside
+  each border within reach of a body that is not at rest (`fall_world.rs`), corners closed.
+  Nothing of the ground is read for it before a border is near, and the range once a ground.
+- **A cap in any case**: `collapse::SETTLING_TICKS_MAX` (600) after a body is let go it rests
+  where it is. A body with ground under it rests within 150 ticks of its swing and the tips
+  may wait 480 at the most; the floor a kilometre down took 857. The tick is the record's
+  (`Fallen::settling_since`), in the state hash while the body settles only: a resting body
+  hashes as it did, so no pinned hash moves, and a death well inside the map is the same to the
+  bit. A clock in the fall world, which is derived, was rejected in review: a state taken over
+  without it would count from another tick.
+- **UNSURE:** the character's rule with a terrain is a clamp on its centre, which lets a
+  standing character's capsule hang over the edge; made a wall for a box it keeps the whole
+  body inside, so a corpse cannot hang its head over the edge of the world. A crate and a
+  vehicle falling for ever beyond the edge is left as it is: another rule, for another change.
+
+Why: the simulation's own answer beyond the edge is the character's, and a settling that
+never ends costs a physics step a tick for nothing; the bound is counted in ticks, not time.
+
+### 2026-12-27: A ray cuts a model's mesh through the placed triangles the simulation keeps, over a grid; the cut is the whole scan's to the bit
+
+Every ray that met a `trimesh` collider placed the mesh again from the document for that cast
+and tested every triangle: a round in flight on each of its eight substeps a tick and once more
+for every surface it goes through, every line of sight and of cover, every way a sound takes to
+an ear, the ground under a character's feet, the engine's `query.raycast` and
+`query.line_of_sight`. Beside a wall of 65,522 triangles one cast cost about 3 ms and a round's
+tick through a great room 27.6 ms. Counted in a fight of thirty against thirty in a street of
+eleven great walls, it was the sight that paid most: 23 casts a tick, 1.5 million triangles a
+tick at mean, 9.8 million and 150 meshes placed again in the worst tick; the rounds, 1 cast.
+A wall *beside* a ray cost nothing in either way: the spatial index offers a ray only the
+entities whose box and a centimetre its way passes through.
+
+- **One placed copy per mesh that stands still** (`gamecraft-sim`, `solid::Fixed::meshes`,
+  `placed::PlacedMesh`): the collision mesh placed on the world axes as the world places it,
+  made where the solids are made, at a take-over (`entity.set`, a dig, cells that stream in and
+  out), never in a tick of play; shared by the copies of a simulation, which copy nothing of it.
+  A solid model keeps its triangles once: its solid and the copy share them. Not for a body, a
+  character or a door, whose meshes move without a change to their entity: those are placed
+  again as before and counted (`placed::ray_meshes_placed`), as is a model with attachments.
+- **A grid of our own, not the physics tree.** The library's `TriMesh` holds a QBVH, built only
+  where the physics holds a body and only for solid models, walked only through `traverse` with
+  a test on a node's box, answering the library's own question (the first hit within a time).
+  It cannot give the cut (entry and exit, the edge tolerance, the order by index) without
+  walking it with a fat box around the segment, which is not a walk along the ray. So a grid of
+  cubic cells about the size of the triangles, a `u32` a cell and a `u32` an entry: a few a
+  triangle (6.7 over the great wall, 30 bytes a triangle against the 72 of the triangles
+  themselves), bounded by 262,144 cells and 8 × 65,536 entries with coarsening by halvings when
+  a mesh would exceed them.
+- **The answer is the whole scan's, to the bit.** The crossing test was taken out of the scan
+  whole (`ray::cross`) and the sort by distance with the index of the triangle as its second key
+  is the order the scan's stable sort gave over crossings gathered in index order
+  (`ray::cut_of`); the scan of today (`ray::cut_mesh`, for a mesh that moves) runs over the same
+  two functions. Held by 130,000 seeded rays in ten families meant to miss (corners, shared
+  edges, grazing within 1e-12 m of a plane, scan lines over the mesh's own grid lines), each
+  compared with the old scan itself, kept for the tests under the `profile` feature
+  (`ray::cut_mesh_the_old_way`, `placed::use_placed_meshes`); and by 1,062 ticks of whole
+  scenes whose state hash after every tick and every event are compared, old way against new.
+  The sweep found two faults on its way, both fixed before it passed: a yes or no within a
+  reach that counted a crossing beyond it, and a cut within a reach whose exit stopped at the
+  reach where the whole scan's lies beyond it (`penetrate` takes the chord from it).
+- **Counted, not timed.** `RAY_MESH_LOOKED_A_ROUND_MAX` (256) bounds the triangles the tick a
+  round flies beside two great walls tests: 16, where every ray tested 65,522.
+  `placed::ray_mesh_triangles_tested`, `ray_mesh_cells_visited` and `casts_by` say what any
+  scene looked at, by caller (rounds, sight, cover, sound, ground).
+- **Measured** (release, one shared build server under other work, load 11 to 31, medians; the
+  old way first): one round's tick through a great room 27,609 µs and 81 µs; one death between
+  two great walls 5,292 and 2,227 µs; sixty-five at once 277,308 and 69,894 µs; the shot alone
+  2,300 and 121 µs. A great wall is placed with its grid in 16.5 ms, once.
+- **Left as it is:** a ray in the frame of a mesh that moves (the placing of its corners changes
+  the numbers, so the cut would not be the same to the bit), and a ray that runs within about a
+  nanoradian of a triangle's plane from far away, whose crossing the test may accept a
+  millimetre beside the triangle where the grid does not look (no sweep met one; the scan's own
+  answer there is a rounding too).
+
+Why: the mesh was asked 65,000 times for a cut through two triangles, and every caller paid it,
+most of all the sight; the answer is kept by holding the old code in the tests, not by
+reasoning that the new one is alike (`docs/design/ballistics.md`, *As built: a ray cuts a
+model's mesh through the placed triangles*; `docs/design/death.md`, *Cost*).
+
 ### 2026-12-27: A key picked for one device leaves the others alone
 
 - **A pick replaces the bindings of its own device and leaves the others.** Before, a key

@@ -909,6 +909,7 @@ impl Mind<'_> {
             revealed: self.revealed,
             tick: self.tick,
             moment: Some(self.moment),
+            solids: self.solids,
         }
     }
 
@@ -1241,8 +1242,15 @@ impl Mind<'_> {
         threats
             .iter()
             .filter(|t| {
-                let (seen, work) =
-                    cover::sees_body(self.world, self.heights, standing, self.me.id, t, body);
+                let (seen, work) = cover::sees_body(
+                    self.world,
+                    self.heights,
+                    standing,
+                    self.me.id,
+                    t,
+                    body,
+                    Some(self.solids),
+                );
                 self.work.set(self.work.get().plus(work));
                 seen
             })

@@ -41,7 +41,9 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
     in, is slowed by the water and spent (*In water*).
   Rain and mist do not move a projectile; they shorten what characters see (below).
 - **Hits**: the segment flown in a substep is tested against the terrain, every shape, every
-  model's collider box, the trunk of every standing tree (a column as wide and as long as the
+  model's collider (its box, and the triangles of a `trimesh` collider through the placed copy
+  the simulation keeps for a model that stands still, since 2026-12-27: *As built: a ray cuts a
+  model's mesh through the placed triangles*), the trunk of every standing tree (a column as wide and as long as the
   trunk, health or no health, since 2026-12-21; a tree without `health` takes the hit and
   nothing else, its crown lets a round through: `physics.md`, *Felling and breaking*) and every
   character (a capsule from feet to head; the ones near the segment are found through the cells
@@ -3034,6 +3036,87 @@ random scenes (72,000 segments, a shooter left out of one in three, a character 
 world in one scene in three), with a share of the bodies dropped where they stand between one
 round and the next, every segment's first hit is the walk's, to the bit, and the walk tests
 every character but the one left out.
+
+## As built: a ray cuts a model's mesh through the placed triangles (2026-12-27)
+
+Until 2026-12-27 every ray that met a `trimesh` collider placed the mesh again from the
+document for that cast and tested every one of its triangles (`ray::cut_mesh`): a round in
+flight on each of its eight substeps a tick and once more for every surface it goes through,
+every line of sight and of cover, every way a sound takes to an ear, the ground under a
+character's feet, `query.raycast` and `query.line_of_sight`. Beside a wall of 65,522 triangles
+one cast cost about 3 ms (`tests/it/collapse_cost.rs`, `a_ray_through_a_great_mesh`: 2,964 µs
+into it, 3,278 µs along it), so a round's tick through a great room 27.6 ms; and in a fight of
+thirty against thirty in a street of eleven great walls, counted (`tests/it/ray_mesh.rs`,
+`a_fight_of_thirty_against_thirty_in_a_street_of_great_walls`), it was the sight that paid
+most: 23 casts a tick, 1.5 million triangles a tick at mean, 9.8 million and 150 meshes placed
+again in the worst tick. Only the lines a wall blocks and the rounds that meet one cast at a
+mesh: the spatial index offers a ray the entities whose box and a centimetre its way passes
+through, so a wall beside a ray costs nothing in either way (the same fight along the street,
+a quarter of a metre from the faces: 16 casts in 600 ticks, all from rounds).
+
+- **The placed triangles are kept once.** `solid::Fixed.meshes` holds, for every model with a
+  `trimesh` collider on an entity that is neither a body, a character nor a door, its collision
+  mesh placed on the world axes as the world places it (`gamecraft_sim::placed::PlacedMesh`),
+  made where the solids are made: at a take-over (`sim.replace_world`: `entity.set`, a dig,
+  cells that stream in and out), never in a tick of play. A copy of a simulation shares them
+  and copies nothing of them. A solid model keeps its triangles once: its solid and the placed
+  copy share them. A mesh that moves (a body's, a character's, a door's) has no placed copy and
+  is placed again as before, counted in `placed::ray_meshes_placed`; so is a model with
+  attachments, as its mounted boxes are not in the copy.
+- **A grid over the triangles** (`placed::Grid`): cubic cells about the size of the mesh's
+  triangles (their mean extent), at most 256 along an axis, 262,144 in all and 8 × 65,536
+  entries, made coarser by halvings until it fits. A triangle is filed in every cell its box
+  meets, grown by how far the crossing test still accepts a crossing outside it
+  (`MESH_EDGE_TOLERANCE` of its edges); the grid's box lies `GRID_MARGIN_M` (0.1 mm) beyond
+  every triangle's box, so no cell boundary lies within rounding of one. A ray walks the cells
+  its way leads through (Amanatides and Woo) and tests their triangles; the walk ends when the
+  cut's entry and exit are found and the way is past the exit, or at the reach of the cast when
+  nothing lies within it.
+- **The same cut, to the bit.** The crossing test is the whole scan's (`ray::cross`:
+  Möller–Trumbore with the edge tolerance), the crossings are sorted by distance and then by
+  the index of their triangle, which is the order the whole scan's stable sort gave over
+  crossings gathered in index order (`ray::cut_of`), and the cut is taken from them as before:
+  the entry with its normal facing the ray, the exit past `CUT_SAME_POINT_M`, else
+  `MESH_SURFACE_M` on. `ray::cut_mesh` is the whole scan over the same two functions (the way
+  of a mesh that moves), and the old scan itself is kept for the tests
+  (`ray::cut_mesh_the_old_way`, `placed::use_placed_meshes(false)`, under the `profile`
+  feature).
+- **Oracles** (`tests/it/ray_mesh.rs`). 130,000 seeded rays over a floor, a wall, a house,
+  stairs and a statue of 65,000 and of 1,000 triangles and the great wall of 65,522, in ten
+  families meant to miss (aimed through the box, any way, at a point of a triangle from either
+  side and from a hundredth of a millimetre to 300 m, through a corner, along a shared edge,
+  grazing within 1e-12 to 1e-3 m of a triangle's plane, from a point on the surface, and scan
+  lines along each axis over the mesh's own grid lines and a hair aside): the cut through the
+  grid, the whole scan of today and the old scan are the same to the bit, and so is the cut
+  asked within a reach (0, 0.05, 1 and 10 m, and for ever) and the yes or no of
+  `PlacedMesh::hit_within`. Over the great meshes the grid tested 39.7 million triangles where
+  the whole scans tested 1,947 million. Whole scenes, the old way against the new: 1,062 ticks
+  with the state hash after every tick and every event the same (a death between two great
+  walls, six rounds through a great room for two ticks and a half each, sixty-five deaths at
+  once, a death beside each kind of mesh). Counted: the tick a round flies between two great
+  walls tests 16 triangles and places no mesh (`RAY_MESH_LOOKED_A_ROUND_MAX`, 256; it was
+  65,522), a death 16 to 40, sixty-five at once 1,011, a round's tick through the great room
+  180 to 200 in 19 casts. The placed meshes follow the world (`entity.set`, a dig, a cell in
+  and out) and a copy of a simulation copies nothing of them.
+- **Cost**, measured 2026-12-27 in a release build on one shared build server of 32 cores
+  under other work (load 11 to 31), medians (`collapse_cost.rs`,
+  `a_round_beside_great_meshes_the_old_way_and_the_new`; the old way first): one round's tick
+  through a great room 27,609 µs and 81 µs, over a standing tick of 28; one death between two
+  great walls 5,292 and 2,227 µs; sixty-five at once 277,308 and 69,894 µs. The shot alone
+  between the walls 121 µs (`the_tick_of_the_shot_alone`); the flights of sixty-five deaths
+  1.0 to 1.8 ms of a tick of 92 to 157 ms (`the_stages_of_the_death_tick`). To keep: a great
+  wall of 65,522 triangles is placed with its grid in 16.5 ms, once at a take-over; its
+  triangles take 4.7 MB (72 bytes a triangle, shared with the solid of a solid model) and its
+  grid 1.97 MB (56,448 cells and 435,973 entries, a `u32` each: 30 bytes a triangle, 6.7
+  entries a triangle). In the fight of thirty against thirty the placed meshes test 354
+  triangles a tick at mean (4,555 at most) in 52 cells.
+- **What is left to chance.** A ray that runs within about a nanoradian of a triangle's plane
+  from far away: the crossing test's own rounding may then accept a point millimetres beside
+  the triangle, outside its box, where the grid does not look. No seeded sweep met one, and a
+  whole scan's answer there is itself a rounding. Not in this change: a ray in the frame of a
+  mesh that moves (the placing of its corners changes the numbers, so it would not keep the cut
+  to the bit), and the physics tree, which answers only the library's own question (the first
+  hit within a time) and cannot give the cut (`docs/decisions.md`, 2026-12-27).
 
 ## As built: a body that is down is hit where it lies (2026-12-25)
 

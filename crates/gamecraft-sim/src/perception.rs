@@ -261,6 +261,10 @@ pub(crate) struct Sight<'a> {
     /// What the looks of this moment share, where many are made; without it each asks the
     /// whole question ([`ray::line_of_sight_in`]), with the same answer.
     pub(crate) moment: Option<&'a Moment<'a>>,
+    /// The solids of the running world, with the placed triangles of the models that stand
+    /// still: a line cuts a `trimesh` collider through them ([`crate::placed`]) instead of
+    /// placing the mesh again.
+    pub(crate) solids: &'a crate::solid::Solids,
 }
 
 /// The posture of the character `id`: its body's, the default without one.
@@ -324,14 +328,16 @@ impl Sight<'_> {
     /// Whether the line from `eye` to `to` is clear of the terrain and every shape but those
     /// of `a` and `b`: the line to `b`'s eyes, or with `chest` to its chest.
     fn clear(&self, a: &Entity, b: &Entity, eye: [f64; 3], to: [f64; 3], chest: bool) -> bool {
+        let _casting = crate::placed::casting(crate::placed::Caster::Sight);
         let (blocked, looked) = match self.moment {
             Some(moment) => self.blocked_at(moment, [a.id, b.id], eye, to, chest),
             None => {
                 let skip = |id| id == a.id || id == b.id;
-                let (sight, looked) = ray::line_of_sight_counted(
+                let (sight, looked) = ray::line_of_sight_counted_solids(
                     self.world,
                     self.heights,
                     Some(self.index),
+                    self.solids,
                     eye,
                     to,
                     skip,
@@ -364,6 +370,7 @@ impl Sight<'_> {
             skip: &|id| id == a || id == b,
             everywhere: moment.standing(self.world, self.index).everywhere,
             last,
+            solids: Some(self.solids),
         };
         let (blocked, by, looked) =
             ray::is_blocked(self.world, self.heights, self.index, eye, to, &between);

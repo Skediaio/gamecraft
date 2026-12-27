@@ -10,6 +10,16 @@
 //! A collider the main physics holds is shared with it, never built twice: the shape of a mesh
 //! wall is one piece of memory in both. In a world whose physics holds none (nothing moves in
 //! it) the shape is built here, once for each solid while it is near.
+//!
+//! **The edge of the world stands here** as it stands in the walk: a character's centre stays
+//! inside the terrain square (`motion::Surroundings::clamp_horizontal`), so a body's whole
+//! stays inside it. The choice of a fall and its swing refuse a place any corner of whose
+//! box lies beyond the square, and along a border within reach of a body that is not at rest
+//! a wall stands just outside the ground ([`FallWorld::lay_walls`]), from a metre under its
+//! lowest sample to [`WALL_ABOVE_M`] over its highest, its corners closed: a body cannot go
+//! over the edge. Nothing of the ground is read for it before a border is near. Until
+//! 2026-12-27 nothing held it: a body whose middle went beyond the last cell fell to
+//! [`crate::FALL_FLOOR_M`], a kilometre down, and settled for 857 ticks.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,6 +40,13 @@ const BODY_FRICTION: f64 = 0.8;
 const MOVES_A_BODY_KG: f64 = 40.0;
 /// The bit of the body numbers of the ground's tiles: no entity has such an id.
 const TILE_BIT: u64 = 1 << 61;
+/// The bit of the body numbers of the four walls at the borders of the terrain.
+const WALL_BIT: u64 = 1 << 60;
+/// How thick a wall at a border is, metres: it stands just outside the ground.
+const WALL_THICK_M: f64 = 0.1;
+/// How far a wall reaches over the highest sample of the terrain, metres: more than a body
+/// stood on its end is tall, so nothing tips over it.
+const WALL_ABOVE_M: f64 = 2.0;
 /// Most tiles of the ground along one side of the reach of a body: past it the ground there is
 /// not in this world (cells of a few centimetres).
 const MAX_TILES_ACROSS: i64 = 8;
@@ -78,6 +95,14 @@ pub(crate) struct FallWorld {
     next_tile: u64,
     /// The ground the tiles were made from.
     ground: Option<Arc<HeightField>>,
+    /// The walls at the four borders of the ground (west, east, north, south), where they stand.
+    walls: [Option<EntityId>; 4],
+    /// The lowest and highest sample of the ground the walls were made from, and whether that
+    /// is the ground here now (`false` after a change: read again at the next wall).
+    walls_range: Option<(f64, f64, bool)>,
+    /// How often the ground's range was read (tests only).
+    #[cfg(test)]
+    range_reads: std::cell::Cell<u64>,
 }
 
 impl FallWorld {
@@ -160,13 +185,21 @@ impl FallWorld {
                 for tile in self.tiles.values() {
                     physics.remove_ground(*tile);
                 }
+                for wall in self.walls.into_iter().flatten() {
+                    physics.remove(wall);
+                }
             }
             self.tiles.clear();
+            self.walls = [None; 4];
+            if let Some((_, _, same)) = self.walls_range.as_mut() {
+                *same = false;
+            }
             self.ground = around.heights.cloned();
         }
         let Some(field) = around.heights else {
             return;
         };
+        self.lay_walls(field, at);
         let side = field.cell_m() * (2 * PATCH_CELLS) as f64;
         let [x0, z0] = field.min();
         let tile = |v: f64, from: f64| ((v - from) / side).floor();
@@ -204,6 +237,117 @@ impl FallWorld {
                 }
             }
         }
+    }
+
+    /// Puts a wall just outside every border of `field` that lies within reach of `at` and
+    /// stands here yet ([module docs](self)): one cuboid a border, its inner face on the
+    /// border, from a metre under the ground's lowest sample to [`WALL_ABOVE_M`] over its
+    /// highest. West, east, north, south; in a corner two at once, whichever border the body's
+    /// centre is nearer: a body hangs over either.
+    ///
+    /// Nothing of the ground is read before it is known that a border is near
+    /// ([`FallWorld::borders_near`]): a body in the middle of a map of 2049 by 2049 samples
+    /// reads none, where the whole range once cost four million reads a gather. The range
+    /// itself is read once a ground ([`FallWorld::range`]) and kept, as the tiles are.
+    fn lay_walls(&mut self, field: &Arc<HeightField>, at: [f64; 3]) {
+        let near = Self::borders_near(field, at);
+        if near.iter().all(|side| !side) {
+            return;
+        }
+        let (low, high) = self.range(field);
+        let (low, high) = (low - 1.0, high + WALL_ABOVE_M);
+        if !(low.is_finite() && high.is_finite() && high > low) {
+            return;
+        }
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        let t = WALL_THICK_M;
+        let half_high = 0.5 * (high - low);
+        let middle_y = 0.5 * (low + high);
+        let (middle_x, middle_z) = (0.5 * (x0 + x1), 0.5 * (z0 + z1));
+        // Each wall runs on to the outer face of the two it meets, so the corners are closed.
+        let (half_x, half_z) = (0.5 * (x1 - x0) + 2.0 * t, 0.5 * (z1 - z0) + 2.0 * t);
+        let walls = [
+            (
+                [x0 - 0.5 * t, middle_y, middle_z],
+                [0.5 * t, half_high, half_z],
+            ),
+            (
+                [x1 + 0.5 * t, middle_y, middle_z],
+                [0.5 * t, half_high, half_z],
+            ),
+            (
+                [middle_x, middle_y, z0 - 0.5 * t],
+                [half_x, half_high, 0.5 * t],
+            ),
+            (
+                [middle_x, middle_y, z1 + 0.5 * t],
+                [half_x, half_high, 0.5 * t],
+            ),
+        ];
+        for (side, (centre, half)) in walls.into_iter().enumerate() {
+            let Some(wanted) = near.get(side).copied() else {
+                continue;
+            };
+            let Some(slot) = self.walls.get_mut(side) else {
+                continue;
+            };
+            if slot.is_some() || !wanted {
+                continue;
+            }
+            let physics = self.physics.get_or_insert_with(Physics::new);
+            let id = EntityId(WALL_BIT | side as u64);
+            let pose = Pose {
+                position: centre,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            if physics.add_fixed_cuboid(id, pose, half, material()).is_ok() {
+                *slot = Some(id);
+            }
+        }
+    }
+
+    /// Which borders of `field` lie within reach of `at`: west, east, north, south. In a
+    /// corner two are near, and both walls stand, whichever border the centre is nearer:
+    /// a body 1.8 m long with its centre 0.9 m from one border and 1.0 m from the other
+    /// hangs over either. Reads nothing of the ground but its square.
+    fn borders_near(field: &HeightField, at: [f64; 3]) -> [bool; 4] {
+        if !at.iter().all(|v| v.is_finite()) {
+            return [false; 4];
+        }
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        if !(x0 <= x1 && z0 <= z1) {
+            return [false; 4];
+        }
+        let reach = FALL_REACH_M + 1.0;
+        let (dx, dz) = (at[0] - x0, at[2] - z0);
+        let (wide, deep) = (x1 - x0, z1 - z0);
+        let beside_x = dz >= -reach && dz <= deep + reach;
+        let beside_z = dx >= -reach && dx <= wide + reach;
+        [
+            beside_x && dx <= reach,
+            beside_x && wide - dx <= reach,
+            beside_z && dz <= reach,
+            beside_z && deep - dz <= reach,
+        ]
+    }
+
+    /// The lowest and highest sample of `field`, read once a ground and kept until the ground
+    /// changes: the whole range is a walk over every sample.
+    fn range(&mut self, field: &Arc<HeightField>) -> (f64, f64) {
+        if let Some((low, high, same)) = self.walls_range
+            && same
+        {
+            return (low, high);
+        }
+        let (low, high) = field.height_range();
+        let range = (f64::from(low), f64::from(high));
+        #[cfg(test)]
+        self.range_reads
+            .set(self.range_reads.get().saturating_add(1));
+        self.walls_range = Some((range.0, range.1, true));
+        range
     }
 
     /// The first of `near` that a box of `half` extents at `pose` overlaps, of those the layers
@@ -268,6 +412,7 @@ impl FallWorld {
     }
 
     /// Puts the body of `id` here as a dynamic box.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn let_go(
         &mut self,
         id: EntityId,
@@ -397,4 +542,115 @@ fn put(physics: &mut Physics, around: &Around<'_>, id: EntityId, entity: &Entity
         let _ = physics.set_groups(id, (around.groups_of)(entity));
     }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// A field of `cols` by `rows` samples, `cell` metres apart, every sample `high` but the
+    /// first, which is `low`: as a terrain is built. A grid holds at most 513 nodes, so a
+    /// larger one is a heightmap.
+    fn field(cols: u32, rows: u32, cell: f64, low: f32, high: f32) -> Arc<HeightField> {
+        use gamecraft_world::{Heightmap, Terrain, TerrainSource};
+        let mut world = World::new("the edge", 7);
+        let source = if cols <= 513 && rows <= 513 {
+            TerrainSource::Grid {
+                cols,
+                rows,
+                heights: (0..cols * rows)
+                    .map(|i| f64::from(if i == 0 { low } else { high }))
+                    .collect::<Vec<f64>>()
+                    .into(),
+            }
+        } else {
+            let tiles = Heightmap::from_samples(cols, rows, |c, r| {
+                f64::from(if c == 0 && r == 0 { low } else { high })
+            })
+            .unwrap_or_default();
+            TerrainSource::Heightmap {
+                cols,
+                rows,
+                content: Heightmap::content_text(tiles.content_hash()),
+                tiles,
+            }
+        };
+        world.terrain = Some(Terrain {
+            size_m: cell * f64::from(cols - 1),
+            cell_m: cell,
+            source,
+            ..Terrain::default()
+        });
+        Arc::new(world.terrain.as_ref().unwrap().build().unwrap())
+    }
+
+    /// The ground read for the walls: none for a body in the middle of a large map, however
+    /// often it is gathered; once a ground at the edge, however many bodies.
+    #[test]
+    fn the_walls_read_the_ground_once_at_the_edge_and_never_in_the_middle() {
+        // 2049 by 2049 samples a metre apart: a large map, 2048 m across, its middle at the
+        // origin and its east edge at x = 1024.
+        let field = field(2049, 2049, 1.0, -3.0, 40.0);
+        let mut world = FallWorld::default();
+        let middle = [0.0, 0.0, 0.0];
+        let start = Instant::now();
+        for _ in 0..50 {
+            world.lay_walls(&field, middle);
+        }
+        println!(
+            "50 gathers in the middle of a 2049 by 2049 map: {:.0} us",
+            start.elapsed().as_secs_f64() * 1e6
+        );
+        assert_eq!(
+            world.range_reads.get(),
+            0,
+            "no border is near: nothing is read"
+        );
+        assert!(world.walls.iter().all(|wall| wall.is_none()));
+
+        let edge = [1023.0, 0.0, 0.0];
+        for _ in 0..50 {
+            world.lay_walls(&field, edge);
+        }
+        assert_eq!(world.range_reads.get(), 1, "once a ground, for 50 gathers");
+        assert_eq!(
+            world.walls.iter().filter(|wall| wall.is_some()).count(),
+            1,
+            "the east wall"
+        );
+    }
+
+    /// Near two borders, in each of the four corners, both walls stand after the first
+    /// gather: a body in a corner hangs over either border, whichever its centre is nearer.
+    #[test]
+    fn both_walls_of_a_corner_stand_at_the_first_gather() {
+        let field = field(129, 129, 1.0, -3.0, 40.0);
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        for (corner, x, z) in [
+            ("south-west", x0 + 0.9, z0 + 1.0),
+            ("south-east", x1 - 0.9, z0 + 1.0),
+            ("north-west", x0 + 0.9, z1 - 1.0),
+            ("north-east", x1 - 0.9, z1 - 1.0),
+        ] {
+            let mut world = FallWorld::default();
+            world.lay_walls(&field, [x, 0.0, z]);
+            let made: Vec<usize> = world
+                .walls
+                .iter()
+                .enumerate()
+                .filter(|(_, wall)| wall.is_some())
+                .map(|(side, _)| side)
+                .collect();
+            println!("{corner}: walls {made:?} after one gather");
+            assert_eq!(
+                made.len(),
+                2,
+                "{corner}: both borders, not the nearest alone"
+            );
+            assert_eq!(world.range_reads.get(), 1, "{corner}: the range once");
+        }
+    }
 }
