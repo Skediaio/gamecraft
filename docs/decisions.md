@@ -23,10 +23,18 @@ its soil held count as `evaporated_m3`, and the ledger closes. At most 256 cells
 step; never the cell a source stands on, nor one the step gave to; the candidates are found in
 one pass over the cells a step (a first build passed over the cells once per cell and made
 the worst step 5.5 s; the one pass makes it 28 ms). The flow makes room the same way for a cell
-it makes out of water that holds the drawn depth or more, and only when that cell receives the
-drawn depth or more: built as first read, without that second condition, the 126 drawn cells of
-the case pushed out 256 films a step and the layer of 2 to 5 mm became one of 3 µm in 15 s.
-The rain's visits and the flow out of films are refused as before. The drawn depth is a
+it makes out of water that holds the drawn depth or more, and only while that cell would hold
+more than the film it displaces: which cells are made is decided after the share-out, by what
+each would receive, the most water first. Built as first read, without that second condition,
+the drawn cells of the case push out 256 films a step under the rain, the rain itself pushing
+films out, and the layer of 2 to 5 mm becomes one of 0.01 to 10 mm; and the pond a spring
+makes leaks into the films round it, which then give way with its water (70 m3 became 27). With
+the condition the case's world does not change at all (0 cells give way a step), and the pond
+stays whole, 72 m3, but spreads slower than it would in a layer that is not full, and comes to
+rest on fewer cells (57 against 145 at 20 s; 87 against 145 at 100 s, at 12 cm against 7 cm).
+The rain's visits and the flow out of films are refused as before. Nothing that decides which
+cell gives way outlives the call that decides (a pour looks for itself, over the cells as they
+stand; a joiner, a kept run and a replay get the same layer to the bit). The drawn depth is a
 constant of `gamecraft-world` (`RUNOFF_DRAWN_M`), since the simulation may not depend on the
 renderer; the renderer's `DRAW_AT_M` is that constant.
 
