@@ -651,10 +651,17 @@ mod sweeps {
     }
 
     /// A street of 120 m: eleven great mesh walls along its middle, 9 m wide and 3 m apart,
-    /// each a model of its own; thirty soldiers in red 3 m south of them facing north, thirty
-    /// in blue 3 m north facing south, 4 m apart. They see each other through the gaps, and
-    /// their rounds fly along the walls.
-    fn the_street() -> World {
+    /// each a model of its own; sixty soldiers 4 m apart. Across the street (`along` false):
+    /// thirty in red 3 m south of the walls facing north and thirty in blue 3 m north facing
+    /// south, who see each other through the gaps and whose rounds cross the street in a tick.
+    /// Along it (`along` true): thirty in red on the south side facing east from the west end
+    /// and thirty in blue on the same side facing west from the east end, 12 to 116 m from
+    /// each other, a quarter of a metre from the faces of the walls, whose lines and rounds
+    /// run the street beside every wall without meeting one: the spatial index offers a ray
+    /// only the entities whose box (and a centimetre) its way passes through, so a great wall
+    /// beside a ray costs nothing in either way, and only the lines a wall blocks and the
+    /// rounds that meet one cast at it.
+    fn the_street(along: bool) -> World {
         let mut world = World::new("a street of great walls", 2026_1227);
         world.terrain = Some(Terrain {
             size_m: 512.0,
@@ -678,14 +685,26 @@ mod sweeps {
         measured.give(&mut world);
         for n in 0..30 {
             let x = -58.0 + 4.0 * f64::from(n);
-            soldier(&mut world, &format!("red {n}"), [x, 0.0, 3.0], 0.0, "red");
-            soldier(
-                &mut world,
-                &format!("blue {n}"),
-                [x + 2.0, 0.0, -3.0],
-                180.0,
-                "blue",
-            );
+            if along {
+                // East is yaw 270 and west 90 (`gamecraft_math::yaw_forward`).
+                soldier(&mut world, &format!("red {n}"), [x, 0.0, 0.3], 270.0, "red");
+                soldier(
+                    &mut world,
+                    &format!("blue {n}"),
+                    [x + 64.0, 0.0, 0.3],
+                    90.0,
+                    "blue",
+                );
+            } else {
+                soldier(&mut world, &format!("red {n}"), [x, 0.0, 3.0], 0.0, "red");
+                soldier(
+                    &mut world,
+                    &format!("blue {n}"),
+                    [x + 2.0, 0.0, -3.0],
+                    180.0,
+                    "blue",
+                );
+            }
         }
         world
     }
@@ -706,9 +725,9 @@ mod sweeps {
 
     /// The fight of the street for `ticks`, every ray placing and scanning a mesh again when
     /// `old` is set.
-    fn fight(old: bool, ticks: u64) -> Fight {
+    fn fight(along: bool, old: bool, ticks: u64) -> Fight {
         use_placed_meshes(!old);
-        let mut world = the_street();
+        let mut world = the_street(along);
         world.seed = 2026_1227;
         let start = Instant::now();
         let mut sim = Sim::new(world).unwrap();
@@ -756,18 +775,26 @@ mod sweeps {
     #[test]
     #[ignore = "a measurement: it asserts the state only where both ways ran"]
     fn a_fight_of_thirty_against_thirty_in_a_street_of_great_walls() {
+        for along in [false, true] {
+            the_fight(along);
+        }
+    }
+
+    /// The measurement of the fight in the street, along it or across it.
+    fn the_fight(along: bool) {
         let (short, long) = (60u64, 600u64);
-        let old = fight(true, short);
-        let new = fight(false, long);
+        let old = fight(along, true, short);
+        let new = fight(along, false, long);
         for (tick, (a, b)) in old.hashes.iter().zip(&new.hashes).enumerate() {
             assert_eq!(a, b, "the state of the fight after tick {}", tick + 1);
         }
         let mean = |of: &[u64]| of.iter().sum::<u64>() as f64 / of.len() as f64;
         let most = |of: &[u64]| of.iter().copied().max().unwrap_or(0);
         println!(
-            "a fight of 30 against 30 in a street of eleven great walls: the world is taken \
-             over in {:.0} ms with the placed meshes ({} ms the old way); rounds in flight: \
+            "a fight of 30 against 30 in a street of eleven great walls, {}: the world is taken \
+             over in {:.0} ms with the placed meshes ({:.0} ms the old way); rounds in flight: \
              {:.0} a tick at most, {:.1} at mean; fired {:?}, down {:?}",
+            if along { "along it" } else { "across it" },
             new.taken_over_ms,
             old.taken_over_ms,
             most(&new.rounds),

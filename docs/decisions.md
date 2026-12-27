@@ -18,6 +18,8 @@ an ear, the ground under a character's feet, the engine's `query.raycast` and
 tick through a great room 27.6 ms. Counted in a fight of thirty against thirty in a street of
 eleven great walls, it was the sight that paid most: 23 casts a tick, 1.5 million triangles a
 tick at mean, 9.8 million and 150 meshes placed again in the worst tick; the rounds, 1 cast.
+A wall *beside* a ray cost nothing in either way: the spatial index offers a ray only the
+entities whose box and a centimetre its way passes through.
 
 - **One placed copy per mesh that stands still** (`gamecraft-sim`, `solid::Fixed::meshes`,
   `placed::PlacedMesh`): the collision mesh placed on the world axes as the world places it,

@@ -55,8 +55,8 @@ const GRID_COARSENINGS_MAX: u32 = 12;
 
 /// How far outside the mesh's box, metres, the grid's box lies, and how far past a crossing
 /// or a reach the walk may lead a cell before it ends. The grid's box lies this far out so
-/// that no cell boundary lies within rounding of a triangle's box: a triangle as wide as a
-/// cell then lies in one cell and not in its neighbours' too (a wall, a floor). The walk's
+/// that no cell boundary lies within rounding of a triangle's box: the cell a triangle's
+/// edge lies in does not flip with the edge. The walk's
 /// guard: the distance a cell is entered at and the distance a crossing is found at come
 /// from two sums, and agree far within this. A tenth of a millimetre, which changes no answer.
 pub const GRID_MARGIN_M: f64 = 1e-4;
@@ -473,10 +473,9 @@ impl Grid {
     /// triangle is filed in the cells its box meets, grown by how far outside the triangle
     /// the crossing test still accepts a crossing ([`MESH_EDGE_TOLERANCE`] of its edges); the
     /// grid's own box lies [`GRID_MARGIN_M`] further out still, so no cell boundary lies
-    /// within rounding of a triangle's box: on a mesh whose triangles are as wide as its
-    /// cells (a wall, a floor), each lies in one cell and not in its neighbours'. A triangle
-    /// with a corner that is not finite is filed nowhere: the crossing test never accepts
-    /// one.
+    /// within rounding of a triangle's box, and the cell a triangle's edge lies in does not
+    /// flip with it. A triangle with a corner that is not finite is filed nowhere: the
+    /// crossing test never accepts one.
     fn over(triangles: &[Triangle]) -> Grid {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];

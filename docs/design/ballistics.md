@@ -3024,7 +3024,10 @@ into it, 3,278 µs along it), so a round's tick through a great room 27.6 ms; an
 thirty against thirty in a street of eleven great walls, counted (`tests/it/ray_mesh.rs`,
 `a_fight_of_thirty_against_thirty_in_a_street_of_great_walls`), it was the sight that paid
 most: 23 casts a tick, 1.5 million triangles a tick at mean, 9.8 million and 150 meshes placed
-again in the worst tick.
+again in the worst tick. Only the lines a wall blocks and the rounds that meet one cast at a
+mesh: the spatial index offers a ray the entities whose box and a centimetre its way passes
+through, so a wall beside a ray costs nothing in either way (the same fight along the street,
+a quarter of a metre from the faces: 16 casts in 600 ticks, all from rounds).
 
 - **The placed triangles are kept once.** `solid::Fixed.meshes` holds, for every model with a
   `trimesh` collider on an entity that is neither a body, a character nor a door, its collision
