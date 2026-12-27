@@ -1347,3 +1347,127 @@ fn a_body_removed_while_it_falls_leaves_nothing_behind() {
         assert!(sim.all_fallen().keys().all(|id| *id != who));
     }
 }
+
+// ---------------------------------------------------------------- 9: what a prefab leaves off
+
+/// A prefab may leave a component off an instance (`removed_components`, 2026-12-26): the
+/// instance has no trace of it. With its `health` left off, nothing can down a character that
+/// has the block, so nothing falls: the round that downs the instance which kept its health
+/// leaves it standing, as it leaves an entity that never had a health. The instance is that
+/// entity as the simulation reads it, all but the link to its prefab; and the state hash being
+/// taken of the running world's text too (`still`), the two hash apart on the link alone: with
+/// the link the same, every tick hashes alike. `collapse` itself is a block of the `character`,
+/// not a component to leave out (`gamecraft-world`,
+/// `a_block_of_a_component_is_no_component_type_to_take_off`).
+#[test]
+fn an_instance_whose_prefab_left_off_its_health_stays_up_as_an_entity_without_it() {
+    use gamecraft_world::{Prefab, Spawn};
+    let soldier = || Prefab {
+        id: "soldier".into(),
+        name: "man".into(),
+        components: vec![Component::Character(Character::falling()), health(100.0)],
+        children: vec![],
+    };
+    // A run of one round. `whole`: an instance of the prefab, whole or with its health taken
+    // off as `entity.remove_component` does; else an entity that never had the component.
+    // `link`: that entity is given the instance's link to the prefab.
+    let run = |whole: Option<bool>, link: bool| {
+        let mut world = flat_world(0.0);
+        world.put_prefab(soldier()).unwrap();
+        let who = match whole {
+            Some(whole) => {
+                let id = world
+                    .spawn_prefab(
+                        "soldier",
+                        Spawn {
+                            name: Some("man".into()),
+                            position: [0.0; 3],
+                            ..Spawn::default()
+                        },
+                    )
+                    .unwrap()
+                    .id;
+                if !whole {
+                    world
+                        .entity_mut(id)
+                        .unwrap()
+                        .remove_component("health")
+                        .unwrap();
+                    assert_eq!(world.removed_components_of(id), vec!["health".to_owned()]);
+                }
+                id
+            }
+            None => {
+                let id = world
+                    .add_entity(EntityDraft {
+                        name: "man".into(),
+                        position: [0.0; 3],
+                        components: vec![Component::Character(Character::falling())],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+                if link {
+                    world.entity_mut(id).unwrap().prefab = Some("soldier".into());
+                }
+                id
+            }
+        };
+        let e = world.entity(who).unwrap();
+        assert!(
+            e.character().unwrap().collapse.is_some(),
+            "it has the block"
+        );
+        assert_eq!(e.health().is_some(), whole == Some(true));
+        world.environment.wind_speed_mps = 0.0;
+        let gun = gun(&mut world, [0.0; 3], 90.0);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        sim.fire(gun, Some(270.0), Some(0.0)).unwrap();
+        let mut hashes = Vec::new();
+        for _ in 0..180 {
+            sim.step(1);
+            hashes.push(sim.state_hash());
+        }
+        (sim, who, hashes)
+    };
+    let (left_off, a, hashes_a) = run(Some(false), false);
+    let (plain, b, hashes_b) = run(None, false);
+    let (whole, c, _) = run(Some(true), false);
+    // The whole instance is downed by the round and falls.
+    assert!(
+        whole.world().entity(c).is_some_and(|e| e.is_down()),
+        "the round downed the instance that kept its health"
+    );
+    assert!(whole.fallen(c).is_some(), "and its body fell");
+    assert!(
+        whole.posture(c).is_some_and(|p| p.laid.is_some()),
+        "and lies"
+    );
+    // The one without its health is not downed and does not fall...
+    for (sim, who, what) in [(&left_off, a, "the instance"), (&plain, b, "the entity")] {
+        let e = sim.world().entity(who).unwrap();
+        assert!(e.health().is_none(), "{what}: still no health");
+        assert!(!e.is_down(), "{what}: not down");
+        assert!(sim.fallen(who).is_none(), "{what}: nothing fell");
+        assert!(
+            sim.posture(who).is_none_or(|p| p.laid.is_none()),
+            "{what}: it stands"
+        );
+    }
+    // ...and is the entity that never had it, as the simulation reads them: all but the link.
+    let mut as_entity = left_off.world().entity(a).unwrap().clone();
+    as_entity.prefab = None;
+    assert_eq!(
+        as_entity,
+        *plain.world().entity(b).unwrap(),
+        "the instance without its health is the entity without it, but for the link"
+    );
+    // The state hash is taken of the running world's text too, so the two hash apart from the
+    // first tick on the link alone: with the link the same, all 180 ticks hash alike.
+    assert_ne!(hashes_a, hashes_b, "two documents hash apart");
+    let (_, _, hashes_linked) = run(None, true);
+    assert_eq!(
+        hashes_a, hashes_linked,
+        "the same document gives the same run, to the bit"
+    );
+}

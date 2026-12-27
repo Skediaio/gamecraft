@@ -421,3 +421,81 @@ fn a_type_the_prefab_has_not_is_nothing_to_take_off_whichever_pack_says_so() {
     let back = World::from_json(&file.to_string()).unwrap();
     assert_eq!(kinds(&back, EntityId(1)), ["shape", "health", "tags"]);
 }
+
+/// `collapse` is a block of the `character` component (where a body falls from when it goes
+/// down), not a component type: a prefab cannot take it off an instance. The file refuses the
+/// word by name, as any word that is no component type, and on the entity there is no
+/// component of that kind to take. `health` it takes, and `character` whole, with its block;
+/// what a block is, is the prefab's to say (a later pack may replace it without one).
+#[test]
+fn a_block_of_a_component_is_no_component_type_to_take_off() {
+    let soldier = Prefab {
+        id: "soldier".into(),
+        name: "Soldier".into(),
+        components: vec![
+            Component::Character(crate::Character::falling()),
+            Component::Health(Health::default()),
+        ],
+        children: vec![],
+    };
+    let mut w = World::new("soldiers", 5);
+    w.put_prefab(soldier).unwrap();
+    let id = w.spawn_prefab("soldier", Spawn::default()).unwrap().id;
+    assert!(
+        w.entity(id)
+            .unwrap()
+            .character()
+            .unwrap()
+            .collapse
+            .is_some(),
+        "the instance has the block"
+    );
+    // The file, with the word in the key of the instance.
+    let mut file: Value = serde_json::from_str(&w.to_json().unwrap()).unwrap();
+    let entity = file["entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|e| e["id"] == json!(id.0))
+        .unwrap();
+    entity["removed_components"] = json!(["collapse"]);
+    let said = World::from_json(&file.to_string())
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        said.contains("removed_components")
+            && said.contains("\"collapse\"")
+            && said.contains("component type"),
+        "{said}"
+    );
+    // On the entity: no component of that kind, so nothing comes off and the block stays.
+    assert!(
+        w.entity_mut(id)
+            .unwrap()
+            .remove_component("collapse")
+            .is_none()
+    );
+    assert!(
+        w.entity(id)
+            .unwrap()
+            .character()
+            .unwrap()
+            .collapse
+            .is_some()
+    );
+    w.validate().unwrap();
+    // `health` it takes, and `character` whole, with its block.
+    w.entity_mut(id)
+        .unwrap()
+        .remove_component("health")
+        .unwrap();
+    assert!(w.entity(id).unwrap().health().is_none());
+    assert_eq!(w.removed_components_of(id), vec!["health".to_owned()]);
+    w.entity_mut(id)
+        .unwrap()
+        .remove_component("character")
+        .unwrap();
+    assert!(w.entity(id).unwrap().character().is_none());
+    w.validate().unwrap();
+}
