@@ -125,6 +125,22 @@ Corpses do not collide with each other: a pile keeps itself awake and costs the 
 The shapes of the solids are shared, not copied, and built once per entity: a mesh wall may have
 65,536 triangles.
 
+**The edge of the world** (2026-12-27). The terrain ends at its last cell, and the fall's world
+lays no tile beyond it. A box whose middle went over the edge had nothing under it and fell to
+`FALL_FLOOR_M`: 857 ticks of settling, a kilometre down, before the floor ended it; and one that
+hung at the rim swung under the ground, a corner a metre and a half below it. A walking
+character's centre stays inside the terrain square (`motion.rs`, `clamp_horizontal`), and a body
+does too now: the choice of a fall and its swing refuse a place any corner of whose box lies
+beyond the square, and along a border within reach of a body that is not at rest a wall stands
+just outside the ground in the fall's world (`fall_world.rs`), 0.1 m thick, from a metre under the
+lowest sample to two metres over the highest, its corners closed. A death at each of the four
+edges and the corner, on flat ground and on a slope down to the edge, rests on the ground within
+45 to 95 ticks, no part of it deeper than one well inside the map (`tests/it/edge_fall.rs`). A
+settling is bounded besides: `collapse::SETTLING_TICKS_MAX` (600) after a body is let go, it
+rests where it is and costs nothing more; the count is the fall world's, which is derived, so no
+state hash changes. Loose things and vehicles have no such bound: a crate put beyond the edge
+falls for ever (`docs/decisions.md`, 2026-12-27).
+
 ### The switch
 
 `character.collapse`, a block like `throw` and `swim`:

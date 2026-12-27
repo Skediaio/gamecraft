@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A body over the edge of the world stays inside it, as a character does, and a settling is bounded
+
+A corpse whose middle went beyond the last cell of the terrain had no floor under it and
+fell to `FALL_FLOOR_M`: 857 ticks of settling, a kilometre down, then rest. Measured over
+eighteen places at the four edges and the corner of a 64 m terrain, flat and on a slope
+(`gamecraft-sim`, `tests/it/edge_fall.rs`): fifteen fell to −998 m and rested after 893 to 950
+ticks; three hung at the rim with a corner a metre and a half under the ground. Nothing ended a
+settling that did not come to rest.
+
+- **The same answer as a walking character.** With a terrain a character's centre stays
+  inside the terrain square; without one it falls to `FALL_FLOOR_M` and rests there. A loose
+  thing and a vehicle meet nothing beyond the edge: a crate put there is at −1,313 m after a
+  thousand ticks and never rests. The three differ, and the character's is taken. For a box
+  the rule is that its whole stays inside: the choice of a fall and its swing refuse a place
+  any corner of whose box lies beyond the square, and the fall's world lays a wall just outside
+  each border within reach of a body that is not at rest (`fall_world.rs`), corners closed.
+- **A cap in any case**: `collapse::SETTLING_TICKS_MAX` (600) after a body is let go it rests
+  where it is. A body with ground under it rests within 150 ticks of its swing and the tips
+  may wait 480 at the most; the floor a kilometre down took 857. The clock is the fall world's,
+  which is derived: no state hash moves, and a death well inside the map is the same to the bit.
+- **UNSURE:** the character's rule with a terrain is a clamp on its centre, which lets a
+  standing character's capsule hang over the edge; made a wall for a box it keeps the whole
+  body inside, so a corpse cannot hang its head over the edge of the world. A crate and a
+  vehicle falling for ever beyond the edge is left as it is: another rule, for another change.
+
+Why: the simulation's own answer beyond the edge is the character's, and a settling that
+never ends costs a physics step a tick for nothing; the bound is counted in ticks, not time.
+
 ### 2026-12-27: A ray cuts a model's mesh through the placed triangles the simulation keeps, over a grid; the cut is the whole scan's to the bit
 
 Every ray that met a `trimesh` collider placed the mesh again from the document for that cast
