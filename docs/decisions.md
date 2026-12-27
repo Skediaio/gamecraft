@@ -16148,3 +16148,80 @@ the corpses' world nor choose a fall. Decisions:
   caused it was stepped, and a record stepped on a prediction is taken back with the fall.
 - Not decided here: ragdoll (step 2), the weapon leaving the hands, and a floor under the world
   for a body whose head goes over its edge (seen in a test: it goes on falling in its settling).
+
+### 2026-12-27: Lying in the first person, the head lifts on its neck, the elbows rest on the ground under the weapon and the upper body is left out
+
+Lying behind a rifle, the support forearm crossed the lower view as a straight plank: the
+support hand 0.09–0.24 m short of the handguard, the arm 11 % of an aimed picture and 15 % at
+the hip, 2 % over the middle when the body leaned. The cause is where the shoulders are: the
+mannequin's prone clip has them 0.29 m behind the eye (its spine lies 5 degrees off the
+ground with the head cocked up), the held view puts the handguard 0.5 m ahead of the eye, and
+an arm of 0.55 m does not reach 0.82 m.
+
+- **The head lifts on its neck** (`hold::LYING_HEAD_LIFT_DEG`, 42 degrees, by the share the
+  body lies, only for a view through the eyes) before the move for the eye: lifted, the eye
+  rises over the chest and the move sets the body that much lower, the chest under the head.
+  A body brought forward under the camera level was tried first and failed on the same
+  measurement: the clip's eye sits a centimetre over the neck's base, so the chest came round
+  the lens (its skin 0 mm from the eye, where `weapon_hold.rs` keeps 7 cm standing). With the
+  lift the eye is the camera again, 0.0000 m off, in every look. The head and the neck are
+  not drawn in the first person; the third person keeps the clip's head.
+- **A shoulder that comes near the eye drops** by its clavicle about the body's long axis
+  (`LYING_SHOULDER_OFF_EYE_M`: the skin's 7 cm and a forearm's radius; 45 degrees at most):
+  the stock's one when a lean rolls it under the head, the support one when a stance has it
+  over the view. About the body's long axis, not the chest's forward: lying, that points down.
+- **The weapon gives way** along its bore by what the hand is short, 0.12 m at most, the sight
+  keeping `RELIEF_MIN_M`: as the third person's relief gives way to the support hand.
+- **The elbows rest on the ground the host hands over**, a point and the ground's normal in
+  the entity's axes, under where the elbow stood in the picture before
+  (`WorldRenderer::support_elbow`, `set_elbow_ground`): the point of the elbow's circle at the
+  ground's height, on the arm's outer side; its lowest point when the circle does not reach;
+  never through. One ray for a lying first person viewer a frame in the window
+  (`Game::elbow_ground`), one per picture in the CLI, none when nobody lies. The renderer
+  never queries the simulation itself, as for the feet. `ground_pole`'s most downward way
+  square to the reach was not of unit length and gave a wrong pole; it is `(dir * dir.y - Y)`.
+- **The upper body is left out with the head** (review 1, 2026-12-27): the armour's carrier
+  stood 5–12 % in the picture with its surface 4 cm from the eye, and nothing measured it (the
+  tests counted skin and the support arm; what the body wears is neither). A lying eye hangs
+  over the shoulders' breadth, where a standing one is over the chest, and no turn of a
+  shoulder brings the chest from under it: the first person leaves the spine from the hips up
+  to the chest and the clavicles out with the head and the neck (`Skeleton::lying_hidden`),
+  with what is worn on them. The arms from the shoulder on stay, the legs stay, the shadow
+  keeps the whole body, the third person sees all. From half of lying on (`LYING_HIDDEN_FROM`),
+  once: the set is one thing or another, and it changes where the chest is furthest from the
+  view (the stills of 4, 5 and 6 tenths down differ in 0.000 % of their pixels strongly). Two
+  ways were weighed by numbers: this one, and turning the body back about its eye against a
+  lean. The turn was built and measured: it moved the shoulders from under the eye but put
+  the support arm across the view again (10–15 %, the elbow 15–20 cm off the ground), since
+  the arms are solved after it; it is gone. With the spine hidden the nearest drawn surface
+  is 7.4 cm through every change of stance, and `weapon_hold`'s rule counts the body as its
+  first person draws it (its text says so; its number stays 7 cm).
+- **Two views are not mended, and the page says why**: a slope that rises ahead of the body
+  (the simulation lays a lying body level, so the elbow rests on higher ground and the forearm
+  rises over the middle), and a look 40 degrees down (the view is turned to the ground at the
+  shooter's side; a shoulder at the eye's height is over its middle). The window round the
+  sight is free in both.
+- **The support elbow rests inwards, under the weapon** (review 2, 2026-12-27; the steer's
+  order of 23:10): outwards it stood over the wrist in the picture from a look 25 down, and
+  the forearm ended beside the handguard as a bare point. Two ways were weighed by numbers
+  before it: a share of the look that slid the pole from one rest to the other (built and
+  measured: the two rests lie opposite each other on the elbow's circle, so every way between
+  them leaps, 0.08 to 0.33 m at the half), and the picture's angle in the hold (an afternoon,
+  and a measure the hold should not own). The elbow rests inwards at every look in the first
+  person, with the share the body lies: nothing changes with the look, so nothing leaps, and
+  the forearm rises to the hand from under it (76–84 degrees in the picture from 20 to 40
+  down). The rise and `support_wrist` stay the tests' measures. Lying flat is a named
+  exception (10 degrees, 0.47 % of the picture over the wrist).
+- **The hidden set follows the body's lying as it is posed, not the hold** (review 2): a body
+  that lies without a weapon has no hold to say it lies. Measured, the armour was not before
+  the eye there (0.00 % of the picture, level and 20 down: without a hold the head is not
+  lifted, and the chest falls behind the eye), so nothing was seen; the renderer asks
+  `hold::lying_hidden_now` of every body it poses, held or not, and keeps the answer for the
+  rigid items of the next frame. `HoldReport::lying` stays what the host is told.
+- **The third person keeps the clip's body**: only a view through the eyes has an eye to set
+  the shoulders under; its prone clips stay as they are, and `held-weapon.md`'s *Open* says so.
+
+Why: rule 17 (the pictures were looked at: `fp-prone-*.png` before and after), rule 11 (the
+measure is the test: `prone_forearm.rs`, 33 moments, red before, green after), rule 8 (the
+numbers are constants with names), rule 4 (`view.render` says `lying {weapon_towards_eye_m,
+shoulder_sag_deg}`). The state hash and the simulation do not move.

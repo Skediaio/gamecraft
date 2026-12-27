@@ -214,6 +214,50 @@ pub fn under_feet(
     }
 }
 
+/// The ground under the support elbow of a body that lies, as the host hands it over for the
+/// viewer's own body ([`crate::WorldRenderer::set_elbow_ground`]): where the elbow stood in
+/// the picture before ([`crate::WorldRenderer::support_elbow`]), world axes, and the ground
+/// the host found under it ([`GroundUnderFoot`]). One ground serves both elbows of a body
+/// lying behind its weapon: its height and its normal are a plane, and on a slope along the
+/// body that plane says the height under the other elbow too. Plain numbers, for the picture
+/// only: never hashed, never fed back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElbowGround {
+    /// Where the support elbow stood, world axes.
+    pub at: Vec3,
+    /// The ground under it.
+    pub under: GroundUnderFoot,
+    /// Whether the elbow rests towards the body's inside, under the weapon, or outwards. A
+    /// shooter who lies puts the support elbow under the weapon, and a lying first person
+    /// does so at every look: `None` takes that (inwards for the viewer's own body, outwards
+    /// for every other), and a host or a test says it itself to have the one or the other.
+    pub inwards: Option<bool>,
+}
+
+/// The ground under a lying body's support elbow from where it stood ([`ElbowGround`]), as a
+/// host finds it with the engine's own queries: [`under_feet`] for the one point, a ray
+/// straight down from `rise_m` over the elbow to at most [`GROUND_LIMIT_M`] under it. `None`
+/// where the ray met nothing, started inside a solid or met a surface facing down: the elbow
+/// then bends as low as the arm reaches, with no ground to rest on.
+pub fn under_elbow(
+    at: Vec3,
+    rise_m: f64,
+    entity_y_m: f64,
+    cast: impl FnMut([f64; 3], f64) -> Option<(f64, [f64; 3])>,
+) -> Option<ElbowGround> {
+    let ground = under_feet(&[at.to_array()], rise_m, entity_y_m, cast);
+    ground
+        .feet
+        .into_iter()
+        .next()
+        .flatten()
+        .map(|under| ElbowGround {
+            at,
+            under,
+            inwards: None,
+        })
+}
+
 /// What the correction did to one foot ([`StanceReport::feet`]), in metres and degrees at the
 /// character's size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

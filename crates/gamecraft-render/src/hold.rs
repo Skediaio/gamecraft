@@ -15,6 +15,7 @@
 //! weapon's measures and the pose before it, in `f32` `glam` with `libm` like [`crate::pose`]:
 //! picture only, never hashed, never fed back into the simulation.
 
+use crate::foot_ik::ElbowGround;
 use crate::keyframes::Trs;
 use crate::pose::{
     Motion, Skeleton, StancePose, lying, matrix, matrix_to_trs, origin, rotate_node, rotation_of,
@@ -173,6 +174,55 @@ pub const WELD_TOLERANCE_M: f32 = 0.05;
 /// onto it in the first person, metres ([`Skeleton::hold_given`]): a camera further away is
 /// not a view through the character's eyes, and the body stays where its stance has it.
 pub const VIEW_EYE_MAX_M: f64 = 1.0;
+/// Lying in the first person, how far the weapon comes towards the eye along its bore for the
+/// support hand to reach its handguard, at most, metres (as the third person's relief gives
+/// way): a steep look down carries the handguard further from the shoulder than the arm
+/// reaches, with the shoulders under the eye. The sight keeps a weld's least distance
+/// ([`RELIEF_MIN_M`]) from the eye.
+pub const LYING_PULL_MAX_M: f32 = 0.12;
+/// Lying in the first person, how far the support shoulder drops, degrees at most: its
+/// clavicle turns about the chest's forward axis so that the shoulder comes under the view's
+/// eye again when a lean or a slope has it above it (a body that leans on its side rolls its
+/// upper shoulders up: the support shoulder stands over the eye, and its upper arm crosses
+/// the upper view). It drops as far as brings it level with the eye, no further.
+pub const LYING_SHOULDER_SAG_MAX_DEG: f32 = 45.0;
+/// ... and how far from the view's eye a shoulder stays when the body lies, metres: the eye
+/// hangs between the shoulders, and a shoulder's skin (a forearm's radius round its joint)
+/// must keep the skin's clearance from it (7 cm, `weapon_hold.rs`). An **estimate**.
+pub const LYING_SHOULDER_OFF_EYE_M: f32 = 0.115;
+/// ... and how far under the view's eye it is brought, metres, so that the top of its upper
+/// arm is under the middle of the view too.
+pub const LYING_SHOULDER_UNDER_EYE_M: f32 = 0.01;
+/// Lying in the first person, how far under the view's eye the base of the neck is brought
+/// once the body is under the eye, metres, and at most how far the body sinks for it: brought
+/// forward level, the chest of a clip whose head lies nearly flat stands round the eye (its
+/// skin 0 mm away, where `weapon_hold.rs` keeps 7 cm standing and crouched). The body sinks
+/// from the eye until the neck's base is this far under it, as a shooter's chest is under
+/// the head; the weapon stays where the view drew it.
+/// Lying in the first person, how far the head lifts on its neck, degrees: pitched up about
+/// the base of the neck so that its eye rises over the chest (the prone clip's neck lies along
+/// the ground, the eye a centimetre over the neck's base). The head and the neck are not drawn
+/// in the first person; in the third person the head is the clip's.
+pub const LYING_HEAD_LIFT_DEG: f32 = 42.0;
+/// From this share of lying on ([`lying`]) the first person leaves the upper body out
+/// ([`Skeleton::lying_hidden`]): the hidden set is one thing or another, so it changes once,
+/// halfway down, where the chest is furthest from the view and nothing of it is in the
+/// picture (the pictures of the ticks round it: `tests/prone_forearm_picture.rs`).
+pub const LYING_HIDDEN_FROM: f32 = 0.5;
+
+/// Whether the first person leaves a body's upper body out with its head now: the body lies
+/// by [`LYING_HIDDEN_FROM`] or more, **as it is posed** (`globals`, and the joint of its hips)
+/// and not as a hold reports it. A body that lies without a weapon has no hold to say so, and
+/// is a lying body's still; the renderer asks this of every body it poses, held or not.
+pub fn lying_hidden_now(globals: &[Mat4], hips: Option<usize>) -> bool {
+    crate::pose::lying(globals, hips) >= LYING_HIDDEN_FROM
+}
+/// The tries of the way the weapon gives way ([`LYING_PULL_MAX_M`]): a step of what the hand
+/// is short each, as the handguard comes nearer with the weapon.
+const LYING_PULL_TRIES: u32 = 4;
+/// How far the elbow's joint stays over the ground it rests on ([`ElbowRest`]), metres: a
+/// forearm's radius on a body 1.8 m tall, 4.5 cm, and a centimetre of margin. An **estimate**.
+pub const ELBOW_CLEARANCE_M: f32 = 0.055;
 /// The share of the hand's turn about the forearm's axis that the forearm takes (the rest
 /// bends the wrist): the wrist never twists through a half turn.
 pub const FOREARM_ROLL_SHARE: f32 = 0.6;
@@ -375,6 +425,17 @@ pub struct HoldReport {
     /// first person, [`Skeleton::hold_given`]; the fit carries it): 0 in the third person and
     /// at the hip, aimed the distance between the two before the move.
     pub eye_shift_m: f32,
+    /// Lying in the first person, from [`LYING_HIDDEN_FROM`] of lying on: the head lifted on
+    /// its neck and the body set under the eye for it ([`LYING_HEAD_LIFT_DEG`]), and the
+    /// picture leaves the upper body out ([`Skeleton::lying_hidden`]). False standing, in the
+    /// third person and before that share.
+    pub lying: bool,
+    /// Lying in the first person, how far the weapon came towards the eye along its bore for
+    /// the support hand to reach its handguard ([`LYING_PULL_MAX_M`] at most), metres.
+    pub pull_m: f32,
+    /// Lying in the first person, how far the support shoulder dropped for its upper arm to
+    /// stay out of the upper view ([`LYING_SHOULDER_SAG_MAX_DEG`] at most), degrees.
+    pub shoulder_sag_deg: f32,
     /// The reload the body plays by a clip of its own ([`crate::reload_clip`]); `None` while
     /// it plays none.
     pub reloaded: Option<crate::reload_clip::Reloaded>,
@@ -518,7 +579,7 @@ impl Skeleton {
         reload: Option<Reload>,
         down: Down,
     ) -> Option<HoldReport> {
-        self.solve(drawn, motion, kit, aim, None, None, reload, down)
+        self.solve(drawn, motion, kit, aim, None, None, reload, down, None)
     }
 
     /// [`Skeleton::hold`] for the character the view is through, whose weapon is drawn where
@@ -552,6 +613,31 @@ impl Skeleton {
         reload: Option<Reload>,
         down: Down,
     ) -> Option<HoldReport> {
+        self.hold_given_on(drawn, motion, kit, weapon, aim, eye, reload, down, None)
+    }
+
+    /// [`Skeleton::hold_given`] with the ground under the body's support elbow
+    /// ([`ElbowGround`], as the host hands it over for the viewer's own body: one ground
+    /// height a frame). Lying by `share` ([`crate::pose::lying`]), the body is brought forward
+    /// under the view until its shoulders are under its eye, as far as its head allows, and
+    /// the weapon gives way towards the eye as far as the support hand is short of its
+    /// handguard; the elbows bend towards the ground and rest on it where the circle of their
+    /// bend reaches it, each to its arm's outer side, and otherwise as low as the arm allows.
+    /// Standing and crouched nothing of this counts, to the bit, and without a ground the
+    /// elbows bend as low as the arm allows with nothing to rest on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hold_given_on(
+        &self,
+        drawn: &mut StancePose,
+        motion: &Motion,
+        kit: &HoldKit,
+        weapon: Mat4,
+        aim: f32,
+        eye: Option<DVec3>,
+        reload: Option<Reload>,
+        down: Down,
+        elbow_ground: Option<ElbowGround>,
+    ) -> Option<HoldReport> {
         self.solve(
             drawn,
             motion,
@@ -561,6 +647,7 @@ impl Skeleton {
             eye,
             reload,
             down,
+            elbow_ground,
         )
     }
 
@@ -584,6 +671,44 @@ impl Skeleton {
         out
     }
 
+    /// The joints the first person leaves out of a body that **lies** ([`Self::head_and_neck`]
+    /// and more): the head and the neck, the whole spine from the hips up to the chest, and
+    /// the clavicles, with what is worn on them (a carrier is bound to a spine joint). Lying,
+    /// the eye hangs over the shoulders' breadth: the chest and what it wears stand round the
+    /// lens (their surface 4 cm from the eye, 5–12 % of the picture), and the loins come
+    /// round it when the body leans to its stock's side, where standing the chest is under
+    /// the eye and unseen. The arms from the shoulder on stay (the mannequin's upper arm is
+    /// bound to no clavicle), the legs stay (they lie behind the eye), the shadow keeps the
+    /// whole body, and the third person sees all. A hidden joint's skin shrinks into a point
+    /// at the joint, so the body closes where each part began instead of ending in an open
+    /// ring.
+    pub fn lying_hidden(&self) -> Vec<usize> {
+        let joint = |role: Option<usize>| {
+            role.and_then(|node| self.joints.iter().position(|j| j.node == node))
+        };
+        let (Some(hips), Some(chest)) = (
+            joint(self.node(self.roles.hips)),
+            joint(self.node(self.roles.chest)),
+        ) else {
+            return self.head_and_neck();
+        };
+        let mut out = self.head_and_neck();
+        // The whole spine from the hips up to the chest: lying, the loins come round the eye
+        // too when the body leans to its stock's side (2 % of the picture).
+        out.extend(self.chain_under(hips, chest));
+        // The clavicles: the chest's own children that are not the neck (the arms hang from
+        // them).
+        let chest_node = self.node(Some(chest));
+        for (j, joint) in self.joints.iter().enumerate() {
+            if self.rig.parents.get(joint.node) == Some(&chest_node) && !out.contains(&j) {
+                out.push(j);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// What [`Skeleton::hold`] and [`Skeleton::hold_given`] share: `given`, the frame of a
     /// weapon already placed (the first person's), `None` for one the pose places itself.
     #[allow(clippy::too_many_arguments)]
@@ -597,6 +722,7 @@ impl Skeleton {
         viewer: Option<DVec3>,
         reload: Option<Reload>,
         down: Down,
+        elbow_ground: Option<ElbowGround>,
     ) -> Option<HoldReport> {
         let m = motion.sane();
         let right = Arm::of(self, 'r')?;
@@ -673,7 +799,6 @@ impl Skeleton {
                 }
             }
         }
-
         // The weapon's frame, in the model's axes.
         let sk = scale_of(kit.in_hand);
         let frame = |rotation: Quat, translation: Vec3| {
@@ -705,20 +830,77 @@ impl Skeleton {
                 given.is_some(),
             )
         });
-        let eye_at = weld.as_ref().map_or(origin(&globals, eye), |w| w.eye);
         let mut given = given;
+        let scale = scale_of(drawn.fit);
+        // Lying in the first person, the head lifts on its neck ([`LYING_HEAD_LIFT_DEG`]): the
+        // neck's joints and the head turn up about the base of the neck, as a shooter's head is
+        // raised from the ground behind a rifle. The prone clip's neck lies along the ground
+        // with the head nearly on the chest, its eye a centimetre over the neck's base, so that
+        // a view through that eye is inside the chest as soon as the body is under it. Lifted,
+        // the eye rises over the chest, and the move for the eye below sets the body that much
+        // lower, the chest under the head. Nothing of the head or the neck is drawn in the
+        // first person; in the third person the head is the clip's. By the share the body lies.
+        let mut head_lift_deg = 0.0f32;
+        if viewer.is_some()
+            && scale.is_finite()
+            && scale > 1e-3
+            && lie > 0.0
+            && let Some(chest) = chest
+            && let Some(head) = self.node(self.roles.head)
+        {
+            head_lift_deg = LYING_HEAD_LIFT_DEG * lie;
+            let base = self
+                .node(Some(chest))
+                .map_or(Vec3::ZERO, |node| origin(&globals, node));
+            let turn = Quat::from_axis_angle(Vec3::X, head_lift_deg.to_radians());
+            let neck = self.joints.iter().find(|j| j.node == head);
+            let chain: Vec<usize> = neck
+                .map(|h| {
+                    self.chain_under(
+                        chest,
+                        self.joints
+                            .iter()
+                            .position(|j| j.node == h.node)
+                            .unwrap_or(usize::MAX),
+                    )
+                })
+                .unwrap_or_default();
+            let mut lifted = true;
+            let nodes: Vec<Option<usize>> = chain
+                .iter()
+                .filter_map(|&joint| self.node(Some(joint)))
+                .chain(self.node(self.roles.head))
+                .map(Some)
+                .collect();
+            for node in nodes.into_iter().flatten() {
+                if !rotate_node(&self.rig, &mut pose.locals, &globals, node, base, turn) {
+                    lifted = false;
+                    break;
+                }
+                globals = self.rig.space(&pose.locals);
+            }
+            if !lifted {
+                head_lift_deg = 0.0;
+            }
+        }
         // The first person: the viewer's eye (`viewer`, over the entity, where the camera is)
-        // is the body's right eye. The body takes the difference between the two, by the aim's
-        // share (at the hip it stands where its stance has it): the fit carries the move, so
-        // all that follows the pose moves with it, and the weapon, given in the rig's axes, is
-        // as far from the body again, where the view drew it.
+        // is the body's right eye, as the pose has it after the head lifted. The body takes the
+        // difference between the two, by the aim's share (at the hip it stands where its
+        // stance has it): the fit carries the move, so all that follows the pose moves with
+        // it, and the weapon, given in the rig's axes, is as far from the body again, where
+        // the view drew it.
+        // (A lifted head has its eye where the pose has it now, not where the weld put it.)
+        let eye_at = if head_lift_deg > 0.0 {
+            origin(&globals, eye)
+        } else {
+            weld.as_ref().map_or(origin(&globals, eye), |w| w.eye)
+        };
         let mut eye_shift_m = 0.0;
         if let (Some(_), Some(viewer)) = (given.as_ref(), viewer) {
-            let scale = scale_of(drawn.fit);
             let drawn_eye = drawn.fit.as_dmat4().transform_point3(eye_at.as_dvec3());
             let difference = viewer - drawn_eye;
             let far = difference.length();
-            if scale.is_finite() && scale > 1e-3 && far.is_finite() && far <= VIEW_EYE_MAX_M {
+            if far.is_finite() && far <= VIEW_EYE_MAX_M {
                 let shift = difference * f64::from(a);
                 eye_shift_m = shift.length() as f32;
                 drawn.fit = Mat4::from_translation(shift.as_vec3()) * drawn.fit;
@@ -728,6 +910,137 @@ impl Skeleton {
                 }
             }
         }
+        let mut shoulder_sag_deg = 0.0f32;
+        let camera = viewer
+            .filter(|_| scale.is_finite() && scale > 1e-3)
+            .map(|viewer| {
+                drawn
+                    .fit
+                    .as_dmat4()
+                    .inverse()
+                    .transform_point3(viewer)
+                    .as_vec3()
+            });
+        // ... and a shoulder drops when it comes near the view's eye
+        // ([`LYING_SHOULDER_OFF_EYE_M`]): lying, the eye hangs between the shoulders, over the
+        // shoulders' breadth (their skin stands 6 cm from an eye between them, where
+        // `weapon_hold.rs` keeps 7 cm standing), and a lean rolls the stock's shoulder up
+        // under the head, a stance the support one over it. Each shoulder by its own distance
+        // from the eye, about the body's own long axis (the chest's up, pelvis to head): the
+        // clavicle turns round the body, and the shoulder comes down to the ground the body
+        // lies on, whichever way the body is rolled. The support shoulder's is reported; at
+        // most [`LYING_SHOULDER_SAG_MAX_DEG`] each.
+        if let (Some(_), Some(camera)) = (given.as_ref(), camera)
+            && lie > 0.0
+        {
+            let chest_rot = chest.map_or(Quat::IDENTITY, |c| rotation_of(matrix(&globals, c)));
+            let along = chest_rot * Vec3::Y;
+            for (arm, sense) in [(&left, -1.0f32), (&right, 1.0f32)] {
+                let Some(cl) = self.rig.parents.get(arm.upper).copied().flatten() else {
+                    continue;
+                };
+                let at_eye = origin(&globals, arm.upper) - camera;
+                // How far the shoulder must come down for the eye to be clear of its skin:
+                // the leg it lacks under the circle of the clearance round the eye.
+                let clear = LYING_SHOULDER_OFF_EYE_M / scale;
+                let aside = Vec3::new(at_eye.x, 0.0, at_eye.z).length();
+                let under = if at_eye.y > 0.0 || aside >= clear {
+                    at_eye.y
+                } else {
+                    -(clear * clear - aside * aside).max(0.0).sqrt()
+                };
+                let over = at_eye.y - under + LYING_SHOULDER_UNDER_EYE_M / scale;
+                if !(over.is_finite() && over > 0.0) {
+                    continue;
+                }
+                let deg = (over / CLAVICLE_M).clamp(0.0, 1.0).asin().to_degrees();
+                // Not by the share the body lies: a shoulder is as near the eye on the way
+                // down as under it, and a stance's lean rolls it there before the body lies.
+                let deg = deg.min(LYING_SHOULDER_SAG_MAX_DEG);
+                if sense < 0.0 {
+                    shoulder_sag_deg = deg;
+                }
+                let at = origin(&globals, cl);
+                let turn = Quat::from_axis_angle(along, sense * deg.to_radians());
+                if turn.is_finite()
+                    && rotate_node(&self.rig, &mut pose.locals, &globals, cl, at, turn)
+                {
+                    globals = self.rig.space(&pose.locals);
+                }
+            }
+        }
+        // Lying, the weapon comes towards the eye along its bore as far as the support hand is
+        // short of its handguard ([`LYING_PULL_MAX_M`] at most), a step of the shortage at a
+        // time; the sight keeps a weld's least distance ([`RELIEF_MIN_M`]) from the eye.
+        let mut pull_m = 0.0;
+        if let (Some(w), Some(viewer)) = (given.as_mut(), viewer)
+            && lie > 0.0
+            && kit.handguard.is_some()
+            && scale.is_finite()
+            && scale > 1e-3
+        {
+            let shoulder = origin(&globals, left.upper);
+            let reach = REACH_SHARE
+                * ((origin(&globals, left.lower) - shoulder).length()
+                    + (origin(&globals, left.hand) - origin(&globals, left.lower)).length());
+            for _ in 0..LYING_PULL_TRIES {
+                let left_m = LYING_PULL_MAX_M - pull_m;
+                let Some(target) = on_handguard_at(w).filter(|_| left_m > 1e-4) else {
+                    break;
+                };
+                let short = (target.w_axis.truncate() - shoulder).length() - reach;
+                if short <= 1e-4 {
+                    break;
+                }
+                // Towards the eye along the bore: the weapon's own +Z, its axes being the
+                // model's.
+                let along = rotation_of(*w) * Vec3::Z;
+                let sight_at = drawn
+                    .fit
+                    .as_dmat4()
+                    .transform_point3((w.transform_point3(kit.sight * sk)).as_dvec3());
+                // How far the sight is ahead of the eye along the bore: the weapon's +Z
+                // points back at the shooter, so the way ahead is against it.
+                let ahead = (viewer - sight_at).dot(along.as_dvec3());
+                let room = if ahead.is_finite() {
+                    ahead - f64::from(RELIEF_MIN_M)
+                } else {
+                    0.0
+                };
+                let step = short
+                    .min(left_m / scale)
+                    .min((room / f64::from(scale)) as f32);
+                if step <= 1e-4 {
+                    break;
+                }
+                *w = Mat4::from_translation(along * step) * *w;
+                pull_m += step * scale;
+            }
+        }
+        // The ground the elbows rest on, a plane in the model's axes: through the ground under
+        // where the support elbow stood, with the ground's normal, as the fit has the body now.
+        let rest = elbow_ground.map(|g| ElbowRest {
+            point: drawn
+                .fit
+                .as_dmat4()
+                .inverse()
+                .transform_point3(DVec3::new(
+                    f64::from(g.at.x),
+                    f64::from(g.under.height_m),
+                    f64::from(g.at.z),
+                ))
+                .as_vec3(),
+            normal: Vec3::from(g.under.normal),
+            clearance: ELBOW_CLEARANCE_M / scale,
+            share: lie,
+            // A shooter who lies puts the support elbow under the weapon: inwards, in the first
+            // person, at every look. It comes in with the share the body lies, as the rest does.
+            inward: if g.inwards.unwrap_or(viewer.is_some()) {
+                1.0
+            } else {
+                0.0
+            },
+        });
         let mut shoulder_l = origin(&globals, left.upper);
         let shoulder_r = origin(&globals, right.upper);
         let l_left = (origin(&globals, left.lower) - shoulder_l).length()
@@ -919,14 +1232,19 @@ impl Skeleton {
             &mut globals,
             &right,
             right_target,
-            1.0,
-            hang,
+            &Elbow::bending(1.0, hang, rest.as_ref()),
         )?;
         let mut left_miss = 0.0;
         let mut left_reached = true;
         let supported = kit.handguard.is_some();
         if let Some(target) = left_target {
-            left_miss = self.reach(&mut pose.locals, &mut globals, &left, target, -1.0, 0.0)?;
+            left_miss = self.reach(
+                &mut pose.locals,
+                &mut globals,
+                &left,
+                target,
+                &Elbow::bending(-1.0, 0.0, rest.as_ref()),
+            )?;
             left_reached = left_miss < 0.01;
         }
         let grip = &kit.grips.right_fingers;
@@ -960,6 +1278,9 @@ impl Skeleton {
             roll_deg: weld.as_ref().map_or(0.0, |w| w.roll_deg),
             tuck_deg: weld.as_ref().map_or(0.0, |w| w.tuck_deg),
             eye_shift_m,
+            lying: head_lift_deg > 0.0 && lie >= LYING_HIDDEN_FROM,
+            pull_m,
+            shoulder_sag_deg,
             reloaded: None,
         })
     }
@@ -1112,17 +1433,18 @@ impl Skeleton {
     /// takes [`FOREARM_ROLL_SHARE`] of the turn the hand needs about it, and the hand takes
     /// the rest of the frame's rotation; `hang` (0 to 1) is the share by which the elbow hangs
     /// [`AIM_ELBOW_BELOW_DEG`] below its shoulder ([`hanging_pole`]) rather than bends towards
-    /// the at-ease pole. Returns how far the wrist ends from its place;
-    /// `None`, nothing written, when the arm cannot be solved.
+    /// the at-ease pole; `rest` ([`ElbowRest`]) bends it towards the ground it rests on
+    /// ([`ground_pole`]) by the share the body lies, over the other two. Returns how far the
+    /// wrist ends from its place; `None`, nothing written, when the arm cannot be solved.
     pub(crate) fn reach(
         &self,
         locals: &mut [Trs],
         globals: &mut Vec<Mat4>,
         arm: &Arm,
         target: Mat4,
-        side: f32,
-        hang: f32,
+        elbow: &Elbow,
     ) -> Option<f32> {
+        let (side, hang, rest) = (elbow.side, elbow.hang, elbow.rest);
         let (u, l, h) = (arm.upper, arm.lower, arm.hand);
         let (root, knee, end) = (origin(globals, u), origin(globals, l), origin(globals, h));
         let want = target.w_axis.truncate();
@@ -1133,14 +1455,28 @@ impl Skeleton {
             rotation_of(matrix(globals, u)),
             rotation_of(matrix(globals, l)),
         );
-        let hung = (hang > 0.0)
+        // The pole the elbow bends towards: the at-ease one, by the hang towards a hanging
+        // elbow, and the rest bends it towards the ground by the share the body lies. A solve
+        // that fails (a pole along the arm) falls back to the at-ease one.
+        let at_low = (hang > 0.0)
             .then(|| hanging_pole(root, knee, end, want, side))
             .flatten()
-            .and_then(|low| {
-                let pole = at_ease.normalize().lerp(low, hang.min(1.0));
+            .map(|low| at_ease.normalize().lerp(low, hang.min(1.0)));
+        let base = at_low.and_then(|pole| two_bone(root, knee, end, want, pole, upper, lower));
+        // The rest bends the elbow towards the ground, outwards, or inwards under the weapon
+        // when the rest says so ([`ElbowRest::inward`]): the pole is the one of that rest.
+        let rested = rest.and_then(|rest| {
+            ground_pole(root, knee, end, want, side, rest).and_then(|low| {
+                let share = rest.share.clamp(0.0, 1.0);
+                let pole = if share >= 1.0 {
+                    low
+                } else {
+                    at_low.unwrap_or(at_ease).lerp(low, share)
+                };
                 two_bone(root, knee, end, want, pole, upper, lower)
-            });
-        let solved = match hung {
+            })
+        });
+        let solved = match rested.or(base) {
             Some(solved) => solved,
             None => two_bone(root, knee, end, want, at_ease, upper, lower)?,
         };
@@ -1280,6 +1616,145 @@ fn hanging_pole(root: Vec3, knee: Vec3, end: Vec3, want: Vec3, side: f32) -> Opt
     let c = (1.0 - s * s).max(0.0).sqrt();
     let pole = out * c + down * s;
     pole.is_finite().then_some(pole)
+}
+
+/// How an arm's elbow bends for a reach ([`Skeleton::reach`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Elbow<'a> {
+    /// The arm's own side: 1 the right arm, -1 the left.
+    side: f32,
+    /// The share by which the elbow hangs below its shoulder ([`hanging_pole`]), 0 to 1.
+    hang: f32,
+    /// The ground the elbow rests on, for a body that lies.
+    rest: Option<&'a ElbowRest>,
+}
+
+impl<'a> Elbow<'a> {
+    /// An elbow bending towards the at-ease pole of its `side`, `hang` towards a hanging
+    /// elbow, and towards the ground of `rest` by the share the body lies.
+    pub(crate) fn bending(side: f32, hang: f32, rest: Option<&'a ElbowRest>) -> Elbow<'a> {
+        Elbow { side, hang, rest }
+    }
+}
+
+/// Where the elbows of a body that lies rest ([`Skeleton::hold_given_on`], from the host's
+/// [`ElbowGround`]): the ground as a plane in the model's axes, how far the elbow's joint
+/// stays over it, and how far the rule counts (the share the body lies).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ElbowRest {
+    /// A point of the ground.
+    point: Vec3,
+    /// The ground's unit outward normal.
+    normal: Vec3,
+    /// How far the elbow's joint stays over the ground it rests on.
+    clearance: f32,
+    /// How far the rule counts, 0 to 1.
+    share: f32,
+    /// Whether the elbow rests towards the body's inside, under the weapon, instead of
+    /// outwards: 1 inwards, 0 outwards. A shooter who lies puts the support elbow there, and
+    /// the forearm comes to the hand from under it ([`Skeleton::hold_given_on`]).
+    inward: f32,
+}
+
+impl ElbowRest {
+    /// The ground's height in the model's axes under `at`: the plane's, and level where the
+    /// normal is too flat for the plane to say.
+    fn under(&self, at: Vec3) -> f32 {
+        if self.normal.y > 0.1 {
+            self.point.y
+                - (self.normal.x * (at.x - self.point.x) + self.normal.z * (at.z - self.point.z))
+                    / self.normal.y
+        } else {
+            self.point.y
+        }
+    }
+}
+
+/// The pole that bends the arm `root`–`knee`–`end`, reaching for `want`, so that its elbow
+/// rests on the ground of `rest` ([`ElbowRest`]). The elbow lies on a circle about the line
+/// from the shoulder to the hand: of that circle, the point at the ground's height under the
+/// circle's centre, on the arm's outer side (`side`: 1 the right arm, -1 the left), when the
+/// circle reaches that height; its lowest point when it does not (the elbow as low as the arm
+/// allows), and no further than level with the line from the shoulder to the hand when the
+/// ground stands over the whole circle (a forearm rises to the weapon from below: the elbow
+/// then stays under the line, over the ground). `None` for a rule that counts nothing, an arm
+/// with no bend, and a reach straight up or down (the circle is level then, and no point of
+/// it is lower).
+fn ground_pole(
+    root: Vec3,
+    knee: Vec3,
+    end: Vec3,
+    want: Vec3,
+    side: f32,
+    rest: &ElbowRest,
+) -> Option<Vec3> {
+    let (l1, l2) = ((knee - root).length(), (end - knee).length());
+    let to = want - root;
+    let d = to.length().clamp((l1 - l2).abs(), l1 + l2);
+    if !(rest.share > 0.0 && l1 > 1e-6 && l2 > 1e-6 && d > 1e-6 && to.is_finite()) {
+        return None;
+    }
+    let dir = to.normalize_or_zero();
+    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    // The plane across the reach holds this much of the vertical.
+    let upright = (1.0 - dir.y * dir.y).sqrt();
+    if !(sin_a > 1e-4 && upright > 1e-4) {
+        return None;
+    }
+    // In that plane: `down` the most downward way, `out` the one square to it, to the arm's
+    // outer side (the model faces -Z, its right is +X).
+    let down = (dir * dir.y - Vec3::Y) / upright;
+    // The side the elbow bends towards: the arm's own when the rest is outwards, the body's
+    // inside, under the weapon, when it is inwards ([`ElbowRest::inward`]).
+    let mut out = dir.cross(down);
+    if (out.x * side < 0.0) != (rest.inward >= 0.5) {
+        out = -out;
+    }
+    let side_axis = out;
+    let centre = root + dir * (cos_a * l1);
+    let r = sin_a * l1;
+    // From the circle's lowest point, the angle towards the outer side at which the elbow
+    // rests on the ground. The ground is taken as it stands under the shoulder (the body lies
+    // on it, the elbow beside it): a slope that rises ahead of the body lifts the ground under
+    // the elbow's circle, not the elbow, and the forearm rises from below to the weapon. The
+    // elbow goes level with the line from the shoulder to the hand at most, for a lower elbow
+    // alone; but never through the ground where it stands: when that stands over the whole
+    // circle the elbow rests on it as low as the arm allows, over the line.
+    // The ground the elbow rests on: as it stands under the shoulder (the body lies on it,
+    // the elbow beside it), and never lower than where it stands under the elbow's own
+    // circle, so that the elbow never goes through a slope that rises ahead of the body.
+    // The ground under the three places the elbow can take: beside the shoulder, under the
+    // circle's centre, and under its lowest point (which on a slope ahead stands further than
+    // the centre). The highest of them is the ground the elbow rests on, and never below.
+    let lowest = centre - down * r;
+    let outer = centre + side_axis * r;
+    let under = rest
+        .under(root)
+        .max(rest.under(centre))
+        .max(rest.under(lowest))
+        .max(rest.under(outer));
+    let wanted = under + rest.clearance;
+    let reach = r * upright;
+    let cos_phi = if reach.is_finite() && reach > 1e-6 {
+        let over = (centre.y - wanted) / reach;
+        if !over.is_finite() {
+            1.0
+        } else if wanted >= centre.y {
+            // The ground over the whole circle: the elbow rests on it, over the line, as
+            // low as the arm allows.
+            over.clamp(-1.0, 1.0)
+        } else {
+            // A forearm rises to the weapon from below: level with the line from the
+            // shoulder to the hand at most, for a lower elbow alone.
+            over.clamp(0.0, 1.0)
+        }
+    } else {
+        1.0
+    };
+    let sin_phi = (1.0 - cos_phi * cos_phi).max(0.0).sqrt();
+    let pole = down * cos_phi + side_axis * sin_phi;
+    (pole.is_finite() && pole.length_squared() > 1e-8).then_some(pole)
 }
 
 /// Moves `amount` towards `target` by at most `dt_s` over [`AIM_TIME_S`]: how far a weapon

@@ -2050,6 +2050,12 @@ fn in_the_first_person_the_trigger_arm_is_as_before() {
 /// The near plane is at 1 cm, so what is nearer than that is cut open; what is worn over the
 /// skin stands a few centimetres off it. In a stance reached the skin nearest to the eye is
 /// 9.5 cm off (the base of the neck, straight under it, standing).
+///
+/// Of the body **as its first person draws it** (`Run::own_body`): the head and the neck are
+/// drawn as nothing, and lying from `hold::LYING_HIDDEN_FROM` the upper body with them
+/// (`Skeleton::lying_hidden`), since 2026-12-27 — a lying eye hangs over the shoulders'
+/// breadth, where their skin and what they wear stand 4 cm from it. What is not drawn is no
+/// surface the eye can come against; the number stays 7 cm for all that is.
 const CLEAR_M: f32 = 0.07;
 
 /// The same with the head turned aside or bowed: the body is then under the chin or behind the
@@ -2199,7 +2205,7 @@ impl<'a> FirstPerson<'a> {
             )
             .expect("the mannequin holds a weapon");
         let eye = motion.eye();
-        let tris = self.own_body(&drawn);
+        let tris = self.own_body(&drawn, &self.hidden_of(&report));
         let name = |j: u16| rig.skeleton.joints[usize::from(j)].name.clone();
         let (nearest, part) = tris
             .iter()
@@ -2234,12 +2240,28 @@ impl<'a> FirstPerson<'a> {
         }
     }
 
-    /// The skin of the body as its own first person draws it: the head and the neck shrunk.
-    fn own_body(&self, drawn: &StancePose) -> Vec<([Vec3; 3], u16)> {
+    /// The joints the first person leaves out of the viewer's own body for the hold whose
+    /// report `report` is, as the renderer does: the head and the neck; lying from
+    /// `hold::LYING_HIDDEN_FROM` the upper body with them (`Skeleton::lying_hidden`).
+    fn hidden_of(&self, report: &gamecraft_render::hold::HoldReport) -> Vec<usize> {
+        let sk = &self.scene.rig().skeleton;
+        if report.lying {
+            sk.lying_hidden()
+        } else {
+            sk.head_and_neck()
+        }
+    }
+
+    /// The skin of the body as its own first person draws it: `hidden_set` shrunk (the head
+    /// and the neck; lying from `hold::LYING_HIDDEN_FROM` the upper body with them, as the
+    /// renderer does, `Skeleton::lying_hidden`).
+    fn own_body(&self, drawn: &StancePose, hidden_set: &[usize]) -> Vec<([Vec3; 3], u16)> {
         let sk = &self.scene.rig().skeleton;
         let mut hidden = vec![false; sk.joints.len()];
-        for j in sk.head_and_neck() {
-            hidden[j] = true;
+        for j in hidden_set {
+            if let Some(h) = hidden.get_mut(*j) {
+                *h = true;
+            }
         }
         let palette = sk.palette_hiding(&sk.globals(&drawn.pose), drawn.fit, &hidden);
         let mut out = Vec::new();
@@ -2616,7 +2638,7 @@ fn trunk_in_view(run: &FirstPerson<'_>, mut drawn: StancePose, motion: &Motion) 
             Down::UP,
         )
         .unwrap();
-    let tris = run.own_body(&drawn);
+    let tris = run.own_body(&drawn, &run.hidden_of(&report));
     let eye = motion.eye();
     let turn = Quat::from_rotation_y(motion.head_yaw_deg.to_radians())
         * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());

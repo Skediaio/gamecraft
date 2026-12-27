@@ -29,7 +29,7 @@ use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_project::menu::MenuCommand;
 use gamecraft_project::{PlayerSetting, PlayerValue, Settings};
 use gamecraft_render::WorldRenderer;
-use gamecraft_render::foot_ik::{FootGround, under_feet};
+use gamecraft_render::foot_ik::{ElbowGround, FootGround, under_elbow, under_feet};
 use gamecraft_render::held::{
     AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_deg, fov_lens_deg,
     fov_zoomed_deg, lens_magnifies, steadied, turn_share,
@@ -2839,6 +2839,61 @@ impl Game {
                     .filter_map(under)
                     .collect(),
             }
+        })
+    }
+
+    /// The ground under the support elbow of the player, for the picture
+    /// ([`ElbowGround`], for the renderer to rest a lying body's elbows on the ground:
+    /// `docs/design/held-weapon.md`, *Prone in the first person*). It is found under where
+    /// the renderer drew the elbow in the picture before
+    /// ([`WorldRenderer::support_elbow`]) with one ray, as [`Game::feet_ground`] casts its,
+    /// from [`STEP_HEIGHT_M`] over the elbow; its height over the entity's position and the
+    /// surface's normal in world axes. No player, a third-person view, a player that does not
+    /// lie or no ground there: an empty map, and the elbows bend as low as the arm allows.
+    /// One ground height a lying first person viewer a frame, no more.
+    pub fn elbow_ground(&self, renderer: &WorldRenderer) -> BTreeMap<EntityId, ElbowGround> {
+        let Some(player) = self.player() else {
+            return BTreeMap::new();
+        };
+        if !self.first_person_view() {
+            return BTreeMap::new();
+        }
+        let Some(at) = renderer.support_elbow(player) else {
+            return BTreeMap::new();
+        };
+        let session = self.session();
+        let heights = session.current_heights();
+        session.with_query_world(|world, index| {
+            let stopped;
+            let layers = match session.live() {
+                Some(sim) => sim.layers(),
+                None => {
+                    stopped = LayerTable::of(world);
+                    &stopped
+                }
+            };
+            let Some(e) = world.entity(player) else {
+                return BTreeMap::new();
+            };
+            under_elbow(
+                at,
+                gamecraft_sim::STEP_HEIGHT_M,
+                e.position[1],
+                |origin, max_m| {
+                    let found = ray::cast_in(
+                        world,
+                        heights,
+                        Some(index),
+                        origin,
+                        [0.0, -1.0, 0.0],
+                        max_m,
+                        |hit| collisions_pass_over(world, layers, player, hit),
+                    )?;
+                    Some((found.hit.distance_m, found.hit.normal))
+                },
+            )
+            .map(|ground| BTreeMap::from([(player, ground)]))
+            .unwrap_or_default()
         })
     }
 
