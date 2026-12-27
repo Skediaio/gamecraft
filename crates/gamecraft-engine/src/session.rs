@@ -1315,20 +1315,8 @@ impl Session {
         &mut self,
         falls: BTreeMap<gamecraft_world::EntityId, gamecraft_sim::collapse::Fallen>,
     ) {
-        let Some(sim) = self.live.as_mut().filter(|sim| sim.falls_given()) else {
-            return;
-        };
-        let over: Vec<gamecraft_world::EntityId> = sim
-            .all_fallen()
-            .keys()
-            .filter(|id| !falls.contains_key(*id))
-            .copied()
-            .collect();
-        for id in over {
-            sim.take_fall(id);
-        }
-        for (id, record) in falls {
-            sim.give_fall(id, &record);
+        if let Some(sim) = self.live.as_mut() {
+            sim.give_falls(falls);
         }
     }
 

@@ -981,7 +981,7 @@ impl Joined {
             predictor,
             catch_up,
             predicted_already,
-            &falls(&self.client, predictor.tick().saturating_add(1)),
+            falls(&self.client, predictor.tick().saturating_add(1)),
         );
         session.swap_running(predictor.session_mut());
         caught?;
@@ -1038,7 +1038,7 @@ impl Joined {
             )?;
             let input = planned.as_ref().or(input);
             session.swap_running(predictor.session_mut());
-            let stepped = predicted(predictor, input, proxies, &falls(&self.client, now + 1))
+            let stepped = predicted(predictor, input, proxies, falls(&self.client, now + 1))
                 .and_then(|answer| {
                     let mut compared = Ok(());
                     while let Some((_, tick, exact)) = states.get(reached)
@@ -1142,11 +1142,12 @@ fn caught_up(
     predictor: &mut Predictor,
     catch_up: Vec<Option<Map<String, Value>>>,
     states: &[(EntityId, u64, Exact)],
-    falls: &BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
+    falls: BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
 ) -> Result<(), NetError> {
+    // Once for every tick it steps to now: the records are the window's, not a tick's.
+    predictor.give_falls(falls);
     for input in catch_up {
         let tick = predictor.tick().saturating_add(1);
-        predictor.give_falls(falls.clone());
         predictor.predict(tick, input.as_ref(), Vec::new())?;
     }
     for (_, at, exact) in states {
@@ -1162,9 +1163,9 @@ fn predicted(
     predictor: &mut Predictor,
     input: Option<&Map<String, Value>>,
     proxies: &[(EntityId, Pose)],
-    falls: &BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
+    falls: BTreeMap<EntityId, gamecraft_sim::collapse::Fallen>,
 ) -> Result<Option<Value>, NetError> {
-    predictor.give_falls(falls.clone());
+    predictor.give_falls(falls);
     predictor.predict(predictor.tick().saturating_add(1), input, proxies.to_vec())?;
     Ok(predictor.stepped().cloned())
 }

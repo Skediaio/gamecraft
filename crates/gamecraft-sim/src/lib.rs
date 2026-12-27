@@ -1931,6 +1931,9 @@ pub struct Sim {
     /// Whether the falls are given to this simulation by its host, from what a server said, so
     /// that it makes and steps none ([`collapse::FallSaid`]).
     falls_given: bool,
+    /// How many records a write of the fallen wrote in all (`collapse::Sim::fallen_writes`):
+    /// counted, to prove a host's word is written once.
+    fallen_writes: u64,
     /// The physics the falling bodies meet: derived from the world, and nothing while nobody
     /// falls.
     fall_world: fall_world::FallWorld,
@@ -2342,6 +2345,7 @@ impl Sim {
             downs: BTreeMap::new(),
             fallen: BTreeMap::new(),
             falls_given: false,
+            fallen_writes: 0,
             fall_world: fall_world::FallWorld::default(),
             struck: BTreeMap::new(),
             bleeds: BTreeMap::new(),

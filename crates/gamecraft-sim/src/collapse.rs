@@ -925,6 +925,13 @@ impl Sim {
         &self.fallen
     }
 
+    /// How many records were written into the bodies in all since the simulation began: one
+    /// write of a body per record a write of the fallen holds. For a host that gives what a
+    /// server said ([`Sim::give_falls`]): written once a tick, not once a record.
+    pub fn fallen_writes(&self) -> u64 {
+        self.fallen_writes
+    }
+
     /// Whether the falls of this simulation are **given**: no character that goes down is
     /// made to fall in it, no body that fell is swung, settled or rested by it, and the records
     /// it holds were written by its host ([`Sim::give_fall`]) from what a server said. A
@@ -957,9 +964,46 @@ impl Sim {
     /// or `id` is no character that is down with a `collapse` block: the server's word is then
     /// not this world's yet.
     pub fn give_fall(&mut self, id: EntityId, record: &Fallen) -> bool {
+        if !self.falls_given || !self.hold_fall(id, record.clone()) {
+            return false;
+        }
+        self.write_fallen();
+        true
+    }
+
+    /// Takes all the records `falls` holds in place of what was given: a record whose
+    /// character is not among them is taken away ([`Sim::take_fall`]), every other is held as
+    /// [`Sim::give_fall`] holds one, and the bodies are written once at the end. Only while
+    /// the falls are given; `false` when they are the simulation's own.
+    pub fn give_falls(&mut self, falls: BTreeMap<EntityId, Fallen>) -> bool {
         if !self.falls_given {
             return false;
         }
+        let over: Vec<EntityId> = self
+            .all_fallen()
+            .keys()
+            .filter(|id| !falls.contains_key(*id))
+            .copied()
+            .collect();
+        let taken = !over.is_empty();
+        for id in over {
+            self.take_fall(id);
+        }
+        let mut held = false;
+        for (id, record) in falls {
+            if self.hold_fall(id, record) {
+                held = true;
+            }
+        }
+        if held || taken {
+            self.write_fallen();
+        }
+        held
+    }
+
+    /// Holds the record `record` of `id` without writing the bodies: [`Sim::give_fall`] for a
+    /// host that gives many at once ([`Sim::give_falls`] writes them once).
+    fn hold_fall(&mut self, id: EntityId, mut record: Fallen) -> bool {
         let Some(entity) = self.world.entity(id).filter(|e| e.is_down()) else {
             return false;
         };
@@ -969,13 +1013,11 @@ impl Sim {
         if !self.bodies.contains_key(&id) {
             return false;
         }
-        let mut record = record.clone();
         if !record.own && !names_a_fall(&self.world, entity, &record.fall) {
             record.own = true;
             record.fall = own_name(&record.placed(), entity, character);
         }
         self.fallen.insert(id, record);
-        self.write_fallen();
         true
     }
 
@@ -1640,6 +1682,7 @@ impl Sim {
 
     /// Writes where every fallen body is: the position of its entity, and what is met of it.
     fn write_fallen(&mut self) {
+        self.fallen_writes = self.fallen_writes.saturating_add(self.fallen.len() as u64);
         for (id, record) in &mut self.fallen {
             let placed = record.placed();
             if !record.walks()
@@ -2302,5 +2345,65 @@ mod tests {
         assert!(near(sim.world().entity(id).unwrap().position, before));
         // Nor does it take a fall for one that is up.
         assert!(!sim.give_fall(id, &given_rest()));
+    }
+    /// Sixty-four bodies down, each told its record once: the records are written once, not once
+    /// per record given (a write rewrites every record the simulation holds). Until 2026-12-27
+    /// `give_fall` wrote all of them for each one given, every tick: 4096 writes for 64 bodies.
+    #[test]
+    fn sixty_four_bodies_given_their_records_write_them_once() {
+        let mut world = World::new("hostile", 11);
+        world.terrain = Some(Terrain {
+            size_m: 256.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let mut ids = Vec::new();
+        for n in 0..64 {
+            let at = [2.0 * (n % 8) as f64, 0.0, 2.0 * (n / 8) as f64];
+            ids.push(
+                world
+                    .add_entity(EntityDraft {
+                        name: format!("man{n}"),
+                        position: at,
+                        components: vec![
+                            Component::Character(Character::falling()),
+                            Component::Health(Health {
+                                max: 100.0,
+                                current: 0.0,
+                                armor: 0.0,
+                                blood_volume_ml: None,
+                                bleed_down_share: None,
+                                incapacitation: None,
+                            }),
+                        ],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap(),
+            );
+        }
+        let mut sim = Sim::new(world).unwrap();
+        sim.set_falls_given(true);
+        sim.step(1);
+        let falls: BTreeMap<EntityId, Fallen> = ids
+            .iter()
+            .map(|id| {
+                let mut record = given_rest();
+                record.position = [
+                    2.0 * ((id.0 - 1) % 8) as f64,
+                    0.0,
+                    2.0 * ((id.0 - 1) / 8) as f64,
+                ];
+                (*id, record)
+            })
+            .collect();
+        let before = sim.fallen_writes();
+        sim.give_falls(falls);
+        assert_eq!(
+            sim.fallen_writes() - before,
+            64,
+            "each record written once, not 64 times"
+        );
+        assert_eq!(sim.all_fallen().len(), 64);
     }
 }
