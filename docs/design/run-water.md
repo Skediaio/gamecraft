@@ -244,9 +244,11 @@ the terrain or came under a water, as on a take-over.
   the drawn depth or more, and only for a cell that receives the drawn depth or more: a puddle
   spreading shows where it goes, a film smearing into its neighbours by micrometres does not
   push a film out. The rain's visits, and the flow out of a cell under the drawn depth, are
-  refused as before: films do not push out films. Where nothing under the drawn depth is left a
-  pour is an error that says so. The number is the world's, and the renderer takes it from there:
-  the simulation may not depend on the renderer.
+  refused as before: films do not push out films. A cell that gives way receives nothing in
+  the step it leaves, and nothing that decides which cell gives way outlives the call that
+  decides. Where nothing under the drawn depth is left a pour is an error that says so. The
+  number is the world's, and the renderer takes it from there: the simulation may not depend
+  on the renderer.
 - **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*).
 - **Sources:** entities, so at most `MAX_ENTITIES`, each one lookup a step.
 - **The cell size:** data, 1 to 64 m. The work grows with the square of the resolution, and a
@@ -664,9 +666,14 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   films push no cell out; a thousand springs at once make no more than `RUNOFF_GIVE_WAY_MAX`
   cells give way in a step; a layer where every cell holds the drawn depth refuses a pour and
   says why; two runs from a snapshot in between are one hash; a source's cell never gives way
-  for another. And the arrays the step keeps are laid against arrays made again before every
-  tick (`tests/it/runoff_twin.rs`): three thousand things from a seed, three seeds, one state
-  hash, ledger and revision after every tick.
+  for another; the same layer sent and taken as a joiner (made anew from the kept world after
+  every step of the layer, 180 pours between the steps and springs) is the same to the bit
+  after every step; and the pond lies flat as the oracle's, the same pour and spring on the
+  same ground with the layer not full, measured in the test. And the arrays the step keeps
+  are laid against arrays made again before every tick (`tests/it/runoff_twin.rs`): three
+  thousand things from a seed, three seeds, one state hash, ledger and revision after every
+  tick; and a full layer on a slope where the flow makes films give way, where after every
+  step every held cell's ground is the terrain's height at its middle.
 - **Downhill in every direction** (`gamecraft-sim`, `it/runoff_dirs`; the unit tests of
   `runoff`). A plane tilted 5 % down to the west, to the north, to the east and to the south,
   with a rim 5 m high along its high edge and its two side edges, takes a pour of 16 m³ two
