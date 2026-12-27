@@ -15593,3 +15593,40 @@ of one colour round a bend, rays out of a round end). Decisions:
 
 Why: rule 4 (what is hidden is a bug: the stripes hid the image), rule 18 (the triangles are
 counted), rule 2 (nothing of it is stored).
+
+### 2026-12-27: In a shared game the server alone decides how a body falls, and a client shows it on its own clock
+
+The simulation of a fall (`design/death.md`, step 1) runs on the server; a client must never run
+the corpses' world nor choose a fall. Decisions:
+
+- **A client's simulation makes no fall of its own** (`Sim::set_falls_given`): a character that
+  goes down is not made to fall, no record is stepped, and the record a host writes from the
+  server's word is the whole of it (`give_fall`, `take_fall`). The alternative, a client running
+  the corpses' world from the same inputs, would give it the fall's momentum and contacts from
+  its own replicas and diverge from the server within ticks; the design says the fall, its tick
+  and the rest pose travel once, reliably, and the frame while it moves.
+- **While the body moves its replica carries the frame of its box** in the position and the three
+  angles a replica has, with three new flag bits (lying, settling, floating). At rest the replica
+  is a character's again: not a bit more for a standing character, nothing at rest once
+  acknowledged. Measured: 319 bytes a second a falling body (its replica's difference every third
+  tick), 0 at rest. The alternative, a replica kind of its own for a box, would have cost a
+  standing character a byte and the server a second path.
+- **What a client cannot derive from the document travels as a reliable message**, once at the
+  fall and once at rest, per seat: the fall's name as text (not an index: an index would tie the
+  wire to a pack's order of clips), since when, the heading, the yaw, what it lies on, both
+  boxes, the swing in ticks, and the rest pose. Quantised in the replica's steps: a millimetre,
+  a 65536th of a turn, a tick. Any JSON is a word or an error that names the field.
+- **The protocol version is 2**: a packet of version 1 is refused with a sentence on both sides.
+- **The picture plays the fall on the clock the client shows, and the tick it began at there is
+  settled once, when the word comes, and kept.** A window that predicts steps its own simulation
+  every frame while the tick it shows may stand still (nothing it holds changes), so the gap
+  between the clocks grows without end; a shift worked out again each tick moved the fall further
+  and further back and the body rose to fall again. Once the server said it rests and the swing
+  is done on that clock, the body rests there.
+- **A client's own fallen character is shown by the server's word and not predicted**: its
+  prediction is not compared with the word (the word's millimetres are not the server's bits, so
+  every tick at rest would be a correction). The eye goes with the head.
+- **In the peer mode nothing travels**: every peer simulates the fall in the tick the hit that
+  caused it was stepped, and a record stepped on a prediction is taken back with the fall.
+- Not decided here: ragdoll (step 2), the weapon leaving the hands, and a floor under the world
+  for a body whose head goes over its edge (seen in a test: it goes on falling in its settling).

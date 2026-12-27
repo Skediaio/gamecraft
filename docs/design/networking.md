@@ -1526,6 +1526,94 @@ sent again the frame after stands at the edge of the window of eight ticks, and 
 back beyond it is not stepped again (a desync is final, by design). `rollback_sculpt` runs that
 profile without loss, and the loss at 60 ms; `tests/rollback.rs` runs it for 120 ticks.
 
+## As built: a body that falls (2026-12-27)
+
+The server decides how a body falls (`design/death.md`, *In a shared game*); a client never
+runs the corpses' world and never chooses a fall. Its simulation makes no fall of its own
+(`Sim::set_falls_given`): a character that goes down is not made to fall, a record is never
+stepped, and what it holds was written by its host from what the server said (`give_fall`,
+`take_fall`). The engine's `Session` hands these to its simulation, the predictor's simulation
+is always given, and a joined window gives the records of the tick before every step it shows,
+the prediction's and the proxies' alike.
+
+**What travels.** Two things, by two ways.
+
+*While the body moves*, the frame of its box in every replica: the position is the box's
+centre, the three angles its turn (a step of a 65536th of a turn), the velocity its drift, and
+three new flag bits beside grounded, swimming and sleeping: `lying` (8), `settling` (16) and
+`floating` (32); neither of the last two is the swing. So a body in its swing or settling
+costs what a walking character costs, and a standing character carries not a bit more than
+before. *At rest* the replica is a character's again (its feet and its yaw): nothing more, and
+nothing once the client acknowledged.
+
+*What a client cannot derive from the document*, reliably, once at the fall and once at rest:
+`Message::Falls`, a list of `[id, word | null]` per seat, at the replication's cadence, in
+chunks of 64. A word says since which tick, which fall (the clip's name, or the engine's own by
+name), the heading the head goes, the yaw the body keeps, what it lies on, the box it ends in
+and the one it began in, the swing in ticks, whether it began prone, and once it rests the pose
+it rests in. Positions are millimetres, angles 65536ths of a turn, a side a millimetre, a swing
+a tick; a clip's name travels as text, twice a fall, never a tick (an index would tie the wire
+to a pack's order of clips). `null` says a body is up again, gone, or out of the seat's sight.
+A word said to begin more than 600 ticks in the server's future is malformed. Any JSON is a
+word or an error that names the field; a number out of its range is held into it.
+
+The protocol version is 2: a packet of version 1 is refused with the sentence of
+`NetError::Version`, on both sides.
+
+**Who.** Each seat is told of the bodies it holds: the bodies of its own characters and those
+that came within `enter_m` of them. A seat that comes near later, or joins late, is told a
+body at rest in one word with the pose it rests in, and its client shows it lying at once:
+nothing is played. A seat that holds nothing of a body out of its sight is told nothing of its
+fall: `entity.get` is refused with the sentence of the knowledge filter, a ray at it meets
+nothing, and `sim.state` leaves its row out.
+
+**The client's record of any tick it shows** (`NetClient::fallen_at`): the replicas' frame
+while the body moves, on the line between the two states around the tick as every pose is;
+before the tick it went down in, the body standing where its replica has it; the pose the
+server said it rests in, once it rests and the render tick is a window past the last state that
+moved it (a body at rest is sent no more, so its last state is the last that moved it: the
+window is `interp_ticks` and two packets). `world_at` places the entity at the feet of the
+box, with its yaw.
+
+**On the window's own clock** (`NetClient::settle_falls`, `falls_shown_from`;
+`gamecraft_render::collapse_pose::Fall::begun_at`). A window that predicts steps its own
+simulation every frame, while the tick it shows may stand still (nothing it holds changes):
+the gap between the two clocks grows without end. So the tick a fall began at on the window's
+clock is settled once, when the word comes, by the lead the window has then, and kept. Worked
+out again each tick it moved the fall further and further back, and the body rose to fall
+again. Once the server said it rests and the swing is done on that clock, the body rests
+there, though the tick it shows still says settling.
+
+**Bytes, measured** over the loopback, eight bodies falling together, nothing lost: 6165 bytes
+over 145 ticks beyond what eight lying still without a fall cost, **319 bytes a second a
+body** (a replica's difference every third tick), at most 1242 bytes in one tick for eight;
+two words of 351 bytes a fall a seat. **At rest and acknowledged: 0 bytes** beyond what eight
+standing characters cost.
+
+**The peer mode** needs nothing of this: every peer simulates the fall in the tick the hit that
+caused it was stepped, and a record stepped on a prediction is taken back with the fall.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `fall` `a_body_that_falls_reaches_the_clients_and_lies_at_rest_where_the_server_has_it` | nothing lost, a tenth lost at 60 ms, and 150 ms each way: the client's record at its render tick is the server's (the fall, what it lies on, since when, the box within a millimetre and its axes within a step of a turn at rest, within the interpolation while it moves), and the entity at the feet; each near seat was told at the fall and at rest and saw it fall, not only lie; 2 words of 351 bytes |
+| `fall` `a_joiner_and_whoever_comes_near_see_the_body_lie_at_once_and_nothing_played` | a spectator joining after the rest sees the body at rest from its first state, one word, the same rest as who watched it fall |
+| `fall` `a_body_out_of_sight_is_nothing_to_a_client_until_it_comes_near_again` | out of sight (60 m, kept to 60), in (walking to 48), out and in again: the word comes and goes with the body, always with where it rests; 2 words sent, 1 dropped with the body |
+| `fall` `the_bytes_a_falling_body_costs_and_none_at_rest` | the numbers above |
+| `fall` `a_client_s_own_character_that_goes_down_is_shown_by_the_server_s_word` | a predicting player's own body goes down: its prediction holds the server's record within a millimetre, and it is not compared with the server's state once the word came (every tick at rest would be a correction: the word's millimetres are not the server's bits) |
+| `fall` `what_a_client_asks_says_the_body_lies_where_the_server_says_and_a_far_one_nothing` | over a session whose falls are given: `entity.get` says the fall, the pose within a millimetre, the turn within a step; a ray down on the body meets it at the same height within a centimetre; `sim.state` lists it resting; a player far away is refused with the knowledge filter's sentence, and its ray meets nothing |
+| `fall` `a_fall_s_tick_on_the_window_s_own_clock_is_settled_once_and_kept` | the shift is the window's lead when the word came, and stays while its clock runs on for 4000 ticks |
+| `fall` `a_packet_of_the_protocol_before_this_one_is_refused_with_a_sentence` | version 1 refused by the packet reader and by a client |
+| `gamecraft-net` unit `replica` | a standing character's bytes are as before; a moving fallen body's replica carries the box and reads it back within the quantisation; at rest a character's replica again |
+| `gamecraft-net` unit `fall` | a word says the record again within the quantisation; every field missing, wrong or out of range is an error naming it; 20 000 random and near-word JSONs are words or errors, never a panic |
+| `gamecraft-net` unit `knowledge` `a_body_that_fell_out_of_the_seat_s_sight_tells_it_nothing` | over a running world: the row and the reading of a fallen body the seat does not hold are gone or refused |
+| `gamecraft-net` `rollback_fall` `a_hit_stepped_on_a_prediction_and_taken_back_takes_the_fall_with_it` | the peer mode: a shot's record stepped on a prediction (the walker standing) is taken back and stepped again; the fall begins in the record's tick (42 with a delay of two; alone 40); one hash, a late joiner's the same |
+| `gamecraft` `net_pictures` `a_body_that_falls_is_drawn_by_the_server_and_the_client_alike_at_three_moments` | a serving and a joined window over a socket, two down in one tick, one the guest's own: three stills side by side (`out/fall-midway.png`, `fall-rested.png`, `fall-after.png`); the client's box at rest is the server's, its record carries the shift of its clock and keeps it, the guest's eye goes down with its head in the swing (1.18 m from 1.65) and lies at 0.125 m at rest, and nothing moves again |
+| `gamecraft-render` unit `collapse_pose` `a_fall_begun_at_another_tick_plays_there_as_it_did_on_its_own_clock` | the own fall and a clip retimed by 37 ticks pose at `t + 37` as the original at `t`, and stand before the shift |
+
+A limit found: a body whose head goes over the edge of the world has no ground to lie on and
+goes on falling in its settling. Not of the network (a session alone does the same): the
+settling has no floor under the world.
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses
