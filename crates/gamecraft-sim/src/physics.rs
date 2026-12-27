@@ -9457,6 +9457,12 @@ impl ZoneHealth for Physics {
         self.wake_vehicle(vehicle);
         hurt
     }
+
+    fn zone_disabled(&self, vehicle: EntityId, zone: usize) -> bool {
+        self.damage
+            .get(&vehicle)
+            .is_some_and(|damage| damage.disabled(zone))
+    }
 }
 
 #[cfg(test)]

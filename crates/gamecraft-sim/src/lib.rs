@@ -447,8 +447,8 @@ pub use treat::{
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use vehicle_damage::{
-    ARMOUR_DEFLECT_MRAD_PER_MM, FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, ZoneCard,
-    ZoneRead,
+    ARMOUR_DEFLECT_MRAD_PER_MM, FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE,
+    OPENING_IN_WALL_M, ZoneCard, ZoneRead,
 };
 pub use walk::{LinkStart, MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{
@@ -4313,6 +4313,7 @@ impl Sim {
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
             mounts: &self.mounts,
+            zone_health: None,
             plants: &self.plants,
             down: &[],
         }

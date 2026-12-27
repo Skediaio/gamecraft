@@ -52,17 +52,18 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a zone in the parameters' documentation.
-const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, \
-     faces_mm?, ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, \
-     capacity_l?, leak_l_per_s?, health_now?, fuel_l?, tyre_pressure_kpa?}";
+const ZONE_NOTATION: &str = "{name, wheel | box: {at, size} | node, on?, opens?, part?, \
+     armour_mm?, faces_mm?, ricochet_deg?, health?, torque_at_health?, puncture_below?, \
+     leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, fuel_l?, tyre_pressure_kpa?}";
 
 /// The fields of a zone, as its object in `zones` may name them.
-const ZONE_FIELDS: [&str; 18] = [
+const ZONE_FIELDS: [&str; 19] = [
     "name",
     "wheel",
     "box",
     "node",
     "on",
+    "opens",
     "part",
     "armour_mm",
     "faces_mm",
@@ -79,8 +80,8 @@ const ZONE_FIELDS: [&str; 18] = [
 ];
 
 const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, *Vehicle \
-     damage*): an array of {name, wheel | box: {at, size} | node, on?, part?, armour_mm?, \
-     faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces \
+     damage*): an array of {name, wheel | box: {at, size} | node, on?, opens?, part?, \
+     armour_mm?, faces_mm?, ricochet_deg?, health?, capacity_l?, leak_l_per_s?}, 0 to 32; `zones` replaces \
      the whole list. `name` names the zone to the events and to vehicle.repair (a lowercase letter, then \
      lowercase letters, digits and `_`). A zone is a wheel's tyre (`wheel`: its place in \
      `wheels`), `box` {at, size}, a box in the entity's own frame (`at` its centre [x, y, z] \
@@ -93,7 +94,18 @@ const ZONES_PARAM_DOC: &str = "The hit zones of the vehicle (design/physics.md, 
      the mount is served, with the ring's bearing (and with the cradle's elevation under \
      `cradle`), so a gunner's shield turns with the mount when it points back; one node of one \
      mount of the vehicle, never with `wheel`; left out, the zone is the hull's and does not \
-     turn. A change that leaves it under a node no mount names is refused. `part` is what it \
+     turn. A change that leaves it under a node no mount names is refused. `opens` (a box or a \
+     node) makes the zone an opening in the wall of the zone it names: a windscreen in a cab's \
+     wall, a port in a gun shield. Where a round crosses a face of that wall at a point that \
+     lies in the opening, and the round's own line meets the opening within the wall, the \
+     wall's armour is not paid and the opening's own is, once, whichever way the round goes; a \
+     round that goes through it goes on into the zone whatever its `part`, and an opening shot \
+     out is a hole that costs nothing. A slanted round that crosses within the footprint and \
+     passes a sunk pane beside its edge pays the wall. Outside the opening the wall is what it \
+     is. \
+     Never with `wheel`, never the zone itself, never a zone that is an opening itself, and \
+     never a name more than one zone has; a change that renames the wall or takes it away is \
+     refused. `part` is what it \
      is for: `engine` (no torque at no health), `fuel` (at no health the tank leaks \
      `leak_l_per_s` litres per second, 0 to 100 (0.1), of the `capacity_l` litres it starts \
      full with, above 0 to 1e5; at 0 litres the engine gives no torque) or `crew` (a round that \
@@ -303,6 +315,12 @@ fn zones_json(zones: Vec<gamecraft_sim::ZoneRead>) -> Value {
                 {
                     object.insert("on".to_owned(), json!(on));
                 }
+                // The zone whose wall it is an opening in, likewise.
+                if let Some(opens) = zone.opens.as_deref()
+                    && let Some(object) = shown.as_object_mut()
+                {
+                    object.insert("opens".to_owned(), json!(opens));
+                }
                 shown
             })
             .collect(),
@@ -320,7 +338,7 @@ fn block_json<T: serde::Serialize>(block: Option<&T>) -> Value {
 /// The notation of a vehicle in the answers' shapes.
 const VEHICLE_SHAPE: &str = "{wheels: [{position, radius_m, suspension_m, stiffness, damping, \
      friction_slip, drive, steer, tyre..., peak_friction?}], seats: [{id, role, position, exit, yaw_deg, camera, \
-     eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, faces_mm?, \
+     eye, door, mount}], zones: [{name, wheel | box: {at, size} | node, on?, opens?, part?, armour_mm?, faces_mm?, \
      ricochet_deg?, health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, \
      health_now?, fuel_l?, tyre_pressure_kpa?}], \
      max_steer_deg, engine_force_n, brake_force_n, rolling_resistance, drag, enter_reach_m, \
@@ -962,7 +980,7 @@ fn repair_spec() -> CommandSpec {
             ),
         ],
         "{entity, zone, repaired: [name], zones: [{name, part, hollow, wheel, flat, health, health_max, \
-         torque, fuel_l, leaked_l, tyre_pressure_kpa}], engine_runs}",
+         torque, fuel_l, leaked_l, tyre_pressure_kpa, on?, opens?}], engine_runs}",
         json!({"entity": "Crate", "zone": "engine"}),
     )
     .play()
@@ -1081,7 +1099,9 @@ fn inspect_spec() -> CommandSpec {
          wheel whose tyre it is), whether it is `flat`, its `health` and `health_max`, the share \
          of the engine's torque an `engine` zone's `torque_at_health` curve leaves it (`torque`; \
          null without a curve), for a tank its `fuel_l` left and `leaked_l`, and for a tyre that \
-         can puncture its `tyre_pressure_kpa`. Before the first step the wheels are not on the \
+         can puncture its `tyre_pressure_kpa`; `hollow` is true for the cabin and for an opening \
+         in a wall, which shows the zone it `opens` (as a zone under a mount's node shows \
+         `on`). Before the first step the wheels are not on the \
          ground. Its `actuators`, the joints below it driven toward a \
          target by input (design/physics.md, *Actuators*): each where it is, where it is \
          going, how hard it pushed in the last step and whether it is stalled; `[]` without \
@@ -1105,7 +1125,7 @@ fn inspect_spec() -> CommandSpec {
          tyre_pressure_kpa, tyre_stiffness_n_per_m, rim_strikes, on_rim, sinkage_m, \
          rut_depth_m, compaction_n, ground_pressure_pa, soil_friction, aligning_torque_nm}], \
          seats: [{id, role, weapons, occupant, eye_m, mount, controls: [{actuator, axis}]}], zones: [{name, part, hollow, wheel, flat, health, \
-         health_max, torque, fuel_l, leaked_l, tyre_pressure_kpa}], engine_runs, enter_reach_m, enter_prompt, actuators: [{ACTUATOR_DOC}], \
+         health_max, torque, fuel_l, leaked_l, tyre_pressure_kpa, on?, opens?}], engine_runs, enter_reach_m, enter_prompt, actuators: [{ACTUATOR_DOC}], \
          bands: [{name, sprocket_mps, slip, load_n, sinkage_m, ground_pressure_pa}], \
          assembly: null | {parts, mass_kg, centre_of_mass, carried, carried_kg}}",
         json!({"entity": "Crate"}),

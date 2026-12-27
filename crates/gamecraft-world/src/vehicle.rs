@@ -41,9 +41,9 @@ use crate::limits::{
     WHEEL_RADIUS_DEFAULT_M, WHEEL_RADIUS_MAX_M, WHEEL_RADIUS_MIN_M, WHEEL_SPRING_MAX_N_PER_M,
     WHEEL_STIFFNESS_DEFAULT, WHEEL_STIFFNESS_MAX, WHEEL_SUSPENSION_DEFAULT_M,
     WHEEL_SUSPENSION_MAX_M, WHEEL_SUSPENSION_MIN_M, ZONE_ARMOUR_MAX_MM, ZONE_BOX_MAX_M,
-    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_ENGINE,
-    ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL, ZONE_PARTS, ZONE_PUNCTURE_DEFAULT_BELOW,
-    ZONE_RICOCHET_DEFAULT_DEG, ZONE_TORQUE_POINTS_MAX,
+    ZONE_BOX_MIN_M, ZONE_HEALTH_DEFAULT, ZONE_HEALTH_MAX, ZONE_NODE_MAX_CHARS, ZONE_PART_CREW,
+    ZONE_PART_ENGINE, ZONE_PART_MAX_CHARS, ZONE_PART_WHEEL, ZONE_PARTS,
+    ZONE_PUNCTURE_DEFAULT_BELOW, ZONE_RICOCHET_DEFAULT_DEG, ZONE_TORQUE_POINTS_MAX,
 };
 use crate::vehicle_sound::VehicleSound;
 use crate::world_camera::{CameraMode, CameraTarget, WorldCamera};
@@ -902,6 +902,18 @@ pub struct VehicleZone {
     /// out: the zone is the hull's and does not turn. Written only when given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// The zone whose wall this zone is an opening in, since 2026-12-27
+    /// (`docs/design/physics.md`, *Vehicle damage*, *An opening in a wall*): the `name` of one
+    /// other zone of the vehicle, a box or a node and never a tyre. A windscreen in a cab's
+    /// wall, a port in a gun shield: where a round crosses a face of that zone at a point that
+    /// lies in this one, the wall's armour is not paid and this one's own is, once, whichever
+    /// way the round goes. A round that goes through this zone goes on into it, whatever its
+    /// `part`. Never with `wheel`, never the zone itself, never a zone that is an opening
+    /// itself (a pane in a pane), and never a name more than one zone has; a change that
+    /// renames the wall or takes it away is refused. Left out: the zone is no opening.
+    /// Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
     /// What it is for: `engine`, `fuel`, `crew` or a pack's own ([`crate::limits::ZONE_PARTS`]);
     /// a zone with a `wheel` is a wheel's tyre whatever this says. Left out: a part with
     /// health and armour only. Written only when given.
@@ -992,6 +1004,7 @@ impl VehicleZone {
             boxed: Some(ZoneBox { at, size }),
             node: None,
             on: None,
+            opens: None,
             part: None,
             armour_mm: 0.0,
             faces_mm: None,
@@ -1041,6 +1054,13 @@ impl VehicleZone {
             return part == ZONE_PART_WHEEL;
         }
         self.part.as_deref() == Some(part)
+    }
+
+    /// Whether a round that goes through it goes on into it: the cabin (`part: crew`), or an
+    /// opening in the wall of another zone, whatever its `part` ([`Self::opens`]): a round
+    /// goes through a windscreen into the cab behind it.
+    pub fn is_hollow(&self) -> bool {
+        self.is_part(ZONE_PART_CREW) || self.opens.is_some()
     }
 
     /// Its armour on the face whose outward normal, in the entity's own frame, is `normal`
@@ -2471,6 +2491,109 @@ impl Vehicle {
                                  mount its own node names, or hang the zone under a node only one \
                                  names",
                                 seats.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            }
+            // An opening in the wall of another zone: one other zone of this vehicle, a box
+            // or a node and no opening itself.
+            if let Some(opens) = zone.opens.as_deref() {
+                let at = format!("vehicle.zones[{index}].opens");
+                if zone.wheel.is_some() {
+                    return Err(ctx.invalid(
+                        at,
+                        format!("{opens:?}"),
+                        "a zone with `wheel` is a tyre, and no opening in anything: leave \
+                         `opens` out, or make the zone a `box` or a `node` in the wall of \
+                         another zone",
+                    ));
+                }
+                if !crate::limits::is_action_name(opens) {
+                    return Err(ctx.invalid(
+                        at,
+                        format!("{opens:?}"),
+                        "it must be the name of another zone of this vehicle: 1 to 64 \
+                         characters, a lowercase letter, then lowercase letters, digits and \
+                         `_`, such as \"cab\"",
+                    ));
+                }
+                if opens == zone.name {
+                    return Err(ctx.invalid(
+                        at,
+                        format!("{opens:?}"),
+                        "an opening is in the wall of another zone, not in its own; give the \
+                         name of the zone whose wall it is in",
+                    ));
+                }
+                let walls: Vec<usize> = self
+                    .zones
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.name == opens)
+                    .map(|(place, _)| place)
+                    .collect();
+                let others: Vec<String> = self
+                    .zones
+                    .iter()
+                    .filter(|other| other.name != zone.name)
+                    .map(|other| format!("\"{}\"", other.name))
+                    .collect();
+                match walls.as_slice() {
+                    [] => {
+                        return Err(ctx.invalid(
+                            at,
+                            format!("{opens:?}"),
+                            if others.is_empty() {
+                                "it must be the name of another zone of this vehicle, and \
+                                 this vehicle has no other zone: give the zone whose wall it \
+                                 is in, or leave `opens` out"
+                                    .to_owned()
+                            } else {
+                                format!(
+                                    "it must be the name of another zone of this vehicle: the \
+                                     zones are {}; give one of them, or leave `opens` out",
+                                    others.join(", ")
+                                )
+                            },
+                        ));
+                    }
+                    [wall] => {
+                        let Some(wall) = self.zones.get(*wall) else {
+                            continue;
+                        };
+                        if wall.wheel.is_some() {
+                            return Err(ctx.invalid(
+                                at,
+                                format!("{opens:?}"),
+                                "a tyre is no wall: give the name of a zone that is a `box` \
+                                 or a `node`, or leave `opens` out",
+                            ));
+                        }
+                        if let Some(further) = wall.opens.as_deref() {
+                            return Err(ctx.invalid(
+                                at,
+                                format!("{opens:?}"),
+                                format!(
+                                    "that zone is itself an opening, in the wall of \
+                                     \"{further}\": an opening is in a wall, not in another \
+                                     opening; give the name of a zone that opens nothing"
+                                ),
+                            ));
+                        }
+                    }
+                    _ => {
+                        let places: Vec<String> = walls
+                            .iter()
+                            .map(|place| format!("zones[{place}]"))
+                            .collect();
+                        return Err(ctx.invalid(
+                            at,
+                            format!("{opens:?}"),
+                            format!(
+                                "more than one zone of this vehicle is named so ({}): give each \
+                                 zone its own name, then say which one's wall this zone is in",
+                                places.join(", ")
                             ),
                         ));
                     }

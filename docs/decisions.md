@@ -15709,3 +15709,82 @@ of one colour round a bend, rays out of a round end). Decisions:
 
 Why: rule 4 (what is hidden is a bug: the stripes hid the image), rule 18 (the triangles are
 counted), rule 2 (nothing of it is stored).
+
+### 2026-12-27: A hit zone may be an opening in the wall of another, and a round pays the opening once, not the wall
+
+- **Asked by a game.** A windscreen of 17 mm lies in the wall of a cab of 17 mm, one box zone.
+  Since .48 a round that leaves the pane through the face the two share meets the cab's armour
+  too: a heavy round that goes through 17 mm and not through 34 pays two walls and stops where
+  it should be inside. An aperture made of separate zones (a frame of four around the pane, so
+  that the wall is still paid beside it) needs more than the 32 zones a vehicle may have.
+- **Chosen.** A zone says `opens`, the name of one other zone of the vehicle whose wall it is
+  an opening in (`design/physics.md`, *Vehicle damage*, *An opening in a wall*). Where a round
+  crosses a face of the wall at a point that lies in the opening, the wall's armour is not
+  paid and the opening's own is, once, whichever way the round goes, in or from inside out.
+  The opening is hollow whatever its `part`: the round goes on into the zone with what it has
+  left, as it goes on into the cabin through the cabin's wall. Outside the opening the wall is
+  what it was, right up to its edge. An opening that is shot out keeps its place as a hole.
+  Nothing is kept in the state: the rule reads the document's two boxes, as the mount reads
+  its node.
+- **How near the wall an opening must lie.** [`OPENING_IN_WALL_M`], 5 cm on either side of the
+  face: the point lies in the opening where the opening's box is on the normal of the face
+  through that point, within that distance. A windscreen is set in a frame within the
+  thickness of a vehicle's wall, flush, a hair proud or sunk in it, and a port in a gun shield
+  likewise; a sheet standing a hand's width before the wall or inside the zone is not an
+  opening in it, and the wall is whole there. A named constant, not a tolerance: a pack that
+  sets a pane deeper than that has asked for a wall in front of its pane.
+- **Repaired after review (2026-12-27): the round's own line.** The footprint alone made a
+  hole of the whole face behind a sunk pane: a slanted round that crossed the face within the
+  glass's footprint and passed the glass beside its edge went in for nothing, free armour for
+  every slanted round, a slit round every windscreen (105 of 471 seeded rounds, 187 of 3,492
+  rays); and where a pane reached to the edge of the cab, the strip of the side wall beside
+  its thickness was a hole for a round from the side, which never touched the glass. So two
+  things must hold: the point lies in the opening, and the round's own line meets the
+  opening's box within the wall, from that point forward or back, no further along its path
+  than the slant makes of `OPENING_IN_WALL_M` (`OPENING_IN_WALL_M / cos(angle)`). Both pay the
+  wall now, once; the sweeps count the rounds that went in through a hole, went on and paid
+  nothing, and there are 0. The line alone was tried and refused within the hour: a round
+  that leaves a pane standing proud of the wall through its side crosses the wall's plane
+  beside the pane and would have had it for nothing, so the footprint stays as the first
+  condition. A pane that reaches to the edge of its wall keeps its side: a round from the
+  side through its thickness meets the glass first, on the face the pane shares with the
+  side wall, as a flush pane meets a round on the face it shares with the front wall. The way out of the cabin is not touched: a round that starts inside pays nothing
+  to get out, through steel as through an opening it misses, as the cabin's rule of 2026-12-08
+  says; moving that would move every pinned hash of a vehicle with a cabin.
+- **The edges.** A pane flush with its wall wins the face the two share, so it is met first. A
+  round that enters a pane sunk in the wall aslant and leaves it through its side has paid the
+  pane once, along its path through the glass, and crosses the wall for nothing: it crossed
+  the wall's face within the opening. A round that enters a pane standing proud of the wall
+  aslant and crosses the wall's plane beside the pane pays the pane and then the wall, which
+  is whole there: with the heavy card that is where it ends, for 18 mm of glass at 20 degrees
+  leaves it a card of 7 mm. A round that crosses the wall within the opening's footprint but
+  misses the pane, being slant and the pane sunk, pays the wall (repaired after review, above).
+- **Refused.** `opens` on a tyre, on a name that is no zone of the vehicle, on the zone
+  itself, on a zone that is an opening itself (a pane in a pane, a loop of them included), on
+  a tyre as the wall, and where more than one zone has the name; each naming
+  `vehicle.zones[i].opens` and the names there are. A wall renamed or taken away is refused as
+  any invalid document is, so an opening never points at nothing. An opening and its wall
+  under different nodes of a mount are not refused: the geometry is then what it is.
+- **Weighed, not chosen: armour per face.** `faces_mm` already gives a zone a number per
+  face, so a cab's front could be thin where its windscreen is, and thick elsewhere, only by
+  splitting the front into faces it does not have: a face is one of six, not a rectangle in
+  it. Per-face armour also cannot say what a pane is: its own health (it is shot out, the wall
+  is not), its own material and its own card. The pane is a zone because a pane is a thing
+  with a state.
+- **Weighed, not chosen: more zones.** Raising the limit of 32 lets a pack build the aperture
+  out of a frame of zones around a pane zone, but the rule that met a zone in a zone was the
+  fault (.48): the round leaving the pane through the shared face met the frame's armour too,
+  so a frame of four zones pays the wall four times over. The meeting needed the rule anyway,
+  and the rule needs one field, not sixteen more zones.
+- **Not in this change.** Glass drawn broken once it is shot out, hollow shapes other than
+  boxes (a cylinder's wall with a port in it), and armour per face of a wall as above: each
+  waits for a pack that needs it.
+- **A world without `opens`** is met, read and hashed as before, to the bit: no pinned hash
+  moves (`pane_zones`, the whole suites of world, sim and engine).
+
+Why: rule 2 (the document holds the recipe: two boxes and a name, nothing kept), rule 4 (the
+crossing is a `vehicle_hit` with its damage, and the readings name the pane and then the zone
+it is in), rule 11 (the sweep against an oracle written another way; a scene of
+`gamecraft-wasmcheck` is not made for it, and the gate's `wasm-hash` shows the scenes there
+bit for bit as before), rule 16 (a windscreen is a thing a pack names; an opening in a wall is
+a mechanism of the engine).

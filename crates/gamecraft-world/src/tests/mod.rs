@@ -40,6 +40,7 @@ mod model;
 mod nav_link;
 mod night;
 mod orientation;
+mod pane_zones;
 mod parts;
 mod prefab;
 mod prefab_removed;

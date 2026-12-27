@@ -81,6 +81,7 @@ mod mounts;
 mod movement;
 mod orientation;
 mod pace;
+mod pane_zones;
 mod park_brake;
 mod parts;
 mod patrol;

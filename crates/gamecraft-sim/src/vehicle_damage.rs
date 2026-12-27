@@ -7,8 +7,23 @@
 //!   placed as the entity is ([`next`]; a node is the box the host measured around it). A zone
 //!   that is the cabin (`part: crew`) is hollow: a round that goes through its wall goes on
 //!   inside it, where it meets the characters seated there as it meets any body, and leaves
-//!   through a wall again, paying for it as for the first ([`meet`]). Where there is no zone the
-//!   round passes: out of the far side or into whatever is behind.
+//!   through a wall again for nothing ([`meet`]). Where there is no zone the round passes: out
+//!   of the far side or into whatever is behind.
+//! - **An opening in a wall (2026-12-27).** A zone may say `opens`, the name of another zone of
+//!   the vehicle whose wall it is an opening in ([`VehicleZone::opens`]): a windscreen in a
+//!   cab's wall, a port in a gun shield. The wall's armour is not paid where two things hold
+//!   of a face the round crosses: the point lies in the opening's box (within
+//!   [`OPENING_IN_WALL_M`] of the face, flush, a hair proud or sunk in it), and the round's own
+//!   line meets that box within the wall, no further along its path than the slant makes of
+//!   [`OPENING_IN_WALL_M`] ([`in_opening`], [`next`], [`meet`]). The opening's own armour is
+//!   paid, once, whichever way the round goes, in or out. The footprint alone is not enough:
+//!   a slanted round that crosses the face within it and misses the glass pays the wall, and
+//!   so does a round from the side that meets the strip of a side wall beside the pane's
+//!   thickness; else every slanted round went in for nothing, a slit round every windscreen.
+//!   An opening is hollow whatever its `part`: the round goes on into the zone behind with
+//!   what it has left. Outside the opening the wall is what it was, right up to the edge. An
+//!   opening that is shot out keeps its place as a hole, for exactly the lines that went
+//!   through the glass: a round through it pays nothing, and nothing of the wall.
 //! - **The rule of the armour.** A round meets the armour of the face it enters, thicker along
 //!   its path as the path is more oblique: `armour_mm / cos(angle)` ([`armour_along_mm`]). It
 //!   goes through what its card lets at its speed: `penetration_mm x (speed / ref)^2`
@@ -41,9 +56,7 @@
 use std::collections::BTreeMap;
 
 use gamecraft_math::{Orientation, StateHasher};
-use gamecraft_world::limits::{
-    TYRE_PRESSURE_DEFAULT_KPA, ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL,
-};
+use gamecraft_world::limits::{TYRE_PRESSURE_DEFAULT_KPA, ZONE_PART_ENGINE, ZONE_PART_FUEL};
 use gamecraft_world::{
     Entity, EntityId, Penetration, RingMount, TorqueAtHealth, Vehicle, VehicleZone, Wheel, World,
 };
@@ -80,6 +93,13 @@ pub const SAME_M: f64 = 1e-9;
 /// How far back along its path a round that seems to be inside a zone is looked at from, to
 /// see whether it only stands on the face it came to, metres.
 const LOOK_BACK_M: f64 = 1e-4;
+/// How far an opening's box may stand from the face of the wall it is in, on either side, and
+/// still be in that wall, metres: a pane is set in a frame within the thickness of a
+/// vehicle's wall (the 17 mm of a windscreen, a few centimetres of a cab's frame), flush, a
+/// hair proud or sunk in it. Further than a hand's width from the face the opening is a sheet
+/// standing before the wall or inside the zone, not an opening in it, and the wall is whole
+/// there (`docs/design/physics.md`, *Vehicle damage*).
+pub const OPENING_IN_WALL_M: f64 = 0.05;
 /// The label of the stream that turns a round through armour (forked from the world seed).
 pub const LABEL_ARMOUR: u64 = 0xA4D0_0004_A4D0_0004;
 
@@ -130,6 +150,9 @@ pub struct ZoneCard {
     /// The node of a seat's mount the zone hangs under ([`VehicleZone::on`]): it turns with
     /// that mount while it is served.
     pub on: Option<String>,
+    /// The zone whose wall this zone is an opening in ([`VehicleZone::opens`]), where it is
+    /// one.
+    pub opens: Option<String>,
 }
 
 impl ZoneCard {
@@ -142,7 +165,7 @@ impl ZoneCard {
         let tank = zone.is_part(ZONE_PART_FUEL);
         ZoneCard {
             name: zone.name.clone(),
-            hollow: zone.is_part(ZONE_PART_CREW),
+            hollow: zone.is_hollow(),
             part: zone.part.clone(),
             health: zone.health,
             health_now: zone.health_left(),
@@ -165,6 +188,7 @@ impl ZoneCard {
             }),
             pressure_now: zone.tyre_pressure_kpa,
             on: zone.on.clone(),
+            opens: zone.opens.clone(),
         }
     }
 
@@ -208,7 +232,7 @@ pub struct ZoneRead {
     pub name: String,
     /// What it is for: `wheel` for a wheel's tyre, else its `part` (`None` for nothing).
     pub part: Option<String>,
-    /// Whether a round that goes through it goes on into it (the cabin).
+    /// Whether a round that goes through it goes on into it (the cabin, or an opening).
     pub hollow: bool,
     /// The wheel it is the tyre of, by its place in the vehicle's wheels; `None` for a box.
     pub wheel: Option<usize>,
@@ -229,6 +253,8 @@ pub struct ZoneRead {
     pub tyre_pressure_kpa: Option<f64>,
     /// The node of a seat's mount the zone hangs under, where it does.
     pub on: Option<String>,
+    /// The zone whose wall this zone is an opening in, where it is one.
+    pub opens: Option<String>,
 }
 
 impl VehicleDamage {
@@ -479,6 +505,7 @@ impl VehicleDamage {
                         .map(|_| self.leaked_l.get(index).copied().unwrap_or(0.0)),
                     tyre_pressure_kpa: self.pressure_kpa(index),
                     on: card.on.clone(),
+                    opens: card.opens.clone(),
                 }
             })
             .collect()
@@ -584,6 +611,9 @@ pub(crate) struct Face<'a> {
     /// The turn of the mount a zone under its node hangs under, in the entity's own frame
     /// ([`Turned::orientation`]); `None` for a zone of the hull.
     pub turned: Option<Orientation>,
+    /// The wall is crossed in an opening of it ([`VehicleZone::opens`] on another zone): a
+    /// hole, nothing to pay.
+    pub opening: bool,
 }
 
 /// How a zone that hangs under the node of a mount is turned
@@ -783,10 +813,11 @@ fn cut_of(
 pub(crate) type Inside = Vec<(EntityId, usize)>;
 
 /// The face by which the round at `pos` along the unit `dir` is only now coming into the zone
-/// `zone` of `entity`, its outward normal; `None` where it is inside already. A round that
-/// left a zone stands on the face it left by, and one that went into a zone is a hair past that
-/// face ([`SURFACE_SKIN_M`]): on or over a face another zone shares, it has not met that zone
-/// yet. One less than `within_m` past the face counts as on it.
+/// `zone` of `entity`, its outward normal and the point it crosses the face at; `None` where
+/// it is inside already. A round that left a zone stands on the face it left by, and one that
+/// went into a zone is a hair past that face ([`SURFACE_SKIN_M`]): on or over a face another
+/// zone shares, it has not met that zone yet. One less than `within_m` past the face counts
+/// as on it.
 fn comes_in(
     world: &World,
     entity: &Entity,
@@ -795,16 +826,9 @@ fn comes_in(
     pos: [f64; 3],
     dir: [f64; 3],
     within_m: f64,
-) -> Option<[f64; 3]> {
-    let entry = cut_of(
-        world,
-        entity,
-        zone,
-        turned,
-        ray::along(pos, dir, -LOOK_BACK_M),
-        dir,
-    )?
-    .hit;
+) -> Option<([f64; 3], [f64; 3])> {
+    let back = ray::along(pos, dir, -LOOK_BACK_M);
+    let entry = cut_of(world, entity, zone, turned, back, dir)?.hit;
     // From inside there is no face to come in by.
     if entry.distance_m <= SAME_M {
         return None;
@@ -812,13 +836,86 @@ fn comes_in(
     let normal = entry.normal;
     let cos = -(dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2]);
     let depth_m = (LOOK_BACK_M - entry.distance_m) * cos;
-    (depth_m < within_m).then_some(normal)
+    (depth_m < within_m).then_some((normal, ray::along(back, dir, entry.distance_m)))
+}
+
+/// Whether the zone of `face` is itself an opening ([`VehicleZone::opens`]): a document the
+/// world refused gives nothing here, and the wall is paid as it stands.
+fn opens_a_zone(face: &Face<'_>) -> bool {
+    face.entity
+        .vehicle()
+        .and_then(|vehicle| vehicle.zones.get(face.zone))
+        .is_some_and(|zone| zone.opens.is_some())
+}
+
+/// Whether the face of the wall `wall` of the vehicle `id`, whose outward normal is `normal`,
+/// crossed at `point` by the round that flies along the unit `dir`, is crossed in an
+/// opening. Two things must hold, and both do for a pane flush with the wall, a hair proud
+/// of it or sunk in it by a hand's width:
+///
+/// - The point lies in the opening: one of the zones that open that wall has its box on the
+///   face's normal through the point, within [`OPENING_IN_WALL_M`] of the face on either
+///   side, as the mount it hangs under turned it ([`cut_of`]).
+/// - The round's own line meets that opening's box within the wall: from the point, forward
+///   or back, no further along the round's path than the slant makes of [`OPENING_IN_WALL_M`],
+///   that is [`OPENING_IN_WALL_M`] / cos(angle between the path and the face's normal).
+///
+/// The footprint alone is not enough: a slanted round that crosses the face within it and
+/// misses the glass, as the glass is sunk and the round passes beside its edge, pays the
+/// wall, and so does a round from the side that meets the strip of a side wall beside the
+/// pane's thickness. Else the wall would be free armour for every slanted round, a slit
+/// round every windscreen. And the line alone is not enough either: a round that leaves a
+/// pane standing proud of the wall through its side crosses the wall's plane beside the
+/// pane, where the wall is whole, and pays it. Outside the opening the wall is what it is,
+/// right up to the edge.
+fn in_opening(
+    field: &Field<'_>,
+    id: EntityId,
+    entity: &Entity,
+    wall: &VehicleZone,
+    point: [f64; 3],
+    normal: [f64; 3],
+    dir: [f64; 3],
+) -> bool {
+    let Some(vehicle) = entity.vehicle() else {
+        return false;
+    };
+    vehicle
+        .zones
+        .iter()
+        .filter(|opening| opening.opens.as_deref() == Some(wall.name.as_str()))
+        .any(|opening| {
+            let turned = turned_of(id, vehicle, opening, field.mounts);
+            // The point lies in the opening: its box on the face's normal through the point.
+            let back = [-normal[0], -normal[1], -normal[2]];
+            let from = ray::along(point, normal, OPENING_IN_WALL_M);
+            let on_the_normal = cut_of(field.world, entity, opening, turned, from, back)
+                .is_some_and(|cut| cut.hit.distance_m <= 2.0 * OPENING_IN_WALL_M);
+            if !on_the_normal {
+                return false;
+            }
+            // And the round's own line meets it within the wall, forward or back.
+            let cos = (dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2]).abs();
+            if !(cos.is_finite() && cos >= COS_MIN) {
+                return false;
+            }
+            let reach = OPENING_IN_WALL_M / cos;
+            let back = [-dir[0], -dir[1], -dir[2]];
+            // Forward from the point, and back from a point as far before it as the slant
+            // allows: the opening lies between the two.
+            let from = ray::along(point, back, reach);
+            cut_of(field.world, entity, opening, turned, from, dir)
+                .is_some_and(|cut| cut.hit.distance_m <= 2.0 * reach)
+        })
 }
 
 /// The nearest face of a zone of a vehicle with zones ([`Field::zoned`]) the ray from `pos`
 /// along the unit `dir` meets within `remaining` metres: the face it enters a zone through, or
-/// the face it leaves a hollow zone through when it is inside one. Where two are as far, the
-/// vehicle with the lower id and then the lower zone. `None` where no zone is met that near.
+/// the face it leaves a hollow zone through when it is inside one. Where two are as far, an
+/// opening before the wall it is in (a windscreen flush with a cab's wall is met first), then
+/// the vehicle with the lower id and then the lower zone. `None` where no zone is met that
+/// near. The face of a wall the ray crosses in an opening of it comes back as `opening`: a
+/// hole, nothing to pay.
 ///
 /// `inside` holds the zones the round is in, kept over a substep: the caller adds each one it
 /// enters. At the start of the substep (`starts`) it is not known yet, and a zone the round is
@@ -832,6 +929,7 @@ pub(crate) fn next<'a>(
     starts: bool,
 ) -> Option<Face<'a>> {
     let mut best: Option<Face<'a>> = None;
+    let mut crossed = [0.0; 3];
     let known = std::mem::take(inside);
     let within_m = SURFACE_SKIN_M * if starts { 0.5 } else { 2.0 };
     for &id in field.zoned {
@@ -847,8 +945,13 @@ pub(crate) fn next<'a>(
             let Some(cut) = cut_of(field.world, entity, zone, turned, pos, dir) else {
                 continue;
             };
-            let (at_m, normal, leaving) = if cut.hit.distance_m > SAME_M {
-                (cut.hit.distance_m, cut.hit.normal, false)
+            let (at_m, normal, leaving, point) = if cut.hit.distance_m > SAME_M {
+                (
+                    cut.hit.distance_m,
+                    cut.hit.normal,
+                    false,
+                    ray::along(pos, dir, cut.hit.distance_m),
+                )
             } else if cut.exit.distance_m <= SAME_M {
                 // It is on its way out of it already.
                 continue;
@@ -858,17 +961,28 @@ pub(crate) fn next<'a>(
                 } else {
                     comes_in(field.world, entity, zone, turned, pos, dir, within_m)
                 };
-                if let Some(normal) = entry {
-                    (0.0, normal, false)
+                if let Some((normal, point)) = entry {
+                    (0.0, normal, false, point)
                 } else {
                     inside.push((id, index));
-                    (cut.exit.distance_m, cut.exit.normal, true)
+                    (
+                        cut.exit.distance_m,
+                        cut.exit.normal,
+                        true,
+                        ray::along(pos, dir, cut.exit.distance_m),
+                    )
                 }
             };
             if at_m.is_nan() || at_m > remaining {
                 continue;
             }
-            if best.is_none_or(|face| at_m < face.at_m) {
+            let nearer = best.is_none_or(|face| {
+                at_m < face.at_m
+                    || (zone.opens.is_some()
+                        && !opens_a_zone(&face)
+                        && (at_m - face.at_m).abs() <= SAME_M)
+            });
+            if nearer {
                 best = Some(Face {
                     vehicle: id,
                     entity,
@@ -877,11 +991,31 @@ pub(crate) fn next<'a>(
                     normal,
                     leaving,
                     turned: turned.as_ref().map(Turned::orientation),
+                    opening: false,
                 });
+                crossed = point;
             }
         }
     }
-    best
+    let mut face = best?;
+    if !face.leaving
+        && let Some(wall) = face
+            .entity
+            .vehicle()
+            .and_then(|vehicle| vehicle.zones.get(face.zone))
+        && wall.opens.is_none()
+    {
+        face.opening = in_opening(
+            field,
+            face.vehicle,
+            face.entity,
+            wall,
+            crossed,
+            face.normal,
+            dir,
+        );
+    }
+    Some(face)
 }
 
 /// The armour of a face, in millimetres along a path that meets the face's outward unit
@@ -950,6 +1084,13 @@ pub(crate) trait ZoneHealth {
     /// Takes `damage` off the zone `zone` of the vehicle `vehicle`: its health before and
     /// after; `None` where there is no such vehicle or zone.
     fn hurt_zone(&mut self, vehicle: EntityId, zone: usize, damage: f64) -> Option<(f64, f64)>;
+
+    /// Whether the zone `zone` of the vehicle `vehicle` is disabled, at no health
+    /// ([`VehicleDamage::disabled`]); `false` where nothing is known of it.
+    fn zone_disabled(&self, vehicle: EntityId, zone: usize) -> bool {
+        let _ = (vehicle, zone);
+        false
+    }
 }
 
 /// The round `p` meets the face `face` of a zone of a vehicle: the rule of the armour, and
@@ -1023,6 +1164,26 @@ pub(crate) fn meet(
             _ => VehicleOutcome::Through,
         },
     };
+    // A hole: the wall is crossed in an opening of it, or an opening shot out is (a pane at
+    // no health keeps its place). Nothing is paid, nothing bounces, and the round flies on
+    // from just inside the face, unchanged: what is behind takes what it has left.
+    let spent = zone.opens.is_some()
+        && field
+            .zone_health
+            .is_some_and(|health| health.zone_disabled(face.vehicle, face.zone));
+    if face.opening || spent {
+        events.push(say(true, 0.0, "through"));
+        return ZoneMet::GoesOn {
+            used: face.at_m + SURFACE_SKIN_M,
+            point: [
+                point[0] - face.normal[0] * SURFACE_SKIN_M,
+                point[1] - face.normal[1] * SURFACE_SKIN_M,
+                point[2] - face.normal[2] * SURFACE_SKIN_M,
+            ],
+            dir,
+            speed_mps: speed,
+        };
+    }
     // The face's armour, in the entity's own frame: per face where the zone says so. A zone
     // under a mount's node is turned by it, so its faces are the box's as it rests.
     let mut local = face.entity.orientation().unturn(face.normal);
@@ -1061,8 +1222,8 @@ pub(crate) fn meet(
     }
     let speed_out = speed * keep.sqrt();
     // What it left in the zone: all it had where it ends, the share the armour took where it
-    // goes on.
-    let left = if zone.is_part(ZONE_PART_CREW) {
+    // goes on (the cabin, an opening).
+    let left = if zone.is_hollow() {
         energy * (1.0 - keep)
     } else {
         energy
@@ -1075,7 +1236,7 @@ pub(crate) fn meet(
         damage,
     });
     events.push(say(true, damage, "through"));
-    if !zone.is_part(ZONE_PART_CREW) {
+    if !zone.is_hollow() {
         return ends(face.normal);
     }
     let mut rng = p.draws(field.world.seed, LABEL_ARMOUR);
@@ -1986,5 +2147,388 @@ mod tests {
         damage.reseed(&now, &now[..1]);
         assert_eq!(damage.health(0), Some(200.0));
         assert_eq!(damage.pressure_kpa(1), Some(250.0));
+    }
+
+    /// A truck at the origin, unturned, whose cab (17 mm, a crew) has a windscreen of 17 mm
+    /// sunk `sunk` metres into its front wall: the world and the truck. The cab is 2 m wide,
+    /// 0.9 m high and 2 m long, its front wall at z = -1.1; the glass is 1 m by 0.4 m, its
+    /// middle 0.7 m up. Both last every round of the sweep.
+    fn with_pane(sunk: f64) -> (World, EntityId) {
+        let zone = |value: serde_json::Value| serde_json::from_value::<VehicleZone>(value).unwrap();
+        let cab = zone(serde_json::json!({
+            "name": "cab",
+            "box": {"at": [0.0, 0.55, -0.1], "size": [2.0, 0.9, 2.0]},
+            "part": "crew", "armour_mm": 17.0, "health": 1.0e6
+        }));
+        let pane = zone(serde_json::json!({
+            "name": "windscreen",
+            "box": {"at": [0.0, 0.7, -1.1 + sunk + 0.017 / 2.0], "size": [1.0, 0.4, 0.017]},
+            "armour_mm": 17.0, "health": 1.0e6, "opens": "cab"
+        }));
+        let mut world = World::new("pane", 13);
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Truck".into(),
+                position: [0.0; 3],
+                components: vec![
+                    Component::Shape(gamecraft_world::Shape::default()),
+                    Component::Body(gamecraft_world::Body::default()),
+                    Component::Vehicle(Vehicle {
+                        wheels: vec![Wheel::at([0.8, 0.0, -1.3])],
+                        zones: vec![cab, pane],
+                        ..Vehicle::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, id)
+    }
+
+    /// The cab and the glass, by hand: where each begins and ends on each axis.
+    type Box3 = [[f64; 3]; 2];
+    const CAB: Box3 = [[-1.0, 0.1, -1.1], [1.0, 1.0, 0.9]];
+
+    fn glass(sunk: f64) -> Box3 {
+        [[-0.5, 0.5, -1.1 + sunk], [0.5, 0.9, -1.1 + sunk + 0.017]]
+    }
+
+    /// Where the ray from `o` along the unit `d` enters a box and where it leaves it, by its
+    /// three slabs: the parameter and the axis of the face it enters by (`None` from inside),
+    /// and the parameter it leaves at.
+    type Slabs = (Option<(f64, usize)>, f64);
+
+    /// As [`Slabs`], `None` when the ray misses the box.
+    fn slabs(o: [f64; 3], d: [f64; 3], b: Box3) -> Option<Slabs> {
+        let mut into = f64::NEG_INFINITY;
+        let mut out_of = f64::INFINITY;
+        let mut face = None;
+        for a in 0..3 {
+            if d[a] == 0.0 {
+                if o[a] < b[0][a] || o[a] > b[1][a] {
+                    return None;
+                }
+                continue;
+            }
+            let (first, last) = if d[a] > 0.0 {
+                ((b[0][a] - o[a]) / d[a], (b[1][a] - o[a]) / d[a])
+            } else {
+                ((b[1][a] - o[a]) / d[a], (b[0][a] - o[a]) / d[a])
+            };
+            if first > into {
+                into = first;
+                face = Some(a);
+            }
+            out_of = out_of.min(last);
+        }
+        (into <= out_of && out_of >= 0.0)
+            .then(|| ((into > 0.0).then_some((into, face.unwrap_or(0))), out_of))
+    }
+
+    /// A crossing too near the edge of the glass to say which side of it a round turned by
+    /// the armour it pays would take.
+    const EDGE_M: f64 = 0.004;
+
+    /// How far `p` is from the nearer end of the box on each axis but `skip`.
+    fn from_edge(p: [f64; 3], skip: usize, b: Box3) -> f64 {
+        (0..3)
+            .filter(|a| *a != skip)
+            .map(|a| (p[a] - b[0][a]).abs().min((p[a] - b[1][a]).abs()))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// What a round meets, by hand: each zone it comes into, as (zone, outcome, whether it
+    /// paid), in the order of its way, and whether its flight ends in the truck.
+    type ByHand = (Vec<(&'static str, &'static str, bool)>, bool);
+
+    /// What a round with a card of `card_mm` meets from `o` along the unit `d`, by hand, and
+    /// whether its flight ends in the truck. The cab's front wall is not paid where the round
+    /// crosses it within the glass's footprint (the glass within [`OPENING_IN_WALL_M`] of
+    /// the wall's plane) and its own line meets the glass within the wall, no further along
+    /// its path than the slant makes of [`OPENING_IN_WALL_M`]; a glass flush with the wall is
+    /// met first. `Err` where the ray comes too near the glass's edge to say.
+    fn by_hand(o: [f64; 3], d: [f64; 3], sunk: f64, card_mm: f64) -> Result<ByHand, &'static str> {
+        let glass = glass(sunk);
+        let at = |t: f64| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
+        let cab = slabs(o, d, CAB);
+        let pane = slabs(o, d, glass);
+        if let Some((Some((t, a)), _)) = pane
+            && from_edge(at(t), a, glass) < EDGE_M
+        {
+            return Err("into the glass too near its edge");
+        }
+        if pane.is_none() {
+            let grown: Box3 = [
+                [
+                    glass[0][0] - EDGE_M,
+                    glass[0][1] - EDGE_M,
+                    glass[0][2] - EDGE_M,
+                ],
+                [
+                    glass[1][0] + EDGE_M,
+                    glass[1][1] + EDGE_M,
+                    glass[1][2] + EDGE_M,
+                ],
+            ];
+            if slabs(o, d, grown).is_some() {
+                return Err("grazes the glass");
+            }
+        }
+        if let Some((Some((t, 2)), _)) = cab
+            && from_edge(at(t), 2, glass) < EDGE_M
+        {
+            return Err("crosses the wall too near the glass");
+        }
+        // The armour along the way through the face it enters.
+        let armour = |a: usize| {
+            let cos = d[a].abs();
+            if cos >= COS_MIN {
+                17.0 / cos
+            } else {
+                f64::INFINITY
+            }
+        };
+        let mut way: Vec<(f64, bool)> = Vec::new();
+        if let Some((Some((t, _)), _)) = cab {
+            way.push((t + 1e-9, true));
+        }
+        if let Some((Some((t, _)), _)) = pane {
+            way.push((t, false));
+        }
+        way.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut met = Vec::new();
+        for (t, is_cab) in way {
+            let (name, a) = if is_cab {
+                ("cab", cab.and_then(|(e, _)| e).map(|(_, a)| a).unwrap_or(0))
+            } else {
+                (
+                    "windscreen",
+                    pane.and_then(|(e, _)| e).map(|(_, a)| a).unwrap_or(0),
+                )
+            };
+            let p = at(t);
+            // A hole where the round crosses the front wall within the glass's footprint and
+            // its own line meets the glass within the wall: within what the slant makes of
+            // OPENING_IN_WALL_M along its path, forward or back from the face. A round that
+            // crosses within the footprint and misses the glass pays the wall.
+            let reach = OPENING_IN_WALL_M / d[2].abs().max(COS_MIN);
+            let hole = is_cab
+                && a == 2
+                && p[0] >= glass[0][0]
+                && p[0] <= glass[1][0]
+                && p[1] >= glass[0][1]
+                && p[1] <= glass[1][1]
+                && glass[0][2] <= CAB[0][2] + OPENING_IN_WALL_M
+                && glass[1][2] >= CAB[0][2] - OPENING_IN_WALL_M
+                && pane.is_some_and(|(enter, leave)| {
+                    let t_glass = enter.map_or(leave, |(t, _)| t);
+                    (t_glass - t).abs() <= reach
+                });
+            // A hole never bounces; a wall bounces when the angle between its path and the
+            // face is below the zone's default `ricochet_deg` (the zones say nothing else).
+            let angle_deg = d[a].abs().pasin().to_degrees();
+            if hole {
+                met.push((name, "Through", false));
+            } else if angle_deg < 20.0 {
+                met.push((name, "Ricochet", false));
+            } else if card_mm >= armour(a) {
+                met.push((name, "Through", true));
+            } else {
+                met.push((name, "Stops", false));
+                return Ok((met, true));
+            }
+        }
+        Ok((met, false))
+    }
+
+    /// A seeded ray from a metre before the cab's front wall into it, or from inside the cab
+    /// out through it: where it starts and how it goes, slanted up to 35 degrees and pitched
+    /// up to 5.
+    fn seeded_ray(rng: &mut gamecraft_math::Rng) -> ([f64; 3], [f64; 3]) {
+        let (slant, pitch) = (rng.range(-35.0, 35.0), rng.range(-5.0, 5.0));
+        let (s, c) = gamecraft_math::deg_to_rad(slant).psin_cos();
+        let (sp, cp) = gamecraft_math::deg_to_rad(pitch).psin_cos();
+        let from_inside = rng.below(2) == 0;
+        let d = [s * cp, sp, if from_inside { -c * cp } else { c * cp }];
+        let o = if from_inside {
+            [
+                rng.range(-0.95, 0.95),
+                rng.range(0.15, 0.95),
+                rng.range(-0.3, 0.85),
+            ]
+        } else {
+            let target = [rng.range(-0.9, 0.9), rng.range(0.3, 0.95)];
+            [target[0] - d[0], target[1] - d[1], CAB[0][2] - d[2]]
+        };
+        (o, d)
+    }
+
+    /// A round of `card_mm` at `speed` m/s, 40 g, as the walk meets it.
+    fn round_of(card_mm: f64, ref_mps: f64, speed: f64) -> Projectile {
+        Projectile {
+            id: 1,
+            shooter: EntityId(7),
+            number: 0,
+            position: [0.0; 3],
+            velocity: [0.0, 0.0, speed],
+            age_s: 0.0,
+            mass_kg: 0.040,
+            ballistic_coefficient: 500.0,
+            damage_per_joule: 0.1,
+            max_flight_s: 10.0,
+            diameter_mm: Some(12.7),
+            penetrator: 1.9,
+            tissue_depth_m: None,
+            tissue_left_m: None,
+            fragmentation: None,
+            fragmented: false,
+            turns: 0,
+            round: None,
+            muzzle: [0.0; 3],
+            tracer: None,
+            penetration: (card_mm > 0.0).then_some(Penetration {
+                mm: card_mm,
+                ref_mps,
+            }),
+        }
+    }
+
+    #[test]
+    fn over_a_sweep_of_seeded_rays_the_walk_pays_the_glass_once_and_the_wall_where_it_is_whole() {
+        use crate::index::SpatialIndex;
+        use crate::vegetation::PlantSpecies;
+        use gamecraft_math::Rng;
+        let mut rng = Rng::new(2026_1227);
+        let (mut checked, mut too_close) = (0usize, 0usize);
+        let mut free = 0usize;
+        let mut wrong = Vec::new();
+        let index = SpatialIndex::new();
+        let no_bodies: BTreeMap<EntityId, crate::Body> = BTreeMap::new();
+        let no_plants: BTreeMap<String, PlantSpecies> = BTreeMap::new();
+        for sunk in [0.0, 0.01, 0.03] {
+            let (world, id) = with_pane(sunk);
+            let zoned = [id];
+            let field = Field {
+                world: &world,
+                heights: None,
+                index: &index,
+                characters: &[],
+                bodies: &no_bodies,
+                zoned: &zoned,
+                mounts: &BTreeMap::new(),
+                zone_health: None,
+                plants: &no_plants,
+                down: &[],
+            };
+            for (card_mm, ref_mps, speed) in [(25.0, 800.0, 800.0), (10.0, 360.0, 360.0)] {
+                for _ in 0..600 {
+                    let (o, d) = seeded_ray(&mut rng);
+                    let (expected, ends) = match by_hand(o, d, sunk, card_mm) {
+                        Ok(found) => found,
+                        Err(_) => {
+                            too_close += 1;
+                            continue;
+                        }
+                    };
+                    // The walk, as `penetrate::segment` makes it: the nearest face, met,
+                    // and on from where it left the round.
+                    let mut p = round_of(card_mm, ref_mps, speed);
+                    let (mut pos, mut dir, mut speed) = (o, d, speed);
+                    let mut inside = Inside::new();
+                    let mut events = Vec::new();
+                    let mut zone_hits = Vec::new();
+                    let mut ended = false;
+                    for step in 0..16 {
+                        let Some(face) = next(&field, pos, dir, 100.0, &mut inside, step == 0)
+                        else {
+                            break;
+                        };
+                        if !face.leaving {
+                            inside.push((face.vehicle, face.zone));
+                        }
+                        match meet(
+                            &field,
+                            &mut p,
+                            face,
+                            pos,
+                            dir,
+                            speed,
+                            &mut events,
+                            &mut zone_hits,
+                        ) {
+                            ZoneMet::Ends(_) => {
+                                ended = true;
+                                break;
+                            }
+                            ZoneMet::GoesOn {
+                                used,
+                                point,
+                                dir: on,
+                                speed_mps: out,
+                            } => {
+                                pos = point;
+                                dir = on;
+                                speed = out;
+                                let _ = used;
+                            }
+                        }
+                    }
+                    let got: Vec<(&str, &str, bool)> = events
+                        .iter()
+                        .filter_map(|event| match event {
+                            EventKind::VehicleHit {
+                                zone,
+                                outcome,
+                                damage,
+                                ..
+                            } => Some((
+                                zone.as_str(),
+                                match outcome {
+                                    VehicleOutcome::Through => "Through",
+                                    VehicleOutcome::Stops => "Stops",
+                                    VehicleOutcome::Ricochet => "Ricochet",
+                                },
+                                *damage > 0.0,
+                            )),
+                            _ => None,
+                        })
+                        .collect();
+                    checked += 1;
+                    let case = format!(
+                        "sunk {sunk}, card {card_mm}: from {o:?} along {d:?}: {got:?} against \
+                         {expected:?}"
+                    );
+                    if got != expected || ended != ends {
+                        wrong.push(case);
+                        continue;
+                    }
+                    // Never two walls, never none: what the walk took off the zones is what
+                    // it said it paid.
+                    let taken: Vec<usize> = zone_hits.iter().map(|hit| hit.zone).collect();
+                    let paid: Vec<bool> = got.iter().map(|(_, _, paid)| *paid).collect();
+                    if taken.len() != paid.iter().filter(|paid| **paid).count() {
+                        wrong.push(format!("{case}: took off {taken:?}"));
+                    }
+                    // A round that went in through the cab's wall as through a hole and went
+                    // on, having paid nothing at all, is free armour: counted, and 0. A round
+                    // that ended in the wall or in the glass paid by stopping there, with all it
+                    // had, and a round from within pays nothing on its way out, as the cabin's
+                    // rule is.
+                    let into_cab = got
+                        .iter()
+                        .any(|(zone, outcome, _)| *zone == "cab" && *outcome == "Through");
+                    if into_cab && !ended && !got.iter().any(|(_, _, paid)| *paid) {
+                        free += 1;
+                        wrong.push(format!("{case}: into the cab and paid nothing"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {checked}: {wrong:#?}", wrong.len());
+        assert!(
+            checked > 3000,
+            "{checked} rays checked, {too_close} too near an edge to say"
+        );
+        assert_eq!(free, 0, "a round into the cab paid nothing");
     }
 }
