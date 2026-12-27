@@ -8,7 +8,8 @@
 //! - [`replica`]: the state of one moving entity as integers ([`Replica`]), its difference
 //!   from another ([`Delta`]), and [`capture`], which reads the replicas off a running
 //!   simulation;
-//! - [`packet`]: the two packets of protocol version 1, [`StatePacket`] from the server and
+//! - [`packet`]: the two packets of the protocol, of version [`PROTOCOL_VERSION`] (2 since
+//!   2026-12-27), [`StatePacket`] from the server and
 //!   [`InputPacket`] from a client;
 //! - [`fall`]: what a server says of the fall of a character's body
 //!   (`docs/design/death.md`, *In a shared game*): the frame of the box travels in the replica
