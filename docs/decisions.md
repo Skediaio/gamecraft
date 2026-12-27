@@ -25,6 +25,21 @@ developer as a recommendation.
   press of any pad button leaving the screen, was refused: Start held when the screen came
   would leave it.
 
+### 2026-12-27: A pad's press counts for the layer that was on top when it went down
+
+- **The rule** (`apps/gamecraft/src/pad.rs`, `PadMapper`): a button still held when a screen
+  comes, when the window loses the focus, or when a screen it went down under closes, is owed
+  its release: it is read as up until it was seen up once, then a new press counts. This is the
+  rule the keys already had (2026-12-26); the pad broke it because it is read every frame and
+  says "held" again, so after every key was let go a button physically down came back as a
+  fresh press (Pad Start held through an alt-tab paused the game twice).
+- **One place**: `Game::release_keys` lets the pad go beside the controls
+  (`PadMapper::release`), and `Game::pad` tells the mapper whether a screen is over the game
+  (`PadMapper::layer`). Nothing else knows of it.
+- **Sticks are not owed**: a held axis is a value, read as ever, for rest noise would keep it
+  owed for ever. **A trigger is a button made of an axis**: held over, it is owed until it is
+  below the threshold once.
+
 ### 2026-12-27: A release takes over the proof of the gate the build server ran on the same tree
 
 A release run repeated on GitHub the whole gate (about 280 of 450 job minutes) that the build

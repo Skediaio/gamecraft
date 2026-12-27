@@ -2284,6 +2284,10 @@ impl Game {
             return;
         }
         self.sync_look();
+        // A button that goes down under a menu, the map or the inventory is that layer's:
+        // once the screen is gone it is owed its release to the game (`PadMapper::layer`).
+        let over = self.screen_over();
+        self.pad.layer(state, over);
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
         }
@@ -3063,6 +3067,9 @@ impl Game {
     /// ([`Game::hold_input`]): every key, button and drag is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
+        // The pad too: what is held is owed its release, and counts as a new press only once
+        // it was let go (`crate::pad::PadMapper::release`).
+        self.pad.release();
         self.gm_release_mouse();
         self.map_release();
         self.inventory_release();

@@ -1630,6 +1630,207 @@ fn a_pad_s_buttons_keep_their_order_and_their_time_within_a_frame() {
     assert_eq!(stored_input(&mut game)["fire"], json!(true));
 }
 
+/// The pad's state with one button down, and a snapshot of it from `age_ms` ago.
+fn pad_button(press: fn(&mut crate::pad::PadState)) -> crate::pad::PadState {
+    let mut state = crate::pad::PadState::default();
+    press(&mut state);
+    state
+}
+
+fn pad_east(state: &mut crate::pad::PadState) {
+    state.east = true;
+}
+
+fn pad_south(state: &mut crate::pad::PadState) {
+    state.south = true;
+}
+
+fn pad_start(state: &mut crate::pad::PadState) {
+    state.start = true;
+}
+
+fn pad_snapshot(state: crate::pad::PadState, age_ms: f64) -> crate::pad::PadStep {
+    crate::pad::PadStep {
+        state,
+        age_ms: Some(age_ms),
+    }
+}
+
+/// A pad button still held when the window loses the focus is not a new press when the focus
+/// returns: a press counts for the layer that was on top when it went down, and what is held
+/// over a lost focus is nothing until it is let go once (`Game::release_keys`). The keys were
+/// held to that rule already (2026-12-26): the pad was read every frame and said "held"
+/// again, so after every key of it was let go, a button physically down came back as a
+/// fresh press. Pad Start held through an alt-tab paused the game twice.
+#[test]
+fn a_pad_button_held_through_a_lost_focus_is_not_a_new_press() {
+    use crate::pad::{PadState, PadStep};
+    let step = |state: PadState, age_ms: f64| pad_snapshot(state, age_ms);
+    let now = PadStep::default();
+    let held = pad_button(pad_start);
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    assert!(!game.is_paused());
+    // Start goes down: the game pauses.
+    game.pad_steps(&[step(held, 20.0), now], DT);
+    assert!(game.is_paused(), "Start paused the game");
+    let _ = game.take_notices();
+    // Still down, the window loses the focus and gets it back: nothing happens.
+    for _ in 0..3 {
+        game.release_keys();
+        game.pad_steps(&[now], DT);
+        game.frame(DT);
+        assert!(
+            game.is_paused(),
+            "a Start held over a lost focus is not a new press"
+        );
+    }
+    let told = game.take_notices();
+    assert!(
+        !told
+            .iter()
+            .any(|line| line == "Resumed" || line == "Paused"),
+        "{told:?}"
+    );
+    // Let go once: still nothing. Pressed again: it acts.
+    game.pad_steps(&[step(PadState::default(), 10.0), now], DT);
+    assert!(game.is_paused(), "the release is nothing");
+    game.pad_steps(&[step(held, 20.0), now], DT);
+    assert!(!game.is_paused(), "a new press resumes the game");
+    game.pad_steps(&[now], DT);
+    game.pad_steps(&[step(PadState::default(), 10.0), now], DT);
+}
+
+/// A pad button held over a change of the top layer counts for the layer it went down under:
+/// the jump button held when the pause menu closed does not make the character jump, and the
+/// map button held when the map closed does not open it again. Let go once first.
+#[test]
+fn a_pad_button_held_over_a_closed_screen_is_not_a_new_press() {
+    use crate::pad::{PadState, PadStep};
+    let step = |state: PadState, age_ms: f64| pad_snapshot(state, age_ms);
+    let now = PadStep::default();
+    let rest = || step(PadState::default(), 10.0);
+    let south = pad_button(pad_south);
+    // Jump held while the pause menu opens, and still held when it closes. Escape opens the
+    // menu (P is the pause without a menu).
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    assert!(game.menu_open(), "Escape opened the pause menu");
+    // The pad's south button goes down under the menu: that press is the menu's (it selects
+    // and presses a row), and the game's layer sees nothing of it.
+    game.pad_steps(&[step(south, 20.0), now], DT);
+    game.frame(DT);
+    assert!(
+        game.menu_open(),
+        "the menu is still open: the press was the menu's"
+    );
+    // Close the menu with Escape, the button still down.
+    let _ = game.input(Input::Escape, true);
+    let _ = game.input(Input::Escape, false);
+    assert!(
+        !game.menu_open(),
+        "the menu is closed: {:?}",
+        game.take_notices()
+    );
+    let before = stored_input(&mut game);
+    for _ in 0..5 {
+        game.pad_steps(&[now], DT);
+        game.frame(DT);
+    }
+    let after = stored_input(&mut game);
+    assert_eq!(
+        after.get("jump"),
+        Some(&json!(false)),
+        "a jump held over the menu's closing does not jump: {before:?} {after:?}"
+    );
+    // Let go once, then press and keep it down: it jumps.
+    game.pad_steps(&[rest()], DT);
+    game.pad_steps(&[step(south, 20.0), step(south, 0.0)], DT);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game).get("jump"), Some(&json!(true)));
+    game.pad_steps(&[rest()], DT);
+
+    // The map: Pad East opens it; the same button held when the map closes opens it no more.
+    let (_tmp, mut game) = game_with_a_map("held", None);
+    let east = pad_button(pad_east);
+    // A press kept down: the map opens.
+    game.pad_steps(&[step(east, 20.0), step(east, 0.0)], DT);
+    assert!(game.map_open(), "Pad East opened the map");
+    let _ = game.input(Input::Escape, true);
+    let _ = game.input(Input::Escape, false);
+    assert!(!game.map_open(), "Escape closed the map");
+    // Still down through frames: the map stays closed, for its press was the map's.
+    for _ in 0..5 {
+        game.pad_steps(&[step(east, 0.0)], DT);
+        game.frame(DT);
+        assert!(
+            !game.map_open(),
+            "an East held over the map's closing does not open it again"
+        );
+    }
+    // Let go once, then press: it opens.
+    game.pad_steps(&[rest()], DT);
+    game.pad_steps(&[step(east, 20.0), step(east, 0.0)], DT);
+    assert!(game.map_open(), "let go once, a new press opens it");
+    game.pad_steps(&[rest()], DT);
+}
+
+/// A stick held over a change of layer is not blocked: its value is read as ever, for rest
+/// noise would otherwise keep it owed for ever. A trigger is a button made of an axis: held
+/// over, it is owed until it drops below the threshold once.
+#[test]
+fn a_stick_held_over_a_change_of_layer_keeps_its_value_and_a_trigger_is_owed_its_rest() {
+    use crate::pad::{PadConfig, PadMapper, PadState};
+    let mut controls = Controls::new(0.0);
+    let mut mapper = PadMapper::new(PadConfig::default());
+    let stick = PadState {
+        left_y: 0.8,
+        ..PadState::default()
+    };
+    mapper.update(&stick, 0.016, &mut controls);
+    assert!(controls.axis("move_forward") > 0.7);
+    // The screen comes: the pad is let go, its sticks at rest and its buttons owed.
+    controls.release_pad();
+    mapper.release();
+    assert_eq!(
+        controls.axis("move_forward"),
+        0.0,
+        "let go: the stick is at rest"
+    );
+    // The same stick, still held: read as ever, not owed.
+    mapper.update(&stick, 0.016, &mut controls);
+    assert!(
+        controls.axis("move_forward") > 0.7,
+        "a stick held over is not blocked by rest noise"
+    );
+    // A trigger held over: owed until it drops below the threshold once.
+    let pulled = PadState {
+        right_trigger: 1.0,
+        ..stick
+    };
+    mapper.update(&pulled, 0.016, &mut controls);
+    assert!(
+        controls.is_held(Input::PadRightTrigger2),
+        "a new pull counts"
+    );
+    // The screen comes while it is pulled.
+    controls.release_pad();
+    mapper.release();
+    assert!(!controls.is_held(Input::PadRightTrigger2), "let go");
+    // Still pulled: owed, not a press.
+    mapper.update(&pulled, 0.016, &mut controls);
+    assert!(
+        !controls.is_held(Input::PadRightTrigger2),
+        "owed: the press does not count"
+    );
+    mapper.update(&stick, 0.016, &mut controls);
+    mapper.update(&pulled, 0.016, &mut controls);
+    assert!(
+        controls.is_held(Input::PadRightTrigger2),
+        "a new pull counts once the trigger was let go"
+    );
+}
+
 #[test]
 fn stance_cycle_does_not_change_default_bindings() {
     use gamecraft_engine::controls::{Binding, Trigger};
