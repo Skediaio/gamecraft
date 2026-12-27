@@ -15597,7 +15597,7 @@ of one colour round a bend, rays out of a round end). Decisions:
 Why: rule 4 (what is hidden is a bug: the stripes hid the image), rule 18 (the triangles are
 counted), rule 2 (nothing of it is stored).
 
-### 2026-12-27: Lying in the first person, the head lifts on its neck, the elbows rest on the ground and the upper body is left out
+### 2026-12-27: Lying in the first person, the head lifts on its neck, the elbows rest on the ground under the weapon and the upper body is left out
 
 Lying behind a rifle, the support forearm crossed the lower view as a straight plank: the
 support hand 0.09–0.24 m short of the handguard, the arm 11 % of an aimed picture and 15 % at
@@ -15649,6 +15649,23 @@ an arm of 0.55 m does not reach 0.82 m.
   rises over the middle), and a look 40 degrees down (the view is turned to the ground at the
   shooter's side; a shoulder at the eye's height is over its middle). The window round the
   sight is free in both.
+- **The support elbow rests inwards, under the weapon** (review 2, 2026-12-27; the steer's
+  order of 23:10): outwards it stood over the wrist in the picture from a look 25 down, and
+  the forearm ended beside the handguard as a bare point. Two ways were weighed by numbers
+  before it: a share of the look that slid the pole from one rest to the other (built and
+  measured: the two rests lie opposite each other on the elbow's circle, so every way between
+  them leaps, 0.08 to 0.33 m at the half), and the picture's angle in the hold (an afternoon,
+  and a measure the hold should not own). The elbow rests inwards at every look in the first
+  person, with the share the body lies: nothing changes with the look, so nothing leaps, and
+  the forearm rises to the hand from under it (76–84 degrees in the picture from 20 to 40
+  down). The rise and `support_wrist` stay the tests' measures. Lying flat is a named
+  exception (10 degrees, 0.47 % of the picture over the wrist).
+- **The hidden set follows the body's lying as it is posed, not the hold** (review 2): a body
+  that lies without a weapon has no hold to say it lies. Measured, the armour was not before
+  the eye there (0.00 % of the picture, level and 20 down: without a hold the head is not
+  lifted, and the chest falls behind the eye), so nothing was seen; the renderer asks
+  `hold::lying_hidden_now` of every body it poses, held or not, and keeps the answer for the
+  rigid items of the next frame. `HoldReport::lying` stays what the host is told.
 - **The third person keeps the clip's body**: only a view through the eyes has an eye to set
   the shoulders under; its prone clips stay as they are, and `held-weapon.md`'s *Open* says so.
 

@@ -225,9 +225,24 @@ then the body was left out and the weapon floated on its own.
     `Game::elbow_ground` casts one ray for a lying first person viewer a frame, the CLI's
     pictures one per picture, nobody else). The elbow lies on a circle about the line from the
     shoulder to the hand; it takes the point of that circle at the ground's height under it,
-    on the arm's outer side, its lowest point when the circle does not reach the ground, the
-    highest ground under the circle's four places, and never through it. The two bones keep
-    their length (`two_bone`). No ground (air, water): the lowest point.
+    its lowest point when the circle does not reach the ground, the highest ground under the
+    circle's four places, and never through it. The two bones keep their length (`two_bone`).
+    No ground (air, water): the lowest point.
+  - **The support elbow rests inwards, under the weapon** (review 2, 2026-12-27; the steer's
+    order of 23:10). Outwards, on the arm's own side, a look down from 25 degrees put the
+    elbow over the wrist in the picture, and the forearm came from beside or over the hand
+    and ended beside the handguard as a bare point with the hand behind the weapon (the two
+    skins meet at 0.000 m: the arm and the hand were one; the picture did not show it). A
+    shooter who lies puts the elbow under the weapon, and there the forearm rises to the hand
+    from under it at every look: 76 to 84 degrees of rise in the picture from 20 to 40 down
+    (3 to −1 outwards), the elbow on the ground all the while (+5.5 cm). In the first person
+    only, at every pitch: nothing changes with the look, so nothing leaps (0.005 m a step of
+    half a degree, 0 to 45 down, aimed and at the hip). The rest comes in with the share the
+    body lies, as the rest itself does, and along that way (a crouch going prone, tick by
+    tick) the elbow moves from the wrist as it did outwards (0.084 m a tick either way: the
+    weapon's own way towards the eye, not the rest's). A host may say the other rest for a
+    body (`ElbowGround::inwards`; `None` is the first person's inwards, every other body's
+    outwards). The third person keeps the outward rest.
   - **What it comes to** (CPU table `tests/prone_forearm.rs`, 33 moments, ray grid 96 × 54,
     the worn items skinned with the body; id pictures `tests/prone_forearm_picture.rs`, 24
     moments, the hands blue; and the stills): both hands on the weapon in every notch (0.000 m
@@ -235,7 +250,10 @@ then the body was left out and the weapon floated on its own.
     0.2–3 % looking up and level, no row of it over the middle of the picture from 15 degrees
     up to 20 degrees down, level, half up and on the elbows, leaning either way, crawling, a
     long and a short weapon, a reload; the elbow `ELBOW_CLEARANCE_M` 5.5 cm over the ground
-    (before 12–25 cm in the air), 0–18 cm under the line from the shoulder to the hand; the
+    (before 12–25 cm in the air); the forearm rises to the hand from under it, 76–84 degrees
+    in the picture from 20 to 40 down (one named exception: lying **flat**, no look down, the
+    elbow beside the body level with the wrist, 10 degrees of rise and 0.47 % of the picture
+    of arm over the wrist, the hand on its handguard and no bare end);
     torso and what it wears **0.02–0.16 %** of the picture (from 5–12 %), nothing of it before
     the weapon; the nearest drawn surface **7.7–14 cm** from the eye (from 3.5–4.1 cm); bones
     1.0000. Views the rule does not hold, and why: **a slope that rises ahead of the body** (the
@@ -1149,7 +1167,13 @@ takes the launcher and model of the slot in the hands.
 - **A look 40 degrees down, lying**: the view is turned to the ground at the shooter's own
   side, and a shoulder at the eye's height is over the middle of the picture, as a person's
   is who looks at their feet (the sight and the window round it stay free; the torso and what
-  it wears 0.16 % of the picture since the upper body is left out). Said, not mended.
+  it wears 0.16 % of the picture since the upper body is left out; the forearm rises to the
+  hand from under it since the elbow rests inwards). Said, not mended.
+- **Lying flat, the forearm rises 10 degrees only** (`aimed, level, flat`): the body lies
+  with no look down, the elbow rests on the ground beside it level with the wrist, and 0.47 %
+  of the picture is arm over the wrist. The hand is on its handguard and no bare end is seen
+  (`fp-prone-aimed-level-flat-id.png`). A named exception of the measure
+  (`ARM_OVER_WRIST_MOST`), not mended.
 - **A look down at the hip** (`fp-look-down.png`, 2026-12-04): the still after the merge of the
   weapon states differs from the one before by a few pixels of the body and the gear (63 % of
   the pixels, by their edges), while the hip and the aimed stills at level are byte-identical
