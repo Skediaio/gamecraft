@@ -257,6 +257,32 @@ fn a_full_layer_of_films_is_counted_and_timed() {
     );
 }
 
+/// The count gate (AGENTS.md rule 18): the layer full of films under rain, as above. It is
+/// at its cap, so the rain makes no cell, and on asphalt nothing soaks or dries while it
+/// rains, so no cell leaves: the cells of every step are those of the step before. A step
+/// then goes through them once, to write back what the flow moved, and does not copy them
+/// out of the map of cells, find their neighbours again, or go through them for the empty
+/// ones.
+#[test]
+fn a_step_of_a_layer_whose_cells_did_not_change_passes_over_them_once() {
+    let mut sim = full_of_films();
+    let (stepping, _) = play(&mut sim, 10 * RUNOFF_STEP_TICKS as u32);
+    let most = utmost(&stepping);
+    println!(
+        "COUNT {} steps of a full layer at its cap under rain: {}",
+        stepping.len(),
+        counts(&most)
+    );
+    assert_eq!(stepping.len(), 10, "the layer steps every third tick");
+    assert_eq!(most.cells, Runoff::cap(), "the layer is full");
+    assert_eq!(most.visits, RAIN_VISITS_PER_STEP, "it rains on it");
+    assert!(
+        most.passes <= most.cells,
+        "a step whose cells are those of the step before goes through them once: {}",
+        counts(&most)
+    );
+}
+
 /// Where the time of the layer's step goes, stage by stage (`cargo test --features
 /// profile`).
 #[cfg(feature = "profile")]
