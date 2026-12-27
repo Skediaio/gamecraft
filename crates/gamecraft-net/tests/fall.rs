@@ -54,6 +54,17 @@ const LEAD: u64 = 12;
 const REST_M: f64 = 0.0015;
 /// A step of a turn is 0.0055 degrees: an axis of the box is within this of the server's.
 const REST_AXIS: f64 = 1e-4;
+/// Per peer: the last render tick and turn it showed of a fall, and the most an axis of that
+/// turn moved in a tick.
+type Shown = (Option<(u64, [f64; 4])>, f64);
+/// How much further an axis of the box may move in a tick on a client than the server's did in
+/// its ticks about the render tick: a client shows a tick between two states, and the states
+/// come every third tick, so a tick's move is at most a third of a packet's interval's, with
+/// the interpolation's rounding on top, and a step of a turn (`REST_AXIS`) of noise: a still
+/// body's replicas wobble by a step. A lying box's turn is mixed as a turn (`Pose::lerp_turn`):
+/// mixed angle by angle, a box on its face moved its axes by a third of a turn between two
+/// states where the server's moved a tenth.
+const AXIS_SLACK: f64 = 1.25;
 
 struct Place {
     world: World,
@@ -705,6 +716,52 @@ fn axis(rotation: [f64; 4], axis: DVec3) -> DVec3 {
     DQuat::from_array(rotation) * axis
 }
 
+/// No axis of the box moves more in a tick on a client than the server's did in a tick, times
+/// `AXIS_SLACK`: what a client shows of the fall of `id` moved its axes between two render
+/// ticks it showed, per render tick, against the most the server's moved in any one tick of the
+/// fall. A client shows a tick between two states of the server, which come a packet late, so
+/// over a span it lays the server's way of a span before it: per tick is the fair measure, and
+/// a mix as a turn keeps it within the server's own moves. Mixed angle by angle, a box on its
+/// face moved its axes by a third of a turn between two states where the server's moved a
+/// tenth. `shown` keeps, per peer, the last render tick and turn it showed; `server` the most
+/// the server moved in a tick.
+fn axis_moves(
+    client: &NetClient,
+    host: &Host,
+    id: EntityId,
+    index: usize,
+    shown: &mut [Shown; 4],
+    server: &mut f64,
+) {
+    let render = client.render_tick();
+    let Some(shown_now) = client.fallen_at(id, render) else {
+        return;
+    };
+    if let (Some(ours), Some(before)) = (
+        host.fallen_at(id, render),
+        host.fallen_at(id, render.saturating_sub(1)),
+    ) {
+        *server = server.max(turn_apart(ours.pose.rotation, before.pose.rotation));
+    }
+    let Some((last, most)) = shown.get_mut(index) else {
+        return;
+    };
+    if let Some((last_render, last_turn)) = *last
+        && render > last_render
+        // Measured from the tick the server's record exists on both ends: the fall itself.
+        && host.fallen_at(id, last_render).is_some()
+    {
+        let ticks = (render - last_render) as f64;
+        let a_tick = turn_apart(shown_now.pose.rotation, last_turn) / ticks;
+        *most = most.max(a_tick);
+        assert!(
+            a_tick <= *server * AXIS_SLACK + REST_AXIS,
+            "peer {index}, render {last_render} to {render}: the client's box moved {a_tick:.5} \
+             a tick, the server's at most {server:.5}"
+        );
+    }
+    *last = Some((render, shown_now.pose.rotation));
+}
 #[test]
 fn a_body_that_falls_reaches_the_clients_and_lies_at_rest_where_the_server_has_it() {
     for (name, profile) in profiles() {
@@ -717,6 +774,8 @@ fn a_body_that_falls_reaches_the_clients_and_lies_at_rest_where_the_server_has_i
         let allowance = 2 * latency + 90;
         let watched = place.watched();
         let mut moving: Vec<usize> = Vec::new();
+        let mut last_shown: [Shown; 4] = [(None, 0.0); 4];
+        let mut last_server = 0.0_f64;
         let ticks = host.tick() + 1..=fell + 420;
         run(
             &mut host,
@@ -728,6 +787,7 @@ fn a_body_that_falls_reaches_the_clients_and_lies_at_rest_where_the_server_has_i
                     return None;
                 }
                 check(client, host, bo, now, allowance);
+                axis_moves(client, host, bo, index, &mut last_shown, &mut last_server);
                 if client.fall(bo).is_some()
                     && client
                         .fallen_at(bo, client.render_tick())
@@ -741,6 +801,11 @@ fn a_body_that_falls_reaches_the_clients_and_lies_at_rest_where_the_server_has_i
         );
         let rest = host.rest_tick(bo).expect("it rests");
         assert_eq!(host.since_tick(bo), Some(fell));
+        let worst = last_shown.iter().map(|(_, most)| *most).fold(0.0, f64::max);
+        println!(
+            "{name}: the client's axes moved at most {worst:.4} a tick, the server's at most \
+             {last_server:.4} (slack {AXIS_SLACK})"
+        );
         for (index, peer) in peers.iter().enumerate() {
             let word = peer.client.fall(bo).expect("told of the fall");
             assert!(

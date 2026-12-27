@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use gamecraft_math::DQuat;
 use gamecraft_world::{EntityId, World};
 
 use crate::client::Client;
@@ -49,6 +50,16 @@ fn turns_to_deg(turns: f64) -> f64 {
 /// Degrees in [0, 360) to [-180, 180).
 fn signed(deg: f64) -> f64 {
     if deg >= 180.0 { deg - 360.0 } else { deg }
+}
+
+/// The yaw, pitch and roll (degrees; yaw in [0, 360)) of a turn, as a replica's angles are.
+fn angles_of_turn(turn: [f64; 4]) -> [f64; 3] {
+    if turn.iter().all(|v| v.is_finite()) {
+        let o = gamecraft_math::Orientation::of_quaternion(DQuat::from_array(turn));
+        [o.yaw_deg.rem_euclid(360.0), o.pitch_deg, o.roll_deg]
+    } else {
+        [0.0; 3]
+    }
 }
 
 impl Pose {
@@ -109,11 +120,16 @@ impl Pose {
     }
 
     /// The pose a share `f` (0 to 1) of the way from `a` to `b`: the position on the straight
-    /// line between them, each angle the shorter way round, the velocity on the line. A share
-    /// that is not a number is the start. For poses a host built besides the states a client
-    /// received, as the pose a body rests in, which a replica carries no flag for
+    /// line between them, the turn the shorter way round as a turn, the velocity on the line. A
+    /// share that is not a number is the start. For poses a host built besides the states a
+    /// client received, as the pose a body rests in, which a replica carries no flag for
     /// ([`crate::NetClient::fallen_at`]); between two states [`Pose::between`] is exact in
     /// their integers.
+    ///
+    /// The turn is mixed as a turn, never angle by angle: a lying box is at the gimbal's lock
+    /// (on its back or its face the pitch is 90), where the same turn is written with any yaw
+    /// and roll, and the middle of two angle triples is another turn altogether
+    /// ([`Pose::lerp_turn`]).
     pub fn lerp(a: &Pose, b: &Pose, f: f64) -> Pose {
         let f = if f.is_finite() {
             f.clamp(0.0, 1.0)
@@ -141,27 +157,44 @@ impl Pose {
                 *v = va + (vb - va) * f;
             }
         }
-        let mut rotation_deg = [0.0; 3];
-        for (axis, out) in rotation_deg.iter_mut().enumerate() {
-            let Some((ta, tb)) = a.rotation_deg.get(axis).zip(b.rotation_deg.get(axis)) else {
-                continue;
-            };
-            let (ta, tb) = (ta * TURN / 360.0, tb * TURN / 360.0);
-            // The shorter way round: a difference of at most half a turn either way.
-            let mut d = tb - ta;
-            if d > TURN / 2.0 {
-                d -= TURN;
-            } else if d < -TURN / 2.0 {
-                d += TURN;
-            }
-            let deg = turns_to_deg(ta + d * f);
-            *out = if axis == 0 { deg } else { signed(deg) };
-        }
+        let turn = Pose::lerp_turn(&a.frame().rotation, &b.frame().rotation, f);
+        let rotation_deg = angles_of_turn(turn);
         Pose {
             position,
             rotation_deg,
             velocity,
         }
+    }
+
+    /// The turn a share `f` of the way from `a` to `b`, as a unit quaternion: the shorter arc
+    /// between them, normalised; a share out of range or not a number is the nearer end or
+    /// `a`. A turn that is not one (not finite, or of no length) is the other's.
+    pub fn lerp_turn(a: &[f64; 4], b: &[f64; 4], f: f64) -> [f64; 4] {
+        let f = if f.is_finite() {
+            f.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let one = |q: DQuat| q.is_finite() && q.length_squared() > 1e-12;
+        let (raw_a, raw_b) = (DQuat::from_array(*a), DQuat::from_array(*b));
+        let (ok_a, ok_b) = (one(raw_a), one(raw_b));
+        let upright = [0.0, 0.0, 0.0, 1.0];
+        if !ok_a && !ok_b {
+            return upright;
+        }
+        if !ok_b {
+            return raw_a.normalize().to_array();
+        }
+        if !ok_a {
+            return raw_b.normalize().to_array();
+        }
+        let qa = raw_a.normalize();
+        // The shorter arc: a quaternion and its negative are the same turn.
+        let qb = {
+            let q = raw_b.normalize();
+            if qa.dot(q) < 0.0 { -q } else { q }
+        };
+        qa.slerp(qb, f).normalize().to_array()
     }
 
     /// The box this pose is, as the simulation writes a pose: a position in metres and the
@@ -307,6 +340,7 @@ pub enum Around<'a> {
 mod tests {
     use super::*;
     use crate::replica::Kind;
+    use gamecraft_math::{DQuat, DVec3};
 
     fn at(x: f64, yaw: f64) -> Replica {
         Replica::from_parts(
@@ -339,5 +373,90 @@ mod tests {
         assert!((third.position[0] - 1.0).abs() < 1e-9);
         assert!((signed(third.rotation_deg[0]) - (-3.333)).abs() < 0.01);
         assert_eq!(Pose::between(&a, &b, f64::NAN), Pose::of(&a));
+    }
+
+    /// How far two turns are apart, as the most any axis moves, in metres of a unit vector.
+    fn turn_apart(a: [f64; 4], b: [f64; 4]) -> f64 {
+        [DVec3::Y, DVec3::NEG_Z, DVec3::X]
+            .into_iter()
+            .map(|axis| (DQuat::from_array(a) * axis - DQuat::from_array(b) * axis).length())
+            .fold(0.0, f64::max)
+    }
+
+    /// A box's turn from its yaw, pitch and roll, as a unit quaternion.
+    fn turn_of(yaw: f64, pitch: f64, roll: f64) -> [f64; 4] {
+        gamecraft_math::Orientation {
+            yaw_deg: yaw,
+            pitch_deg: pitch,
+            roll_deg: roll,
+        }
+        .quaternion()
+        .to_array()
+    }
+
+    /// A pose of that turn, at the origin.
+    fn posed(yaw: f64, pitch: f64, roll: f64) -> Pose {
+        Pose {
+            position: [0.0; 3],
+            rotation_deg: [yaw, pitch, roll],
+            velocity: [0.0; 3],
+        }
+    }
+
+    /// The yaw, pitch and roll of a turn, as the simulation keeps them.
+    fn angles_of(turn: [f64; 4]) -> [f64; 3] {
+        let o = gamecraft_math::Orientation::of_quaternion(DQuat::from_array(turn));
+        [o.yaw_deg, o.pitch_deg, o.roll_deg]
+    }
+
+    /// A lying box is at the gimbal's lock: on its back or its face the pitch is 90, and yaw
+    /// and roll may jump by any amount between two states that are nearly the same turn. Mixing
+    /// the three angles makes another turn altogether in the middle; mixing the turns does not.
+    /// A seeded sweep of pairs of near turns round pitch 85 to 90, on the back, the face and
+    /// the sides: at every share the mixed turn is no further from either end than the two ends
+    /// are apart.
+    #[test]
+    fn between_two_near_turns_of_a_lying_box_the_middle_is_between_them() {
+        let mut rng = gamecraft_math::Rng::new(0xfa11_2026);
+        let mut checked = 0;
+        for _ in 0..4000 {
+            let yaw = rng.range(0.0, 360.0);
+            // Which way it lies: back, face, either side, and nearly so (85 to 90 degrees).
+            let (pitch, roll) = match rng.below(5) {
+                0 => (rng.range(85.0, 90.0), 0.0),
+                1 => (-rng.range(85.0, 90.0), 0.0),
+                2 => (0.0, rng.range(85.0, 90.0)),
+                _ => (0.0, -rng.range(85.0, 90.0)),
+            };
+            // Two states a tick apart: the turn moved a little. At the lock the same turn is
+            // written with other yaw and roll, so the angles jump while the turn barely does.
+            let a = turn_of(yaw, pitch, roll);
+            let [ya, pa, ra] = angles_of(a);
+            let b = turn_of(
+                ya + rng.range(-0.5, 0.5),
+                pa + rng.range(-0.5, 0.5),
+                ra + rng.range(-0.5, 0.5),
+            );
+            let ends = turn_apart(a, b);
+            if ends <= 1e-9 {
+                continue;
+            }
+            checked += 1;
+            let (pose_a, pose_b) = (
+                posed(ya, pa, ra),
+                posed(angles_of(b)[0], angles_of(b)[1], angles_of(b)[2]),
+            );
+            for step in 1..10 {
+                let share = f64::from(step) / 10.0;
+                let mixed = Pose::lerp(&pose_a, &pose_b, share).frame().rotation;
+                let out = turn_apart(mixed, a).max(turn_apart(mixed, b));
+                assert!(
+                    out <= ends * 1.05 + 1e-6,
+                    "yaw {yaw:.1} pitch {pitch:.1} roll {roll:.1} at {share}: the mixed turn \
+                     {out:.4} from an end, the ends {ends:.4} apart"
+                );
+            }
+        }
+        assert!(checked > 3000, "{checked} pairs checked");
     }
 }
