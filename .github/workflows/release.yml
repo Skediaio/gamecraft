@@ -158,6 +158,11 @@ jobs:
       !cancelled()
       && needs.verify.result == 'success'
     runs-on: ubuntu-latest
+    # The window's tests are built without debug information, as on a pull request and in the
+    # gate's shards (`quick-tests` in ci.yml says why). The setting is the whole job's, so the
+    # command line built first matches the tests that start it.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

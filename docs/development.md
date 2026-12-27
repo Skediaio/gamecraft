@@ -47,7 +47,11 @@ changes). The full gate is T2, `cargo xtask ci`, on the build server before a me
 `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner; and what
 `cargo xtask ci` does not do: `cargo deny`. Beside the gate a release runs the tests of the
 window's sound (`native-audio`, its own job), builds the programs for Windows and plays one of
-its pages in a browser.
+its pages in a browser. Every job that builds tests on a hosted machine sets
+`CARGO_PROFILE_DEV_DEBUG=0` for the whole job (`quick-tests`, `check`, `native-audio`; the
+shards do the same through xtask): with line tables the window's and gamecraft-render's test
+programs are 370 to 520 MB each and the build directory of a pull request's tests stood at
+76 GB, which lost the job its machine (2026-12-27). A test of xtask keeps it so.
 A release need not run the gate on GitHub when the build server gated the same tree the day
 before: `cargo xtask gate-proof` makes the proof of that, a small file that says every step of
 the gate ran on a tree and passed, which the release reads and checks (`docs/releasing.md`, *The

@@ -687,6 +687,91 @@ fn condition_of(job: &str) -> Option<String> {
     Some(unfold(&parts.join(" ")))
 }
 
+/// The `env:` of a job itself (four spaces in: the job's, not a step's), `None` when it has
+/// none: its keys and values as `KEY: value`.
+fn job_env(job: &str) -> Option<Vec<String>> {
+    let env = block_of(job, 4, "env")?;
+    Some(
+        env.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter_map(|line| {
+                line.trim()
+                    .split_once(": ")
+                    .map(|(k, v)| format!("{k}: {v}"))
+            })
+            .collect(),
+    )
+}
+
+/// A job whose steps run tests of the workspace's crates builds test programs on a hosted
+/// machine: the window's and gamecraft-render's are 370 to 520 MB each with line tables, 225
+/// files over 50 MB, and the build directory stood at 76 GB while the linker was still at it
+/// (`quick-tests` lost its machine 58 minutes in, 2026-12-27). The gate's shards build with
+/// `CARGO_PROFILE_DEV_DEBUG=0` (xtask's `compile`) and so does every such job: as the `env:` of
+/// the job, so that a command line built first and the tests that start it match. Every job
+/// that runs the tests is found from the files themselves, so a job added to either is caught.
+#[test]
+fn every_job_that_runs_cargo_test_builds_without_debug_information() {
+    const SETTING: &str = "CARGO_PROFILE_DEV_DEBUG: \"0\"";
+    // Whether a job's steps run tests of the workspace's crates: `cargo test` for anything but
+    // xtask alone (`quick` runs xtask's own, one small program), or `cargo xtask ci`, which
+    // runs `cargo test --workspace` inside.
+    let runs_tests = |job: &str| {
+        job.lines().any(|line| {
+            let indent = line.len() - line.trim_start().len();
+            let trimmed = line.trim_start();
+            // A step's `run:` line: `- run: cargo ...` at six spaces, or `run: cargo ...`
+            // at eight under a `name:` and an `if:`.
+            ((indent == 6 && trimmed.starts_with("- run: cargo "))
+                || (indent == 8 && trimmed.starts_with("run: cargo ")))
+                && (trimmed.contains("cargo test") || trimmed.contains("cargo xtask ci"))
+                && !trimmed.contains("cargo test -p xtask")
+        })
+    };
+    let mut tested = Vec::new();
+    for (name, text) in [("ci.yml", CI), ("release.yml", RELEASE)] {
+        let all = block(text, 0, "jobs");
+        for job in keys(all, 2) {
+            let block = block(all, 2, job);
+            if !runs_tests(block) {
+                continue;
+            }
+            tested.push(format!("{name}: {job}"));
+            assert!(
+                job_env(block).is_some_and(|env| env.iter().any(|pair| pair == SETTING)),
+                "{name}: `{job}` runs the tests and builds them with debug information; give the \
+                 job `env: {SETTING}`:\n{block}"
+            );
+        }
+    }
+    // The jobs there are, today: a job that starts running the tests is seen above, and this
+    // says their number did not change unnoticed.
+    let mut sorted = tested.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [
+            "ci.yml: check",
+            "ci.yml: quick-tests",
+            "release.yml: native-audio"
+        ],
+        "the jobs that run the tests changed"
+    );
+    // And nowhere is the setting a step's own, where a command line built in another step
+    // would not match the tests that start it.
+    for (name, text) in [("ci.yml", CI), ("release.yml", RELEASE)] {
+        for line in text.lines() {
+            if line.contains("CARGO_PROFILE_DEV_DEBUG") {
+                let indent = line.len() - line.trim_start().len();
+                assert_eq!(
+                    indent, 6,
+                    "{name}: the setting is not the job's own:\n{line}"
+                );
+            }
+        }
+    }
+}
+
 const OK: &str = "success";
 const FAILED: &str = "failure";
 const SKIPPED: &str = "skipped";

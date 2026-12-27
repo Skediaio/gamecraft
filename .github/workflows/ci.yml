@@ -75,6 +75,14 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # The tests are built without debug information, as the gate's shards build them (xtask's
+    # `compile`): with line tables every test program of the window and of gamecraft-render is
+    # 370 to 520 MB, 225 files over 50 MB, and the build directory stood at 76 GB while the
+    # linker was still at it, and the job lost its machine 58 minutes in (2026-12-27). The
+    # setting is the whole job's, so the command line built first matches the tests that
+    # start it.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -116,6 +124,11 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    # `cargo xtask ci --no-gpu-tests` builds every test program of the workspace on a hosted
+    # machine: without debug information, as `quick-tests` and the gate's shards have it (the
+    # reason stands at `quick-tests`; xtask's own test runs do not set it).
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
