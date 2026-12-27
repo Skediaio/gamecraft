@@ -101,6 +101,7 @@ mod river_bed;
 mod roads;
 mod rounds;
 mod runoff;
+mod runoff_cost;
 mod runoff_dirs;
 mod runoff_pins;
 mod scale;

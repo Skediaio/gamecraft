@@ -32,6 +32,7 @@ use gamecraft_world::{
 };
 
 use crate::DT;
+use crate::profile;
 use crate::wetness::towards;
 
 /// The stride of the rain's sweep over `cells` cells: every cell is visited once per sweep,
@@ -226,6 +227,13 @@ pub struct Work {
     /// How often the step read the ground at a face to ground the layer holds no cell of:
     /// its height, whether it is on the terrain and whether a water stands over it.
     pub probes: usize,
+    /// The cells the flow looked at: that hold the film or more ([`FILM_M`]), or lie beside
+    /// one that does. Only they can give over a face or be given to.
+    pub flowed: usize,
+    /// How many cells the step went through in its passes over the whole layer: copied out
+    /// of the map of cells into the step's arrays, their neighbours found, written back, and
+    /// gone through at the end for the empty ones to leave.
+    pub passes: usize,
 }
 
 /// A cell of the layer as it stands, for a reader.
@@ -934,6 +942,7 @@ impl Runoff {
                 changed |= self.offer(world, heights, areas, [cx, cz], per_visit);
             }
         }
+        profile::mark("runoff: sources and rain");
 
         // 3. The flow, over every face: from the state at the start of the step water goes
         //    from the higher water surface to the lower, whichever side of the face it is on;
@@ -961,8 +970,12 @@ impl Runoff {
             lives.push(*live);
         }
         self.work.cells = self.order.len();
+        self.work.passes += self.order.len();
         demand.resize(self.order.len(), 0.0);
+        profile::mark("runoff: copy out");
         neighbours(&self.order, &mut around);
+        self.work.passes += around.len();
+        profile::mark("runoff: neighbours");
         let held = self.cells.len();
         // The cells the step will add, for the cap.
         let mut new_cells = 0usize;
@@ -970,6 +983,7 @@ impl Runoff {
             let (Some(a), Some(beside)) = (lives.get(i), around.get(i).copied()) else {
                 continue;
             };
+            self.work.flowed += 1;
             let (ground_a, manning_a, faces_a) = (a.ground_m, a.manning_n, a.beside);
             let depth_a = a.volume_m3 / area;
             let head_a = ground_a + depth_a;
@@ -1097,6 +1111,7 @@ impl Runoff {
                 }
             }
         }
+        profile::mark("runoff: faces");
         // No cell gives more than it holds: where what it would give over its faces is more
         // than that, each face carries its share of what it holds, alike, and the last of
         // them no more than what is left.
@@ -1154,6 +1169,7 @@ impl Runoff {
             }
         }
         self.ledger.spilled_m3 += spilled;
+        profile::mark("runoff: transfers");
 
         // 4. Soak and dry, in the order of the cells' index, and the cells are written back
         //    as they now stand. Where the step made no cell, which is nearly always, the
@@ -1172,13 +1188,16 @@ impl Runoff {
             for live in &mut lives {
                 changed |= soak_and_dry(live, &weather, &mut self.ledger);
             }
+            profile::mark("runoff: soak and dry");
             for (live, now) in self.cells.values_mut().zip(&lives) {
                 *live = *now;
             }
+            self.work.passes += self.cells.len();
         } else {
             for (live, now) in self.cells.values_mut().zip(&lives) {
                 *live = *now;
             }
+            self.work.passes += self.cells.len();
             self.work.lookups += made.len();
             self.cells.append(&mut made);
             self.revision = self.revision.wrapping_add(1);
@@ -1186,6 +1205,7 @@ impl Runoff {
                 changed |= soak_and_dry(live, &weather, &mut self.ledger);
             }
         }
+        profile::mark("runoff: soak, dry and write back");
         fluxes.clear();
         demand.clear();
         left.clear();
@@ -1199,6 +1219,7 @@ impl Runoff {
 
         // 5. Cells left with neither water nor soak leave the layer.
         let before = self.cells.len();
+        self.work.passes += before;
         self.cells
             .retain(|_, live| live.volume_m3 > 0.0 || live.wetness > 0.0);
         if self.cells.len() != before {
@@ -1207,6 +1228,7 @@ impl Runoff {
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
+        profile::mark("runoff: the empty cells leave");
     }
 
     /// Offers `volume` of water to the cell at the point: given, it counts as given; refused
@@ -2069,6 +2091,8 @@ mod tests {
                 // The sweep's visits fall on cells of the grid, and none is held.
                 lookups: 256,
                 probes: 0,
+                flowed: 0,
+                passes: 0,
             }
         );
         assert_eq!(
