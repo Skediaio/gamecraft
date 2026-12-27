@@ -466,6 +466,14 @@ fn a_peer_whose_hash_differs_is_a_desync_at_that_tick() {
     assert_eq!(desync["peer"], 1);
     assert_eq!(desync["tick"], tick);
     assert_ne!(desync["mine"], desync["theirs"]);
+    // What `relay_dig` holds every peer to at its end, red here: the peer that was lied to
+    // counted a hash check that did not match, and its desync is not null.
+    let state = p.a.state().unwrap();
+    assert_ne!(
+        state["hash_checks"], state["hash_matched"],
+        "a confirmed tick hashed otherwise on a: {state}"
+    );
+    assert!(!state["desync"].is_null(), "a real desync is said: {state}");
     // The first difference is kept: the frames that follow do not replace it.
     for _ in 0..5 {
         let (a, b) = records(1);

@@ -2,7 +2,8 @@
 //! sockets and a relay that delays, loses and repeats what it forwards. One drives the
 //! machine and digs, one watches, and the third joins late, while the bucket is lifting its
 //! load: it replays the confirmed ticks from the start, the cut ground with them, and the
-//! three end on one hash. The oracles are counted, never timed.
+//! three end on one hash, that of the last tick as each of them stepped it. The oracles are
+//! counted, never timed.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,7 +15,7 @@
 mod digger;
 
 use gamecraft_engine::Session;
-use gamecraft_engine::rollback::RollbackSettings;
+use gamecraft_engine::rollback::{ROLLBACK_WINDOW_TICKS, RollbackSettings};
 use gamecraft_net::rollback::Phase;
 use gamecraft_net::{PeerEvent, PeerSession, Profile, Relay};
 use gamecraft_world::{EntityId, World};
@@ -44,6 +45,8 @@ struct End {
     own: EntityId,
     /// Whether it plays the driver, who gives the script's actions.
     digs: bool,
+    /// Its name, for a failure that says who waits.
+    name: String,
     events: Vec<PeerEvent>,
     /// Every refusal of a command, to fail the test on the first.
     errors: Vec<String>,
@@ -75,9 +78,14 @@ impl End {
             session,
             own,
             digs,
+            name: format!("peer{seat}"),
             events: Vec::new(),
             errors: Vec::new(),
         }
+    }
+
+    fn name(&self) -> &str {
+        &self.name
     }
 
     fn runs(&mut self, command: &str, params: Value) {
@@ -109,7 +117,9 @@ impl End {
                 1 + catch_up
             };
             // The driver gives the actions the script holds at the frame, every frame (a
-            // record that did not change is not sent); the others stand and give nothing.
+            // record that did not change is not sent); the others stand and give nothing. It
+            // is never far behind: the loop waits for the frames it sent, so a peer is behind
+            // by the relay's faults alone, the same on every machine.
             if ticks == 1
                 && self.digs
                 && let Some(mut input) = digger::held_at(at)
@@ -128,10 +138,6 @@ impl End {
 
     fn tick(&self) -> u64 {
         self.session.live().map_or(0, |sim| sim.tick())
-    }
-
-    fn hash(&mut self) -> String {
-        format!("{:016x}", self.session.live().unwrap().state_hash())
     }
 
     fn state(&self) -> Value {
@@ -159,29 +165,132 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
     let mut late: Option<End> = None;
     let mut trace = Vec::new();
     let mut started_at: Option<u64> = None;
+    // Where a stood when the late joiner was asked for the records it replays: the joiner's
+    // start tick is the head of the log a gave then, within the rollback window (a may step on
+    // or roll back between the ask and its being caught up).
+    let mut asked_at_a: Option<u64> = None;
     let mut now = 0;
+    // The session's limit is of the same kind: nothing moved for a while (a peer's tick, its
+    // confirmed tick, its phase or a count; a late joiner replays its hundreds of ticks in one
+    // read, and under a shared processor that is a minute of work, not of waiting).
+    let mut progressed_at = std::time::Instant::now();
+    let mut furthest_key = String::new();
     let confirmed = |end: &End| {
         end.state()["confirmed_tick"]
             .as_u64()
             .is_some_and(|tick| tick >= end_tick())
     };
+    // Waits until what was sent over the sockets has arrived, by counts: the relay has read
+    // every frame the peers wrote, and every peer every frame the relay wrote it (the faults
+    // delay, lose and repeat on the relay's clock, which goes on here while no peer steps).
+    // A fixed sleep made the peers fall behind by the machine's speed, and bent everything that
+    // followed. The limit is of waiting without progress: a count, a tick or a phase that moves
+    // starts the clock again (a late joiner replays its hundreds of ticks inside one read), and
+    // it may only fail after a pump and a read that came after the last frame was written.
+    let mut relay_now = 0;
+    let settle = |now: u64, relay_now: &mut u64, relay: &mut Relay, ends: &mut [&mut End]| {
+        let mut started = std::time::Instant::now();
+        let mut events = Vec::new();
+        let seen = |relay: &Relay, ends: &[&mut End]| -> (u64, u64, u64, u64, Vec<(u64, String)>) {
+            (
+                relay.counters().packets_received,
+                relay.counters().packets_sent,
+                ends.iter()
+                    .map(|end| end.peer.counters().packets_sent)
+                    .sum(),
+                ends.iter()
+                    .map(|end| end.peer.counters().packets_received)
+                    .sum(),
+                ends.iter()
+                    .map(|end| (end.tick(), end.peer.phase().name().to_owned()))
+                    .collect(),
+            )
+        };
+        // Counts before anything is pumped: the first round is always a pump after them.
+        let mut before = seen(relay, ends);
+        loop {
+            *relay_now += 1;
+            events.extend(relay.pump(*relay_now));
+            for end in ends.iter_mut() {
+                end.events
+                    .extend(end.peer.before_tick(now, &mut end.session));
+            }
+            let (read_by_relay, sent_by_relay, sent_to_relay, read_by_peers, ticks) =
+                seen(relay, ends);
+            if read_by_relay == sent_to_relay && read_by_peers == sent_by_relay {
+                break events;
+            }
+            let after = (
+                read_by_relay,
+                sent_by_relay,
+                sent_to_relay,
+                read_by_peers,
+                ticks,
+            );
+            if after != before {
+                before = after;
+                started = std::time::Instant::now();
+            } else if started.elapsed() > std::time::Duration::from_secs(10) {
+                panic!(
+                    "the frames did not arrive in 10 s without progress: the relay read \
+                     {read_by_relay} of the {sent_to_relay} the peers wrote, the peers read \
+                     {read_by_peers} of the {sent_by_relay} the relay wrote ({}); relay: {}",
+                    ends.iter()
+                        .map(|end| {
+                            format!(
+                                "{}: sent {} read {} phase {} tick {}",
+                                end.name(),
+                                end.peer.counters().packets_sent,
+                                end.peer.counters().packets_received,
+                                end.peer.phase().name(),
+                                end.tick()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    relay.state_json()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    };
     loop {
         now += 1;
-        // The frames cross real sockets: every tick gives them a moment to arrive.
-        std::thread::sleep(std::time::Duration::from_millis(1));
         if started_at.is_none()
             && *a.peer.phase() == Phase::Waiting
             && *b.peer.phase() == Phase::Waiting
         {
             relay.start_wait(0);
         }
-        for event in relay.pump(now) {
+        relay_now += 1;
+        for event in relay.pump(relay_now) {
             said.push(format!("now {now}: {}", event.line()));
+            if event
+                .line()
+                .contains("is asked for the records peer 2 replays")
+            {
+                asked_at_a = Some(a.tick());
+            }
         }
         a.frame(now);
         b.frame(now);
         if let Some(late) = late.as_mut() {
             late.frame(now);
+        }
+        // Everything sent this tick has arrived before the next steps; what the relay said
+        // meanwhile is said here too.
+        let mut events = match late.as_mut() {
+            Some(late) => settle(now, &mut relay_now, &mut relay, &mut [&mut a, &mut b, late]),
+            None => settle(now, &mut relay_now, &mut relay, &mut [&mut a, &mut b]),
+        };
+        for event in events.drain(..) {
+            said.push(format!("now {now}: {}", event.line()));
+            if event
+                .line()
+                .contains("is asked for the records peer 2 replays")
+            {
+                asked_at_a = Some(a.tick());
+            }
         }
         if started_at.is_none() && a.peer.running() {
             started_at = Some(now);
@@ -220,10 +329,27 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
         {
             break;
         }
-        let limit = started_at.map_or(2000, |started_at| started_at + end_tick() + 1200);
+        // The end is counted in ticks. What is bounded is waiting without progress: nothing
+        // of any peer moved for a minute (a machine shared by many runs steps slowly, but it
+        // steps).
+        let progress = (
+            a.tick(),
+            b.tick(),
+            late.as_ref().map(|late| late.tick()),
+            a.state()["confirmed_tick"].as_u64(),
+            b.state()["confirmed_tick"].as_u64(),
+            relay.counters(),
+        );
+        let key = format!("{progress:?}");
+        if key != furthest_key {
+            furthest_key = key;
+            progressed_at = std::time::Instant::now();
+        }
         assert!(
-            now < limit,
-            "the session did not end; a {:?} b {:?}; trace: {trace:#?}",
+            progressed_at.elapsed() < std::time::Duration::from_secs(60),
+            "nothing moved for a minute (a at {}, b at {}); a {:?} b {:?}; trace: {trace:#?}",
+            a.tick(),
+            b.tick(),
             a.errors,
             b.errors
         );
@@ -232,9 +358,20 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
     b.refused_nothing("b");
     let mut c = late.expect("the late joiner connected");
     c.refused_nothing("c");
-    let hash_a = a.hash();
-    let hash_b = b.hash();
-    let hash_c = c.hash();
+    // The hash of the last tick as each peer stepped it, not of the live world: a peer that
+    // catches up steps past the last tick on records the others have not confirmed, and its
+    // live world is another tick's. A tick the ring no longer holds is a failure, named.
+    let hash_at_end = |end: &mut End, who: &str| -> String {
+        let hash = end
+            .session
+            .rollback()
+            .and_then(|rollback| rollback.hash_of_tick(end_tick()))
+            .unwrap_or_else(|| panic!("{who}: the hash of the last tick is kept"));
+        format!("{hash:016x}")
+    };
+    let hash_a = hash_at_end(&mut a, "a");
+    let hash_b = hash_at_end(&mut b, "b");
+    let hash_c = hash_at_end(&mut c, "c");
     assert_eq!(
         hash_a, hash_b,
         "a and b ended on another hash; relay said: {said:#?}"
@@ -244,12 +381,34 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
         "the late joiner ended on another hash; relay said: {said:#?}"
     );
     for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
-        assert_eq!(end.tick(), end_tick(), "{who}");
+        assert!(
+            end.tick() >= end_tick(),
+            "{who}: past the last tick ({})",
+            end.tick()
+        );
         let state = end.state();
         assert_eq!(state["mode"], "relay", "{who}: {state}");
         assert_eq!(state["phase"], "running", "{who}: {state}");
         assert_eq!(state["desync"], Value::Null, "{who}: {state}");
-        assert_eq!(state["confirmed_tick"], end_tick(), "{who}: {state}");
+        // Every hash a peer was told of a confirmed tick was its own: a real desync fails
+        // here, though the hashes compared above are of the last tick alone.
+        assert_eq!(
+            state["hash_checks"], state["hash_matched"],
+            "{who}: a confirmed tick hashed otherwise: {state}"
+        );
+        assert!(
+            state["hash_checks"]
+                .as_u64()
+                .is_some_and(|checks| checks >= end_tick() / 2),
+            "{who}: the hashes of the confirmed ticks were compared: {state}"
+        );
+        // Confirmed at least to the last tick.
+        assert!(
+            state["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= end_tick()),
+            "{who}: the last tick confirmed: {state}"
+        );
         assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
     }
     // The oracle of what they stepped is the log of one of them, replayed on a session alone.
@@ -271,17 +430,38 @@ fn three_peers_dig_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joine
         fill_a >= digger::BUCKET_CAPACITY_M3,
         "a set down {fill_a} m³ only"
     );
+    // The joiner replayed the confirmed ticks from the start to the head of the log a gave it
+    // when the relay asked: its start tick is within the rollback window of where a stood then
+    // (a steps on, and may roll back, while the joiner replays).
     let caught_up = c.state()["catch_up_ticks"].as_u64().unwrap();
+    let asked = asked_at_a.expect("the relay asked for the records");
+    let start = c.peer.start_tick();
     assert!(
-        (LATE_AFTER - 200..=LATE_AFTER + 100).contains(&c.peer.start_tick()),
-        "the joiner replayed {} ticks",
-        c.peer.start_tick()
+        start.abs_diff(asked) <= ROLLBACK_WINDOW_TICKS,
+        "the joiner replayed to tick {start}: a stood at {asked} when it was asked"
     );
-    assert!(caught_up >= c.peer.start_tick(), "{caught_up}");
+    assert!(start >= digger::START, "from the start: {start}");
+    assert!(
+        caught_up >= start,
+        "then caught up {caught_up} from {start}"
+    );
+    // What the machine's speed may not touch: the dig, the hash, and that a and b are never
+    // behind. The joiner's start tick and the rollbacks differ from run to run, for the relay's
+    // clock goes on by turns of the waits, so its faults fall elsewhere each time; they are the
+    // faults' and only the faults'.
+    let counted = |end: &End, name: &str| -> u64 { end.state()[name].as_u64().unwrap_or(0) };
+    let rolls: Vec<u64> = [&a, &b, &c]
+        .iter()
+        .map(|end| counted(end, "rollbacks"))
+        .collect();
+    let catches: Vec<u64> = [&a, &b, &c]
+        .iter()
+        .map(|end| counted(end, "catch_up_ticks"))
+        .collect();
     eprintln!(
-        "relay dig: cut {cut_a:.3} m³, set down {fill_a:.3} m³, hash {hash_a}; the joiner \\
-         replayed {} ticks from the start and caught up {caught_up}; the log holds {} \\
-         records",
+        "relay dig: cut {cut_a:.3} m³, set down {fill_a:.3} m³, hash {hash_a}; the joiner \
+         replayed {} ticks from the start and caught up {caught_up}; catch-up {catches:?}; \
+         rollbacks {rolls:?}; the log holds {} records",
         c.peer.start_tick(),
         log.iter()
             .map(|changes| changes.records.len())
