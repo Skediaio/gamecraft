@@ -12,7 +12,9 @@
 
 use crate::common;
 
-use common::{TempDir, ask, err, host, host_in, ok};
+use common::{TempDir, ask, err, execute, host, host_in, ok};
+use gamecraft_automation::Host;
+use gamecraft_engine::controls::{Input, Layer};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -690,4 +692,392 @@ fn a_pack_declares_its_own_actions_which_are_listed_bound_and_rebound_as_the_eng
         assert_eq!(warnings.len(), 1, "{opened}");
         assert!(warnings[0].as_str().unwrap().contains(needle), "{opened}");
     }
+}
+
+/// The keys picked in the table below, one for a device. No controls ships with them (F4, the
+/// middle button and the pad's Mode button), so a pick takes no key from another action and
+/// what comes of it is the pick alone.
+const PICKS: [(&str, &str); 3] = [
+    ("F4", "keyboard"),
+    ("MouseMiddle", "mouse"),
+    ("PadMode", "pad"),
+];
+
+/// A pack's controls as Courier's are (`examples/courier/project/controls.json`): the crouch
+/// is a toggle, on the keyboard and on the pad.
+const CROUCH_TOGGLE: &str = r#"{"gamecraft_controls": 1, "bindings": {"crouch": [
+    {"input": "KeyC", "trigger": "toggle"}, {"input": "PadNorth", "trigger": "toggle"}]}}"#;
+
+/// The bindings of a listed action as the table writes them: `C toggle`, `ctrl+KeyM press`,
+/// `KeyS -1 press`; nothing bound is a dash.
+fn written(bindings: &[Value]) -> String {
+    if bindings.is_empty() {
+        return "—".to_owned();
+    }
+    bindings
+        .iter()
+        .map(|b| {
+            let mut text: String = b["modifiers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str())
+                .map(|name| format!("{name}+"))
+                .collect();
+            text.push_str(b["input"].as_str().unwrap());
+            if let Some(scale) = b["scale"].as_f64().filter(|s| *s != 1.0) {
+                text.push_str(&format!(" {scale}"));
+            }
+            format!("{text} {}", b["trigger"].as_str().unwrap_or("press"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The way the action had where a pick is made: the trigger of its first binding on the key's
+/// device, else of its first binding anywhere, else a press.
+fn the_way_it_had(shipped: &[Value], key: &str) -> String {
+    let device = Input::parse(key).map(|i| i.device());
+    shipped
+        .iter()
+        .find(|b| {
+            Input::parse(b["input"].as_str().unwrap()).is_some_and(|i| Some(i.device()) == device)
+        })
+        .or_else(|| shipped.first())
+        .and_then(|b| b["trigger"].as_str())
+        .unwrap_or("press")
+        .to_owned()
+}
+
+/// What one walk of the controls found: the table's lines, a line for every pick or reset that
+/// changed more than the key, and how many actions were walked.
+struct Walk {
+    lines: Vec<String>,
+    faults: Vec<String>,
+    bound: usize,
+    unbound: usize,
+}
+
+impl Walk {
+    /// The table, in Markdown.
+    fn table(&self) -> String {
+        let mut head = String::from("| action | as shipped |");
+        for (key, device) in PICKS {
+            head.push_str(&format!(" `{key}` picked ({device}) |"));
+        }
+        head.push_str(" after a reset |\n|---|---|");
+        for _ in PICKS {
+            head.push_str("---|");
+        }
+        head.push_str("---|\n");
+        head.push_str(&self.lines.join("\n"));
+        head.push_str(&format!(
+            "\n\n{} actions are bound as shipped; {} are bound to nothing (a pick gives them a \
+             press: there is no way to keep).",
+            self.bound, self.unbound
+        ));
+        head
+    }
+}
+
+/// Walks every action the listing shows, as the controls list picks a key: what each is bound
+/// to as it ships; after a pick of each key of [`PICKS`] (`input.bind` with `replace`, the
+/// command the list sends), each pick from the shipped bindings; and after a reset. The
+/// listing's order.
+fn walk(h: &mut Host) -> Walk {
+    let listed = ok(h, "input.actions", json!({}));
+    let mut walk = Walk {
+        lines: Vec::new(),
+        faults: Vec::new(),
+        bound: 0,
+        unbound: 0,
+    };
+    for action in listed["actions"].as_array().into_iter().flatten() {
+        let id = action["id"].as_str().unwrap();
+        let shipped = action["bindings"].as_array().cloned().unwrap_or_default();
+        if shipped.is_empty() {
+            walk.unbound += 1;
+            continue;
+        }
+        walk.bound += 1;
+        let mut cells = Vec::new();
+        for (key, _device) in PICKS {
+            ok(h, "input.reset", json!({}));
+            let reply = execute(
+                h,
+                "input.bind",
+                json!({"action": id, "binding": key, "replace": true}),
+            );
+            if reply["ok"] != json!(true) {
+                let why = reply["error"].as_str().unwrap_or("");
+                let kept = why
+                    .split("which is ")
+                    .nth(1)
+                    .unwrap_or(why)
+                    .split(':')
+                    .next()
+                    .unwrap_or(why);
+                cells.push(format!("refused: {kept}"));
+                continue;
+            }
+            let after = reply["result"]["bindings"].clone();
+            let text = written(after.as_array().map_or(&[], Vec::as_slice));
+            cells.push(text.clone());
+            let way = the_way_it_had(&shipped, key);
+            let list = after.as_array().map(|list| list.len());
+            if after[0]["input"] != json!(key)
+                || after[0]["trigger"] != json!(way)
+                || list != Some(1)
+            {
+                walk.faults.push(format!(
+                    "{id}: a pick of `{key}` made it `{text}`; the way it had there was `{way}`"
+                ));
+            }
+        }
+        ok(h, "input.reset", json!({"action": id}));
+        let now = find(&ok(h, "input.actions", json!({})), id)["bindings"].clone();
+        let reset = written(now.as_array().map_or(&[], Vec::as_slice));
+        if reset != written(&shipped) {
+            walk.faults.push(format!(
+                "{id}: after a reset `{reset}`; as shipped it was `{}`",
+                written(&shipped)
+            ));
+        }
+        walk.lines.push(format!(
+            "| `{id}` | {} | {} | {reset} |",
+            written(&shipped),
+            cells.join(" | ")
+        ));
+    }
+    walk
+}
+
+/// The table of the controls list: for every action it shows, on the keyboard, the mouse and
+/// the pad, what it is bound to as it ships and after a key is picked for it there, over the
+/// engine's defaults and over a pack that toggles the crouch. **The pick changes the key, never
+/// the trigger** (`docs/design/controls.md`, *A pick keeps the way*). Until 2026-12-27 a pick
+/// made the action a plain press: Courier's crouch, a toggle on C, was a hold on the key picked
+/// for it, and the row still showed a bare key.
+#[test]
+fn a_key_picked_in_the_controls_list_keeps_the_way_the_action_had() {
+    let mut h = host();
+    let engine = walk(&mut h);
+    println!("## The engine's defaults\n{}", engine.table());
+    let mut pack = host();
+    pack.controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    let pack_walk = walk(&mut pack);
+    println!("## A pack that toggles the crouch\n{}", pack_walk.table());
+    let faults: Vec<String> = engine
+        .faults
+        .iter()
+        .chain(&pack_walk.faults)
+        .cloned()
+        .collect();
+    assert!(
+        faults.is_empty(),
+        "a pick changed more than the key:\n{}",
+        faults.join("\n")
+    );
+}
+
+/// How a listed action is bound now, as the table writes it.
+fn bound_now(h: &mut Host, id: &str) -> String {
+    let listed = ok(h, "input.actions", json!({}));
+    let bindings = find(&listed, id)["bindings"].as_array().unwrap();
+    written(bindings.as_slice())
+}
+
+/// The controls list's own pick (`ui.act` rebind, then the key pressed while it waits), over
+/// a pack that toggles the crouch: F4 picked on the keyboard and the pad's Mode button picked
+/// on the pad toggle still. The pick undone (`cancel_rebind`, what Escape does in the window)
+/// binds nothing, and a reset gives the pack's keys again.
+#[test]
+fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
+    let mut h = host();
+    h.controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    ok(&mut h, "ui.open", json!({"menu": "pause"}));
+    ok(
+        &mut h,
+        "ui.act",
+        json!({"op": "rebind", "action": "crouch"}),
+    );
+    let sent = h.press_for_rebind("F4").expect("the menu waits for a key");
+    assert_eq!(sent["ok"], json!(true), "{sent}");
+    assert_eq!(
+        sent["result"]["bindings"][0]["trigger"],
+        json!("toggle"),
+        "{sent}"
+    );
+    assert_eq!(
+        h.controls().user().to_json()["bindings"]["crouch"],
+        json!([{"input": "F4", "modifiers": [], "trigger": "toggle"}]),
+        "what the player's file holds"
+    );
+    ok(
+        &mut h,
+        "ui.act",
+        json!({"op": "rebind", "action": "crouch"}),
+    );
+    let sent = h
+        .press_for_rebind("PadMode")
+        .expect("the menu waits for a key");
+    assert_eq!(
+        sent["result"]["bindings"][0]["trigger"],
+        json!("toggle"),
+        "{sent}"
+    );
+    assert_eq!(bound_now(&mut h, "crouch"), "PadMode toggle");
+    // Undone: the wait is called off, the next key is nobody's pick, and nothing moved.
+    ok(
+        &mut h,
+        "ui.act",
+        json!({"op": "rebind", "action": "crouch"}),
+    );
+    ok(&mut h, "ui.act", json!({"op": "cancel_rebind"}));
+    assert_eq!(h.press_for_rebind("F3"), None);
+    assert_eq!(bound_now(&mut h, "crouch"), "PadMode toggle");
+    // A reset: the pack's keys, with the pack's way.
+    ok(&mut h, "input.reset", json!({"action": "crouch"}));
+    assert_eq!(bound_now(&mut h, "crouch"), "KeyC toggle, PadNorth toggle");
+}
+
+/// What a person or a pack writes out in full still wins, by command: a binding that names
+/// its trigger gets it, a `press` included, with `replace` or added; one that names none is a
+/// plain press when it is added, and keeps the way the action had with `replace`.
+#[test]
+fn by_command_a_named_trigger_wins_and_one_without_a_trigger_keeps_the_way_with_replace() {
+    let mut h = host();
+    h.controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    let change = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "crouch", "binding": {"input": "KeyC", "trigger": "press"}, "replace": true}),
+    );
+    assert_eq!(inputs(&change), ["KeyC"]);
+    assert_eq!(change["bindings"][0]["trigger"], json!("press"), "{change}");
+    // Added, naming none: a press beside the pack's ways.
+    ok(&mut h, "input.reset", json!({"action": "crouch"}));
+    let change = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "crouch", "binding": "F4"}),
+    );
+    assert_eq!(inputs(&change), ["KeyC", "PadNorth", "F4"]);
+    assert_eq!(change["bindings"][2]["trigger"], json!("press"), "{change}");
+    assert_eq!(
+        change["bindings"][0]["trigger"],
+        json!("toggle"),
+        "{change}"
+    );
+    // With `replace`, naming none (the short form or an object): the way the action had.
+    for binding in [
+        json!("F4"),
+        json!({"input": "F4"}),
+        json!({"input": "F4", "shared": true}),
+    ] {
+        let change = ok(
+            &mut h,
+            "input.bind",
+            json!({"action": "crouch", "binding": binding, "replace": true}),
+        );
+        assert_eq!(inputs(&change), ["F4"]);
+        assert_eq!(
+            change["bindings"][0]["trigger"],
+            json!("toggle"),
+            "{change}"
+        );
+    }
+}
+
+/// A controls file saved before 2026-12-27 is read as it was written: the plain binding the
+/// list wrote then for a toggle action is a press still, on every later read, for that is what
+/// the player saved; a file that names a trigger keeps it. What a pick writes now is read back
+/// the same.
+#[test]
+fn a_controls_file_saved_before_the_pick_kept_the_way_is_read_as_it_was_written() {
+    let dir = TempDir::new("controls-old-file");
+    let file = dir.path().join("user.json");
+    let mut h = host();
+    h.controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    // The old pick's file: a plain binding where the pack toggles.
+    fs::write(
+        &file,
+        r#"{"gamecraft_controls": 1, "bindings": {"crouch": ["F4"], "aim": ["F3"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(h.read_user_controls(&file), None);
+    assert_eq!(bound_now(&mut h, "crouch"), "F4 press");
+    assert_eq!(bound_now(&mut h, "aim"), "F3 press", "a click it was not");
+    // Reading it again does not make it a toggle: the file is the player's word.
+    let mut again = host();
+    again
+        .controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    assert_eq!(again.read_user_controls(&file), None);
+    assert_eq!(bound_now(&mut again, "crouch"), "F4 press");
+    // A file that names a trigger keeps it.
+    fs::write(
+        &file,
+        r#"{"gamecraft_controls": 1, "bindings": {"crouch": [{"input": "F4", "trigger": "toggle"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(h.read_user_controls(&file), None);
+    assert_eq!(bound_now(&mut h, "crouch"), "F4 toggle");
+    // What a pick writes now is read back the same.
+    ok(&mut h, "input.reset", json!({}));
+    ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "crouch", "binding": "F3", "replace": true}),
+    );
+    let picked = dir.path().join("picked.json");
+    h.write_user_controls(&picked).unwrap();
+    let mut fresh = host();
+    fresh
+        .controls_mut()
+        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+    assert_eq!(fresh.read_user_controls(&picked), None);
+    assert_eq!(bound_now(&mut fresh, "crouch"), "F3 toggle");
+}
+
+/// A pack's own action with a toggle, picked in the list: the same rule. The radio a pack
+/// declares toggles on T; F4 picked for it toggles, and a reset gives T again.
+#[test]
+fn a_pack_s_own_action_with_a_toggle_keeps_it_when_a_key_is_picked_for_it() {
+    let mut h = host();
+    h.controls_mut().set_pack(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "actions": [
+                {"name": "radio_talk", "kind": "button", "label": "Talk on the radio",
+                 "group": "equipment", "bindings": [{"input": "KeyT", "trigger": "toggle"}]}]}"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(bound_now(&mut h, "radio_talk"), "KeyT toggle");
+    ok(&mut h, "ui.open", json!({"menu": "pause"}));
+    ok(
+        &mut h,
+        "ui.act",
+        json!({"op": "rebind", "action": "radio_talk"}),
+    );
+    let sent = h.press_for_rebind("F4").expect("the menu waits for a key");
+    assert_eq!(sent["ok"], json!(true), "{sent}");
+    assert_eq!(bound_now(&mut h, "radio_talk"), "F4 toggle");
+    // And by command, the same.
+    let change = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "radio_talk", "binding": "PadMode", "replace": true}),
+    );
+    assert_eq!(
+        change["bindings"][0]["trigger"],
+        json!("toggle"),
+        "{change}"
+    );
+    ok(&mut h, "input.reset", json!({"action": "radio_talk"}));
+    assert_eq!(bound_now(&mut h, "radio_talk"), "KeyT toggle");
 }

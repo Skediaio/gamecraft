@@ -50,7 +50,9 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. For a
+    /// of it to the action, replace on, which keeps the way the action had
+    /// (`gamecraft_engine::controls::ActionMap::pick`), and the wait is over; `None` when no
+    /// rebind waits. For a
     /// key that another action has too the menu asks what to do ([`Host::rebind`]), and the
     /// answer is that question, `{asked: {action, key, name, with}}`; else it is the entry
     /// `ui.act` gives.
@@ -160,8 +162,9 @@ impl Host {
         self.frame.is_some()
     }
 
-    /// Rebinds `action` to `key` through `input.bind` (replace on): what was sent and, on the
-    /// menu, the refusal or its end. A key other actions have too, a press of which would act
+    /// Rebinds `action` to `key` through `input.bind` (replace on: the binding names no
+    /// trigger, so the action keeps the way it had): what was sent and, on the menu, the
+    /// refusal or its end. A key other actions have too, a press of which would act
     /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
     /// (`input.unbind`, sent after the bind) or stays with both (the binding is `shared`), and
     /// `None` binds nothing yet and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
@@ -229,8 +232,9 @@ impl Host {
         let own = map.action(action)?;
         let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
         let mut after = map.clone();
-        // As it would be with both: a binding that would give way is asked about too.
-        after.bind(action, binding.sharing(), true).ok()?;
+        // As the pick would bind it, with both: a binding that would give way is asked about
+        // too, and the way the action keeps decides whether a press acts on both.
+        after.pick(action, binding.sharing()).ok()?;
         let at = (own.id.to_string(), binding.input, binding.modifiers);
         Some(gamecraft_project::menu::ClashAsk {
             action: own.id.to_string(),

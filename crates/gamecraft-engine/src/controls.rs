@@ -629,6 +629,15 @@ impl Binding {
         self.input == other.input && self.modifiers == other.modifiers
     }
 
+    /// Whether a binding as written (the short form or the object) names a trigger of its own.
+    /// The short form, and an object without `trigger`, are a plain press in a file and when
+    /// `input.bind` adds them; with `replace` such a one keeps the way the action had, as a key
+    /// picked in the controls list does ([`ActionMap::pick`]). One that names a trigger, a
+    /// `press` included, gets it.
+    pub fn names_trigger(value: &Value) -> bool {
+        matches!(value.get("trigger"), Some(trigger) if !trigger.is_null())
+    }
+
     /// The binding as a file writes it: the short form when it is a plain press (`KeyW`,
     /// `ctrl+WheelUp`), else an object with what differs from a plain press.
     pub fn to_json(&self) -> Value {
@@ -3290,8 +3299,8 @@ impl ActionMap {
     /// Binds `binding` to `action` in the user layer: added to its list, or with `replace`
     /// the list itself. The list starts as a copy of the one below the first time the action
     /// is touched. A binding that is already there changes nothing but whether its key is
-    /// shared. The error names the
-    /// action, the binding and what is wrong with it.
+    /// shared. The binding is taken as it is written: one that names no trigger is a plain
+    /// press. The error names the action, the binding and what is wrong with it.
     pub fn bind(
         &mut self,
         action: &str,
@@ -3318,6 +3327,34 @@ impl ActionMap {
             list.push(binding);
         }
         Ok(self.keep_user(a, list, before))
+    }
+
+    /// A key picked for `action`, as the controls list picks one: the binding becomes the
+    /// action's only one, as with [`ActionMap::bind`]'s `replace`, and it keeps the way the
+    /// action had ([`ActionMap::kept_trigger`]). **The pick changes the key, never the
+    /// trigger.** A binding that names a trigger is not a pick: it goes through `bind` and
+    /// gets the trigger it names. Until 2026-12-27 the list's pick was a plain press, and
+    /// Courier's crouch, a toggle on C, was a hold on the key picked for it.
+    pub fn pick(&mut self, action: &str, mut binding: Binding) -> Result<Change, String> {
+        let a = self.action(action).ok_or_else(|| unknown_action(action))?;
+        check_fits(&a.id, a.kind, &binding)?;
+        binding.trigger = self.kept_trigger(&a.id, binding.input);
+        self.bind(action, binding, true)
+    }
+
+    /// The way `action` acts on the device of `input`, for a key picked there: the trigger of
+    /// its first binding on that device in the list the layers give now (the user's if they
+    /// changed the action, else what is below), else of its first binding, else a press: an
+    /// action that is bound to nothing keeps nothing. So a pad's button picked for an action
+    /// keeps the pad's way and a mouse button the mouse's, where the two differ (`aim`: a click
+    /// on the mouse, a press on the pad), and a key picked for an action that has none on the
+    /// keyboard keeps the first way it had.
+    pub fn kept_trigger(&self, action: &str, input: Input) -> Trigger {
+        let (list, _) = self.bindings_of(action);
+        list.iter()
+            .find(|b| b.input.device() == input.device())
+            .or_else(|| list.first())
+            .map_or(Trigger::Press, |b| b.trigger)
     }
 
     /// Takes bindings off `action` in the user layer: those of the same input and modifiers
@@ -4979,6 +5016,115 @@ mod tests {
         let again = cycled_with_c(&map.user().to_text());
         assert_eq!(again.user(), map.user());
         assert_eq!(on_c(&again), ["crouch", "stance_cycle"]);
+    }
+
+    /// The bindings of `action` as the map lists them: each input with the way it acts.
+    fn ways(map: &ActionMap, action: &str) -> Vec<(Input, Trigger)> {
+        map.bindings(action).map_or_else(Vec::new, |(list, _)| {
+            list.iter().map(|b| (b.input, b.trigger)).collect()
+        })
+    }
+
+    /// A pack's controls as Courier's: the crouch is a toggle on C and on the pad's north button.
+    fn crouch_toggles() -> ActionMap {
+        let mut map = ActionMap::defaults();
+        map.set_pack(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"crouch": [
+                    {"input": "KeyC", "trigger": "toggle"},
+                    {"input": "PadNorth", "trigger": "toggle"}]}}"#,
+            )
+            .unwrap(),
+        );
+        map
+    }
+
+    /// **The pick changes the key, never the trigger** (2026-12-27). A key picked for an
+    /// action keeps the way the action had: Courier's crouch toggles still on the key picked
+    /// for it and on the pad's button picked for it; where the mouse and the pad differ (`aim`:
+    /// a click there, a press here) a pick keeps the way of its own device; a key picked for a
+    /// device the action had none on keeps the first way it had; an action bound to nothing
+    /// keeps nothing.
+    #[test]
+    fn a_pick_changes_the_key_never_the_trigger() {
+        let mut map = crouch_toggles();
+        map.pick("crouch", Binding::press(Input::KeyV)).unwrap();
+        assert_eq!(ways(&map, "crouch"), [(Input::KeyV, Trigger::Toggle)]);
+        // A pick over a pick keeps it.
+        map.pick("crouch", Binding::press(Input::PadSouth)).unwrap();
+        assert_eq!(ways(&map, "crouch"), [(Input::PadSouth, Trigger::Toggle)]);
+        // The pad's way, and the mouse's own.
+        map.pick("aim", Binding::press(Input::PadNorth)).unwrap();
+        assert_eq!(ways(&map, "aim"), [(Input::PadNorth, Trigger::Press)]);
+        map.reset(Some("aim")).unwrap();
+        map.pick("aim", Binding::press(Input::MouseMiddle)).unwrap();
+        assert_eq!(ways(&map, "aim"), [(Input::MouseMiddle, Trigger::Click)]);
+        // A key picked for a device the action had none on keeps the first way it had.
+        map.reset(Some("aim")).unwrap();
+        map.pick("aim", Binding::press(Input::F4)).unwrap();
+        assert_eq!(ways(&map, "aim"), [(Input::F4, Trigger::Click)]);
+        // Bound to nothing: nothing to keep.
+        map.pick("prone", Binding::press(Input::KeyG)).unwrap();
+        assert_eq!(ways(&map, "prone"), [(Input::KeyG, Trigger::Press)]);
+        // The key the action has already, picked, on an action of one binding: the list is
+        // the layer's again, and nothing changed.
+        let change = map.pick("flashlight", Binding::press(Input::KeyL)).unwrap();
+        assert!(!change.changed, "{change:?}");
+        assert_eq!(change.source, Source::Default);
+        // A pick makes its key the action's only one, as `replace` does: the crouch's other
+        // key goes, the way stays.
+        map.reset(Some("crouch")).unwrap();
+        let change = map.pick("crouch", Binding::press(Input::KeyC)).unwrap();
+        assert!(change.changed, "{change:?}");
+        assert_eq!(ways(&map, "crouch"), [(Input::KeyC, Trigger::Toggle)]);
+        // A reset gives the pack's ways.
+        map.reset(Some("crouch")).unwrap();
+        assert_eq!(
+            ways(&map, "crouch"),
+            [
+                (Input::KeyC, Trigger::Toggle),
+                (Input::PadNorth, Trigger::Toggle)
+            ]
+        );
+    }
+
+    /// What a person or a pack writes out in full still wins: `bind` takes a binding as it is
+    /// written, a named `press` included, and one added that names no trigger is a plain press.
+    #[test]
+    fn what_names_a_trigger_gets_it_and_a_binding_added_is_a_press() {
+        let mut map = crouch_toggles();
+        map.bind("crouch", Binding::press(Input::KeyC), true)
+            .unwrap();
+        assert_eq!(ways(&map, "crouch"), [(Input::KeyC, Trigger::Press)]);
+        map.reset(Some("crouch")).unwrap();
+        let added = Binding::parse("crouch", Kind::Button, &serde_json::json!("KeyV")).unwrap();
+        map.bind("crouch", added, false).unwrap();
+        assert_eq!(
+            ways(&map, "crouch"),
+            [
+                (Input::KeyC, Trigger::Toggle),
+                (Input::PadNorth, Trigger::Toggle),
+                (Input::KeyV, Trigger::Press)
+            ]
+        );
+    }
+
+    /// Whether a binding as written names a trigger: the short form does not, nor an object
+    /// without `trigger` or with it null; one with `trigger` does, a `press` included.
+    #[test]
+    fn a_written_binding_says_whether_it_names_a_trigger() {
+        use serde_json::json;
+        assert!(!Binding::names_trigger(&json!("KeyC")));
+        assert!(!Binding::names_trigger(&json!({"input": "KeyC"})));
+        assert!(!Binding::names_trigger(
+            &json!({"input": "KeyC", "trigger": null})
+        ));
+        assert!(Binding::names_trigger(
+            &json!({"input": "KeyC", "trigger": "press"})
+        ));
+        assert!(Binding::names_trigger(
+            &json!({"input": "KeyC", "trigger": "toggle"})
+        ));
     }
 
     /// Only a choice takes a key: a list the player touched has the keys of the layer below

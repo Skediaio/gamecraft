@@ -62,7 +62,11 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
             "Binds a device input to an action in the user's own overrides: added to the \
              action's bindings, or with `replace` as its only one. The list starts as a copy of \
              what the layers below give the first time the action is touched, so one binding \
-             moves nothing else; a binding that is already there changes nothing. A key does \
+             moves nothing else; a binding that is already there changes nothing. A binding \
+             that names no trigger keeps, with `replace`, the way the action had, as a key \
+             picked in the controls list does (the trigger of its binding on the same device, \
+             else of its first one); added, it is a plain press. One that names a trigger, a \
+             `press` included, gets it. A key does \
              what the user chose: a pack's or the engine's binding of the same input and \
              modifiers to another action gives way (`took_from` names the actions, \
              input.actions lists it under `gave_way`) and comes back when this one is reset; \
@@ -80,13 +84,16 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                      trigger: press | release | hold | click | toggle | double_tap | \
                      long_press, scale, shared}: a trigger is for a button (click: a short press flips \
                      the action on its release, a longer one is a hold's), a scale (1, -1, 0.5) \
-                     for an axis.",
+                     for an axis. One that names no trigger is a plain press when it is added, \
+                     and with `replace` keeps the way the action had.",
                 )
                 .required(),
                 gamecraft_engine::param(
                     "replace",
                     T::Boolean,
-                    "Make it the action's only binding.",
+                    "Make it the action's only binding. A binding that names no trigger then \
+                     keeps the way the action had (the controls list's pick): the trigger of \
+                     its binding on the same device, else of its first binding, else a press.",
                 )
                 .default(json!(false)),
             ],
@@ -178,9 +185,16 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
             let action = action_param(host, p)?;
             let replace = p.bool("replace").map_err(strip_owner)?.unwrap_or(false);
             let binding = binding_param(&action, p, true)?.ok_or_else(|| p.missing("binding"))?;
-            host.controls_mut()
-                .bind(&action.id, binding, replace)
-                .map(|change| change.to_json())
+            // A pick names no trigger: with `replace` it keeps the way the action had
+            // (`ActionMap::pick`), as the controls list does. What names one gets it.
+            let pick = replace && !p.get("binding").is_some_and(Binding::names_trigger);
+            let map = host.controls_mut();
+            let change = if pick {
+                map.pick(&action.id, binding)
+            } else {
+                map.bind(&action.id, binding, replace)
+            };
+            change.map(|change| change.to_json())
         }
         "input.unbind" => {
             let action = action_param(host, p)?;
