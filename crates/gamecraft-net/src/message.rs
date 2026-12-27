@@ -46,6 +46,7 @@ use serde_json::{Map, Value, json};
 
 use crate::NetError;
 use crate::control::Role;
+use crate::fall::{FallWord, falls_json, read_falls};
 
 /// The most bytes of a notice's words. The engine shows at most 2000 characters, 8000 bytes
 /// at most in UTF-8: this leaves room, so a message the engine shows is never dropped.
@@ -546,6 +547,10 @@ pub enum Message {
     /// Records of moving entities: the record without its pose, or `None` when the entity
     /// left the client.
     Records(Vec<(EntityId, Option<Entity>)>),
+    /// What the server says of the falls of characters whose body fell ([`crate::fall`]):
+    /// the word of a fall, as it is at the fall and again once the body rests, or `None` when
+    /// the character is up again or the entity left the client.
+    Falls(Vec<(EntityId, Option<FallWord>)>),
     /// A line shown to the players, to a seat it is for.
     Notice(Box<Notice>),
     /// What the server tells a seat the moment the host changes its role.
@@ -1132,6 +1137,7 @@ impl Message {
                 json!({ "doc": Value::Object(doc) })
             }
             Message::Records(records) => json!({ "records": records_json(records)? }),
+            Message::Falls(falls) => json!({ "falls": falls_json(falls) }),
             Message::Notice(notice) => {
                 notice.check()?;
                 json!({ "notice": notice.to_value() })
@@ -1152,12 +1158,15 @@ impl Message {
         let mut outer = outer.into_iter();
         let (Some((kind, body)), None) = (outer.next(), outer.next()) else {
             return Err(malformed(
-                "it has not exactly one field: request, reply, doc, records, notice, seat or \
-                 resident",
+                "it has not exactly one field: request, reply, doc, records, falls, notice, \
+                 seat or resident",
             ));
         };
         if kind == "records" {
             return Ok(Message::Records(read_records(body)?));
+        }
+        if kind == "falls" {
+            return Ok(Message::Falls(read_falls(body)?));
         }
         let Value::Object(mut body) = body else {
             return Err(malformed(format!("`{kind}` is not an object")));
@@ -1239,8 +1248,8 @@ impl Message {
             "seat" => Ok(Message::Seat(SeatChange::from_json(body)?)),
             "resident" => Ok(Message::Resident(ResidentCells::from_json(body)?)),
             other => Err(malformed(format!(
-                "`{other}` is no message; request, reply, doc, records, notice, seat and \
-                 resident are"
+                "`{other}` is no message; request, reply, doc, records, falls, notice, seat \
+                 and resident are"
             ))),
         }
     }

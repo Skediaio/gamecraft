@@ -10,6 +10,12 @@
 //!   simulation;
 //! - [`packet`]: the two packets of protocol version 1, [`StatePacket`] from the server and
 //!   [`InputPacket`] from a client;
+//! - [`fall`]: what a server says of the fall of a character's body
+//!   (`docs/design/death.md`, *In a shared game*): the frame of the box travels in the replica
+//!   while the body moves ([`replica::FLAG_LYING`]), and the fall and the pose it rests in
+//!   travel reliably, once each ([`FallWord`], [`message::Message::Falls`]). A client's
+//!   simulation makes no fall of its own: it holds the server's
+//!   (`gamecraft_sim::Sim::set_falls_given`).
 //! - [`server`]: [`Server`], which decides per client what is relevant, what goes first and
 //!   what it is a difference from, and moves its baselines by the client's acknowledgements;
 //! - [`client`]: [`Client`], which holds the replicas it was sent, each with the tick it is of;
@@ -76,6 +82,7 @@ pub mod client;
 pub mod control;
 pub mod echo;
 mod error;
+pub mod fall;
 pub mod grid;
 pub mod identity;
 pub mod input;
@@ -112,6 +119,7 @@ pub use client::{Client, ClientStats, Held};
 pub use control::{Check, Clock, Hello, NetEvent, Refusal, Role, SessionPacket, Welcome};
 pub use echo::{ECHO_EVERY_TICKS, Echo};
 pub use error::NetError;
+pub use fall::{FallWord, RestPose};
 pub use identity::{Address, engine, fingerprint, parse_url, target};
 pub use interest::{CHECK_MISSES_TO_REPAIR, interest_hash};
 pub use knowledge::{Knowledge, KnowledgeIndex};
@@ -137,10 +145,10 @@ pub use session::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use socket::{Ending, Listener, SocketLink};
 pub use transport::Transport;
-pub use view::{INTERP_TICKS, Pose, Timeline};
+pub use view::{Around, INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet.
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 
 /// The most bytes a packet may have. A longer one is refused before it is read.
 pub const MAX_PACKET_BYTES: usize = 16 * 1024;
