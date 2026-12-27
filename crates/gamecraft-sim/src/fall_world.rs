@@ -242,14 +242,16 @@ impl FallWorld {
     /// Puts a wall just outside every border of `field` that lies within reach of `at` and
     /// stands here yet ([module docs](self)): one cuboid a border, its inner face on the
     /// border, from a metre under the ground's lowest sample to [`WALL_ABOVE_M`] over its
-    /// highest. West, east, north, south.
+    /// highest. West, east, north, south; in a corner two at once, whichever border the body's
+    /// centre is nearer: a body hangs over either.
     ///
     /// Nothing of the ground is read before it is known that a border is near
-    /// ([`FallWorld::border_near`]): a body in the middle of a map of 2048 by 2048 samples
+    /// ([`FallWorld::borders_near`]): a body in the middle of a map of 2049 by 2049 samples
     /// reads none, where the whole range once cost four million reads a gather. The range
     /// itself is read once a ground ([`FallWorld::range`]) and kept, as the tiles are.
     fn lay_walls(&mut self, field: &Arc<HeightField>, at: [f64; 3]) {
-        if Self::border_near(field, at).is_none() {
+        let near = Self::borders_near(field, at);
+        if near.iter().all(|side| !side) {
             return;
         }
         let (low, high) = self.range(field);
@@ -284,10 +286,13 @@ impl FallWorld {
             ),
         ];
         for (side, (centre, half)) in walls.into_iter().enumerate() {
+            let Some(wanted) = near.get(side).copied() else {
+                continue;
+            };
             let Some(slot) = self.walls.get_mut(side) else {
                 continue;
             };
-            if slot.is_some() || !Self::border_near(field, at).is_some_and(|near| near == side) {
+            if slot.is_some() || !wanted {
                 continue;
             }
             let physics = self.physics.get_or_insert_with(Physics::new);
@@ -302,35 +307,30 @@ impl FallWorld {
         }
     }
 
-    /// The border of `field` that lies within reach of `at` (west 0, east 1, north 2, south
-    /// 3), if any: the nearest when two are near. Reads nothing of the ground but its square.
-    fn border_near(field: &HeightField, at: [f64; 3]) -> Option<usize> {
+    /// Which borders of `field` lie within reach of `at`: west, east, north, south. In a
+    /// corner two are near, and both walls stand, whichever border the centre is nearer:
+    /// a body 1.8 m long with its centre 0.9 m from one border and 1.0 m from the other
+    /// hangs over either. Reads nothing of the ground but its square.
+    fn borders_near(field: &HeightField, at: [f64; 3]) -> [bool; 4] {
         if !at.iter().all(|v| v.is_finite()) {
-            return None;
+            return [false; 4];
         }
         let [x0, z0] = field.min();
         let [x1, z1] = field.max();
         if !(x0 <= x1 && z0 <= z1) {
-            return None;
+            return [false; 4];
         }
         let reach = FALL_REACH_M + 1.0;
         let (dx, dz) = (at[0] - x0, at[2] - z0);
         let (wide, deep) = (x1 - x0, z1 - z0);
-        // How far `at` is from each border, and which of the two along a border it is nearest.
-        let (west, east) = (dx, wide - dx);
-        let (north, south) = (dz, deep - dz);
-        // A border is near when the body is within a reach of it; of two near ones the nearer.
-        let side = [(west, 0usize), (east, 1), (north, 2), (south, 3)]
-            .into_iter()
-            .filter(|(off, _)| *off <= reach)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, side)| side)?;
-        // The body is beside that border's length, a reach beyond either end at most.
-        let beside = match side {
-            0 | 1 => dz >= -reach && dz <= deep + reach,
-            _ => dx >= -reach && dx <= wide + reach,
-        };
-        beside.then_some(side)
+        let beside_x = dz >= -reach && dz <= deep + reach;
+        let beside_z = dx >= -reach && dx <= wide + reach;
+        [
+            beside_x && dx <= reach,
+            beside_x && wide - dx <= reach,
+            beside_z && dz <= reach,
+            beside_z && deep - dz <= reach,
+        ]
     }
 
     /// The lowest and highest sample of `field`, read once a ground and kept until the ground
@@ -621,6 +621,7 @@ mod tests {
             "the east wall"
         );
     }
+
     /// Near two borders, in each of the four corners, both walls stand after the first
     /// gather: a body in a corner hangs over either border, whichever its centre is nearer.
     #[test]

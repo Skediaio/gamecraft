@@ -46,6 +46,9 @@ struct Case {
     slope_deg: f64,
     facing: [f64; 2],
     back: f64,
+    /// Where its feet stand when it is shot, when that is not "so far inside the edge it
+    /// faces" (a corner: inside both of its borders).
+    at: Option<[f64; 3]>,
 }
 
 /// The cases: at each of the four edges and the corner on flat ground, with the head beyond
@@ -75,6 +78,7 @@ fn cases() -> Vec<Case> {
                 slope_deg: 0.0,
                 facing,
                 back,
+                at: None,
             });
         }
     }
@@ -88,6 +92,55 @@ fn cases() -> Vec<Case> {
             slope_deg: 10.0,
             facing: [1.0, 0.0],
             back,
+            at: None,
+        });
+    }
+    out
+}
+
+/// A death in each of the four corners of the map, with the feet 0.9 m from one border and
+/// 1.0 m from the other, facing along each of its two borders with the head over that
+/// border, and across the corner over both. Both walls of a corner must stand: the body may
+/// hang over either border, whichever its centre is nearer.
+fn corner_cases() -> Vec<Case> {
+    let corner = EDGE_M - 0.05;
+    let mut out = Vec::new();
+    for (corner_name, sx, sz) in [
+        ("south-west", -1.0, 1.0),
+        ("south-east", 1.0, 1.0),
+        ("north-west", -1.0, -1.0),
+        ("north-east", 1.0, -1.0),
+    ] {
+        // Along the x border (feet 0.9 m from it, 1.0 m from the z border) and along the
+        // z border the other way round.
+        for (way, at, facing) in [
+            (
+                "the south-north border",
+                [sx * (corner - 0.9), 0.0, sz * (corner - 1.0)],
+                [sx, 0.0],
+            ),
+            (
+                "the west-east border",
+                [sx * (corner - 1.0), 0.0, sz * (corner - 0.9)],
+                [0.0, sz],
+            ),
+        ] {
+            out.push(Case {
+                name: format!("the {corner_name} corner, along {way}"),
+                slope_deg: 0.0,
+                facing,
+                back: 1.2,
+                at: Some(at),
+            });
+        }
+        // Across the corner: over both borders at once.
+        let diag = std::f64::consts::FRAC_1_SQRT_2;
+        out.push(Case {
+            name: format!("the {corner_name} corner, across it"),
+            slope_deg: 0.0,
+            facing: [sx * diag, sz * diag],
+            back: 1.2,
+            at: Some([sx * (corner - 0.95), 0.0, sz * (corner - 0.95)]),
         });
     }
     out
@@ -133,6 +186,9 @@ fn ground(slope_deg: f64) -> World {
 /// A place on the ground of the case `case` with the feet `back` metres inside the edge it
 /// faces (negative: beyond it); at the corner, inside both edges.
 fn at_the_edge(case: &Case) -> [f64; 3] {
+    if let Some(at) = case.at {
+        return at;
+    }
     let along = |d: f64| {
         if d == 0.0 {
             0.0
@@ -160,9 +216,13 @@ struct Seen {
     /// Its stage at the end.
     stage: FallStage,
     /// The deepest any corner of its box lies under the ground under it, metres (0 when none
-    /// does), and whether the whole box lies inside the terrain square.
+    /// does), and whether the whole box lies inside the terrain square at the end.
     deepest: f64,
     inside: bool,
+    /// How many ticks, from the shot on, a corner of the box hung outside the terrain square
+    /// (beyond the skin the settling allows), and how far beyond at the most, metres.
+    outside_ticks: u64,
+    outside_m: f64,
     /// The state hash at the end.
     hash: u64,
     /// The state hash at the end of a copy of the simulation taken at the tick `copy_at`
@@ -188,12 +248,20 @@ fn watch(case: &Case, copy_at: Option<u64>) -> Seen {
     let mut rested = None;
     let mut ticks = 0u64;
     let mut copy = None;
+    let (mut outside_ticks, mut outside_m) = (0u64, 0.0f64);
     while ticks < MOST_TICKS {
         let start = Instant::now();
         sim.step(1);
         let took = start.elapsed().as_secs_f64();
         ticks += 1;
         let stage = sim.fallen(man).map_or(FallStage::Resting, |f| f.stage);
+        if let Some(f) = sim.fallen(man) {
+            let outside = outside_of(&sim, f);
+            if outside > 0.0 {
+                outside_ticks += 1;
+                outside_m = outside_m.max(outside);
+            }
+        }
         if stage == FallStage::Settling {
             settling += 1;
             settling_s += took;
@@ -237,9 +305,35 @@ fn watch(case: &Case, copy_at: Option<u64>) -> Seen {
         stage: fallen.map_or(FallStage::Resting, |f| f.stage),
         deepest,
         inside,
+        outside_ticks,
+        outside_m,
         hash: sim.state_hash(),
         copy_hash,
     }
+}
+
+/// How far the furthest corner of the box of `fallen` lies beyond the terrain square,
+/// metres (0 when none does), beyond the skin of 3 cm the choice allows a box at the edge.
+fn outside_of(sim: &Sim, fallen: &gamecraft_sim::collapse::Fallen) -> f64 {
+    let Some(heights) = sim.heights() else {
+        return 0.0;
+    };
+    let [x0, z0] = heights.min();
+    let [x1, z1] = heights.max();
+    let centre = DVec3::from_array(fallen.pose.position);
+    let turn = DQuat::from_array(fallen.pose.rotation);
+    let half = DVec3::from_array(fallen.size) * 0.5;
+    let mut outside = 0.0f64;
+    for n in 0..8u8 {
+        let sign = |bit: u8| if n & bit == 0 { -1.0 } else { 1.0 };
+        let corner = centre + turn * (half * DVec3::new(sign(1), sign(2), sign(4)));
+        outside = outside
+            .max(corner.x - x1)
+            .max(x0 - corner.x)
+            .max(corner.z - z1)
+            .max(z0 - corner.z);
+    }
+    (outside - 0.03).max(0.0)
 }
 
 /// How deep the lowest corner of the box of `fallen` lies under the ground under it (0 when
@@ -277,6 +371,7 @@ fn inside_the_map() -> Seen {
         slope_deg: 0.0,
         facing: [0.0, -1.0],
         back: EDGE_M,
+        at: None,
     };
     watch(&case, None)
 }
@@ -540,4 +635,170 @@ fn the_tick_a_body_began_to_settle_at_is_in_the_state_while_it_settles() {
     let f = again.fallen(man).unwrap();
     assert_eq!(f.stage, FallStage::Resting);
     assert_eq!(again.state_hash(), rested);
+}
+
+/// A death in each of the four corners, along each of its two borders and across it, rests
+/// within the cap like a death at an edge, and no corner of its box is ever outside the
+/// terrain square: not at the end only, on no tick from the shot on. Both walls of a corner
+/// stand, whichever border the body's centre is nearer.
+#[test]
+fn a_body_in_a_corner_of_the_world_never_leaves_it_on_any_tick() {
+    let mut wrong = Vec::new();
+    for case in corner_cases() {
+        let seen = watch(&case, None);
+        println!(
+            "{}: rested at tick {:?} after {} ticks settling, a corner outside the square \\
+             on {} ticks ({} m at the most), the box {:.3} m at its deepest, {}",
+            case.name,
+            seen.rested,
+            seen.settling,
+            seen.outside_ticks,
+            seen.outside_m,
+            seen.deepest,
+            if seen.inside {
+                "inside the square at the end"
+            } else {
+                "beyond the square"
+            },
+        );
+        match seen.rested {
+            Some(ticks) if ticks <= SETTLING_TICKS_MAX + 60 => {}
+            Some(ticks) => wrong.push(format!("{}: only after {ticks} ticks", case.name)),
+            None => wrong.push(format!("{}: never within {MOST_TICKS} ticks", case.name)),
+        }
+        if seen.outside_ticks > 0 {
+            wrong.push(format!(
+                "{}: a corner outside the square on {} ticks, {:.3} m at the most",
+                case.name, seen.outside_ticks, seen.outside_m
+            ));
+        }
+        if !seen.inside {
+            wrong.push(format!("{}: beyond the square at the end", case.name));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// A body already lying in a corner, its middle nearer one border and its head hanging over
+/// the other, settles again (the ground under it is dug) and never leaves the world: the
+/// wall of the farther border stands too. A body 1.8 m long on its side, its middle 0.9 m
+/// from the east border and 1.0 m from the south one, its head to the south: 0.9 m of it
+/// reach 0.1 m short of the south border, and a settling that slides it 0.2 m would hang
+/// 0.1 m over it.
+#[test]
+fn a_body_lying_in_a_corner_over_the_farther_border_stays_inside() {
+    use gamecraft_world::{Character, Component, EntityDraft, Lies, LiesOn};
+    let corner = EDGE_M - 0.05;
+    let mut wrong = Vec::new();
+    for (corner_name, sx, sz) in [
+        ("south-east", 1.0, 1.0),
+        ("south-west", -1.0, 1.0),
+        ("north-east", 1.0, -1.0),
+        ("north-west", -1.0, -1.0),
+    ] {
+        for (what, along_x, head_z) in [
+            ("its head over the z border", true, true),
+            ("its head over the x border", false, true),
+            ("its head away from the z border", true, false),
+        ] {
+            // The middle: 0.9 m from the x border, 1.0 m from the z one; the head to the z
+            // border (or away from it), the length along x or along z.
+            let (mx, mz) = (sx * (corner - 0.9), sz * (corner - 1.0));
+            let mut world = ground(0.0);
+            let lies = Lies {
+                fall: None,
+                on: LiesOn::Side,
+                at: [mx, 0.3, mz],
+                rotation: turned_to_head(if along_x {
+                    [sx, 0.0]
+                } else {
+                    [0.0, if head_z { sz } else { -sz }]
+                }),
+                size: [0.25, 1.8, 0.5],
+            };
+            world
+                .add_entity(EntityDraft {
+                    name: "man".into(),
+                    position: [mx, 0.0, mz],
+                    components: vec![
+                        Component::Character(Character {
+                            collapse: Some(Default::default()),
+                            lies: Some(lies),
+                            ..Character::falling()
+                        }),
+                        Component::Health(common::health(0.0)),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            world.seed = 1;
+            let mut sim = Sim::new(world).unwrap();
+            sim.step(5);
+            // The ground taken from under its head: it tips further over the border.
+            let head = [
+                mx + if along_x { 0.9 } else { 0.0 },
+                mz + if along_x { 0.0 } else { 0.9 },
+            ];
+            let mut next = sim.world().clone();
+            next.terrain
+                .as_mut()
+                .unwrap()
+                .edits
+                .push(TerrainEdit::Lower {
+                    center: [sx * head[0].abs(), sz * head[1].abs()],
+                    radius_m: 1.5,
+                    strength_m: 0.5,
+                    falloff: 0.5,
+                });
+            sim.replace_world(next).unwrap();
+            let man = sim
+                .world()
+                .entities()
+                .find(|e| e.name == "man")
+                .map(|e| e.id)
+                .unwrap();
+            let (mut outside_ticks, mut outside_m, mut settling) = (0u64, 0.0f64, 0u64);
+            let mut ticks = 0u64;
+            while ticks < 1_500 {
+                sim.step(1);
+                ticks += 1;
+                if let Some(f) = sim.fallen(man) {
+                    if f.stage == FallStage::Settling {
+                        settling += 1;
+                    }
+                    let outside = outside_of(&sim, f);
+                    if outside > 0.0 {
+                        outside_ticks += 1;
+                        outside_m = outside_m.max(outside);
+                    }
+                    if f.stage == FallStage::Resting && f.rested {
+                        break;
+                    }
+                }
+            }
+            println!(
+                "{corner_name}, {what}: {settling} ticks settling, rested at tick {ticks}; a \\
+                 corner outside on {outside_ticks} ticks, {outside_m:.3} m at the most"
+            );
+            if settling == 0 {
+                wrong.push(format!("{corner_name}, {what}: it did not settle again"));
+            }
+            if outside_ticks > 0 {
+                wrong.push(format!(
+                    "{corner_name}, {what}: a corner outside on {outside_ticks} ticks, \
+                     {outside_m:.3} m at the most"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// The turn of a box on its side whose +Y (sole to crown) points along `way` (a unit
+/// vector in the ground plane): a quarter turn about the axis that takes +Y to `way`.
+fn turned_to_head(way: [f64; 2]) -> [f64; 4] {
+    // +Y turned to (x, 0, z) is a quarter turn about Y × (x, 0, z) = (z, 0, −x), a unit
+    // vector for a unit `way`: [axis · sin 45°, cos 45°].
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    [half * way[1], 0.0, -half * way[0], half]
 }

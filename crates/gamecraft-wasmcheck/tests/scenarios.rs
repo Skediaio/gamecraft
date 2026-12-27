@@ -5843,6 +5843,42 @@ fn the_corpse_falls_scenario_ends_with_every_body_at_rest() {
     );
 }
 
+/// The native hashes of the pile of the dead (`corpse-pile`), pinned on 2026-12-27: sixty-five
+/// bodies fall from one tick and settle, a checkpoint every ten ticks.
+const CORPSE_PILE_HASHES: [&str; 31] = [
+    "bea7407d5f6676c9",
+    "8371eda5e26ad5d8",
+    "3aaea9301918c86e",
+    "1200ef8b9908dbaa",
+    "a07c1aad1ba662e8",
+    "6fc77636512aaef6",
+    "46802517995a2ce4",
+    "55cc80bb71f63722",
+    "72270d106a10a07f",
+    "0726e7282a7f27ad",
+    "282cf71079b3013b",
+    "6765cea286e99dc9",
+    "63f18c35f2d69797",
+    "f7920e5edd18eda5",
+    "148493f7dca60fd3",
+    "cff2b113ad7bc601",
+    "5c14e77243dc2ccf",
+    "2b42db212f958658",
+    "47e54afaea86aa62",
+    "f7221cfd81bb9d94",
+    "9ac860173651120e",
+    "24556942e7287a50",
+    "b6985af24a26607a",
+    "c60898a3a4a32a8c",
+    "a62fb2b4f4443806",
+    "7555e96b2755f6c7",
+    "8937e8bf27742d41",
+    "213cf858b8939283",
+    "d8b8f82804148d7d",
+    "969caa943f715cff",
+    "a55f41a18e6bfa19",
+];
+
 /// The pile of the dead (`corpse-pile`, `dead-pile`): sixty-five bodies fall from one tick, the
 /// caps hold, and all rest within six seconds; the same deaths without the block lie at once
 /// and are no fallen bodies.
@@ -5873,6 +5909,14 @@ fn the_pile_of_the_dead_falls_from_one_tick_and_rests() {
         "at rest within six seconds: {of_the_fallen:?}"
     );
     assert!(of_the_fallen[30].ends_with(rest), "{of_the_fallen:?}");
+    // Pinned (2026-12-27): the state hash at every checkpoint of the pile, tick 0 to 300.
+    // The tick a settling body began to settle at is in the state hash while it settles
+    // (`Fallen::settling_since`, `docs/decisions.md` 2026-12-27, *a settling is bounded*),
+    // so the checkpoints with bodies settling differ from the pins of before that day (tick 20
+    // was `b5e2c7c9221d9e66`); the bodies fall and rest on the same ticks as they did. Re-pin
+    // them when the physics of a body changes on purpose, natively and in CI's `wasm-hash` job.
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, CORPSE_PILE_HASHES, "golden hash changed: {got:#?}");
     // Without the block nobody falls: the same dead lie on their sides at once, and count for
     // nothing here.
     let of_the_dead = outcome("dead-pile");
