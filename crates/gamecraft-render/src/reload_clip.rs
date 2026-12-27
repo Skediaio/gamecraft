@@ -12,7 +12,7 @@
 //! weapon is somewhere else in the first person, where its view draws it. A pure function of
 //! the phase and the pose under it: a picture's alone, never hashed.
 
-use crate::hold::{Arm, HoldKit, rigid};
+use crate::hold::{Arm, Elbow, HoldKit, rigid};
 use crate::keyframes::{Clip, Trs, sample};
 use crate::model::Animation;
 use crate::plays::Masks;
@@ -294,7 +294,13 @@ impl Skeleton {
             locals = own;
             globals = self.rig.space(&locals);
             target = hand_for(matrix(&globals, right.hand) * kit.in_hand);
-            self.reach(&mut locals, &mut globals, &left, target, -1.0, 0.0)?;
+            self.reach(
+                &mut locals,
+                &mut globals,
+                &left,
+                target,
+                &Elbow::bending(-1.0, 0.0, None),
+            )?;
         } else {
             target = hand_for(in_right);
             if held {
