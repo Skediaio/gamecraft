@@ -3727,6 +3727,12 @@ pub struct WorldRenderer {
     /// Where the support elbow of a body that lies stood in the last frame or picture, world
     /// axes, by entity ([`Self::support_elbow`]).
     elbows: BTreeMap<EntityId, Vec3>,
+    /// Where the support wrist of each lying viewer stood, world axes ([`Self::support_wrist`]).
+    wrists: BTreeMap<EntityId, Vec3>,
+    /// The bodies whose upper body the first person left out in the last frame or picture,
+    /// as they were posed lying ([`hold::lying_hidden_now`]): a rigid item on a joint of the
+    /// set is left out with it from the next frame on.
+    lying_hidden: BTreeMap<EntityId, bool>,
     /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
     /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
     raised: BTreeMap<EntityId, f32>,
@@ -4714,6 +4720,8 @@ impl WorldRenderer {
             feet_ground: BTreeMap::new(),
             elbow_ground: BTreeMap::new(),
             elbows: BTreeMap::new(),
+            wrists: BTreeMap::new(),
+            lying_hidden: BTreeMap::new(),
             raised: BTreeMap::new(),
             carrying: BTreeMap::new(),
             reloads: BTreeMap::new(),
@@ -7676,8 +7684,9 @@ impl WorldRenderer {
         // Lying from `LYING_HIDDEN_FROM`, the upper body is hidden with them
         // (`Skeleton::lying_hidden`).
         let lying = hidden
-            .and_then(|id| self.holds.get(&id))
-            .is_some_and(|h| h.report.lying);
+            .and_then(|id| self.lying_hidden.get(&id))
+            .copied()
+            .unwrap_or(false);
         let hidden_joints: Vec<String> = hidden
             .and_then(|id| world.entity(id))
             .and_then(|e| e.model())
@@ -7890,6 +7899,13 @@ impl WorldRenderer {
     /// before the first frame or picture and for every other.
     pub fn support_elbow(&self, entity: EntityId) -> Option<Vec3> {
         self.elbows.get(&entity).copied()
+    }
+
+    /// Where the support wrist (the joint of the left hand) of the character `entity` stood in
+    /// the last frame or picture, as the body was drawn: with [`Self::support_elbow`] for a
+    /// host or a test that measures the arm as a player sees it. `Some` as the elbow's is.
+    pub fn support_wrist(&self, entity: EntityId) -> Option<Vec3> {
+        self.wrists.get(&entity).copied()
     }
 
     /// The parts each launcher's model holds at a state, by entity
@@ -8253,6 +8269,8 @@ impl WorldRenderer {
             eased,
             holds,
             elbows,
+            wrists,
+            lying_hidden,
             lying,
             rising,
             fallen_poses,
@@ -8267,6 +8285,8 @@ impl WorldRenderer {
         // Where the support elbow of the viewer's own body stands, when it lies, for the host
         // to find the ground under it ([`Self::support_elbow`]).
         let mut elbows_now: BTreeMap<EntityId, Vec3> = BTreeMap::new();
+        let mut wrists_now: BTreeMap<EntityId, Vec3> = BTreeMap::new();
+        let mut lying_hidden_now_map: BTreeMap<EntityId, bool> = BTreeMap::new();
         let mut notes: Vec<String> = Vec::new();
         let mut refused = None;
         // The body group of each character that was posed this frame: where its palette, its
@@ -8711,6 +8731,7 @@ impl WorldRenderer {
                                 .map(|g| ElbowGround {
                                     at: own.inverse().transform_point3(g.at.as_dvec3()).as_vec3(),
                                     under: g.under.in_axes_of(e.orientation().yaw_deg),
+                                    inwards: g.inwards,
                                 });
                             rig.skeleton.hold_given_on(
                                 &mut drawn,
@@ -8772,6 +8793,13 @@ impl WorldRenderer {
                                     .transform_point3(Vec3::ZERO);
                                 let own = character_pose(entity, group.body);
                                 elbows_now.insert(*id, (own * drawn.fit).transform_point3(at));
+                                wrists_now.insert(
+                                    *id,
+                                    (own * drawn.fit).transform_point3(
+                                        crate::pose::matrix(&globals, arm.hand)
+                                            .transform_point3(Vec3::ZERO),
+                                    ),
+                                );
                             }
                         }
                         held_now.insert(*id, report);
@@ -9016,6 +9044,13 @@ impl WorldRenderer {
                 let globals = rig.skeleton.globals(&drawn.pose);
                 group.posed.push(Some((drawn.fit, globals.clone())));
                 let viewer = *hidden == Some(*id);
+                // Lying as posed, for the viewer's own body ([`hold::lying_hidden_now`]);
+                // kept for the rigid items of the next frame.
+                let lying_hidden_now = viewer
+                    && hold::lying_hidden_now(&globals, rig.skeleton.node(rig.skeleton.roles.hips));
+                if viewer {
+                    lying_hidden_now_map.insert(*id, lying_hidden_now);
+                }
                 group.last.push(match (viewer, out_of_view) {
                     // The viewer's own body in the picture of a magnified sight: nothing, a
                     // point at the eye, in the axes of the instance that draws the body
@@ -9037,7 +9072,9 @@ impl WorldRenderer {
                     // The viewer's own body: its head and neck are drawn as nothing, a point at
                     // each of their joints, behind the eye; lying, its upper body with them
                     // (`Skeleton::lying_hidden`), which else stands round the eye.
-                    (true, None) => match held_now.get(id).is_some_and(|r| r.lying) {
+                    // Lying as it is posed, held or not ([`hold::lying_hidden_now`]): a body
+                    // that lies without a weapon is a lying body's still.
+                    (true, None) => match lying_hidden_now {
                         true => palette_hiding_lying(rig, &globals, drawn.fit),
                         false => palette_hiding_head(rig, &globals, drawn.fit),
                     },
@@ -9459,6 +9496,8 @@ impl WorldRenderer {
         fallen_poses.retain(|id, _| world.and_then(|w| w.entity(*id)).is_some());
         *holds = holds_now;
         *elbows = elbows_now;
+        *wrists = wrists_now;
+        *lying_hidden = lying_hidden_now_map;
         *gear = gear_now;
         for note in notes {
             if !self.problems.contains(&note) {

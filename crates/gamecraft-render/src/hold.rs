@@ -209,6 +209,14 @@ pub const LYING_HEAD_LIFT_DEG: f32 = 42.0;
 /// halfway down, where the chest is furthest from the view and nothing of it is in the
 /// picture (the pictures of the ticks round it: `tests/prone_forearm_picture.rs`).
 pub const LYING_HIDDEN_FROM: f32 = 0.5;
+
+/// Whether the first person leaves a body's upper body out with its head now: the body lies
+/// by [`LYING_HIDDEN_FROM`] or more, **as it is posed** (`globals`, and the joint of its hips)
+/// and not as a hold reports it. A body that lies without a weapon has no hold to say so, and
+/// is a lying body's still; the renderer asks this of every body it poses, held or not.
+pub fn lying_hidden_now(globals: &[Mat4], hips: Option<usize>) -> bool {
+    crate::pose::lying(globals, hips) >= LYING_HIDDEN_FROM
+}
 /// The tries of the way the weapon gives way ([`LYING_PULL_MAX_M`]): a step of what the hand
 /// is short each, as the handguard comes nearer with the weapon.
 const LYING_PULL_TRIES: u32 = 4;
@@ -685,9 +693,8 @@ impl Skeleton {
             return self.head_and_neck();
         };
         let mut out = self.head_and_neck();
-        // The spine from the hips up to the chest: the lower ones stay, the upper ones go.
-        // The whole spine from the hips up to the chest: lying, the loins come round the
-        // eye too when the body leans to its stock's side (2 % of the picture).
+        // The whole spine from the hips up to the chest: lying, the loins come round the eye
+        // too when the body leans to its stock's side (2 % of the picture).
         out.extend(self.chain_under(hips, chest));
         // The clavicles: the chest's own children that are not the neck (the arms hang from
         // them).
@@ -1026,6 +1033,13 @@ impl Skeleton {
             normal: Vec3::from(g.under.normal),
             clearance: ELBOW_CLEARANCE_M / scale,
             share: lie,
+            // A shooter who lies puts the support elbow under the weapon: inwards, in the first
+            // person, at every look. It comes in with the share the body lies, as the rest does.
+            inward: if g.inwards.unwrap_or(viewer.is_some()) {
+                1.0
+            } else {
+                0.0
+            },
         });
         let mut shoulder_l = origin(&globals, left.upper);
         let shoulder_r = origin(&globals, right.upper);
@@ -1449,6 +1463,8 @@ impl Skeleton {
             .flatten()
             .map(|low| at_ease.normalize().lerp(low, hang.min(1.0)));
         let base = at_low.and_then(|pole| two_bone(root, knee, end, want, pole, upper, lower));
+        // The rest bends the elbow towards the ground, outwards, or inwards under the weapon
+        // when the rest says so ([`ElbowRest::inward`]): the pole is the one of that rest.
         let rested = rest.and_then(|rest| {
             ground_pole(root, knee, end, want, side, rest).and_then(|low| {
                 let share = rest.share.clamp(0.0, 1.0);
@@ -1634,6 +1650,10 @@ pub(crate) struct ElbowRest {
     clearance: f32,
     /// How far the rule counts, 0 to 1.
     share: f32,
+    /// Whether the elbow rests towards the body's inside, under the weapon, instead of
+    /// outwards: 1 inwards, 0 outwards. A shooter who lies puts the support elbow there, and
+    /// the forearm comes to the hand from under it ([`Skeleton::hold_given_on`]).
+    inward: f32,
 }
 
 impl ElbowRest {
@@ -1685,10 +1705,13 @@ fn ground_pole(
     // In that plane: `down` the most downward way, `out` the one square to it, to the arm's
     // outer side (the model faces -Z, its right is +X).
     let down = (dir * dir.y - Vec3::Y) / upright;
+    // The side the elbow bends towards: the arm's own when the rest is outwards, the body's
+    // inside, under the weapon, when it is inwards ([`ElbowRest::inward`]).
     let mut out = dir.cross(down);
-    if out.x * side < 0.0 {
+    if (out.x * side < 0.0) != (rest.inward >= 0.5) {
         out = -out;
     }
+    let side_axis = out;
     let centre = root + dir * (cos_a * l1);
     let r = sin_a * l1;
     // From the circle's lowest point, the angle towards the outer side at which the elbow
@@ -1705,7 +1728,7 @@ fn ground_pole(
     // circle's centre, and under its lowest point (which on a slope ahead stands further than
     // the centre). The highest of them is the ground the elbow rests on, and never below.
     let lowest = centre - down * r;
-    let outer = centre + out * r;
+    let outer = centre + side_axis * r;
     let under = rest
         .under(root)
         .max(rest.under(centre))
@@ -1730,7 +1753,7 @@ fn ground_pole(
         1.0
     };
     let sin_phi = (1.0 - cos_phi * cos_phi).max(0.0).sqrt();
-    let pole = down * cos_phi + out * sin_phi;
+    let pole = down * cos_phi + side_axis * sin_phi;
     (pole.is_finite() && pole.length_squared() > 1e-8).then_some(pole)
 }
 
