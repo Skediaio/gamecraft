@@ -8516,7 +8516,7 @@ fn mesh_overlaps(pose12: &LibraryPose, mesh: &LibraryTriMesh, probe: &dyn Librar
         probe,
         pose: pose12,
     };
-    let every = true;
+    let every = every_triangle();
     let mut met = false;
     mesh.bvh().traverse(|node| {
         if !node.intersects(&query) {
