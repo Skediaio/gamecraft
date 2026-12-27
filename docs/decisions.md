@@ -19,10 +19,13 @@ releases.
   exit code and its tests run, failed and ignored. No host, no path, no user, no job. It lives on
   a ref of its own, `refs/gate-proofs/<tree>`, as one commit with no parent.
 - **One list of what the gate is**, in xtask, which both sides read: the steps of the jobs of
-  `ci.yml` that are not a pull request's. A test keeps the list equal to the file, as it keeps
-  the shard count, so a step added to one side only fails. The sixteen picture shards are one
-  step: the list names what is tested, not how it is spread over machines, and the proof runs
-  them whole.
+  `ci.yml` that are not a pull request's, and what each runs on the build server (the hash of
+  the list is over both). A test keeps the list equal to the file, as it keeps
+  the shard count, so a step added to one side only fails. The sixteen picture shards of
+  ci.yml are four steps of the proof, each `--shard N/4`: a shard is a way to spread the same
+  tests over machines, so the proof's split need not be ci.yml's; a test keeps that the four
+  together hold every picture binary exactly once (the first version ran one shard of sixteen
+  on that proof, found in review).
 - **The window's sound stays a job of the release**, always run, and `publish` demands it: it
   needs ALSA's development files, which the build server has not. It moved from `ci.yml` to
   `release.yml` for that, its own job beside the gate.

@@ -129,8 +129,12 @@ jobs:
           GATE_PROOF_TREE: ${{ steps.tree.outputs.tree }}
         run: GATE_PROOF_XTASK="cargo xtask" .github/scripts/gate-proof.sh
       - name: The proof that stood in, in the summary
+        # Through `env:`: what a proof says is free text (the adapter's name, the toolchain),
+        # and `${{ }}` in a `run:` is expanded before the shell reads the line.
         if: steps.proof.outputs.good == 'true'
-        run: echo "${{ steps.proof.outputs.stood_in }}" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          STOOD_IN: ${{ steps.proof.outputs.stood_in }}
+        run: echo "$STOOD_IN" >> "$GITHUB_STEP_SUMMARY"
 
   gate:
     needs: [verify, proof]

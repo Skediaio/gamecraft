@@ -507,6 +507,29 @@ const CPU: &[(&str, &str)] = &[
 
 /// The GPU files split over `count` shards: heaviest first, each to the lightest shard so far
 /// (the first on a tie), so the same lists come out every time.
+/// Every picture binary, as `package::file`: what the proof's picture steps must run, each once.
+#[cfg(test)]
+pub(crate) fn all() -> Vec<String> {
+    GPU.iter()
+        .map(|g| format!("{}::{}", g.package, g.file))
+        .collect()
+}
+
+/// The picture binaries of each of `count` shards, as `package::file`: how `--shard N/M`
+/// divides them, for the proof's steps.
+#[cfg(test)]
+pub(crate) fn shard_names(count: usize) -> Vec<Vec<String>> {
+    shards(count)
+        .iter()
+        .map(|shard| {
+            shard
+                .iter()
+                .map(|g| format!("{}::{}", g.package, g.file))
+                .collect()
+        })
+        .collect()
+}
+
 fn shards(count: usize) -> Vec<Vec<&'static Gpu>> {
     let mut sorted: Vec<&Gpu> = GPU.iter().collect();
     sorted.sort_by(|a, b| {

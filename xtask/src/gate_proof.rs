@@ -1,13 +1,9 @@
-//! `cargo xtask gate-proof list | run | check | publish`: the proof that the full gate ran on a
-//! tree before its release, so that the release need not run it again on GitHub
-//! (docs/releasing.md, *The gate proof*).
+//! `cargo xtask gate-proof list | run | check | publish`: the proof that the full gate ran on
+//! a tree before its release, so that the release need not run it again on GitHub
+//! (docs/releasing.md, *The gate proof*; docs/decisions.md, 2026-12-27).
 //!
-//! [`steps`] is the one list of what the gate is: the steps of the jobs of ci.yml that are not
-//! a pull request's, which a test keeps equal to the file (`workflows.rs`). `run` makes the
-//! proof of HEAD's tree in a clean checkout; `check` says whether a proof stands for a tree;
-//! `publish` prints the git commands that put a good proof on `refs/gate-proofs/<tree>`. The
-//! proof is bound to the tree and names no host, path, user or job: it has the trust of a push
-//! and guards against honest mistakes (docs/decisions.md, 2026-12-26).
+//! [`steps`] is the one list of what the gate is, kept equal to ci.yml by a test of
+//! `workflows.rs`. The proof is bound to the tree and names no host, path, user or job.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -84,15 +80,12 @@ pub fn pinned_toolchain() -> Result<String, String> {
 /// default. The proof's step runs the same, so it is neither more nor less.
 const DENY: &str = "cargo deny --log-level warn --manifest-path ./Cargo.toml --all-features check";
 
-/// How a step runs on GitHub: the text of its `run:` lines in ci.yml (the picture shards'
-/// matrix expanded, as one step), or the action that runs it. A test keeps this equal to the
-/// file.
+/// How a step runs on GitHub: the text of its `run:` line in ci.yml, or the action that runs
+/// it. A test keeps this equal to the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InCi {
     /// What the `run:` line says, once the job's environment is set.
     Run(String),
-    /// The picture shards: `cargo xtask gpu-tests --shard N/M --prebuilt <dir>` for every N.
-    Shards,
     /// `cargo deny` through the cargo-deny action, with the arguments of its defaults.
     DenyAction,
 }
@@ -101,16 +94,6 @@ impl InCi {
     fn text(&self) -> String {
         match self {
             InCi::Run(text) => text.clone(),
-            InCi::Shards => {
-                let mut lines: Vec<String> = Vec::new();
-                for n in 1..=SHARD_COUNT {
-                    lines.push(format!(
-                        "./gpu-artifacts/xtask gpu-tests --shard {n}/{SHARD_COUNT} --prebuilt \
-                         gpu-artifacts"
-                    ));
-                }
-                lines.join("\n")
-            }
             InCi::DenyAction => DENY.to_owned(),
         }
     }
@@ -126,8 +109,7 @@ pub struct Step {
     /// How ci.yml runs it.
     pub ci: InCi,
     /// What runs in the clean checkout of a proof, with `{gpu}` the folder of the picture
-    /// binaries. The picture tests run whole: the shards are a way to spread work over
-    /// machines, and the list names what is tested, not how it is split.
+    /// binaries. It is in the hash of the list: a command that changed is another list.
     pub command: String,
     /// Test programs run in it: a proof where it ran none is refused.
     pub tests: bool,
@@ -145,12 +127,40 @@ const REQUIRE_BOTH: &[(&str, &str)] = &[
 ];
 const SHARD: &[(&str, &str)] = &[("GAMECRAFT_REQUIRE_GPU", "1"), ("RUST_TEST_THREADS", "2")];
 
-/// The gate the proof covers: the steps of the jobs of ci.yml that are not a pull request's,
-/// minus `native-audio`, which stays a job of the release (docs/decisions.md, 2026-12-27). The
-/// picture shards run the copy of xtask that `gpu-build` puts beside the binaries, as the job
-/// does, without cargo.
+/// The `run:` line of the picture shards of ci.yml, as the job writes it: `N` of its shard
+/// count, which [`SHARD_COUNT`] keeps equal to the file's matrix.
+fn shard_ci() -> String {
+    format!(
+        "./gpu-artifacts/xtask gpu-tests --shard ${{{{ matrix.shard }}}}/{SHARD_COUNT} \
+         --prebuilt gpu-artifacts"
+    )
+}
+
+/// How many steps the proof splits the picture tests into. ci.yml's shards spread the same
+/// tests over machines; here they run on one machine, in four steps, so that `--jobs` runs
+/// them side by side. Together the steps are every shard of ci.yml: a test keeps that.
+pub const PICTURE_STEPS: usize = 4;
+
+/// The name of picture step `n`: `gpu-tests-N`.
+fn picture_name(n: usize) -> &'static str {
+    match n {
+        1 => "gpu-tests-1",
+        2 => "gpu-tests-2",
+        3 => "gpu-tests-3",
+        _ => "gpu-tests-4",
+    }
+}
+
+/// The command of picture step `n` of [`PICTURE_STEPS`]: `--shard N/M` divides the picture
+/// binaries of `gpu_tests` over M parts, so the steps together run each once.
+fn picture_command(n: usize, m: usize) -> String {
+    format!("{{gpu}}/xtask gpu-tests --shard {n}/{m} --prebuilt {{gpu}}")
+}
+
+/// The gate the proof covers: the jobs of ci.yml that are not a pull request's, minus
+/// `native-audio`, a job of the release (docs/decisions.md, 2026-12-27).
 pub fn steps() -> Vec<Step> {
-    vec![
+    let mut steps = vec![
         Step {
             job: "check",
             name: "check",
@@ -171,16 +181,20 @@ pub fn steps() -> Vec<Step> {
             env: &[],
             after: &[],
         },
-        Step {
+    ];
+    for n in 1..=PICTURE_STEPS {
+        steps.push(Step {
             job: "gpu-tests",
-            name: "gpu-tests",
-            ci: InCi::Shards,
-            command: format!("{{gpu}}/xtask gpu-tests --shard 1/{SHARD_COUNT} --prebuilt {{gpu}}"),
+            name: picture_name(n),
+            ci: InCi::Run(shard_ci()),
+            command: picture_command(n, PICTURE_STEPS),
             tests: true,
             gpu: true,
             env: SHARD,
             after: &["gpu-build"],
-        },
+        });
+    }
+    steps.extend([
         Step {
             job: "wasm-hash",
             name: "wasm-hash",
@@ -201,12 +215,14 @@ pub fn steps() -> Vec<Step> {
             env: &[],
             after: &[],
         },
-    ]
+    ]);
+    steps
 }
 
 /// The text the hash of the list is taken over: every step with what the proof claims of it
-/// (its job, its name, how ci.yml runs it, whether tests are due, whether it opens an adapter,
-/// its environment and what it follows), and nothing of a machine.
+/// (its job, its name, how ci.yml runs it, what runs on the build server, whether tests are
+/// due, whether it opens an adapter, its environment and what it follows). The command names
+/// no path but `{gpu}`; nothing of a machine is in it.
 pub fn list_text(steps: &[Step]) -> String {
     steps
         .iter()
@@ -218,10 +234,11 @@ pub fn list_text(steps: &[Step]) -> String {
                 .collect();
             env.sort();
             format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 step.job,
                 step.name,
                 step.ci.text(),
+                step.command,
                 step.tests,
                 step.gpu,
                 env.join(","),
@@ -505,62 +522,31 @@ fn parse_step(value: &str) -> Result<(String, StepResult), String> {
     Ok((name.to_owned(), result))
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ`, a real instant.
+/// `YYYY-MM-DDTHH:MM:SSZ`: the shape of the date, its digits where digits belong and nothing
+/// else. Whether it is a real instant is not the proof's to guard (it is written by `date`).
 fn is_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let digits = |from: usize, to: usize| {
-        bytes
-            .get(from..to)
-            .is_some_and(|part| part.len() == to - from && part.iter().all(u8::is_ascii_digit))
-    };
-    let b = |at: usize| bytes.get(at).copied();
-    let shape = bytes.len() == 20
-        && digits(0, 4)
-        && b(4) == Some(b'-')
-        && digits(5, 7)
-        && b(7) == Some(b'-')
-        && digits(8, 10)
-        && b(10) == Some(b'T')
-        && digits(11, 13)
-        && b(13) == Some(b':')
-        && digits(14, 16)
-        && b(16) == Some(b':')
-        && digits(17, 19)
-        && b(19) == Some(b'Z');
-    if !shape {
-        return false;
-    }
-    let number = |from: usize, to: usize| -> i64 {
-        text.get(from..to)
-            .and_then(|part| part.parse().ok())
-            .unwrap_or(-1)
-    };
-    let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
-    let (hour, minute, second) = (number(11, 13), number(14, 16), number(17, 19));
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let month_days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let days_ok = (1..=12).contains(&month)
-        && month_days
-            .get(usize::try_from(month - 1).unwrap_or(usize::MAX))
-            .is_some_and(|days| (1..=*days).contains(&day));
-    year >= 2000 && days_ok && hour < 24 && minute < 60 && second < 60
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00Z";
+    text.len() == SHAPE.len()
+        && text.bytes().zip(SHAPE).all(|(byte, slot)| {
+            if *slot == b'0' {
+                byte.is_ascii_digit()
+            } else {
+                byte == *slot
+            }
+        })
 }
 
 /// A fault of a proof, in a sentence.
 type Fault = String;
+
+/// The command line of a command cannot be read: exit 2, with the usage.
+struct Usage(String);
+
+impl From<String> for Usage {
+    fn from(why: String) -> Self {
+        Usage(why)
+    }
+}
 
 /// Whether the proof stands for `tree`: the sentences of every fault there is, or the sentence
 /// of the proof. `steps` is the list of today, the pin the toolchain the workflows name.
@@ -680,9 +666,9 @@ fn read_proof(path: &Path) -> Result<Proof, Fault> {
         .map_err(|why| format!("{} is not a proof of format 1: {why}.", path.display()))
 }
 
-/// `cargo xtask gate-proof check <file> --tree <id>`: a sentence per fault on stderr and exit
-/// 1; the sentence of the proof on stdout and exit 0. A bad command line is exit 2.
-pub fn check(args: impl Iterator<Item = String>) -> Result<Result<String, Vec<Fault>>, String> {
+/// `cargo xtask gate-proof check <file> --tree <id>`: [`Ended::Ok`] with the proof's sentence
+/// when it stands, [`Ended::Faults`] with a sentence a fault otherwise.
+fn check(args: impl Iterator<Item = String>) -> Result<Ended, Usage> {
     let mut file = None;
     let mut tree = None;
     let mut rest = args.peekable();
@@ -690,35 +676,31 @@ pub fn check(args: impl Iterator<Item = String>) -> Result<Result<String, Vec<Fa
         match arg.as_str() {
             "--tree" => {
                 if tree.is_some() || rest.peek().is_none() {
-                    return Err(format!("--tree is given once, with the id. {USAGE}"));
+                    return Err(Usage("--tree is given once, with the id.".to_owned()));
                 }
                 tree = rest.next();
             }
             other if file.is_none() => file = Some(other.to_owned()),
-            other => return Err(format!("unknown argument `{other}`. {USAGE}")),
+            other => return Err(Usage(format!("unknown argument `{other}`."))),
         }
     }
     let (Some(file), Some(tree)) = (file, tree) else {
-        return Err(format!("a proof and a tree are needed. {USAGE}"));
+        return Err(Usage("a proof and a tree are needed.".to_owned()));
     };
     if !is_id(&tree) {
-        return Err(format!(
+        return Err(Usage(format!(
             "`{tree}` is not the id of a tree (40 lower-case hex digits)."
-        ));
+        )));
     }
     let steps = steps();
-    let pin = pinned_toolchain()?;
-    match read_proof(Path::new(&file)) {
+    let pin = pinned_toolchain().map_err(Usage)?;
+    Ok(match read_proof(Path::new(&file)) {
         Ok(proof) => {
             let (faults, sentence) = faults(&proof, &tree, &steps, &pin);
-            Ok(if faults.is_empty() {
-                Ok(sentence)
-            } else {
-                Err(faults)
-            })
+            Ended::from(faults, sentence)
         }
-        Err(fault) => Ok(Err(vec![fault])),
-    }
+        Err(fault) => Ended::Faults(vec![fault]),
+    })
 }
 
 /// What `run` was asked.
@@ -729,7 +711,7 @@ struct RunOptions {
     only: Option<Vec<String>>,
 }
 
-fn parse_run(args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
+fn parse_run(args: impl Iterator<Item = String>) -> Result<RunOptions, Usage> {
     let mut out = None;
     let mut jobs = 1usize;
     let mut only = Vec::new();
@@ -742,7 +724,7 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
         match arg.as_str() {
             "--out" => {
                 if out.is_some() {
-                    return Err(format!("--out is given once. {USAGE}"));
+                    return Err(Usage("--out is given once.".to_owned()));
                 }
                 out = Some(PathBuf::from(take("--out", &mut rest)?));
             }
@@ -750,9 +732,9 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
                 let value = take("--jobs", &mut rest)?;
                 let parsed: usize = value
                     .parse()
-                    .map_err(|_| format!("`{value}` is not a number of jobs. {USAGE}"))?;
+                    .map_err(|_| Usage(format!("`{value}` is not a number of jobs.")))?;
                 if parsed == 0 || parsed > MAX_JOBS {
-                    return Err(format!("--jobs takes 1 to {MAX_JOBS}. {USAGE}"));
+                    return Err(Usage(format!("--jobs takes 1 to {MAX_JOBS}.")));
                 }
                 jobs = parsed;
             }
@@ -760,11 +742,11 @@ fn parse_run(args: impl Iterator<Item = String>) -> Result<RunOptions, String> {
                 let value = take("--only", &mut rest)?;
                 only.push(value);
             }
-            other => return Err(format!("unknown argument `{other}`. {USAGE}")),
+            other => return Err(Usage(format!("unknown argument `{other}`."))),
         }
     }
     let Some(out) = out else {
-        return Err(format!("--out names the file of the proof. {USAGE}"));
+        return Err(Usage("--out names the file of the proof.".to_owned()));
     };
     Ok(RunOptions {
         out,
@@ -885,7 +867,7 @@ fn clean_checkout(root: &Path, tree: &str, checkout: &Path, archive: &Path) -> R
     said(unpacked, "tar")
 }
 
-/// A step's run: its result and the adapter it named.
+/// A step's run.
 struct Ran {
     result: StepResult,
     adapter: Option<String>,
@@ -973,40 +955,47 @@ fn run_step(
     })
 }
 
-/// `cargo xtask gate-proof run --out <file> [--jobs N] [--only <step>]...`. Every step runs,
-/// and one that fails does not stop the others: only what follows it is not run. The file is
-/// written when the proof `check` accepts stands for the tree; a try (`--only`) says so.
-pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
-    let options = parse_run(args)?;
-    let here = std::env::current_dir()
-        .map_err(|error| format!("cannot find the workspace directory: {error}"))?;
-    let root = std::fs::canonicalize(&here).map_err(|error| {
-        format!(
-            "cannot find the workspace directory {}: {error}",
-            here.display()
-        )
-    })?;
+/// How `run` and `publish` failed.
+enum RunError {
+    /// The command line cannot be read.
+    Usage(Usage),
+    /// No proof stands: the report and a sentence a fault.
+    Fault(String),
+}
+
+/// `cargo xtask gate-proof run --out <file> [--jobs N] [--only <step>]...`: every step runs,
+/// a failure stops only what follows it, and the file is written when `check` would accept it.
+fn run(args: impl Iterator<Item = String>) -> Result<String, RunError> {
+    let fault = |why: String| RunError::Fault(why.clone());
+    let options = parse_run(args).map_err(RunError::Usage)?;
+    let here = std::env::current_dir().map_err(|e| fault(e.to_string()))?;
+    let root = std::fs::canonicalize(&here).map_err(|e| fault(e.to_string()))?;
     let steps = steps();
     let selected = match &options.only {
         None => steps.clone(),
-        Some(names) => select(&steps, names)?,
+        Some(names) => select(&steps, names).map_err(fault)?,
     };
-    let (folder, tree, commit) = prepare(&root, &options.out)?;
-    let pin = pinned_toolchain()?;
-    let toolchain = rustc_version()?;
+    let (folder, tree, commit) = prepare(&root, &options.out).map_err(fault)?;
+    let pin = pinned_toolchain().map_err(fault)?;
+    let toolchain = rustc_version().map_err(fault)?;
     if version_of(&toolchain) != Some(pin.as_str()) {
-        return Err(format!(
-            "this is Rust {}, and the workflows pin {pin}: a proof is made with the compiler a \\
-             release is built with. The tree was not checked out and nothing was run.",
-            version_of(&toolchain).unwrap_or("?")
-        ));
+        return Err(RunError::Fault(format!(
+            concat!(
+                "this is Rust {}, and the workflows pin {pin}: a proof is made with the ",
+                "compiler a release is built with. The tree was not checked out and nothing ",
+                "was run."
+            ),
+            version_of(&toolchain).unwrap_or("?"),
+            pin = pin
+        )));
     }
-    let checkout = folder.join("checkout");
-    let logs = folder.join("logs");
-    let gpu = folder.join("gpu");
-    std::fs::create_dir_all(&logs)
-        .map_err(|error| format!("cannot create the logs' folder: {error}"))?;
-    clean_checkout(&root, &tree, &checkout, &folder.join("tree.tar"))?;
+    let (checkout, logs, gpu) = (
+        folder.join("checkout"),
+        folder.join("logs"),
+        folder.join("gpu"),
+    );
+    std::fs::create_dir_all(&logs).map_err(|e| fault(e.to_string()))?;
+    clean_checkout(&root, &tree, &checkout, &folder.join("tree.tar")).map_err(fault)?;
     let results = schedule(&selected, &checkout, &logs, &gpu, options.jobs);
     let adapter = results
         .values()
@@ -1016,71 +1005,65 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
     let proof = Proof {
         tree: tree.clone(),
         commit,
-        date: utc_now()?,
+        date: utc_now().map_err(fault)?,
         toolchain,
         adapter,
         // A try's list is the steps it ran: `check` refuses its file as of another list.
-        list: list_hash(&selected)?,
+        list: list_hash(&selected).map_err(fault)?,
         steps: selected
             .iter()
             .map(|step| {
-                let name = step.name.to_owned();
-                let result = results
-                    .get(step.name)
-                    .map_or(StepResult::default(), |ran| ran.result);
-                (name, result)
+                (
+                    step.name.to_owned(),
+                    results
+                        .get(step.name)
+                        .map_or(StepResult::default(), |ran| ran.result),
+                )
             })
             .collect(),
     };
-    let (found, sentence) = faults(&proof, &tree, &steps, &pin);
-    let mut report = String::new();
-    for step in &selected {
-        let said = match results.get(step.name) {
-            Some(ran) if ran.result.exit == 0 => format!(
-                "passed, {} test{}",
-                ran.result.run,
-                if ran.result.run == 1 { "" } else { "s" }
-            ),
-            Some(ran) if ran.result.exit == NOT_RUN => {
-                "not run: a step it follows did not pass".to_owned()
-            }
-            Some(ran) => format!("FAILED, exit code {}", ran.result.exit),
-            None => "not run".to_owned(),
-        };
-        report.push_str(&format!("{}: {said}\n", step.name));
-    }
-    // A try names fewer steps: its file is written when those passed, and `check` refuses it
-    // for the steps it lacks.
-    let (found, sentence) = if options.only.is_some() {
-        faults(&proof, &tree, &selected, &pin)
-    } else {
-        (found, sentence)
-    };
-    // The report's lines are counted without what is said of them after.
+    let report = report(&selected, &results);
+    // Judged on the steps that were selected: without `--only` that is the whole list; a try's
+    // file is written when its steps passed, and `check` refuses it for the steps it lacks.
+    let (found, sentence) = faults(&proof, &tree, &selected, &pin);
     if !found.is_empty() {
-        let mut said = report;
-        said.push_str("no proof written: ");
-        said.push_str(
-            &found
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
-        said.push('\n');
-        return Err(said);
+        return Err(RunError::Fault(format!(
+            "{report}no proof written: {}\n",
+            found.join(" ")
+        )));
     }
-    std::fs::write(&options.out, proof.to_text())
-        .map_err(|error| format!("cannot write {}: {error}", options.out.display()))?;
-    Ok(format!(
-        "{report}{}{}",
-        if options.only.is_some() {
-            "a try with some of the steps: `check` refuses its file.\n"
-        } else {
-            ""
-        },
-        sentence
-    ))
+    std::fs::write(&options.out, proof.to_text()).map_err(|error| {
+        RunError::Fault(format!("cannot write {}: {error}", options.out.display()))
+    })?;
+    let try_ = if options.only.is_some() {
+        "a try with some of the steps: `check` refuses its file.\n"
+    } else {
+        ""
+    };
+    Ok(format!("{report}{try_}{sentence}"))
+}
+
+/// What each step came to, a step a line.
+fn report(steps: &[Step], results: &BTreeMap<String, Ran>) -> String {
+    steps
+        .iter()
+        .map(|step| {
+            let ran = results
+                .get(step.name)
+                .map(|ran| ran.result)
+                .unwrap_or_default();
+            let said = match ran.exit {
+                0 => format!(
+                    "passed, {} test{}",
+                    ran.run,
+                    if ran.run == 1 { "" } else { "s" }
+                ),
+                NOT_RUN => "not run: a step it follows did not pass".to_owned(),
+                code => format!("FAILED, exit code {code}"),
+            };
+            format!("{}: {said}\n", step.name)
+        })
+        .collect()
 }
 
 /// The steps `names` name, in the order of the list; a name that is not a step, or a shard
@@ -1108,10 +1091,8 @@ fn select(steps: &[Step], names: &[String]) -> Result<Vec<Step>, String> {
     Ok(selected)
 }
 
-/// Runs `steps` in `checkout`, `jobs` at a time, in threads: a step starts when every step
-/// it follows passed, and one whose predecessor did not pass is not run. All results come
-/// back, however they ended. A log of each step is kept in `logs` under its name; `{gpu}` in a
-/// command is `gpu`.
+/// Runs `steps` in `checkout`, `jobs` at a time: a step starts when the steps it follows
+/// passed; every result comes back. `{gpu}` in a command is `gpu`; a log a step is in `logs`.
 fn schedule(
     steps: &[Step],
     checkout: &Path,
@@ -1219,34 +1200,38 @@ const NOT_RUN: i32 = -1;
 /// `refs/gate-proofs/<tree>`, printed for the one who pushes; nothing is run here. The proof is
 /// checked first: one that does not stand for its own tree is not published. `--force` lets a
 /// proof made again for the same tree replace the one on the ref.
-pub fn publish(args: impl Iterator<Item = String>) -> Result<String, String> {
+fn publish(args: impl Iterator<Item = String>) -> Result<String, RunError> {
     let mut file = None;
     let mut force = false;
     for arg in args {
         match arg.as_str() {
             "--force" => force = true,
             other if file.is_none() => file = Some(other.to_owned()),
-            other => return Err(format!("unknown argument `{other}`. {USAGE}")),
+            other => {
+                return Err(RunError::Usage(Usage(format!(
+                    "unknown argument `{other}`."
+                ))));
+            }
         }
     }
     let Some(file) = file else {
-        return Err(format!("the file of the proof is needed. {USAGE}"));
+        return Err(RunError::Usage(Usage(
+            "the file of the proof is needed.".to_owned(),
+        )));
     };
-    let steps = steps();
-    let pin = pinned_toolchain()?;
-    let proof = read_proof(Path::new(&file)).map_err(|fault| {
-        format!("{fault} Nothing is printed to run: the file is not published.")
-    })?;
-    let (faults, _) = faults(&proof, &proof.tree, &steps, &pin);
+    let pin = pinned_toolchain().map_err(RunError::Fault)?;
+    let refuse = |why: String| RunError::Fault(format!("{why} Nothing is printed to run."));
+    let proof = read_proof(Path::new(&file)).map_err(refuse)?;
+    let (faults, _) = faults(&proof, &proof.tree, &steps(), &pin);
     if !faults.is_empty() {
-        return Err(format!("nothing is printed to run: {}", faults.join(" ")));
+        return Err(refuse(faults.join(" ")));
     }
     // The path as a shell takes it: single quotes, and a quote of its own escaped.
     let quoted = format!("'{}'", file.replace('\'', "'\\''"));
     let push = if force {
-        "git push --force origin".to_owned()
+        "git push --force origin"
     } else {
-        "git push origin".to_owned()
+        "git push origin"
     };
     Ok(format!(
         "# In a clone of the repository, with the proof file at hand. The proof is one commit \
@@ -1292,7 +1277,7 @@ pub fn list() -> Result<String, String> {
 }
 
 /// `cargo xtask gate-proof <command>`: exit 0 when the proof stands (its sentence printed),
-/// 1 for a proof that does not stand or a run that made none (a sentence per fault), and 2
+/// 1 for a proof that does not stand or a run that made none (a sentence a fault), and 2
 /// for a command line that cannot be read.
 pub fn main(args: impl Iterator<Item = String>) -> std::process::ExitCode {
     match command(args) {
@@ -1300,8 +1285,9 @@ pub fn main(args: impl Iterator<Item = String>) -> std::process::ExitCode {
             println!("{said}");
             std::process::ExitCode::SUCCESS
         }
-        Ended::Usage(message) => {
-            eprintln!("{message}");
+        Ended::Usage(Usage(why)) => {
+            let gap = if why.is_empty() { "" } else { "\n" };
+            eprintln!("{why}{gap}{USAGE}");
             std::process::ExitCode::from(2)
         }
         Ended::Faults(faults) => {
@@ -1318,9 +1304,20 @@ enum Ended {
     /// What it has to say: a proof that stands, the list, the commands of a publish.
     Ok(String),
     /// The command line cannot be read.
-    Usage(String),
+    Usage(Usage),
     /// A proof that does not stand, or a run that made none: a sentence a fault.
     Faults(Vec<String>),
+}
+
+impl Ended {
+    /// The faults when there are any, else `ok`.
+    fn from(faults: Vec<String>, ok: String) -> Self {
+        if faults.is_empty() {
+            Ended::Ok(ok)
+        } else {
+            Ended::Faults(faults)
+        }
+    }
 }
 
 fn command(args: impl Iterator<Item = String>) -> Ended {
@@ -1328,25 +1325,22 @@ fn command(args: impl Iterator<Item = String>) -> Ended {
     match args.next().as_deref() {
         Some("list") if args.peek().is_none() => match list() {
             Ok(said) => Ended::Ok(said),
-            Err(why) => Ended::Usage(why),
+            Err(why) => Ended::Faults(vec![why]),
         },
         Some("run") => match run(args) {
             Ok(said) => Ended::Ok(said),
-            Err(why) if why.contains(USAGE) => Ended::Usage(why),
-            Err(why) => Ended::Faults(why.lines().map(str::to_owned).collect()),
+            Err(RunError::Usage(why)) => Ended::Usage(why),
+            Err(RunError::Fault(why)) => Ended::Faults(why.lines().map(str::to_owned).collect()),
         },
         Some("check") => match check(args) {
-            Ok(Ok(said)) => Ended::Ok(said),
-            Ok(Err(faults)) => Ended::Faults(faults),
+            Ok(ended) => ended,
             Err(why) => Ended::Usage(why),
         },
         Some("publish") => match publish(args) {
             Ok(said) => Ended::Ok(said),
-            Err(why) if why.contains(USAGE) => Ended::Usage(why),
-            Err(why) => Ended::Faults(why.lines().map(str::to_owned).collect()),
+            Err(RunError::Usage(why)) => Ended::Usage(why),
+            Err(RunError::Fault(why)) => Ended::Faults(vec![why]),
         },
-        _ => Ended::Usage(format!(
-            "usage: cargo xtask gate-proof <list|run|check|publish>\n{USAGE}"
-        )),
+        _ => Ended::Usage(Usage(String::new())),
     }
 }

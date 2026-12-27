@@ -251,7 +251,22 @@ fn run_refuses_a_toolchain_that_is_not_the_pinned_one() {
     let out = sandbox.run(&[], &[("FAKE_RUSTC_VERSION", "9.9.9")]);
     let said = printed(&out);
     assert!(!out.status.success(), "{said}");
-    assert!(said.contains("9.9.9") && said.contains(&pin), "{said}");
+    assert!(
+        said.contains(&format!("this is Rust 9.9.9, and the workflows pin {pin}:")),
+        "{said}"
+    );
+    // A sentence is a sentence: the text between its known ends has no backslash and no run
+    // of spaces (a `\\` at a line's end in a Rust string prints both).
+    let from = said.find("this is Rust").unwrap_or(0);
+    let to = said[from..]
+        .find("checked out")
+        .map(|at| from + at)
+        .unwrap_or(said.len());
+    let sentence = &said[from..to];
+    assert!(
+        !sentence.contains('\\') && !sentence.contains("  "),
+        "{sentence:?}"
+    );
     assert!(!sandbox.path("proof.txt").exists());
     assert!(!sandbox.path("target").exists());
 }
@@ -270,13 +285,16 @@ fn run_refuses_what_it_cannot_write_over_and_names_it_does_not_know() {
     );
     assert_eq!(sandbox.text("proof.txt"), "an older proof\n");
     std::fs::remove_file(sandbox.path("proof.txt")).unwrap();
-    // A step that is not in the list, and a shard: the picture tests are one step.
+    // A step that is not in the list, and one of ci.yml's shards, which is no step here.
     let out = sandbox.run(&["--only", "windows"], &env);
     let said = printed(&out);
     assert!(said.contains("`windows` is not a step"), "{said}");
     let out = sandbox.run(&["--only", "gpu-tests 1/16"], &env);
     let said = printed(&out);
-    assert!(said.contains("one step"), "{said}");
+    assert!(
+        said.contains("is not a step") && said.contains("gpu-tests-1"),
+        "{said}"
+    );
     // The out file is needed, and so is a number of jobs.
     let out = sandbox.xtask(&["gate-proof", "run"], &env);
     assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
@@ -305,7 +323,7 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
     );
     assert!(!checkout.join(".git").exists());
     let logs = std::fs::read_dir(folder.join("logs")).unwrap().count();
-    assert_eq!(logs, 5, "{said}");
+    assert_eq!(logs, 8, "{said}");
     // The proof: the tree, the commit, the date, the toolchain, the adapter, every step.
     let proof = sandbox.text("proof.txt");
     assert!(proof.starts_with("gamecraft-gate-proof 1\n"), "{proof}");
@@ -317,7 +335,8 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
         "adapter: fake adapter (LLVM 0.0, 1 bits)\n".to_owned(),
         "step: check 0 42 0 2\n".to_owned(),
         "step: gpu-build 0 0 0 0\n".to_owned(),
-        "step: gpu-tests 0 7 0 0\n".to_owned(),
+        "step: gpu-tests-1 0 7 0 0\n".to_owned(),
+        "step: gpu-tests-4 0 7 0 0\n".to_owned(),
         "step: deny 0 0 0 0\n".to_owned(),
     ] {
         assert!(proof.contains(&line), "{proof} lacks {line:?}");
@@ -328,7 +347,7 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
             .lines()
             .filter(|line| line.starts_with("step: "))
             .count(),
-        5,
+        8,
         "{proof}"
     );
     // The hash of the list, as `list` gives it.
@@ -351,7 +370,7 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
     let text = printed(&out);
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("5 steps") && text.contains("fake adapter") && text.contains(&pin),
+        text.contains("8 steps") && text.contains("fake adapter") && text.contains(&pin),
         "{text}"
     );
 }
@@ -372,7 +391,7 @@ fn a_failed_step_leaves_no_proof_and_what_ran_after_it_does_not_run() {
         said.lines()
             .filter(|line| line.contains(": not run"))
             .count(),
-        1,
+        4,
         "{said}"
     );
     assert!(said.contains("no proof"), "{said}");
@@ -739,7 +758,12 @@ fn release_script(sandbox: &Sandbox, dir: &Path) -> (String, String) {
         &[script.to_str().unwrap()],
         &[
             ("GITHUB_OUTPUT", output.to_str().unwrap()),
-            ("GATE_PROOF_XTASK", sandbox.xtask.to_str().unwrap()),
+            // `cargo xtask` on a runner prints its building on standard error, three lines
+            // and more; the stand-in does too.
+            (
+                "GATE_PROOF_XTASK",
+                stand_in_xtask(sandbox).to_str().unwrap(),
+            ),
         ],
     );
     let printed = format!(
@@ -754,6 +778,23 @@ fn release_script(sandbox: &Sandbox, dir: &Path) -> (String, String) {
     );
     let written = std::fs::read_to_string(&output).unwrap_or_default();
     (written, printed)
+}
+
+/// A script that stands in for `cargo xtask`: the built xtask, with three lines on standard
+/// error first, as cargo prints while it builds.
+fn stand_in_xtask(sandbox: &Sandbox) -> std::path::PathBuf {
+    let path = sandbox.path("xtask-with-noise.sh");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\necho '   Compiling xtask v0.1.0' >&2\necho '    Finished dev profile' >&2\n\
+             echo '     Running `cargo xtask`' >&2\nexec {} \"$@\"\n",
+            sandbox.xtask.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path
 }
 
 /// A repository of one commit holding `file` with `content`, pushed as a proof ref: what a
@@ -788,13 +829,24 @@ fn the_release_script_stands_in_on_a_good_proof_and_never_on_a_missing_other_or_
     let clone = clone_of(&sandbox, &bare);
     assert_eq!(git_in(&clone, &["rev-parse", "HEAD^{tree}"]), tree);
     // Good: the gate is skipped, and the job says which proof stood in.
-    let (written, _) = release_script(&sandbox, &clone);
+    let (written, printed) = release_script(&sandbox, &clone);
     assert!(written.contains("good=true\n"), "{written}");
+    let stood_in: Vec<&str> = written
+        .lines()
+        .filter(|line| !line.starts_with("good="))
+        .collect();
+    let [stood_in] = <[&str; 1]>::try_from(stood_in.as_slice()).unwrap_or_else(|_| {
+        panic!("what the job outputs must be `good=` and one line `stood_in=`, not {stood_in:?}")
+    });
     assert!(
-        written.contains(&format!(
-            "stood_in=The proof stands for tree {tree}: 5 steps"
+        stood_in.starts_with(&format!(
+            "stood_in=The proof stands for tree {tree}: 8 steps, made with"
         )),
-        "{written}"
+        "{stood_in}"
+    );
+    assert!(
+        printed.contains("Compiling") && printed.contains("The proof stands in"),
+        "{printed}"
     );
     // A later commit: its tree has no proof.
     std::fs::write(clone.join("ANOTHER.md"), "later\n").unwrap();
@@ -863,11 +915,12 @@ fn list_says_the_gate_and_the_command_needs_its_arguments() {
         lines[1].starts_with("list: ") && lines[1].len() == "list: ".len() + 40,
         "{list}"
     );
-    assert_eq!(lines.len(), 2 + 5, "{list}");
+    assert_eq!(lines.len(), 2 + 8, "{list}");
     for step in [
         "check",
         "gpu-build",
-        "gpu-tests",
+        "gpu-tests-1",
+        "gpu-tests-4",
         "wasm-hash",
         "deny",
         "cargo xtask ci --no-gpu-tests",
@@ -878,11 +931,13 @@ fn list_says_the_gate_and_the_command_needs_its_arguments() {
             "{step}:\n{list}"
         );
     }
-    // The shards are one step, and native-audio is a job of the release, not of the proof.
+    // ci.yml's shards are not steps by their own names, and native-audio is a job of the
+    // release, not of the proof. The picture steps divide the tests in four.
     assert!(
         !list.contains("gpu-tests 1/16") && !list.contains("native-audio"),
         "{list}"
     );
+    assert!(list.contains("--shard 4/4"), "{list}");
     assert!(
         !list.contains(&sandbox.dir.to_string_lossy().to_string()),
         "{list}"

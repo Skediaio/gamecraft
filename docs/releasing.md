@@ -123,10 +123,12 @@ this tree, and passed", made by the build server and read by the release
 
 **What the gate is** is one list, in xtask: `cargo xtask gate-proof list` names the steps of the
 jobs of `ci.yml` that are not a pull request's, as ci.yml runs them. A test keeps the list equal
-to the file, as it keeps the shard count, so a step added to one side only fails. The sixteen
-picture shards are one step in the proof: a shard is a way to spread the same tests over
-machines, and the proof runs them whole. The window's sound (`native-audio`) is not in the list:
-it needs ALSA's development files, stays a job of the release, and always runs there.
+to the file, as it keeps the shard count, so a step added to one side only fails. The picture
+tests are four steps of the proof, `gpu-tests-1` to `gpu-tests-4`, each `--shard N/4`: a shard
+is a way to spread the same tests over machines, so the proof's split need not be ci.yml's, and
+a test keeps that the four together hold every picture binary of the list exactly once. The
+window's sound (`native-audio`) is not in the list: it needs ALSA's development files, stays a
+job of the release, and always runs there.
 
 **Making a proof**, on the build server, in a checkout whose `HEAD` is the commit to release:
 
@@ -138,8 +140,8 @@ It refuses a dirty tree (a proof is of a tree as it is committed) and a Rust tha
 version the workflows pin. It checks the tree out clean, with `git archive`, into the target
 directory (`target/gate-proof/<tree>/`), so nothing of the checkout but the tree is tested, and
 runs every step there: `cargo xtask ci --no-gpu-tests` with `GAMECRAFT_REQUIRE_GPU=1` and
-`GAMECRAFT_REQUIRE_CLI=1`, the picture binaries and all the picture tests, `cargo xtask
-wasm-hash`, and `cargo deny` with the arguments the cargo-deny action gives it. Every step runs
+`GAMECRAFT_REQUIRE_CLI=1`, the picture binaries and the picture tests in four steps, `cargo
+xtask wasm-hash`, and `cargo deny` with the arguments the cargo-deny action gives it. Every step runs
 and its result is kept even when one fails; a step that follows a failed one is not run. A step
 that skipped itself for lack of an adapter, a tool or a file is a failure of the proof, never a
 pass: the tests fail instead of skipping, a proof with no tests where tests are due is refused,

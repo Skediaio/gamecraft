@@ -27,8 +27,9 @@ trap 'rm -f "$file"' EXIT
 # The fetch says on stderr why it failed (a ref that is not there): the job's log keeps it.
 if git fetch --quiet --depth=1 origin "refs/gate-proofs/$tree" \
     && git show "FETCH_HEAD:gate-proof.txt" > "$file"; then
-    # shellcheck disable=SC2086
-    if text=$($xtask gate-proof check "$file" --tree "$tree" 2>&1); then
+    # Only standard output is the sentence (one line): standard error is cargo's building and
+    # the faults of the proof, for the log.
+    if text=$($xtask gate-proof check "$file" --tree "$tree"); then
         good=true
         stood_in=$text
     fi

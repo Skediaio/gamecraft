@@ -5,7 +5,7 @@
 //! nothing cancels a run of the gate the release pipeline calls, and a job that tests the
 //! window on its own builds the command line its relay tests start.
 
-use crate::gate_proof::InCi;
+use crate::gate_proof::{InCi, Step};
 use crate::gpu_tests::SHARD_COUNT;
 use crate::workflow_expr::{Run, job_runs};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1093,7 +1093,11 @@ fn the_proof_s_list_is_the_gate_of_ci() {
                     step.job,
                     job
                 );
-                let mut env: Vec<String> = env_of(job, text);
+                let mut env: Vec<String> = env_of(job, text)
+                    .into_iter()
+                    // The pictures a shard keeps are an artefact of the runner, not of the gate.
+                    .filter(|pair| !pair.starts_with("GAMECRAFT_OUT_DIR="))
+                    .collect();
                 env.sort();
                 let mut mine: Vec<String> = step
                     .env
@@ -1105,40 +1109,6 @@ fn the_proof_s_list_is_the_gate_of_ci() {
                     env, mine,
                     "the environment ci.yml gives `{text}` and the proof's step differ"
                 );
-                listed.push(step.name.to_owned());
-            }
-            InCi::Shards => {
-                let runs = gate_runs(job);
-                let shards: Vec<&str> = runs
-                    .iter()
-                    .copied()
-                    .filter(|run| run.contains("gpu-tests --shard"))
-                    .collect();
-                assert_eq!(
-                    shards.len(),
-                    1,
-                    "ci.yml: the picture shards are one `run:` line with a matrix, not {}:\n{job}",
-                    shards.len()
-                );
-                let line = shards.first().copied().unwrap_or("");
-                assert!(
-                    line.starts_with(
-                        "./gpu-artifacts/xtask gpu-tests --shard ${{ matrix.shard }}/"
-                    ) && line.ends_with("--prebuilt gpu-artifacts"),
-                    "ci.yml: the picture shards run `{line}`"
-                );
-                let mut env: Vec<String> = env_of(job, line)
-                    .into_iter()
-                    .filter(|pair| !pair.starts_with("GAMECRAFT_OUT_DIR="))
-                    .collect();
-                env.sort();
-                let mut mine: Vec<String> = step
-                    .env
-                    .iter()
-                    .map(|(key, value)| format!("{key}={value}"))
-                    .collect();
-                mine.sort();
-                assert_eq!(env, mine, "the environment of the picture shards changed");
                 listed.push(step.name.to_owned());
             }
             InCi::DenyAction => {
@@ -1159,11 +1129,9 @@ fn the_proof_s_list_is_the_gate_of_ci() {
     {
         let block = block(CI, 2, job);
         for run in gate_runs(block) {
-            let in_list = steps.iter().any(|step| match &step.ci {
-                InCi::Run(text) => text == run,
-                InCi::Shards => run.contains("gpu-tests --shard"),
-                InCi::DenyAction => false,
-            });
+            let in_list = steps
+                .iter()
+                .any(|step| matches!(&step.ci, InCi::Run(text) if text == run));
             assert!(
                 in_list,
                 "ci.yml: `{job}` runs `{run}`, and the proof's list does not have it: a proof \
@@ -1183,13 +1151,9 @@ fn the_proof_s_list_is_the_gate_of_ci() {
     let hash = crate::gate_proof::list_hash(&steps);
     // Git's id of the list's text: 40 hex digits.
     assert!(hash.as_deref().is_ok_and(is_id_text), "{hash:?}");
-    // The text the hash is taken over: a step a line, the shards with one a shard.
+    // The text the hash is taken over: a step a line.
     let text = crate::gate_proof::list_text(&steps);
-    assert_eq!(
-        text.lines().count(),
-        steps.len() - 1 + SHARD_COUNT,
-        "{text}"
-    );
+    assert_eq!(text.lines().count(), steps.len(), "{text}");
 }
 
 fn is_id_text(text: &str) -> bool {
@@ -1197,4 +1161,148 @@ fn is_id_text(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+/// The picture tests of the proof: as many steps as the proof splits them into, each with its
+/// `--shard N/M`, and together exactly the picture binaries of `gpu_tests`, each once (the
+/// list of what is tested is the same on both sides; only the split differs). A proof that
+/// ran one shard of sixteen, or a binary twice, stood for a gate that was not run.
+#[test]
+fn the_picture_steps_of_the_proof_together_are_every_picture_binary_once() {
+    use crate::gpu_tests::{all as every_binary, shard_names};
+
+    let steps = crate::gate_proof::steps();
+    let picture: Vec<&Step> = steps
+        .iter()
+        .filter(|step| step.job == "gpu-tests")
+        .collect();
+    assert!(
+        picture.len() >= 2,
+        "the picture tests are {} step: they are the hours of the gate, and --jobs runs \
+         independent steps side by side",
+        picture.len()
+    );
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for step in &picture {
+        // `{gpu}/xtask gpu-tests --shard N/M --prebuilt {gpu}`
+        let words: Vec<&str> = step.command.split_whitespace().collect();
+        let n_m = words
+            .iter()
+            .position(|word| *word == "--shard")
+            .and_then(|at| words.get(at + 1))
+            .copied()
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} runs `{}`, which names no `--shard N/M`",
+                    step.name, step.command
+                )
+            });
+        let (n, m) = n_m
+            .split_once('/')
+            .unwrap_or_else(|| panic!("{}: `--shard {n_m}` is not `N/M`", step.name));
+        let (n, m): (usize, usize) = n
+            .parse()
+            .ok()
+            .zip(m.parse().ok())
+            .unwrap_or_else(|| panic!("{}: `--shard {n_m}` is not two numbers", step.name));
+        assert_eq!(
+            m,
+            picture.len(),
+            "{} is one of {} steps, and says {n_m}",
+            step.name,
+            picture.len()
+        );
+        let all = shard_names(m);
+        let mine = all
+            .get(
+                n.checked_sub(1)
+                    .filter(|index| *index < m)
+                    .unwrap_or(usize::MAX),
+            )
+            .unwrap_or_else(|| panic!("{}: shard {n_m} does not exist", step.name));
+        assert!(!mine.is_empty(), "{} runs no binary", step.name);
+        for name in mine {
+            *seen.entry(name.clone()).or_insert(0) += 1;
+        }
+        assert_eq!(
+            step.after,
+            ["gpu-build"],
+            "{} does not follow gpu-build",
+            step.name
+        );
+    }
+    for name in every_binary() {
+        assert_eq!(
+            seen.get(&name).copied().unwrap_or(0),
+            1,
+            "`{name}` is in the picture steps {} times: every picture binary exactly once",
+            seen.get(&name).copied().unwrap_or(0)
+        );
+    }
+    assert_eq!(
+        seen.len(),
+        every_binary().len(),
+        "the picture steps name binaries that are not in the list: {:?}",
+        seen.keys().collect::<Vec<_>>()
+    );
+}
+
+/// The hash of the list is taken over what runs too: a step's `command` on the build server,
+/// beside how ci.yml runs it. A command that changed while the hash stayed would let an old
+/// proof stand for a gate that is no longer run the same way.
+#[test]
+fn the_hash_of_the_list_follows_the_command_of_a_step() {
+    let steps = crate::gate_proof::steps();
+    let hash = crate::gate_proof::list_hash(&steps);
+    let mut changed = steps.clone();
+    let picture = changed
+        .iter_mut()
+        .find(|step| step.job == "gpu-tests")
+        .expect("a picture step");
+    picture.command.push(' ');
+    let other = crate::gate_proof::list_hash(&changed);
+    assert_ne!(hash, other, "a changed command kept the hash of the list");
+    let text = crate::gate_proof::list_text(&steps);
+    for step in &steps {
+        assert!(
+            text.contains(&step.command),
+            "the list's text does not name the command of `{}`",
+            step.name
+        );
+    }
+}
+
+/// Nothing a proof says is expanded into a shell line: the adapter's name and the toolchain
+/// are free text in a proof, and `${{ }}` in a `run:` is expanded before the shell reads it,
+/// so a quote or a `$(...)` in a proof would run on the runner. The proof's outputs reach the
+/// shell through `env:`, and are read as `"$NAME"`.
+#[test]
+fn what_a_proof_says_never_stands_in_a_shell_line() {
+    let proof = block(RELEASE, 2, "proof");
+    for line in proof.lines() {
+        let trimmed = line.trim_start();
+        let in_run = trimmed.starts_with("run:")
+            || (trimmed.starts_with('-')
+                && !trimmed.starts_with("- uses:")
+                && !trimmed.starts_with("- name:")
+                && !trimmed.starts_with("- id:"));
+        if in_run && (trimmed.contains("steps.proof.outputs") || trimmed.contains("stood_in")) {
+            panic!(
+                "release.yml: the proof's output is expanded into a shell line; pass it \\
+                 through `env:` and read `\"$STOOD_IN\":\\n{line}"
+            );
+        }
+    }
+    let summary = proof
+        .lines()
+        .find(|line| line.contains("GITHUB_STEP_SUMMARY"))
+        .unwrap_or_else(|| panic!("no summary of the proof:\\n{proof}"));
+    assert!(
+        summary.contains("\"$STOOD_IN\""),
+        "the summary reads the proof's sentence from the environment:\\n{summary}"
+    );
+    assert!(
+        proof.contains("STOOD_IN: ${{ steps.proof.outputs.stood_in }}"),
+        "the sentence is passed through `env:`:\\n{proof}"
+    );
 }
