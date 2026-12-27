@@ -10,6 +10,15 @@
 //! A collider the main physics holds is shared with it, never built twice: the shape of a mesh
 //! wall is one piece of memory in both. In a world whose physics holds none (nothing moves in
 //! it) the shape is built here, once for each solid while it is near.
+//!
+//! **The edge of the world stands here** as it stands in the walk: a character's centre stays
+//! inside the terrain square (`motion::Surroundings::clamp_horizontal`), so a body's middle
+//! stays inside it too. The choice of a fall and its swing refuse a place whose middle is
+//! beyond the square, and along a border within reach of a body a wall stands just outside
+//! the ground ([`FallWorld::lay_ground`]), from a metre under its lowest sample to
+//! [`WALL_ABOVE_M`] over its highest: a body may lie with its head over the edge, and never
+//! go over it. Until 2026-12-27 nothing held it: a body whose middle went beyond the last
+//! cell fell to [`crate::FALL_FLOOR_M`], a kilometre down, and settled for 857 ticks.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,6 +39,13 @@ const BODY_FRICTION: f64 = 0.8;
 const MOVES_A_BODY_KG: f64 = 40.0;
 /// The bit of the body numbers of the ground's tiles: no entity has such an id.
 const TILE_BIT: u64 = 1 << 61;
+/// The bit of the body numbers of the four walls at the borders of the terrain.
+const WALL_BIT: u64 = 1 << 60;
+/// How thick a wall at a border is, metres: it stands just outside the ground.
+const WALL_THICK_M: f64 = 0.1;
+/// How far a wall reaches over the highest sample of the terrain, metres: more than a body
+/// stood on its end is tall, so nothing tips over it.
+const WALL_ABOVE_M: f64 = 2.0;
 /// Most tiles of the ground along one side of the reach of a body: past it the ground there is
 /// not in this world (cells of a few centimetres).
 const MAX_TILES_ACROSS: i64 = 8;
@@ -78,6 +94,12 @@ pub(crate) struct FallWorld {
     next_tile: u64,
     /// The ground the tiles were made from.
     ground: Option<Arc<HeightField>>,
+    /// The walls at the four borders of the ground (west, east, north, south), where they stand.
+    walls: [Option<EntityId>; 4],
+    /// The tick each settling body was let go at: what bounds its settling
+    /// ([`crate::collapse::SETTLING_TICKS_MAX`]). Derived, like all of this world: the records
+    /// keep the boxes.
+    since: BTreeMap<EntityId, u64>,
 }
 
 impl FallWorld {
@@ -160,13 +182,18 @@ impl FallWorld {
                 for tile in self.tiles.values() {
                     physics.remove_ground(*tile);
                 }
+                for wall in self.walls.into_iter().flatten() {
+                    physics.remove(wall);
+                }
             }
             self.tiles.clear();
+            self.walls = [None; 4];
             self.ground = around.heights.cloned();
         }
         let Some(field) = around.heights else {
             return;
         };
+        self.lay_walls(field, at);
         let side = field.cell_m() * (2 * PATCH_CELLS) as f64;
         let [x0, z0] = field.min();
         let tile = |v: f64, from: f64| ((v - from) / side).floor();
@@ -202,6 +229,79 @@ impl FallWorld {
                     self.next_tile = self.next_tile.saturating_add(1);
                     self.tiles.insert((i, j), id);
                 }
+            }
+        }
+    }
+
+    /// Puts a wall just outside every border of `field` that lies within reach of `at` and
+    /// stands here yet ([module docs](self)): one cuboid a border, its inner face on the
+    /// border, from a metre under the ground's lowest sample to [`WALL_ABOVE_M`] over its
+    /// highest. West, east, north, south.
+    fn lay_walls(&mut self, field: &HeightField, at: [f64; 3]) {
+        if !at.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        if !(x0 <= x1 && z0 <= z1) {
+            return;
+        }
+        let (low, high) = field.height_range();
+        let (low, high) = (f64::from(low) - 1.0, f64::from(high) + WALL_ABOVE_M);
+        if !(low.is_finite() && high.is_finite() && high > low) {
+            return;
+        }
+        let t = WALL_THICK_M;
+        let half_high = 0.5 * (high - low);
+        let middle_y = 0.5 * (low + high);
+        let (middle_x, middle_z) = (0.5 * (x0 + x1), 0.5 * (z0 + z1));
+        // Each wall runs on to the outer face of the two it meets, so the corners are closed.
+        let (half_x, half_z) = (0.5 * (x1 - x0) + 2.0 * t, 0.5 * (z1 - z0) + 2.0 * t);
+        // How far `at` is from each border, within the border's length and a reach.
+        let reach = FALL_REACH_M + 1.0;
+        let along_x = at[0] >= x0 - reach && at[0] <= x1 + reach;
+        let along_z = at[2] >= z0 - reach && at[2] <= z1 + reach;
+        let walls = [
+            (
+                at[0] - x0,
+                along_z,
+                [x0 - 0.5 * t, middle_y, middle_z],
+                [0.5 * t, half_high, half_z],
+            ),
+            (
+                x1 - at[0],
+                along_z,
+                [x1 + 0.5 * t, middle_y, middle_z],
+                [0.5 * t, half_high, half_z],
+            ),
+            (
+                at[2] - z0,
+                along_x,
+                [middle_x, middle_y, z0 - 0.5 * t],
+                [half_x, half_high, 0.5 * t],
+            ),
+            (
+                z1 - at[2],
+                along_x,
+                [middle_x, middle_y, z1 + 0.5 * t],
+                [half_x, half_high, 0.5 * t],
+            ),
+        ];
+        for (side, (off, along, centre, half)) in walls.into_iter().enumerate() {
+            let Some(slot) = self.walls.get_mut(side) else {
+                continue;
+            };
+            if slot.is_some() || !along || off > reach {
+                continue;
+            }
+            let physics = self.physics.get_or_insert_with(Physics::new);
+            let id = EntityId(WALL_BIT | side as u64);
+            let pose = Pose {
+                position: centre,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            if physics.add_fixed_cuboid(id, pose, half, material()).is_ok() {
+                *slot = Some(id);
             }
         }
     }
@@ -268,6 +368,7 @@ impl FallWorld {
     }
 
     /// Puts the body of `id` here as a dynamic box.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn let_go(
         &mut self,
         id: EntityId,
@@ -276,11 +377,12 @@ impl FallWorld {
         mass_kg: f64,
         velocity: Velocity,
         groups: Groups,
+        tick: u64,
     ) -> bool {
         let physics = self.physics.get_or_insert_with(Physics::new);
         physics.remove(id);
         let half = size.map(|v| 0.5 * v);
-        physics
+        let let_go = physics
             .add_dynamic(
                 id,
                 pose,
@@ -291,7 +393,17 @@ impl FallWorld {
             )
             .and_then(|()| physics.set_groups(id, groups))
             .and_then(|()| physics.pass_others(id))
-            .is_ok()
+            .is_ok();
+        if let_go {
+            self.since.insert(id, tick);
+        }
+        let_go
+    }
+
+    /// For how many ticks the body `id` has been settling since it was let go
+    /// ([`Self::let_go`]); `None` for one that is not a box here.
+    pub(crate) fn settling_for(&self, id: EntityId, tick: u64) -> Option<u64> {
+        self.since.get(&id).map(|since| tick.saturating_sub(*since))
     }
 
     /// Whether the body of `id` is a box here.
@@ -310,6 +422,7 @@ impl FallWorld {
 
     /// Takes the box of `id` out.
     pub(crate) fn take(&mut self, id: EntityId) {
+        self.since.remove(&id);
         if let Some(physics) = self.physics.as_mut() {
             physics.remove(id);
         }
@@ -397,4 +510,60 @@ fn put(physics: &mut Physics, around: &Around<'_>, id: EntityId, entity: &Entity
         let _ = physics.set_groups(id, (around.groups_of)(entity));
     }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The settling's clock: it starts when a body is let go and ends when it is taken out,
+    /// so a body that is let go again after it rested or floated settles from then.
+    #[test]
+    fn the_settling_counts_from_the_let_go() {
+        let mut world = FallWorld::default();
+        let pose = Pose {
+            position: [0.0, 0.1, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let size = [0.5, 1.7, 0.2];
+        assert!(world.let_go(
+            EntityId(7),
+            pose,
+            size,
+            80.0,
+            Velocity::default(),
+            Groups::EVERYWHERE,
+            100
+        ));
+        assert_eq!(world.settling_for(EntityId(7), 100), Some(0));
+        assert_eq!(world.settling_for(EntityId(7), 699), Some(599));
+        assert_eq!(world.settling_for(EntityId(7), 700), Some(600));
+        assert_eq!(
+            world.settling_for(EntityId(8), 700),
+            None,
+            "a body that is not here"
+        );
+        world.take(EntityId(7));
+        assert_eq!(
+            world.settling_for(EntityId(7), 700),
+            None,
+            "taken out: no clock"
+        );
+        assert!(world.let_go(
+            EntityId(7),
+            pose,
+            size,
+            80.0,
+            Velocity::default(),
+            Groups::EVERYWHERE,
+            650
+        ));
+        assert_eq!(
+            world.settling_for(EntityId(7), 700),
+            Some(50),
+            "let go again: from then"
+        );
+        world.clear();
+        assert_eq!(world.settling_for(EntityId(7), 900), None);
+    }
 }

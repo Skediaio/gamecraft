@@ -4,8 +4,12 @@
 //! gives `None`, and the fall's own world lays no tile there). Until 2026-12-27 nothing held
 //! a box of a fall whose middle went beyond the last cell: it fell to [`gamecraft_sim::FALL_FLOOR_M`],
 //! a kilometre down, and settled for 857 ticks before the floor ended it; and nothing ended
-//! a settling that never came to rest. These tests measure every case by count (the ticks
-//! until it rests, where it ends) and hold the settling to a cap.
+//! a settling that never came to rest. Now the edge of the world stands where it stands for a
+//! walking character: its middle stays inside the terrain square (the choice and the swing
+//! refuse a place beyond it, and a wall stands just outside the ground in the fall's world),
+//! and a settling is bounded ([`gamecraft_sim::collapse::SETTLING_TICKS_MAX`]). These tests
+//! measure every case by count (the ticks until it rests, where it ends, what a tick looks
+//! at) and hold the settling to the cap.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,10 +18,14 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_math::{Portable, deg_to_rad};
+use std::time::Instant;
+
+use gamecraft_math::{DQuat, DVec3, Portable, deg_to_rad};
 use gamecraft_sim::Sim;
-use gamecraft_sim::collapse::FallStage;
-use gamecraft_world::{Terrain, TerrainSource, World};
+use gamecraft_sim::collapse::{FallStage, SETTLING_TICKS_MAX};
+use gamecraft_world::{
+    Body, Component, EntityDraft, Shape, ShapeKind, Terrain, TerrainSource, World,
+};
 
 use crate::common;
 
@@ -29,9 +37,6 @@ const EDGE_M: f64 = 0.5 * SIZE_M;
 
 /// Most ticks a scene is stepped before it is called endless.
 const MOST_TICKS: u64 = 6_000;
-
-/// Most ticks a body may take to come to rest from the shot: the cap the settling will have.
-const SETTLING_TICKS_MAX: u64 = 600;
 
 /// A case: its name, the slope of its ground (0: flat), the way the body faces (towards the
 /// edge), and how far inside the edge its feet stand when it is shot (negative: beyond it).
@@ -45,9 +50,12 @@ struct Case {
 
 /// The cases: at each of the four edges and the corner on flat ground, with the head beyond
 /// the edge (the feet 1.2 m inside it: the box is 1.74 m long), with the middle beyond it
-/// (the feet 0.5 m inside) and with the feet just beyond it; and the same three distances on
+/// (the feet 0.5 m inside) and with the feet just beyond it (a walking character's centre
+/// is kept inside the terrain square, so it stands at the edge); the same three distances on
 /// a slope of 10 degrees down to the east edge. The body faces the edge and is shot from
-/// behind, so it falls towards it.
+/// behind, so it falls towards it. No body can start wholly beyond the edge: a character
+/// is kept inside the square, a swing is stopped at it, and a take-over keeps a corpse where
+/// it lies over what the document says of its place.
 fn cases() -> Vec<Case> {
     let mut out = Vec::new();
     for (name, facing) in [
@@ -144,19 +152,29 @@ struct Seen {
     /// The tick the body came to rest at, from the shot; `None` when it did not within
     /// [`MOST_TICKS`].
     rested: Option<u64>,
-    /// The ticks it spent settling.
+    /// The ticks it spent settling, and how long they took.
     settling: u64,
+    settling_s: f64,
     /// Where its entity ended.
     at: [f64; 3],
     /// Its stage at the end.
     stage: FallStage,
+    /// The deepest any corner of its box lies under the ground under it, metres (0 when none
+    /// does), and whether the whole box lies inside the terrain square.
+    deepest: f64,
+    inside: bool,
     /// The state hash at the end.
     hash: u64,
+    /// The state hash at the end of a copy of the simulation taken at the tick `copy_at`
+    /// after the shot and stepped on (`None`: no copy was taken).
+    copy_hash: Option<u64>,
 }
 
 /// The death of the body of `case`: shot from behind in the first tick, then stepped until
-/// it rests (and says so) or for [`MOST_TICKS`] ticks.
-fn watch(case: &Case) -> Seen {
+/// it rests (and said so) or for [`MOST_TICKS`] ticks. `half_way` sees the simulation at the
+/// tick `copy_at` after the shot and may keep a copy of it; the copy is stepped on and its
+/// hash is returned beside the original's.
+fn watch(case: &Case, copy_at: Option<u64>) -> Seen {
     let mut world = ground(case.slope_deg);
     let (man, gun) =
         common::a_man_shot_from_behind(&mut world, at_the_edge(case), yaw_facing(case.facing));
@@ -166,19 +184,27 @@ fn watch(case: &Case) -> Seen {
     sim.fire(gun, Some(yaw_facing(case.facing)), Some(0.0))
         .unwrap();
     let mut settling = 0u64;
+    let mut settling_s = 0.0f64;
     let mut rested = None;
     let mut ticks = 0u64;
+    let mut copy = None;
     while ticks < MOST_TICKS {
+        let start = Instant::now();
         sim.step(1);
+        let took = start.elapsed().as_secs_f64();
         ticks += 1;
         let stage = sim.fallen(man).map_or(FallStage::Resting, |f| f.stage);
         if stage == FallStage::Settling {
             settling += 1;
+            settling_s += took;
         }
         if rested.is_none() && stage == FallStage::Resting {
             rested = Some(ticks);
         }
-        if ticks > 3_000
+        if Some(ticks) == copy_at {
+            copy = Some(sim.clone());
+        }
+        if ticks > 2_000
             || sim
                 .fallen(man)
                 .is_some_and(|f| f.stage == FallStage::Resting && f.rested)
@@ -186,48 +212,126 @@ fn watch(case: &Case) -> Seen {
             break;
         }
     }
+    let fallen = sim.fallen(man);
+    let (deepest, inside) = fallen.map_or((0.0, true), |f| depth_and_room(&sim, f));
+    let copy_hash = copy.map(|mut copy| {
+        for _ in ticks..MOST_TICKS {
+            copy.step(1);
+            if copy
+                .fallen(man)
+                .is_some_and(|f| f.stage == FallStage::Resting && f.rested)
+            {
+                break;
+            }
+        }
+        copy.state_hash()
+    });
     Seen {
         rested,
         settling,
+        settling_s,
         at: sim
             .world()
             .entity(man)
             .map_or([f64::NAN; 3], |e| e.position),
-        stage: sim.fallen(man).map_or(FallStage::Resting, |f| f.stage),
+        stage: fallen.map_or(FallStage::Resting, |f| f.stage),
+        deepest,
+        inside,
         hash: sim.state_hash(),
+        copy_hash,
     }
 }
 
-/// Every case measured, printed: the ticks until it rests, how deep it ends, and its stage.
-fn measure() -> Vec<(Case, Seen)> {
+/// How deep the lowest corner of the box of `fallen` lies under the ground under it (0 when
+/// none does), and whether its every corner lies inside the terrain square.
+fn depth_and_room(sim: &Sim, fallen: &gamecraft_sim::collapse::Fallen) -> (f64, bool) {
+    let heights = sim.heights();
+    let centre = DVec3::from_array(fallen.pose.position);
+    let turn = DQuat::from_array(fallen.pose.rotation);
+    let half = DVec3::from_array(fallen.size) * 0.5;
+    let mut deepest = 0.0f64;
+    let mut inside = true;
+    for n in 0..8u8 {
+        let sign = |bit: u8| if n & bit == 0 { -1.0 } else { 1.0 };
+        let corner = centre + turn * (half * DVec3::new(sign(1), sign(2), sign(4)));
+        if let Some(h) = heights {
+            let [x0, z0] = h.min();
+            let [x1, z1] = h.max();
+            inside &= x0 - 0.05 <= corner.x
+                && corner.x <= x1 + 0.05
+                && z0 - 0.05 <= corner.z
+                && corner.z <= z1 + 0.05;
+            if let Some(ground) = h.height_at(corner.x, corner.z) {
+                deepest = deepest.max(ground - corner.y);
+            }
+        }
+    }
+    (deepest, inside)
+}
+
+/// A death well inside the map, for comparison: the man at the origin of the flat world,
+/// facing north and shot from behind.
+fn inside_the_map() -> Seen {
+    let case = Case {
+        name: "inside the map".to_string(),
+        slope_deg: 0.0,
+        facing: [0.0, -1.0],
+        back: EDGE_M,
+    };
+    watch(&case, None)
+}
+
+/// Every case measured, and the one from inside the map beside them.
+type Measured = (Vec<(Case, Seen)>, Seen);
+
+/// Every case measured, printed: the seen of each, then the one from inside the map.
+fn measure() -> Measured {
+    let inside = inside_the_map();
     let mut out = Vec::new();
     for case in cases() {
-        let seen = watch(&case);
+        let seen = watch(&case, Some(20));
         println!(
-            "{}: rested at tick {:?} after {} ticks settling, at {:.2} m deep ({:.1}, {:.1}), {}",
+            "{}: rested at tick {:?} after {} ticks settling ({:.0} us a tick), at {:.2} m deep \
+             ({:.1}, {:.1}), the box {:.3} m at its deepest, {}: {}",
             case.name,
             seen.rested,
             seen.settling,
+            if seen.settling > 0 {
+                seen.settling_s * 1e6 / seen.settling as f64
+            } else {
+                0.0
+            },
             seen.at[1],
             seen.at[0],
             seen.at[2],
+            seen.deepest,
+            if seen.inside {
+                "inside the square"
+            } else {
+                "beyond the square"
+            },
             match seen.stage {
                 FallStage::Resting => "resting",
                 FallStage::Settling => "still settling",
                 FallStage::Falling => "still falling",
                 FallStage::Floating => "floating",
-            }
+            },
         );
         out.push((case, seen));
     }
-    out
+    println!(
+        "inside the map: rested at tick {:?} after {} ticks settling, the box {:.3} m at its \
+         deepest",
+        inside.rested, inside.settling, inside.deepest
+    );
+    (out, inside)
 }
 
 /// A body over the edge of the world rests within the cap, like a body on the ground: at
 /// each of the four edges and the corner, on flat ground and on a slope down to the edge.
 #[test]
 fn a_body_over_the_edge_of_the_world_rests_within_the_cap() {
-    let all = measure();
+    let (all, _) = measure();
     let mut wrong = Vec::new();
     // The cap counts from the tick the body is let go, after its swing (54 ticks at most).
     let most = SETTLING_TICKS_MAX + 60;
@@ -239,4 +343,98 @@ fn a_body_over_the_edge_of_the_world_rests_within_the_cap() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// No part of a body at the edge sinks into the ground more than the settling lets one sink
+/// well inside the map, and the whole of it stays inside the terrain square.
+#[test]
+fn no_part_of_it_sinks_into_the_ground_or_leaves_the_world() {
+    let (all, inside) = measure();
+    let mut wrong = Vec::new();
+    for (case, seen) in &all {
+        if seen.deepest > inside.deepest + 0.05 {
+            wrong.push(format!(
+                "{}: {:.3} m at its deepest against {:.3} inside the map",
+                case.name, seen.deepest, inside.deepest
+            ));
+        }
+        if !seen.inside {
+            wrong.push(format!("{}: a corner beyond the terrain square", case.name));
+        }
+        if !seen.at.iter().all(|v| v.is_finite()) {
+            wrong.push(format!(
+                "{}: ended at {:?}, not a place",
+                case.name, seen.at
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// The same scene comes to the same state twice, and a copy taken while the body settles
+/// ends the same as the original.
+#[test]
+fn the_same_twice_and_a_copy_half_way_ends_the_same() {
+    let mut wrong = Vec::new();
+    for (case, seen) in measure().0 {
+        let again = watch(&case, None);
+        if again.hash != seen.hash {
+            wrong.push(format!("{}: the state differs the second time", case.name));
+        }
+        match seen.copy_hash {
+            Some(hash) if hash == seen.hash => {}
+            Some(_) => wrong.push(format!("{}: the copy ends elsewhere", case.name)),
+            None => wrong.push(format!("{}: no copy was taken", case.name)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("; "));
+}
+
+/// What the rest of the simulation meets beyond the edge, measured: a character that walks
+/// at the edge, and a crate of the physics put just beyond it. Printed, asserted only where
+/// the rule of the walk is written down (`Sim`'s rule 8: the centre stays inside the terrain
+/// square). A vehicle's body is a crate's in the physics.
+#[test]
+fn what_the_rest_meets_beyond_the_edge() {
+    // A character walking east at the edge for five seconds.
+    let mut world = ground(0.0);
+    let walker = common::add_character(&mut world, [EDGE_M - 2.0, 0.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.set_input(walker, common::walk(270.0)).unwrap();
+    sim.step(300);
+    let at = common::pos(&sim, walker);
+    println!("a character walking at the east edge for 300 ticks is at {at:?}");
+    assert!(
+        at[0] <= EDGE_M,
+        "the centre stays inside the terrain square"
+    );
+
+    // A crate of the physics half a metre beyond the east edge, dropped from a metre up.
+    let mut world = ground(0.0);
+    let crate_id = world
+        .add_entity(EntityDraft {
+            name: "crate".into(),
+            position: [EDGE_M + 0.5, 1.0, 0.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.0; 3],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    for ticks in [60, 300, 1_000] {
+        while sim.tick() < ticks {
+            sim.step(1);
+        }
+        let at = sim
+            .world()
+            .entity(crate_id)
+            .map_or([f64::NAN; 3], |e| e.position);
+        println!("a crate put beyond the east edge is at {at:?} after {ticks} ticks");
+    }
 }
