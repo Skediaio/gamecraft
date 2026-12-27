@@ -31,8 +31,10 @@ pub const LIFT_M: f64 = 0.004;
 pub const ROAD_MAX_LIFT_M: f64 = 0.95;
 
 /// From what depth a cell is drawn as water, metres: a thinner film shows only as the damp
-/// ground under it.
-pub const DRAW_AT_M: f64 = 0.005;
+/// ground under it. The number is the world's ([`gamecraft_world::limits::RUNOFF_DRAWN_M`]):
+/// the simulation lets water that is placed take the place of a cell that holds less, and
+/// may not depend on the renderer.
+pub const DRAW_AT_M: f64 = gamecraft_world::limits::RUNOFF_DRAWN_M;
 
 /// The lower bound of each band of soaked ground, metres of wetness (0 to 1). The bands lie
 /// one over the other: the ground is in every band whose bound its soak is over.

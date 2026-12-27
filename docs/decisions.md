@@ -8,6 +8,119 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: Water that is placed is never kept out by a film, and a rule that lets films sleep is refused
+
+On a large impermeable map under full rain the water layer is at its cap within seconds
+(2 s on 8 km of asphalt: a visit of the rain gives the rain of a whole sweep), and from then on
+it is a layer of films of 2 to 5 mm over 0.8 % of the map. Two things were wrong with that, and
+`water.pour` answered `Full` while a spring's water was counted as refused: a game master
+could not place a pond while it rained.
+
+**Taken:** a full layer makes room for water that is placed. When a pour, a source or the
+document's cells at a take-over need a cell the layer does not hold, the cell that holds the
+least water under the drawn depth (5 mm) gives way, ties to the lower index; its water and what
+its soil held count as `evaporated_m3`, and the ledger closes. At most 256 cells give way in a
+step; never the cell a source stands on, nor one the step gave to; the candidates are found in
+one pass over the cells a step (a first build passed over the cells once per cell and made
+the worst step 5.5 s; the one pass makes it 28 ms). The flow makes room the same way for a cell
+it makes out of water that holds the drawn depth or more. Which cells are made is decided
+after the share-out, by what each would receive, the most water first, ties to the lower index:
+the first, as many as the layer has room for, whatever they would hold; the next up to the 256
+take the place of the least films, and only while the cell would hold more than the film it
+displaces. That second condition is a decision of the developer's (2026-12-27), on three
+variants measured against the oracle (the same pour of 50 m3 and spring of 1 m3/s on the same
+flat ground, the rain off: 145 cells over the drawn depth, 67 m3, 7 cm deep at 20 s):
+
+| the criterion for a cell the flow makes in a full layer | the case's world (8 km, rain) | the pond at 20 s |
+|---|---|---|
+| A. the giver holds the drawn depth; no more | 256 films a step go under the rain; the layer becomes 0.01 to 10 mm | 33 cells, 7.6 cm, but 26.8 of 70 m3 left: the pond leaks into the films round it, which give way with its water |
+| B. A, and the new cell receives the drawn depth or more | unchanged | one column, 18 cm over 33 cells |
+| **C. A, and the new cell would hold more than the film it displaces** (taken) | unchanged, bit for bit: 0 give way | 54 cells, 9.8 cm, 71 m3 whole; 87 cells at 100 s |
+
+C is taken: the pond is flat and whole, and the case's world does not change. Its cost is that
+the pond spreads slower than in a layer that is not full, and comes to rest on fewer cells,
+until the rain's own films stop filling the cap (card `rainlumps`). The rain's visits and the
+flow out of films are refused as before. Nothing that decides which cell gives way outlives the
+call that decides (a pour looks for itself, over the cells as they stand; a joiner, a kept run
+and a replay get the same layer to the bit, whether they arrive right after a step or between
+a pour and the step). A cell the layer has room for is always made; no cell is made over the
+cap when the films run out. The drawn depth is a
+constant of `gamecraft-world` (`RUNOFF_DRAWN_M`), since the simulation may not depend on the
+renderer; the renderer's `DRAW_AT_M` is that constant.
+
+**Weighed and refused:** a rule that a film under the drawn depth sleeps (is not looked at by
+the flow unless it or a neighbour holds 5 mm). It reached 1.23 ms a step in the case (from
+4.5), but rain would stand up to 5 mm deep on every slope and not run off, and tyres would lose
+grip for longer; and it wins 3 ms in the most extreme world only. The step costs about 4.5 ms
+every third tick there: good enough. It would also have moved the five pins and two of the 113
+wasm-check scenes.
+
+No pin moves with the rule taken: the pins' worlds never reach the cap. Open still, and its
+own card (`rainlumps`): the rain itself fills the cap in 2 s, and 92 % of it is refused.
+
+
+The entry of 2026-12-26 below, *The water layer steps over its cells in arrays*, left the
+films for a card of their own. The case, counted and timed stage by stage in
+`tests/it/runoff_cost.rs` (with the `profile` feature): the layer full at its 32,768 cells
+under rain on 8 km of asphalt, 15 s in, holding 1.1 to 16.4 mm (49 cells under the film, 126
+deep enough to be drawn, 32,593 between the two), moved 26,091 thimblefuls a step and went
+through its cells four times to do it: copied out of the map of cells, their neighbours
+found, written back, and gone through again for the empty ones, 131,072 cell passes. In a
+test build on one build machine that was about 6 ms a step while this was measured, and 8 to
+10 under a heavier load (the 10 ms of the entry below): the faces 3.2 ms, the copy out 0.7,
+the write back 0.7, the transfers 0.6, the neighbours 0.4, the rain 0.2, the soak and the dry
+0.2, and the sweep for the empty ones 0.2.
+
+- **The step keeps its arrays from one step to the next** (`Arrays`), and `Arrays::kept` says
+  whether they are the layer's cells as the map of cells holds them. A step that finds them
+  so takes them as they are: it does not copy the map out and does not find the neighbours
+  again. A layer at its cap under rain is so at every step: the rain makes no cell and none
+  leaves, only the water moves.
+- **The cells given to since are read again, one by one.** The sources, the rain, a pour and
+  the document name the cell they gave to (`Arrays::touched`), and the step looks each up once
+  where the arrays are kept. Whatever else changes the cells, their ground or what they keep
+  of their faces lets the arrays go: a take-over, ground that moved, a regrid, a step that
+  made or emptied a cell. The next step copies out and links as before, once.
+- **The flow looks at the cells that can give or be given to only** (`Work::flowed`): those
+  that hold the film or more, and those beside one that does. A cell with less gives nothing
+  over a face, and is given nothing by a neighbour that holds less than the film too, so no
+  face of it is looked at; it soaks and dries as before. In the drying of the case, as the
+  films fall below the film one by one, the faces fell from 1.5 to 0.6 ms a step.
+- **The empty cells leave as they are written back.** The pass that writes the cells back
+  notes those left with neither water nor soak, and they are removed by their index: nearly
+  always none, and the map is not gone through again. One pass that soaked and dried in the
+  map was tried in their place and was slower, 1.4 ms against 0.8 for the soak and the write
+  back as they were; the two passes stay.
+- **A visit of the rain on ground the layer is too full for is refused where it stands**, as
+  `offer` would refuse it after reading the ground a second time; the ledger and the revision
+  count it as before.
+- **A face known to be ground is left alone when the layer is full**, before its place is
+  worked out. One not looked at yet is looked at once, to know whether it is a drop, and a
+  drop spills as ever.
+- **A flux is two words and where the water goes**, 32 bytes where it was 128 and carried the
+  cell it made: the cells a step makes are a list of their own, and a flux names its place in
+  it.
+- **Bit for bit.** No arithmetic changed, nor its order, and what was left out could not change
+  a bit. The five pins of `tests/it/runoff_pins.rs` print the numbers they did, and the wasm
+  hashes are as they were.
+- **Counted** (the gate in the cost test, beside the one of 2026-12-26): a step of the full
+  layer under rain passes over 32,768 cells, once; it was 131,072, four times. The flow looks
+  at 32,728 of them, the 40 under the film beside none over it excepted; the fluxes are the
+  same 26,091 over 100 steps, the faces looked at 104,830 for 104,960. The rain's 256 visits
+  are the step's 256 lookups, and nothing is probed.
+- **Timed**, the step before and the step after in turns on one build machine, five runs of
+  100 steps each, twice before and once after, under the same load: the middle of a step went
+  from 5.9 to 6.3 ms to 4.4 to 4.8, the least from 5.9 to 4.4, a quarter less. What is left is
+  the faces (3.0 ms: 26,000 square roots and fluxes), the write back (0.6), the transfers
+  (0.6) and the rain (0.2).
+- **Not done here: the films, and the cap.** The step is still in proportion to the cells,
+  however little each holds. And on a large map the cap is a problem of its own: a visit of
+  the rain gives the rain of a whole sweep, 16 mm on 8 km, so full rain fills the layer in
+  2 s, after which it holds 0.8 % of the terrain's cells and refuses 92 % of the rain, a pour
+  anywhere else (`Full`) and all of a spring's water. Two rules that would change results are
+  set out in the report of the card, with what each would cost and move; the developer
+  decides.
+
 ### 2026-12-27: A release takes over the proof of the gate the build server ran on the same tree
 
 A release run repeated on GitHub the whole gate (about 280 of 450 job minutes) that the build
