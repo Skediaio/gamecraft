@@ -406,11 +406,7 @@ fn clips_of(
     let mut clips: Vec<gamecraft_world::ModelClip> = said
         .animations
         .iter()
-        .map(|a| gamecraft_world::ModelClip {
-            name: a.name.clone(),
-            duration_s: a.duration_s,
-            loops: a.looped,
-        })
+        .map(gamecraft_project::clip_falls::clip_of)
         .collect();
     // The list beside the model, when there is a readable one: a broken one leaves the file's
     // clips as they are.
@@ -425,6 +421,13 @@ fn clips_of(
             name: recipe.name.clone(),
             duration_s: 0.0,
             loops: recipe.options.loop_.unwrap_or(false),
+            // Its last key is where the clip was built: the body is laid in the engine's box.
+            fall: recipe
+                .fall
+                .clone()
+                .unwrap_or_default()
+                .of_clip(&recipe.name, 0.0, None)
+                .map(Box::new),
         };
         match clips.iter_mut().find(|c| c.name == recipe.name) {
             Some(own) => *own = made,
@@ -636,6 +639,11 @@ fn animations_json(s: &ModelSummary) -> Value {
                     // nothing of it (the row's shape is otherwise as it always was).
                     if let (Some(get_up), Some(object)) = (a.get_up, row.as_object_mut()) {
                         object.insert("get_up".to_string(), get_up.to_json());
+                    }
+                    // A fall says what it answers and the box its body lies in.
+                    if let (Some(fall), Some(object)) = (&a.fall, row.as_object_mut()) {
+                        let fall = gamecraft_project::clip_falls::fall_json(fall);
+                        object.insert("fall".to_string(), fall);
                     }
                     // And a clip that reloads a weapon says when its hand holds which part.
                     if !a.left_hand.is_empty()

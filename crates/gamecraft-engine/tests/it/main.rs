@@ -15,6 +15,7 @@ mod bodies;
 mod cables;
 mod carry;
 mod clock_cmds;
+mod collapse_cmds;
 mod colliders;
 mod combat_cmds;
 #[path = "../common/mod.rs"]

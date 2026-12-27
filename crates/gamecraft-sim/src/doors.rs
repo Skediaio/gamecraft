@@ -322,16 +322,29 @@ impl Sim {
                 continue;
             };
             let posture = self.posture_or_default(id);
-            let disc = gamecraft_world::Disc {
-                centre: entity.position,
-                radius_m: character.radius_m,
-                height_m: posture.collider_height(character),
-            };
-            if sweep_meets_from(door, &mind.closed, &mind.panel, from_deg, to_deg, disc) {
+            // A body that fell is met along the box it lies in.
+            let discs = self.fallen_discs(id).unwrap_or_else(|| {
+                vec![gamecraft_world::Disc {
+                    centre: entity.position,
+                    radius_m: character.radius_m,
+                    height_m: posture.collider_height(character),
+                }]
+            });
+            if discs.into_iter().any(|disc| {
+                sweep_meets_from(door, &mind.closed, &mind.panel, from_deg, to_deg, disc)
+            }) {
                 return Some(id);
             }
         }
         None
+    }
+
+    /// The doors whose panel is on its swing.
+    pub(crate) fn doors_moving(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.doors
+            .iter()
+            .filter(|(_, mind)| mind.angle != mind.target)
+            .map(|(id, _)| *id)
     }
 
     /// Puts every panel to rest at its closed pose in the running world, as the document

@@ -203,6 +203,108 @@ pub fn rigid_plank() -> Vec<u8> {
     plank(json!({"name": "Plank", "mesh": 0}), &[])
 }
 
+/// A rigid box of `size` metres with its base at the origin, centred on x and z, in a `colour`
+/// (sRGB, 0 to 1): a railing, a wall, a stair, a step. One node, no skin, one material.
+pub fn rigid_box(size: [f32; 3], colour: [f32; 3]) -> Vec<u8> {
+    let [w, h, d] = size;
+    let (x0, x1, z0, z1) = (-0.5 * w, 0.5 * w, -0.5 * d, 0.5 * d);
+    let corners: [[f32; 3]; 8] = [
+        [x0, 0.0, z0],
+        [x1, 0.0, z0],
+        [x1, h, z0],
+        [x0, h, z0],
+        [x0, 0.0, z1],
+        [x1, 0.0, z1],
+        [x1, h, z1],
+        [x0, h, z1],
+    ];
+    rigid_of(&corners, colour, "Box")
+}
+
+/// A rigid wedge of `size` metres with its base at the origin: a slope that rises along +x from
+/// the ground at `x0` to `h` at `x1`, as wide as `size.z` and as long as `size.x`.
+pub fn rigid_wedge(size: [f32; 3], colour: [f32; 3]) -> Vec<u8> {
+    let [w, h, d] = size;
+    let (x0, x1, z0, z1) = (-0.5 * w, 0.5 * w, -0.5 * d, 0.5 * d);
+    // The four low corners and the two high ones at x1.
+    let corners: [[f32; 3]; 8] = [
+        [x0, 0.0, z0],
+        [x1, 0.0, z0],
+        [x1, h, z0],
+        [x0, 0.0, z0],
+        [x0, 0.0, z1],
+        [x1, 0.0, z1],
+        [x1, h, z1],
+        [x0, 0.0, z1],
+    ];
+    rigid_of(&corners, colour, "Wedge")
+}
+
+/// One rigid mesh over eight corners, with the plank's faces.
+fn rigid_of(corners: &[[f32; 3]; 8], colour: [f32; 3], name: &str) -> Vec<u8> {
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut accessor =
+        |component: u32, kind: &str, count: usize, bytes: &[u8], bounds: Option<Value>| -> usize {
+            let offset = bin.len();
+            bin.extend_from_slice(bytes);
+            views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bytes.len()}));
+            let mut a = json!({
+                "bufferView": views.len() - 1,
+                "componentType": component,
+                "count": count,
+                "type": kind,
+            });
+            if let Some(minmax) = bounds {
+                a["min"] = minmax[0].clone();
+                a["max"] = minmax[1].clone();
+            }
+            accessors.push(a);
+            accessors.len() - 1
+        };
+    let positions: Vec<f32> = corners.iter().flat_map(|c| c.iter().copied()).collect();
+    let lo = [
+        corners.iter().map(|c| c[0]).fold(f32::INFINITY, f32::min),
+        corners.iter().map(|c| c[1]).fold(f32::INFINITY, f32::min),
+        corners.iter().map(|c| c[2]).fold(f32::INFINITY, f32::min),
+    ];
+    let hi = [
+        corners
+            .iter()
+            .map(|c| c[0])
+            .fold(f32::NEG_INFINITY, f32::max),
+        corners
+            .iter()
+            .map(|c| c[1])
+            .fold(f32::NEG_INFINITY, f32::max),
+        corners
+            .iter()
+            .map(|c| c[2])
+            .fold(f32::NEG_INFINITY, f32::max),
+    ];
+    let position = accessor(F32, "VEC3", 8, &f32s(&positions), Some(json!([lo, hi])));
+    let faces: Vec<u16> = FACES.iter().map(|&i| i as u16).collect();
+    let index = accessor(U16, "SCALAR", 36, &u16s(&faces), None);
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": name, "mesh": 0}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": position},
+            "indices": index,
+            "material": 0,
+        }]}],
+        "materials": [{"name": name, "pbrMetallicRoughness": {
+            "baseColorFactor": [colour[0], colour[1], colour[2], 1.0]}}],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
 /// A garment skinned on the mannequin's skeleton: the body's joints, skin and sockets, with
 /// one olive box of its own over the chest, bound to `spine_03` alone (the body's region
 /// meshes are left out). It declares that it hides the wearer's torso.
@@ -408,13 +510,33 @@ pub fn parse(bytes: &[u8]) -> ModelData {
 }
 
 static SERIAL: Mutex<()> = Mutex::new(());
+static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
 
 pub fn gpu() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
-    static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
     let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
         Ok((device, queue)) => Some((
             guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
+        )),
+        Err(e) => {
+            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
+            }
+            println!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// Two renderers on one GPU under the one lock, for a test that compares what two hosts draw
+/// of the same world: a fresh one and one that has been watching.
+pub fn gpu_pair() -> Option<(MutexGuard<'static, ()>, WorldRenderer, WorldRenderer)> {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+        Ok((device, queue)) => Some((
+            guard,
+            WorldRenderer::new_for_stills(device.clone(), queue.clone()),
             WorldRenderer::new_for_stills(device.clone(), queue.clone()),
         )),
         Err(e) => {

@@ -116,6 +116,7 @@ pub mod body;
 pub mod breaking;
 pub mod cable;
 pub mod camera;
+pub mod collapse;
 mod combat;
 mod component;
 pub mod cooked;
@@ -251,6 +252,7 @@ pub use body::{
 pub use breaking::Breakable;
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
+pub use collapse::{BodySide, ClipFall, Collapse, CollapseStyle, FallStance, Lies, LiesOn};
 pub use combat::{
     Alertness, Behaviour, BehaviourMode, DEFAULT_CALM_S, DEFAULT_CLOSE_FIGHT_M,
     DEFAULT_CONCEALED_FIRE_RANGE_M, DEFAULT_COVER_TRIES, DEFAULT_WARY_S, DEFAULT_WOUNDED_BELOW,

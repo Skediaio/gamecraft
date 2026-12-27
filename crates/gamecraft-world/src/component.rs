@@ -879,6 +879,15 @@ pub struct Character {
     /// `docs/design/vault.md`). Left out: the engine's numbers, on a press of `vault` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vault: Option<crate::vault::Vault>,
+    /// That its body falls when it goes down, what it weighs and how hard a round pushes it
+    /// (`crate::collapse`, `docs/design/death.md`). Left out: it lies on its left side at once,
+    /// as every character did before the block existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapse: Option<crate::collapse::Collapse>,
+    /// Where its body lies, while a kept world holds it down (`crate::collapse::Lies`): written
+    /// by `sim.stop {keep: true}` and read by a start, as `seated` is. Left out: nowhere yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lies: Option<crate::collapse::Lies>,
     /// That it is drawn: its model, else its capsule. `false` (since 2026-12-07): it draws
     /// nothing, as a hidden model or shape does, and still walks, collides, sits in a vehicle
     /// and is followed by the camera: the unseen driver of a car (`entity.set {visible}`).
@@ -916,6 +925,8 @@ impl Default for Character {
             throw: None,
             sway: None,
             vault: None,
+            collapse: None,
+            lies: None,
             visible: true,
             seated: None,
         }
@@ -1033,6 +1044,12 @@ impl Character {
         }
         if let Some(vault) = &self.vault {
             vault.validate(ctx)?;
+        }
+        if let Some(collapse) = &self.collapse {
+            collapse.validate(ctx)?;
+        }
+        if let Some(lies) = &self.lies {
+            lies.validate(ctx)?;
         }
         crate::transfer::validate_transfers(ctx, &self.transfers)
     }

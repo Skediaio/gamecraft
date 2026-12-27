@@ -1045,6 +1045,9 @@ pub struct ModelClip {
     pub duration_s: f64,
     /// Whether it was made to loop (`extras.gamecraft.loop`).
     pub loops: bool,
+    /// What the file says of it as a fall, with the box the host measured in its last key;
+    /// `None` for a clip that is none.
+    pub fall: Option<Box<crate::collapse::ClipFall>>,
 }
 
 impl ModelClip {
@@ -1054,6 +1057,7 @@ impl ModelClip {
         !self.name.trim().is_empty()
             && self.duration_s.is_finite()
             && (0.0..=MAX_CLIP_DURATION_S).contains(&self.duration_s)
+            && self.fall.as_ref().is_none_or(|fall| fall.is_valid())
     }
 }
 

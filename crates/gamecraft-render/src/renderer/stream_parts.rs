@@ -794,6 +794,7 @@ impl WorldRenderer {
                 let mut scene = Scene {
                     r: renderer,
                     built: &mut built,
+                    bodies: &BTreeMap::new(),
                     problems: &mut part_problems,
                     colors: colour_materials,
                     glows: glow_materials,
@@ -1103,6 +1104,7 @@ impl WorldRenderer {
             let mut scene = Scene {
                 r: &mut self.renderer,
                 built: &mut built,
+                bodies: &BTreeMap::new(),
                 problems,
                 colors: &mut self.colour_materials,
                 glows: &mut self.glow_materials,
@@ -1174,6 +1176,7 @@ impl WorldRenderer {
             let mut scene = Scene {
                 r: &mut self.renderer,
                 built: &mut self.built,
+                bodies: &BTreeMap::new(),
                 problems,
                 colors: &mut self.colour_materials,
                 glows: &mut self.glow_materials,

@@ -215,6 +215,13 @@
 //! two, its words in English and in Flemish, the radio's notices and a trigger's count, hashed
 //! tick by tick to the reports and then every second.
 //!
+//! Bodies that fall (`docs/design/death.md`): `corpse-falls` (2026-12-25), one over a ledge,
+//! one on a slope, one before a door that opens onto it and one in the open, every ten ticks
+//! with what `collapse.inspect` says of each; and `corpse-pile` beside `dead-pile`
+//! (2026-12-26), sixty-five deaths in one tick, with the block and without, hashed every half
+//! second with how many bodies fall, settle and rest: the choice and the settling at their
+//! caps, and what a fallen body costs a tick on each side under `cargo xtask wasm-hash --time`.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -502,6 +509,18 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "door-close",
         run: scenarios::door_close,
+    },
+    Scenario {
+        name: "corpse-falls",
+        run: scenarios::corpse_falls,
+    },
+    Scenario {
+        name: "corpse-pile",
+        run: scenarios::corpse_pile,
+    },
+    Scenario {
+        name: "dead-pile",
+        run: scenarios::dead_pile,
     },
     Scenario {
         name: "hurting-fall",

@@ -11366,3 +11366,143 @@ fn the_player_s_field_of_view_and_person_follow_the_settings_while_it_runs() {
     execute(&mut game, "ui.setting", json!({"fov": 100}));
     assert_eq!(game.fov_y_deg(), 100.0);
 }
+
+/// A body that falls moves with the picture between two ticks, as every other body does
+/// (`docs/design/death.md`, *The picture*): the window's `bodies()` gives the box of the fall at
+/// the alpha of the display, between the boxes of the two ticks, not the last tick's. Read on
+/// the tick (alpha 0), half a tick later (alpha 0.5), and on the next tick.
+#[test]
+fn the_box_of_a_fall_is_interpolated_with_the_picture_between_two_ticks() {
+    let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
+    // A character of the engine's own fall, with health to lose, downed by a gun at its side.
+    game.session_mut()
+        .run(
+            "entity.set_component",
+            &json!({"id": scout.0, "component": {"type": "character", "collapse": {}}}),
+        )
+        .unwrap();
+    game.session_mut()
+        .run(
+            "entity.set_component",
+            &json!({"id": scout.0, "component": {"type": "health", "current": 100, "max": 100}}),
+        )
+        .unwrap();
+    let at = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .map(|e| e.position)
+        .unwrap_or([0.0; 3]);
+    let gun = game
+        .session_mut()
+        .run(
+            "entity.add",
+            &json!({"name": "Gun", "at": [at[0] + 0.36, at[2]], "components": [
+                {"type": "launcher", "muzzle_velocity_mps": 922, "mass_kg": 0.00402,
+                 "damage_per_joule": 1.0, "muzzle_height_m": 1.1, "sound_range_m": 0}]}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    // One frame of a whole tick, so that the poses stand on a tick with the gun in the world.
+    frames(&mut game, 1);
+    game.session_mut()
+        .run(
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 90.0, "pitch_deg": 0.0}),
+        )
+        .unwrap();
+    // Step until the box swings: from one whole frame (a tick, alpha 0) to the next the middle
+    // of the box moves by more than a millimetre. On whole frames.
+    let distance = |a: Option<[f32; 3]>, b: Option<[f32; 3]>| match (a, b) {
+        (Some(a), Some(b)) => {
+            let d = |k: usize| f64::from(a[k] - b[k]);
+            (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+        }
+        _ => 0.0,
+    };
+    let mut before = game.bodies().get(&scout).copied();
+    let mut seen = None;
+    for _ in 0..120 {
+        frames(&mut game, 1);
+        let body = game.bodies().get(&scout).copied();
+        let moved = distance(
+            before
+                .as_ref()
+                .and_then(|b| b.fall.as_ref())
+                .map(|f| f.centre.to_array()),
+            body.as_ref()
+                .and_then(|b| b.fall.as_ref())
+                .map(|f| f.centre.to_array()),
+        );
+        if moved > 0.001
+            && let Some(body) = body.filter(|b| b.fall.is_some())
+        {
+            seen = Some(body);
+            break;
+        }
+        before = body;
+    }
+    let on_tick = seen.expect("the box swings");
+    let centre_tick = on_tick.fall.as_ref().map(|f| f.centre.to_array());
+    // Half a tick later, no tick ran: the display is at alpha 0.5.
+    game.frame(DT * 0.5);
+    let half = game.bodies().get(&scout).copied().expect("a body");
+    let centre_half = half.fall.as_ref().map(|f| f.centre.to_array());
+    // The next tick.
+    frames(&mut game, 1);
+    let next = game.bodies().get(&scout).copied().expect("a body");
+    let centre_next = next.fall.as_ref().map(|f| f.centre.to_array());
+    let (Some(a), Some(b), Some(c)) = (centre_tick, centre_half, centre_next) else {
+        panic!("the record is there on the tick, half a tick later and on the next tick");
+    };
+    let apart = |p: [f32; 3], q: [f32; 3]| {
+        let d = |k: usize| f64::from(p[k] - q[k]);
+        (d(0) * d(0) + d(1) * d(1) + d(2) * d(2)).sqrt()
+    };
+    let tick_to_next = apart(a, c);
+    let tick_to_half = apart(a, b);
+    let half_to_next = apart(b, c);
+    assert!(
+        tick_to_next > 1e-4,
+        "the box moved between the two ticks: {a:?} to {c:?}"
+    );
+    assert!(
+        tick_to_half > 0.25 * tick_to_next && half_to_next > 0.25 * tick_to_next,
+        "half a tick later the box is between the two ticks, not the last tick's: {a:?}, {b:?}, \
+         {c:?} (tick→half {tick_to_half}, half→next {half_to_next}, tick→next {tick_to_next})"
+    );
+    // And it moves evenly: over half ticks, on some of which a tick runs and on some not, the
+    // step of the box from one to the next changes little (a box that stepped a tick at a time
+    // would stand still on the frames between and jump on the ones a tick ran).
+    let centre = |game: &Game| -> Option<[f32; 3]> {
+        game.bodies()
+            .get(&scout)
+            .and_then(|b| b.fall.as_ref())
+            .map(|f| f.centre.to_array())
+    };
+    let mut places = Vec::new();
+    for _ in 0..16 {
+        places.push(centre(&game));
+        game.frame(DT * 0.5);
+    }
+    let steps: Vec<f64> = places
+        .windows(2)
+        .map(|w| match (w[0], w[1]) {
+            (Some(a), Some(b)) => distance(Some(a), Some(b)),
+            _ => 0.0,
+        })
+        .collect();
+    let biggest = steps.iter().copied().fold(0.0f64, f64::max);
+    let jumpiest = steps
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f64, f64::max);
+    assert!(biggest > 1e-5, "the box moves on: {steps:?}");
+    assert!(
+        jumpiest < 0.5 * biggest,
+        "it moves evenly over half ticks: steps {steps:?}, the biggest change of step \
+         {jumpiest} against the biggest step {biggest}"
+    );
+}

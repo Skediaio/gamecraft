@@ -52,6 +52,7 @@ mod body_cmds;
 mod camera_cmds;
 mod catalog_cmds;
 mod clock_cmds;
+mod collapse_cmds;
 mod combat_cmds;
 pub mod controls;
 mod debug_cmds;

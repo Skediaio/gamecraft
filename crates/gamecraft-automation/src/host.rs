@@ -506,6 +506,10 @@ pub struct Eye {
     pub looking_deg: f64,
     /// How far up from level it looks, degrees.
     pub pitch_deg: f64,
+    /// How far its view rolls with the body it lies in, degrees
+    /// ([`gamecraft_sim::stance::Laid::eye_roll_deg`]): positive is the body's right ear going
+    /// down; held to thirty while the body moves, level at rest. 0 for a body that is up.
+    pub roll_deg: f64,
 }
 
 impl Eye {
@@ -524,10 +528,18 @@ impl Eye {
         let head = sim.posture(id).map_or(0.0, |p| p.head_pitch_deg);
         let limit = gamecraft_sim::MAX_PITCH_DEG;
         let or_level = |deg: f64| if deg.is_finite() { deg } else { 0.0 };
+        let laid = sim.posture(id).and_then(|p| p.laid);
+        let roll_deg = laid.map_or(0.0, |laid| {
+            let resting = sim
+                .fallen(id)
+                .is_some_and(|f| f.stage == gamecraft_sim::collapse::FallStage::Resting);
+            laid.eye_roll_deg(resting)
+        });
         Some(Eye {
             position,
             looking_deg: or_level(yaw),
             pitch_deg: or_level(tilt + head).clamp(-limit, limit),
+            roll_deg: if roll_deg.is_finite() { roll_deg } else { 0.0 },
         })
     }
 }
@@ -540,7 +552,7 @@ impl Eye {
 /// down and alive or lately up again from it. A renderer makes it a
 /// `gamecraft_render` motion with the character's measures and facing from the world. Plain
 /// numbers: nothing of it is kept in a document or hashed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BodyState {
     /// How upright the body is: a share of the standing height, 0.1 to 1.
     pub upright: f64,
@@ -586,6 +598,11 @@ pub struct BodyState {
     /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on
     /// foot.
     pub place: Option<gamecraft_sim::SeatPlace>,
+    /// It has fallen (`docs/design/death.md`, *The picture*): the simulation's record of the
+    /// fall ([`gamecraft_sim::Sim::fallen`]), which a picture takes as it finds it
+    /// (`gamecraft_render::collapse_pose::Fall::of`). `None` for a character that is up, and
+    /// for one whose `character` has no `collapse`.
+    pub fall: Option<gamecraft_sim::collapse::Fallen>,
 }
 
 /// Where a character sits, as the simulation has it for a picture
@@ -2044,5 +2061,111 @@ impl Host {
     /// to the saved state still counts as a change.
     pub fn is_dirty(&self) -> bool {
         self.session.revision() != self.saved_revision
+    }
+}
+
+#[cfg(test)]
+mod eye_tests {
+    use super::Eye;
+    use gamecraft_sim::{DT, Sim};
+    use gamecraft_world::{Character, Component, EntityDraft, Health, Launcher, Terrain, World};
+
+    fn health(current: f64) -> Component {
+        Component::Health(Health {
+            max: 100.0,
+            current,
+            armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
+            incapacitation: None,
+        })
+    }
+
+    /// A flat world with a character that falls at the origin, and a gun at its side.
+    fn downed_from_side() -> Sim {
+        let mut world = World::new("eye", 1);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        world.environment.wind_speed_mps = 0.0;
+        let who = world
+            .add_entity(EntityDraft {
+                name: "man".into(),
+                position: [0.0; 3],
+                components: vec![Component::Character(Character::falling()), health(100.0)],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let f = gamecraft_math::yaw_forward(90.0);
+        let gun = world
+            .add_entity(EntityDraft {
+                name: "gun".into(),
+                position: [0.36 * f.x, 0.0, 0.36 * f.z],
+                components: vec![Component::Launcher(Launcher {
+                    muzzle_velocity_mps: 922.0,
+                    mass_kg: 0.00402,
+                    dispersion_mrad: 0.0,
+                    damage_per_joule: 1.0,
+                    muzzle_height_m: 1.1,
+                    sound_range_m: 0.0,
+                    ..Launcher::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        sim.fire(gun, Some(270.0), Some(0.0)).unwrap();
+        sim.step(1);
+        assert!(sim.world().entity(who).is_some_and(|e| e.is_down()));
+        sim
+    }
+
+    /// The eye of a body that lies rolls with it (`docs/design/death.md`, *The picture*): held
+    /// to thirty while the body moves, and level once it rests; the eye itself is where the
+    /// simulation has it, on the box at its head end.
+    #[test]
+    fn the_eye_of_a_body_that_lies_rolls_with_it_and_is_level_at_rest() {
+        let mut sim = downed_from_side();
+        let who = sim.world().entities().find(|e| e.is_down()).expect("it").id;
+        let mut most = 0.0f64;
+        let mut rested = false;
+        for _ in 0..900 {
+            let eye = Eye::of(&sim, who).expect("an eye");
+            assert!(eye.roll_deg.is_finite() && eye.roll_deg.abs() <= 30.0 + 1e-9);
+            most = most.max(eye.roll_deg.abs());
+            if sim
+                .fallen(who)
+                .is_some_and(|f| f.stage == gamecraft_sim::collapse::FallStage::Resting)
+            {
+                rested = true;
+                break;
+            }
+            sim.step(1);
+        }
+        assert!(
+            rested,
+            "it came to rest; the most it rolled while it moved: {most}"
+        );
+        let stage = sim.fallen(who).map(|f| f.stage);
+        let eye = Eye::of(&sim, who).expect("an eye");
+        assert_eq!(
+            eye.roll_deg, 0.0,
+            "at rest the view is level and free (stage {stage:?}, roll {})",
+            eye.roll_deg
+        );
+        let _ = DT;
+        if sim
+            .fallen(who)
+            .is_some_and(|f| f.lies == gamecraft_world::LiesOn::Side)
+        {
+            assert!(
+                (most - 30.0).abs() < 1e-6,
+                "on a side while it moved: {most}"
+            );
+        }
     }
 }

@@ -94,16 +94,19 @@ fn mannequin_clips() -> gamecraft_world::ModelClips {
                     name: "wave".into(),
                     duration_s: 2.0,
                     loops: false,
+                    fall: None,
                 },
                 ModelClip {
                     name: "walk".into(),
                     duration_s: 1.0,
                     loops: true,
+                    fall: None,
                 },
                 ModelClip {
                     name: "cheer".into(),
                     duration_s: 1.0,
                     loops: false,
+                    fall: None,
                 },
             ],
         ),
@@ -715,6 +718,80 @@ fn a_character_that_goes_down_stops_playing_and_a_removed_one_is_forgotten() {
         ok(&mut s, "anim.playing", json!({})),
         json!({"playing": []})
     );
+}
+
+/// The same for a character that falls (`docs/design/death.md`, *The picture*, the fourth
+/// rule): while the simulation has a record of its fall, `anim.play` is refused, and a play
+/// that runs when it goes down ends in that tick. One clip of one body: the picture draws the
+/// fall, and no second clip over it.
+#[test]
+fn a_character_that_falls_plays_no_clip_while_the_record_of_its_fall_is_there() {
+    let mut s = field();
+    // A character of the engine's own: it falls when it goes down; and health to lose.
+    ok(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Player", "component": {"type": "character", "collapse": {}}}),
+    );
+    ok(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Player", "component": {"type": "health", "current": 100, "max": 100}}),
+    );
+    // A launcher right by it that downs it with one round.
+    let gun = ok(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [0.36, 20], "components": [
+            {"type": "launcher", "muzzle_velocity_mps": 922, "mass_kg": 0.00402,
+             "damage_per_joule": 1.0, "muzzle_height_m": 1.1, "sound_range_m": 0}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    ok(&mut s, "sim.start", json!({}));
+    ok(
+        &mut s,
+        "anim.play",
+        json!({"entity": "Player", "clip": "dance", "loop": true}),
+    );
+    ok(&mut s, "sim.step", json!({"ticks": 1}));
+    ok(
+        &mut s,
+        "sim.fire",
+        json!({"entity": gun, "yaw_deg": 90.0, "pitch_deg": 0.0}),
+    );
+    let step = ok(&mut s, "sim.step", json!({"ticks": 1}));
+    let events = step["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|e| e["event"] == "clip_ended"
+            && e["clip"] == "dance"
+            && e["reason"] == "stopped"),
+        "the play ends in the tick it goes down: {step}"
+    );
+    assert_eq!(
+        ok(&mut s, "anim.playing", json!({})),
+        json!({"playing": []})
+    );
+    // The record of the fall is there, and the refusal names the state.
+    let fallen = ok(&mut s, "collapse.inspect", json!({"entity": "Player"}));
+    assert!(
+        fallen.get("fallen").is_some_and(|f| f.is_object()),
+        "a record of the fall: {fallen}"
+    );
+    let error = err(
+        &mut s,
+        "anim.play",
+        json!({"entity": "Player", "clip": "wave"}),
+    );
+    assert!(error.contains("down"), "{error}");
+    // It stays refused while the body lies, and the record stays.
+    ok(&mut s, "sim.step", json!({"ticks": 120}));
+    let error = err(
+        &mut s,
+        "anim.play",
+        json!({"entity": "Player", "clip": "wave"}),
+    );
+    assert!(error.contains("down"), "{error}");
 }
 
 #[test]

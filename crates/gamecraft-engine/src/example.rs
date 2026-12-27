@@ -108,7 +108,7 @@ fn build() -> Result<World, WorldError> {
         name: "Scout".into(),
         position: on_ground(0.0, 0.0),
         components: vec![
-            Component::Character(Character::default()),
+            Component::Character(Character::falling()),
             Component::Launcher(Launcher::default()),
             Component::Health(Health::default()),
         ],

@@ -560,23 +560,7 @@ impl LooseWorld {
                 friction: colliders::FIXED_FRICTION,
                 restitution: 0.0,
             };
-            let made = match fixed {
-                colliders::Fixed::Shape { pose, shape, at } => {
-                    physics.add_fixed(id, pose, shape, at, material)
-                }
-                colliders::Fixed::Boxes { boxes, own } => {
-                    physics.add_fixed_cuboids_mounted(id, &boxes, own, material)
-                }
-                colliders::Fixed::Hulls { hulls, mounted } => {
-                    physics.add_fixed_hulls(id, &hulls, &mounted, material)
-                }
-                colliders::Fixed::Prism { pose, mesh } => {
-                    physics.add_fixed_prism(id, pose, &mesh, material)
-                }
-                colliders::Fixed::Meshes { meshes, mounted } => {
-                    physics.add_fixed_meshes(id, &meshes, &mounted, material)
-                }
-            };
+            let made = colliders::insert(physics, id, fixed, material);
             if made.is_ok() {
                 self.solids.push(id);
             }
@@ -668,7 +652,7 @@ impl LooseWorld {
 /// The ground patch of `field` around cell `cell`: the samples within [`PATCH_CELLS`] of it
 /// on each side, each cell split along the diagonal from (col, row) to (col + 1, row + 1) as
 /// the terrain's own collider is, wound to face up.
-fn patch(field: &HeightField, cell: (isize, isize)) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
+pub(crate) fn patch(field: &HeightField, cell: (isize, isize)) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
     let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
     let (cell_m, [x0, z0]) = (field.cell_m(), field.min());
     let (lo_c, lo_r) = (cell.0 - PATCH_CELLS as isize, cell.1 - PATCH_CELLS as isize);

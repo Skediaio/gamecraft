@@ -278,6 +278,7 @@ mod chain;
 pub mod climb;
 pub mod clips;
 mod clock;
+pub mod collapse;
 mod colliders;
 pub mod combat;
 pub mod compaction;
@@ -289,6 +290,7 @@ mod doors;
 pub mod drive;
 pub mod drivetrain;
 mod events;
+mod fall_world;
 pub mod falls;
 /// Felling: a tree that is cut falls as a body, hinged to its stump while it falls.
 pub mod felling;
@@ -1483,6 +1485,10 @@ pub struct TickWork {
     /// How many actuators' motors the tick told a speed ([`Sim::drive_actuators`]): an
     /// actuator that holds still is left alone, and one whose bodies sleep is not looked at.
     pub actuator_commands: u64,
+    /// How many boxes the falls that began in the tick were tested with, to find one with room
+    /// ([`collapse`]): at most [`collapse::FALL_PROBES_A_TICK`]. Nothing in a tick nobody went
+    /// down in.
+    pub fall_probes: u64,
 }
 
 impl TickWork {
@@ -1500,6 +1506,7 @@ impl TickWork {
         held_solid_tests: 0,
         poses_written: 0,
         actuator_commands: 0,
+        fall_probes: 0,
     };
 }
 
@@ -1919,6 +1926,13 @@ pub struct Sim {
     /// ([`incapacitation`] docs): made where one with the block goes down, gone when it is
     /// revived. In the state hash only while there is any.
     downs: BTreeMap<EntityId, Downed>,
+    /// The characters whose body fell ([`collapse`]): where each lies and how far its fall is.
+    fallen: BTreeMap<EntityId, collapse::Fallen>,
+    /// The physics the falling bodies meet: derived from the world, and nothing while nobody
+    /// falls.
+    fall_world: fall_world::FallWorld,
+    /// The momentum of the round that downed each character of the tick: spent at its end.
+    struck: BTreeMap<EntityId, [f64; 3]>,
     /// What the bleeding wounds of a character add up to, by character ([`bleed`] docs):
     /// made by the first wound that bleeds, gone when the character dies, goes down at once
     /// or leaves (a character down and alive keeps it: [`incapacitation`]). In
@@ -2323,6 +2337,9 @@ impl Sim {
             clips: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
             downs: BTreeMap::new(),
+            fallen: BTreeMap::new(),
+            fall_world: fall_world::FallWorld::default(),
+            struck: BTreeMap::new(),
             bleeds: BTreeMap::new(),
             ups: BTreeMap::new(),
             wear: BTreeMap::new(),
@@ -2410,6 +2427,7 @@ impl Sim {
             }
         }
         self.keep_seats_in_document();
+        self.keep_falls_in_document();
         self.world.runoff = self.runoff.document();
         self.world
     }
@@ -5884,12 +5902,15 @@ impl Sim {
             .collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
+        // Who a round downed, with what momentum it came ([`collapse`]).
+        let mut struck: Vec<(EntityId, [f64; 3])> = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
         // The tick being stepped: the one the hit's events are stamped with, and the one a
         // wound's clock counts from.
         let tick = self.tick.saturating_add(1);
         flying.retain_mut(|p| {
             let (from, t_from_s) = (p.position, self.tick as f64 * DT);
+            let momentum = p.velocity.map(|v| v * p.mass_kg);
             let (mine, flies) = combat::fly(
                 &mut self.world,
                 heights.as_deref(),
@@ -5933,9 +5954,17 @@ impl Sim {
                 )
                 .unwrap_or(u64::MAX),
             );
+            for kind in &mine {
+                if let EventKind::Down { target, .. } = kind {
+                    struck.push((*target, momentum));
+                }
+            }
             events.extend(mine);
             flies
         });
+        for (target, momentum) in struck {
+            self.note_struck(target, momentum);
+        }
         // What a round hit, for the break or the felling damage brings about
         // ([`Sim::what_damage_brought_about`]): a breakable or a standing plant with a
         // `health` component is noted here, from the hit, and a plant the way the round was
@@ -6482,6 +6511,10 @@ impl Sim {
                 {
                     continue;
                 }
+                // One whose body fell lies where its fall has it ([`Sim::step_falls`]).
+                if self.lies_fallen(id) {
+                    continue;
+                }
                 // The bodies the layers keep from this character are no obstacles for its
                 // walk: out of the solids until it stepped.
                 let through =
@@ -6696,11 +6729,23 @@ impl Sim {
                 let stood = [state.position[0], state.position[1], state.position[2]];
                 let height = state.body.posture.collider_height(character);
                 let radius_m = character.radius_m;
+                // One that is down and falls goes on at the speed it had before this step
+                // ([`collapse`]): a step without input stops a body at once, and whether it
+                // moved, and how it carries on, is read at the end of the tick, when its fall
+                // is chosen. It stood still this tick; from the next the fall carries it.
+                let falls_now = entity.is_down()
+                    && character.collapse.is_some()
+                    && !self.fallen.contains_key(&id);
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
-                self.bodies.insert(id, next.body);
+                let mut body = next.body;
+                if falls_now {
+                    [body.velocity[0], body.velocity[2]] =
+                        [state.body.velocity[0], state.body.velocity[2]];
+                }
+                self.bodies.insert(id, body);
                 // What it set out to do and what came of it, for who is held back
                 // ([`held_back`]): read after its place moved and after every character did.
                 // A character that walks the mesh this tick set out along the course
@@ -6912,6 +6957,8 @@ impl Sim {
             // The parts thrown in this tick fall from now on.
             let rested = self.loose.step(self.tick);
             self.settle_dropped(rested);
+            // Who went down in the tick begins to fall, and the bodies that fell go on.
+            let (rests, fall_probes) = self.step_falls();
             // The tick is over: what bleeds has bled a tick's worth, and the plates that
             // wear are brought in line with the world (a character gone, a plate swapped).
             self.bleed_a_tick();
@@ -6952,6 +6999,9 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in landed {
+                self.push_event(tick, kind);
+            }
+            for kind in rests {
                 self.push_event(tick, kind);
             }
             for kind in trunks_landed {
@@ -7044,6 +7094,7 @@ impl Sim {
                 held_solid_tests: self.held_solid_tests.saturating_sub(held_tests_before),
                 poses_written: self.poses_written.saturating_sub(poses_before),
                 actuator_commands: self.actuator_commands.saturating_sub(commands_before),
+                fall_probes,
             };
             self.tick_cover = self.cover_work.minus(cover_before);
             self.physics_work = self.physics_work.plus(self.tick_work.physics);
@@ -8144,6 +8195,37 @@ impl Sim {
         taken
     }
 
+    /// Takes the `lies` off the characters of `world` that a kept world has lying
+    /// (`Character::lies`; `docs/design/death.md`), as [`Sim::take_kept_seats`] takes the
+    /// seats: from the start on where a body lies is the run's.
+    fn take_kept_falls(
+        &self,
+        world: &mut World,
+        touched: Option<&[EntityId]>,
+    ) -> Vec<(EntityId, gamecraft_world::Lies)> {
+        let has = |entity: &Entity| entity.character().is_some_and(|c| c.lies.is_some());
+        let ids: Vec<EntityId> = match touched {
+            Some(touched) => touched.to_vec(),
+            None => world.entities().filter(|e| has(e)).map(|e| e.id).collect(),
+        };
+        let mut taken = Vec::new();
+        for id in ids {
+            if !world.entity(id).is_some_and(has) {
+                continue;
+            }
+            let lies = world
+                .entity_mut(id)
+                .and_then(Entity::character_mut)
+                .and_then(|character| character.lies.take());
+            if let Some(lies) = lies
+                && !self.bodies.contains_key(&id)
+            {
+                taken.push((id, lies));
+            }
+        }
+        taken
+    }
+
     /// Seats the characters whose body a take-over made where the document they came from
     /// had them sit, as a kept world keeps it ([`Sim::take_kept_seats`]): posed by the seat
     /// as an entry poses ([`Sim::seat_body`]), moving with the vehicle, and with no event,
@@ -8220,6 +8302,8 @@ impl Sim {
         // without the field), and seated again once the bodies are made ([`Sim::restore_seats`]).
         let kept_seats =
             self.take_kept_seats(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
+        let kept_falls =
+            self.take_kept_falls(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
         // `None`: keep the current ground. It is taken as it stands when the caller hands it
         // over as built, and it is the same when it follows from the same recipe: the same
         // terrain and, for every entity the change touched, the same flattening road or none.
@@ -8763,6 +8847,9 @@ impl Sim {
         // Who a kept world has seated, where the physics holds the vehicle now.
         self.restore_seats(kept_seats);
         self.move_door_colliders();
+        // Who a kept world has lying, and the bodies whose ground or wall the change touched.
+        self.restore_falls(kept_falls);
+        self.falls_after_change(touched.as_deref());
         // The children the ticks carry, below the movers of the world taken over.
         self.sync_carries(&running, touched.as_deref());
         // A body in somebody's hands that the change made again is where the world puts it
@@ -9311,11 +9398,13 @@ impl Sim {
                     .bodies
                     .get(&id)
                     .is_some_and(|body| body.seated.is_some())
+                // A body that fell pushes nothing ([`collapse`]).
+                && !self.fallen.contains_key(&id)
         });
         let tests = Cell::new(0);
         let mut riders = BTreeMap::new();
         for (&id, body) in &self.bodies {
-            if body.seated.is_some() {
+            if body.seated.is_some() || self.fallen.contains_key(&id) {
                 continue;
             }
             let Some(entity) = self.world.entity(id) else {
@@ -9364,7 +9453,7 @@ impl Sim {
         let loose = self.take_out_loose();
         let tests = Cell::new(0);
         for (&id, body) in &mut self.bodies {
-            if body.seated.is_some() {
+            if body.seated.is_some() || self.fallen.contains_key(&id) {
                 continue;
             }
             let Some((character, position)) = self.world.entity(id).and_then(|entity| {
@@ -10631,6 +10720,7 @@ impl Sim {
         self.hash_reperfusion(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_downs(&mut hasher);
+        self.hash_fallen(&mut hasher);
         self.hash_bleeding(&mut hasher);
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);

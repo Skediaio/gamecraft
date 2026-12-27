@@ -834,6 +834,22 @@ impl Frame {
         posture: &Posture,
         down: bool,
     ) -> Option<Frame> {
+        if let Some(laid) = posture.laid.as_ref().filter(|_| down) {
+            let (a, b, r) = laid.capsule(position, character.radius_m);
+            let (u, front) = (laid.up, laid.front);
+            let length = laid.size[1];
+            let sound = r.is_finite() && r > 0.0 && length.is_finite() && length > 0.0;
+            return sound.then_some(Frame {
+                a,
+                b,
+                r,
+                foot: laid.at(position, 0.0),
+                u,
+                right: cross(front, u),
+                front,
+                length,
+            });
+        }
         let mut frame = Frame::of(position, yaw_deg, character, posture)?;
         if down {
             for point in [&mut frame.a, &mut frame.b, &mut frame.foot] {

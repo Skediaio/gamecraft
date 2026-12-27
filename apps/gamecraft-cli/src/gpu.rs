@@ -162,6 +162,9 @@ impl GpuPictures {
             }
             _ => CameraView::from(camera),
         };
+        // Through the eyes of a body that lies, the picture rolls with it
+        // (`docs/design/death.md`, *The picture*).
+        view = view.rolled(roll_of(&request.camera));
         let camera = view.camera;
         // A camera that follows a character: its model is never culled by distance, which
         // is a change of the scene, not of the world. In its eyes, its own body is left out
@@ -315,6 +318,9 @@ impl GpuPictures {
                         ),
                         carry: state.carry,
                         place: state.place,
+                        fall: state.fall.as_ref().map(|fallen| {
+                            gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg)
+                        }),
                     },
                 ))
             })
@@ -1250,6 +1256,28 @@ fn camera_for(
             })
         }
     }
+}
+
+/// How far the picture of `request` rolls: the view of a body that lies rolls with it
+/// (`docs/design/death.md`, *The picture*) when the picture is taken through its eyes; every
+/// other picture is level.
+fn roll_of(request: &CameraRequest) -> f64 {
+    let eye = match request {
+        CameraRequest::FirstPerson { eye, .. } => eye.as_ref(),
+        CameraRequest::Configured { eye, settings, .. }
+            if settings.mode == CameraMode::FirstPerson =>
+        {
+            eye.as_ref()
+        }
+        _ => None,
+    };
+    eye.map_or(0.0, |eye| {
+        if eye.roll_deg.is_finite() {
+            eye.roll_deg
+        } else {
+            0.0
+        }
+    })
 }
 
 #[cfg(test)]

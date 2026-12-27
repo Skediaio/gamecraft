@@ -348,9 +348,12 @@ fn the_game_master_hangs_a_cable_while_playing() {
 }
 
 /// The hash of the example world after 120 ticks of play, as the code gave it before the
-/// `cable` component existed (the test failed on that code with this value, twice). A world
-/// without cables must keep it.
+/// `cable` component existed (the test failed on that code with this value, twice), with the
+/// `collapse` block taken off its character (`design/death.md`, 2026-12-25): the document is in
+/// the state hash, and the block is the only thing the example gained. With the block the play
+/// gives [`HASH_WITH_THE_FALL`]. A world without cables must keep the first.
 const HASH_BEFORE_CABLES: &str = "65917cbe9107d60d";
+const HASH_WITH_THE_FALL: &str = "623bb1a1527974ac";
 
 #[test]
 fn a_world_without_cables_keeps_its_state_hash() {
@@ -360,7 +363,24 @@ fn a_world_without_cables_keeps_its_state_hash() {
         let state = s.run("sim.step", &json!({"ticks": ticks})).unwrap();
         assert_eq!(state["tick"], json!(ticks));
         if ticks == 120 {
-            assert_eq!(state["hash"], json!(HASH_BEFORE_CABLES));
+            assert_eq!(state["hash"], json!(HASH_WITH_THE_FALL));
         }
     }
+    let mut world = example_world();
+    let men: Vec<_> = world
+        .entities()
+        .filter(|e| e.character().is_some())
+        .map(|e| e.id)
+        .collect();
+    for id in men {
+        world
+            .entity_mut(id)
+            .and_then(|e| e.character_mut())
+            .unwrap()
+            .collapse = None;
+    }
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    let state = s.run("sim.step", &json!({"ticks": 120})).unwrap();
+    assert_eq!(state["hash"], json!(HASH_BEFORE_CABLES));
 }

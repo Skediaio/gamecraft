@@ -82,6 +82,11 @@ pub struct BodyMotion {
     /// The seat it is in, whose document may name a clip that poses it, and where its hands go
     /// there ([`gamecraft_sim::Sim::seat_place`]). `None` on foot.
     pub place: Option<gamecraft_sim::SeatPlace>,
+    /// It has fallen (`docs/design/death.md`, *The picture*): the simulation's record of the
+    /// fall as the picture takes it ([`crate::collapse_pose::Fall::of`]). `None` for a
+    /// character that is up, and for one whose `character` has no `collapse`: that one is
+    /// drawn as it always was.
+    pub fall: Option<crate::collapse_pose::Fall>,
 }
 
 impl Default for BodyMotion {
@@ -105,6 +110,7 @@ impl Default for BodyMotion {
             life: crate::downpose::Life::Up,
             carry: None,
             place: None,
+            fall: None,
         }
     }
 }

@@ -277,6 +277,7 @@ fn a_played_clip_is_drawn_over_the_pose_on_its_layer_by_its_weight() {
             name: "wave".into(),
             duration_s: WAVE_S,
             loops: true,
+            fall: None,
         }],
     )]));
     let played = session

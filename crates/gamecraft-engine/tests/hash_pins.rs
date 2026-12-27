@@ -19,7 +19,11 @@ fn hash_of(r: &Value) -> String {
 
 /// The example world, Scout walking and shooting for a few seconds.
 fn walking_and_shooting() -> String {
-    let mut s = Session::new(example_world());
+    walking_and_shooting_in(example_world())
+}
+
+fn walking_and_shooting_in(world: gamecraft_world::World) -> String {
+    let mut s = Session::new(world);
     s.run("sim.start", &Value::Null).unwrap();
     s.run(
         "sim.input",
@@ -66,7 +70,11 @@ fn built_by_commands() -> String {
 
 /// The example world started and not stepped.
 fn at_rest() -> String {
-    let mut s = Session::new(example_world());
+    at_rest_in(example_world())
+}
+
+fn at_rest_in(world: gamecraft_world::World) -> String {
+    let mut s = Session::new(world);
     s.run("sim.start", &Value::Null).unwrap();
     hash_of(&s.run("sim.step", &json!({"ticks": 1})).unwrap())
 }
@@ -141,22 +149,60 @@ fn worlds_with_launchers_and_weapons_hash_as_before_slice_2() {
     // the end, and since the sway of the sight line they leave along a line that wanders
     // (`docs/design/ballistics.md`, *The sway of the sight line*). The first, read once its
     // rounds are down, hashes as it did: the wander is kept nowhere.
+    // Pinned again on 2026-12-26: the example world's Scout has a `collapse` block
+    // (`design/death.md`), and the document is in the state hash from the first tick. The
+    // second world, built of a bare character, did not move.
     let got = [reloading_shooter(), carried_weapons()];
     assert_eq!(
         got,
-        ["edb10cf58b4b5246".to_owned(), "9e9e64a0243acdc7".to_owned()]
+        ["abf593eedace6171".to_owned(), "9e9e64a0243acdc7".to_owned()]
     );
 }
 
 #[test]
 fn worlds_without_inventory_hash_as_before() {
+    // Pinned again on 2026-12-26 for the example world's `collapse` block, as above; the
+    // pins of 2026-12-06 are what the same plays give without it (the test below).
     let got = [walking_and_shooting(), built_by_commands(), at_rest()];
     assert_eq!(
         got,
         [
-            "360482d87fceb275".to_owned(),
-            "8e7d99e3d864a921".to_owned(),
-            "2b359972d71e274e".to_owned(),
+            "247b933185c68abe".to_owned(),
+            "04639b856f065ecc".to_owned(),
+            "cb4e50a25b3625b3".to_owned(),
         ]
+    );
+}
+
+/// The example world's character has a `collapse` block since 2026-12-25 (`design/death.md`):
+/// the block alone is what moved the pins of the example. With the block taken off its
+/// character the plays hash as they did on 2026-12-06, and nobody goes down in them.
+#[test]
+fn the_example_world_hashes_as_before_its_character_could_fall() {
+    let bare = || {
+        let mut world = example_world();
+        let men: Vec<_> = world
+            .entities()
+            .filter(|e| e.character().is_some())
+            .map(|e| e.id)
+            .collect();
+        for id in men {
+            world
+                .entity_mut(id)
+                .and_then(|e| e.character_mut())
+                .unwrap()
+                .collapse = None;
+        }
+        world
+    };
+    let with = [walking_and_shooting(), at_rest()];
+    let without = [walking_and_shooting_in(bare()), at_rest_in(bare())];
+    assert_eq!(
+        without,
+        ["360482d87fceb275".to_owned(), "2b359972d71e274e".to_owned()]
+    );
+    assert_eq!(
+        with,
+        ["247b933185c68abe".to_owned(), "cb4e50a25b3625b3".to_owned()]
     );
 }

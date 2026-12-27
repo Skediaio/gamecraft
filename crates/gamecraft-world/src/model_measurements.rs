@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// The version of the file; one of another version is not read.
-pub const MEASURED_FORMAT: u32 = 1;
+pub const MEASURED_FORMAT: u32 = 2;
 
 /// The name of the file beside an exported world.
 pub const MEASURED_FILE: &str = "measured.bin";
@@ -166,6 +166,7 @@ mod tests {
             name: "wave".into(),
             duration_s: tenth,
             loops: true,
+            fall: None,
         };
         let bounds = ModelBounds {
             min: [-third; 3],
@@ -216,8 +217,14 @@ mod tests {
             let _ = ModelMeasurements::from_bytes(&damaged);
         }
         let mut newer = bytes;
-        newer[8] = 2;
+        // A version this engine does not read: the one after its own (the number is a varint
+        // of one byte for every version a file will have).
+        let version = MEASURED_FORMAT + 1;
+        newer[8] = u8::try_from(version).unwrap();
         let error = ModelMeasurements::from_bytes(&newer).unwrap_err();
-        assert!(error.to_string().contains("version 2"), "{error}");
+        assert!(
+            error.to_string().contains(&format!("version {version}")),
+            "{error}"
+        );
     }
 }

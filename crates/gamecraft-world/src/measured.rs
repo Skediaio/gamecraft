@@ -119,7 +119,6 @@ flat!(
     Socket,
     HeldModel,
     NodePart,
-    ModelClip,
     Ammo,
     MarkingKind,
     EffectPreset,
@@ -157,6 +156,13 @@ impl<V: Weigh> Weigh for BTreeMap<String, V> {
             .fold(self.len().saturating_mul(entry), |sum, (key, value)| {
                 sum.saturating_add(key.len()).saturating_add(value.heap())
             })
+    }
+}
+
+impl Weigh for ModelClip {
+    fn heap(&self) -> usize {
+        let fall = self.fall.as_ref().map_or(0, |fall| size_of_val(&**fall));
+        self.name.heap().saturating_add(fall)
     }
 }
 

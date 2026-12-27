@@ -5,6 +5,7 @@ use gamecraft_engine::{Session, example_world};
 use gamecraft_math::{DVec3, Orientation, Portable, Rng, StateHasher, deg_to_rad, rad_to_deg};
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_sim::behaviour::builtin_graph_text;
+use gamecraft_sim::collapse::FallStage;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
 use gamecraft_sim::{BrainState, TICK_HZ};
 use gamecraft_world::joint::{Distance, Fixed, Revolute, RotaryActuator};
@@ -3771,6 +3772,214 @@ fn event_tick(events: &[String], kind: &str) -> Option<u64> {
         .iter()
         .find(|e| e.starts_with(&format!("{kind} ")))
         .and_then(|e| e.split(' ').nth(1).and_then(|t| t.parse().ok()))
+}
+
+/// Bodies that fall (`docs/design/death.md`): one over a ledge, one on a slope of the ground, one
+/// before a closed door that then opens onto it, one in the open; every ten ticks for 620 ticks,
+/// and what `collapse.inspect` says of each before and after.
+pub fn corpse_falls(hashes: &mut Hashes) -> Result<(), String> {
+    const NAMES: [&str; 4] = ["Ledge", "Slope", "Door man", "Open"];
+    let mut play = Session::new(World::new("corpses", 71));
+    run(
+        &mut play,
+        "terrain.set",
+        &json!({"kind": "noise", "size_m": 128, "cell_m": 2, "relief_m": 9, "feature_m": 24}),
+    )?;
+    for (name, at, size) in [
+        ("Block", [10.0, 3.0], [4.0, 5.0, 4.0]),
+        ("Wall", [-10.0, -1.0], [8.0, 6.0, 0.2]),
+    ] {
+        run(
+            &mut play,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [
+                {"type": "shape", "kind": "box", "size": size, "solid": true}]}),
+        )?;
+    }
+    run(
+        &mut play,
+        "entity.add",
+        &json!({"name": "Door", "at": [0, -11], "components": [
+            {"type": "shape", "kind": "box", "size": [0.9, 2.0, 0.04]}, {"type": "door"}]}),
+    )?;
+    for (name, at) in NAMES
+        .iter()
+        .zip([[10.0, 1.2], [-10.0, 0.0], [0.4, -11.6], [20.0, 20.0]])
+    {
+        run(
+            &mut play,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [
+                {"type": "character", "collapse": {"push": 2}},
+                {"type": "health", "max": 100, "current": 100}]}),
+        )?;
+    }
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 90, "hash": false}))?;
+    for (n, name) in NAMES.iter().enumerate() {
+        for from_deg in [0, 90, 180, 270] {
+            let plan = run(
+                &mut play,
+                "collapse.inspect",
+                &json!({"entity": name, "from_deg": from_deg}),
+            )?;
+            hashes.push((
+                format!("{name} hit from {from_deg}"),
+                hash_text(&plan.to_string()),
+            ));
+        }
+        run(
+            &mut play,
+            "entity.set_component",
+            &json!({"id": name, "component": {"type": "health", "max": 100, "current": 0}}),
+        )?;
+        run(
+            &mut play,
+            "sim.step",
+            &json!({"ticks": 1 + n, "hash": false}),
+        )?;
+    }
+    // The door opens on the fortieth part; the body it moves rests within the two seconds the
+    // design gives a body that stopped moving, and the door takes a second to swing.
+    for part in 0..62 {
+        if part == 40 {
+            run(&mut play, "door.open", &json!({"entity": "Door"}))?;
+        }
+        run(&mut play, "sim.step", &json!({"ticks": 10, "hash": false}))?;
+        let sim = play
+            .live()
+            .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+        hashes.push((format!("falls tick {}", sim.tick()), hex(sim.state_hash())));
+    }
+    for name in NAMES {
+        let lies = run(&mut play, "collapse.inspect", &json!({"entity": name}))?;
+        let stage = lies
+            .pointer("/fallen/stage")
+            .and_then(Value::as_str)
+            .unwrap_or("up")
+            .to_owned();
+        hashes.push((format!("{name} {stage}"), hash_text(&lies.to_string())));
+    }
+    Ok(())
+}
+
+/// The dead of [`corpse_pile`] and [`dead_pile`]: one more than most bodies that settle at
+/// once ([`gamecraft_sim::collapse::SETTLING_MAX`]) on flat ground, on a square lattice of
+/// 1.5 m, with the block (`falls`) or without.
+fn pile_of_the_dead(falls: bool) -> Result<World, String> {
+    let mut world = World::new("the dead", DEAD_PILE_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let count = DEAD_PILE_MEN;
+    let side = f64::from(count).sqrt().ceil() as u32;
+    for n in 0..count {
+        let character = if falls {
+            Character::falling()
+        } else {
+            Character::default()
+        };
+        world
+            .add_entity(EntityDraft {
+                name: format!("Man {n}"),
+                position: [
+                    1.5 * f64::from(n % side) - 0.75 * f64::from(side - 1),
+                    0.0,
+                    1.5 * f64::from(n / side) - 0.75 * f64::from(side - 1),
+                ],
+                components: vec![
+                    Component::Character(character),
+                    Component::Health(Health {
+                        max: 100.0,
+                        current: 100.0,
+                        armor: 0.0,
+                        blood_volume_ml: None,
+                        bleed_down_share: None,
+                        incapacitation: None,
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("man {n} of the pile is not a valid entity: {e}"))?;
+    }
+    world
+        .validate()
+        .map_err(|e| format!("the pile is not a valid world: {e}"))?;
+    Ok(world)
+}
+
+/// How many die in the pile: one more than settle at once.
+const DEAD_PILE_MEN: u32 = gamecraft_sim::collapse::SETTLING_MAX as u32 + 1;
+const DEAD_PILE_SEED: u64 = 2026_1226;
+
+/// Sixty-five deaths in one tick (`docs/design/death.md`, *Cost* and *Tests*, 11): one more
+/// than settle at once go down at once, half a second in, and lie for fifteen seconds. The
+/// choice meets its cap (`FALL_PROBES_A_TICK`: the bodies past it slump) and the settling
+/// runs at its cap. Every half second the state hash is recorded with what the bodies do, so
+/// the targets must agree on the work of the tick; `cargo xtask wasm-hash --time` prints what
+/// the pile costs a tick on each side, beside [`dead_pile`], the same deaths without the block.
+pub fn corpse_pile(hashes: &mut Hashes) -> Result<(), String> {
+    dead_pile_of(hashes, true)
+}
+
+/// The pile of [`corpse_pile`] without the block: the same characters, down at the same tick,
+/// lying on their left sides at once as every character did before the block existed. The
+/// baseline of the cost of a fallen body.
+pub fn dead_pile(hashes: &mut Hashes) -> Result<(), String> {
+    dead_pile_of(hashes, false)
+}
+
+fn dead_pile_of(hashes: &mut Hashes, falls: bool) -> Result<(), String> {
+    let world = pile_of_the_dead(falls)?;
+    let count = DEAD_PILE_MEN;
+    let mut play = Play::start(world, hashes)?;
+    run(
+        &mut play.session,
+        "sim.step",
+        &json!({"ticks": CHECKPOINT_TICKS / 2, "hash": false}),
+    )?;
+    for n in 0..count {
+        run(
+            &mut play.session,
+            "entity.set_component",
+            &json!({"id": format!("Man {n}"), "component": {"type": "health", "max": 100, "current": 0}}),
+        )?;
+    }
+    for _ in 0..30 {
+        run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": CHECKPOINT_TICKS / 2}),
+        )?;
+        let (at, hash, counts) = play
+            .session
+            .live()
+            .map(|sim| {
+                let counts = sim.all_fallen().values().fold(
+                    (0usize, 0usize, 0usize),
+                    |(falling, settling, resting), fallen| match fallen.stage {
+                        FallStage::Falling => (falling + 1, settling, resting),
+                        FallStage::Settling => (falling, settling + 1, resting),
+                        FallStage::Resting | FallStage::Floating => {
+                            (falling, settling, resting + 1)
+                        }
+                    },
+                );
+                (sim.tick(), sim.state_hash(), counts)
+            })
+            .ok_or_else(|| "the simulation stopped during the pile".to_owned())?;
+        play.hashes.push((
+            format!(
+                "tick {at}: {} falling, {} settling, {} resting",
+                counts.0, counts.1, counts.2
+            ),
+            hex(hash),
+        ));
+    }
+    Ok(())
 }
 
 /// Doors that close (`docs/design/navigation.md`, *Doors*): a door with `close_after_s`

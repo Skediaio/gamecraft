@@ -638,6 +638,13 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// The body of a character that went down and fell lies still (`docs/design/death.md`):
+    /// once for a fall. `who` is the character.
+    CameToRest {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
     /// A character started a vault over or onto a solid. `who` is the character, `target`
     /// the entity the obstacle is on.
     Vault {
@@ -922,6 +929,7 @@ impl When {
             When::Splash { .. } => "splash",
             When::Dived { .. } => "dived",
             When::Surfaced { .. } => "surfaced",
+            When::CameToRest { .. } => "came_to_rest",
             When::Vault { .. } => "vault",
             When::PickedUp { .. } => "picked_up",
             When::PutDown { .. } => "put_down",
@@ -977,6 +985,7 @@ impl When {
                 | When::Splash { .. }
                 | When::Dived { .. }
                 | When::Surfaced { .. }
+                | When::CameToRest { .. }
                 | When::Vault { .. }
                 | When::PickedUp { .. }
                 | When::PutDown { .. }
@@ -1021,6 +1030,7 @@ impl When {
                     | When::Weapon { .. }
                     | When::ClipEnded { .. }
                     | When::Fall { .. }
+                    | When::CameToRest { .. }
             ))
     }
 
@@ -1077,7 +1087,7 @@ impl When {
                     who.validate(ctx, &field("who"))?;
                 }
             }
-            When::Fall { who } => {
+            When::Fall { who } | When::CameToRest { who } => {
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;
                 }

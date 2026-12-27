@@ -608,6 +608,7 @@ impl Surroundings<'_> {
             lean: target_lean,
             head_yaw_deg: head_posture.head_yaw_deg,
             head_pitch_deg: head_posture.head_pitch_deg,
+            laid: None,
         };
         let risen = Posture {
             lean: at.lean,
@@ -660,6 +661,7 @@ impl Surroundings<'_> {
             lean: target_lean,
             head_yaw_deg: wanted.head_yaw_deg,
             head_pitch_deg: wanted.head_pitch_deg,
+            laid: None,
         };
         if self.nothing_near_the_eye(head, &now, &whole) {
             return wanted;

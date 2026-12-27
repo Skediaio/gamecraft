@@ -413,6 +413,29 @@ impl From<Camera> for CameraView {
 }
 
 impl CameraView {
+    /// This view rolled about the way it looks by `roll_deg`, as the eye of a body that lies
+    /// (`docs/design/death.md`, *The picture*): positive is the body's right ear going down,
+    /// and the top of the picture goes to the body's left, as a head tilted to the right sees
+    /// the world tilted to its left. The up the view had, turned about its forward; 0, or a
+    /// roll that is not a number, leaves the view as it was.
+    pub fn rolled(self, roll_deg: f64) -> Self {
+        if !roll_deg.is_finite() || roll_deg == 0.0 {
+            return self;
+        }
+        let forward =
+            DVec3::from_array(self.camera.target) - DVec3::from_array(self.camera.position);
+        let Some(forward) = forward.try_normalize() else {
+            return self;
+        };
+        let up = self.up.unwrap_or_else(|| view_up(forward));
+        let turn = glam::DQuat::from_axis_angle(forward, -deg_to_rad(roll_deg));
+        let up = turn * up;
+        Self {
+            up: Some(up),
+            ..self
+        }
+    }
+
     /// Resolves an authored camera against the world being drawn. Player modes use the
     /// supplied rig, including any live eye pose or collision-shortened boom.
     pub fn resolve(
@@ -791,6 +814,43 @@ mod authored_tests {
     use super::*;
     use glam::Vec3;
     use serde_json::json;
+
+    /// The view of a body that lies rolls with it about the way it looks
+    /// (`docs/design/death.md`, *The picture*): positive turns the top of the picture to the
+    /// body's left, as its right ear goes down; zero is the view it was.
+    #[test]
+    fn a_view_rolled_about_its_look_turns_its_up_and_nothing_else() {
+        let camera = Camera {
+            position: [0.0, 0.0, 0.0],
+            target: [0.0, 0.0, -1.0],
+            fov_y_deg: 60.0,
+        };
+        let plain = CameraView::from(camera);
+        let (_, forward, right, up) = plain.basis().expect("a view");
+        assert_eq!((forward, right, up), (DVec3::NEG_Z, DVec3::X, DVec3::Y));
+
+        let rolled = plain.rolled(30.0);
+        let (_, forward, right, up) = rolled.basis().expect("a view");
+        let half = 0.5;
+        let lean = 30.0f64.to_radians().sin();
+        assert!(
+            (forward - DVec3::NEG_Z).length() < 1e-9,
+            "it still looks the same way"
+        );
+        assert!(
+            (up - DVec3::new(-lean, half * 3.0f64.sqrt(), 0.0)).length() < 1e-6,
+            "the top of the picture goes to the left: {up}"
+        );
+        assert!((right - DVec3::new(half * 3.0f64.sqrt(), lean, 0.0)).length() < 1e-6);
+
+        // The other way, and nothing.
+        let (_, _, _, up) = plain.rolled(-30.0).basis().expect("a view");
+        assert!((up - DVec3::new(lean, half * 3.0f64.sqrt(), 0.0)).length() < 1e-6);
+        let (_, _, _, up) = plain.rolled(0.0).basis().expect("a view");
+        assert_eq!(up, DVec3::Y, "zero leaves the view as it was");
+        let (_, _, _, up) = plain.rolled(f64::NAN).basis().expect("a view");
+        assert_eq!(up, DVec3::Y, "a roll that is not a number is no roll");
+    }
 
     #[test]
     fn orthographic_rays_and_clip_planes_agree_with_the_picture() {

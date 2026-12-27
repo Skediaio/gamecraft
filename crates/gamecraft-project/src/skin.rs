@@ -211,6 +211,8 @@ pub struct AnimationSummary {
     /// When its left hand holds which part of a weapon the body reloads
     /// (`extras.gamecraft.left_hand`, [`clip_hands_of`]); empty where the file says nothing.
     pub left_hand: Vec<HandSpan>,
+    /// What it is as a fall ([`crate::clip_falls`]): `None` for a clip that is none.
+    pub fall: Option<gamecraft_world::ClipFall>,
 }
 
 /// How a body lies when a get-up clip starts ([`get_up_clip`]): face down or on its side
@@ -1119,6 +1121,7 @@ where
                 blend_s: None,
                 get_up: None,
                 left_hand: Vec::new(),
+                fall: None,
             }
         })
         .collect()
@@ -1407,9 +1410,13 @@ pub fn gear_hides(json: &[u8]) -> Vec<String> {
 /// object of strings. Whether the names it gives are the skin's is for the reader of the rig
 /// to say.
 pub fn name_map(json: &[u8], skin: usize) -> BTreeMap<String, String> {
-    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
-        return BTreeMap::new();
-    };
+    serde_json::from_slice::<serde_json::Value>(json)
+        .map(|root| name_map_of(&root, skin))
+        .unwrap_or_default()
+}
+
+/// [`name_map`] of a file's JSON, already read.
+pub fn name_map_of(root: &serde_json::Value, skin: usize) -> BTreeMap<String, String> {
     let Some(said) = root
         .get("skins")
         .and_then(|s| s.as_array())
