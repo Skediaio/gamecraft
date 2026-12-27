@@ -27,7 +27,9 @@ use gamecraft::input::Key;
 use gamecraft::view::GameView;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
-use gamecraft_world::{Character, Component, EntityDraft, EntityId, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, World,
+};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -136,10 +138,15 @@ fn picture(
 }
 
 fn save(name: &str, rgba: &[u8]) {
+    save_wide(name, rgba, WIDTH);
+}
+
+/// Saves a picture of `width` pixels wide and `HEIGHT` high.
+fn save_wide(name: &str, rgba: &[u8], width: u32) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
-    std::fs::write(&path, encode_png(rgba, WIDTH, HEIGHT).unwrap()).unwrap();
+    std::fs::write(&path, encode_png(rgba, width, HEIGHT).unwrap()).unwrap();
     println!("wrote {}", path.display());
 }
 
@@ -287,6 +294,267 @@ fn a_joined_window_shows_its_character_where_the_serving_window_has_it() {
     assert!(
         (seen.0 - 480.0).abs() < 15.0 && (290.0..390.0).contains(&seen.1),
         "third person, in the middle of the picture"
+    );
+    for line in guest.take_notices() {
+        println!("told: {line}");
+    }
+}
+
+/// Flat land with three players: the host's own, and the two its seats are given, twelve metres
+/// ahead of it, side by side, where the host's third-person camera sees them fall. Every
+/// character falls when it goes down.
+fn falling_world() -> World {
+    let mut world = World::new("net-fall", 9);
+    world.terrain = Some(Terrain {
+        size_m: 128.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    // Round the middle of the world, well inside it: a body that falls towards the edge has
+    // no ground to lie on. The two who go down stand twelve metres ahead of the host, three
+    // metres either side of its line, where its third-person camera sees them.
+    for (name, at) in [
+        ("ana", [0.0, 0.0, 0.0]),
+        ("ben", [-3.0, 0.0, -12.0]),
+        ("cy", [3.0, 0.0, -12.0]),
+    ] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: at,
+                components: vec![
+                    Component::Character(Character::falling()),
+                    Component::Health(Health::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("an entity");
+    }
+    world
+}
+
+/// The host's record of the fall of `id` as the serving window's simulation holds it.
+fn host_fall(game: &Game, id: EntityId) -> Option<gamecraft_sim::collapse::Fallen> {
+    game.session()
+        .live()
+        .and_then(|sim| sim.fallen(id).cloned())
+}
+
+/// Where the joined window shows a body that fell: its record in the simulation the window
+/// shows (the predictor's or the proxies'), and the box the picture is given.
+fn shown_fall(game: &Game, id: EntityId) -> Option<gamecraft_render::collapse_pose::Fall> {
+    let sim = game.session().live()?;
+    let fallen = sim.fallen(id)?;
+    let facing = sim.world().entity(id).map_or(0.0, |e| e.rotation_y_deg);
+    Some(gamecraft_render::collapse_pose::Fall::of(fallen, facing))
+}
+
+#[test]
+fn a_body_that_falls_is_drawn_by_the_server_and_the_client_alike_at_three_moments() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let view = || {
+        GameView::new(
+            device.clone(),
+            queue.clone(),
+            Quality::Medium,
+            None,
+            (WIDTH, HEIGHT),
+        )
+    };
+    let (mut host_view, mut guest_view) = (view(), view());
+    let mut host = Game::new(falling_world());
+    let url = host.serve(0).expect("the window serves its world");
+    let mut guest = Game::new(falling_world());
+    guest.join(&url).expect("the window joins the server");
+    let mut own = None;
+    for _ in 0..400 {
+        both(&mut host, &mut guest, &mut host_view, &mut guest_view);
+        if let Some(id) = guest.joined_character() {
+            own = Some(id);
+            break;
+        }
+    }
+    let own = own.expect("the server gives the window a seat within 400 frames");
+    // The guest looks through its own eyes: when its body goes down, the eye goes with the head.
+    guest.key(Key::ToggleView, true);
+    guest.key(Key::ToggleView, false);
+    for _ in 0..30 {
+        both(&mut host, &mut guest, &mut host_view, &mut guest_view);
+    }
+    let others: Vec<EntityId> = [own]
+        .into_iter()
+        .chain(
+            host.session()
+                .current_world()
+                .entities()
+                .filter(|e| {
+                    e.character().is_some() && e.id != own && e.id != host.player().unwrap()
+                })
+                .map(|e| e.id),
+        )
+        .collect();
+    let other = others[1];
+    println!("the guest plays {own:?}; the host puts down {other:?} and {own:?}");
+    // The host, as the world's master would, puts both down in one tick: the guest's own body
+    // and the one beside it.
+    for id in [other, own] {
+        host.session_mut()
+            .run(
+                "entity.set_component",
+                &json!({"id": id.0, "component": {"type": "health", "max": 100, "current": 0}}),
+            )
+            .unwrap();
+    }
+    let mut drawn = Vec::new();
+    let mut moments = Vec::new();
+    let mut eyes: Vec<(&str, f64)> = Vec::new();
+    // Three moments: late in the swing (the swing goes by the square of its share, so it is
+    // slow to start and fast at the end: nine tenths of it is the first clearly tilted moment),
+    // just rested, and long after.
+    let mut since_frame = None;
+    for frame in 0..600 {
+        both(&mut host, &mut guest, &mut host_view, &mut guest_view);
+        if host_fall(&host, other).is_some() && since_frame.is_none() {
+            since_frame = Some(frame);
+        }
+        let Some(since) = since_frame else {
+            continue;
+        };
+        let elapsed = frame - since;
+        let moment = match elapsed {
+            50 => Some("midway"),
+            130 => Some("rested"),
+            420 => Some("after"),
+            _ => None,
+        };
+        let Some(moment) = moment else {
+            continue;
+        };
+        let served = picture(&device, &queue, &mut host_view, &mut host);
+        let joined = picture(&device, &queue, &mut guest_view, &mut guest);
+        // Side by side: the server's picture on the left, the client's on the right.
+        let mut side = vec![0_u8; (WIDTH * 2 * HEIGHT * 4) as usize];
+        for y in 0..HEIGHT as usize {
+            let (l, r) = (y * WIDTH as usize * 4, (y + 1) * WIDTH as usize * 4);
+            let to = y * WIDTH as usize * 8;
+            side[to..to + WIDTH as usize * 4].copy_from_slice(&served[l..r]);
+            side[to + WIDTH as usize * 4..to + WIDTH as usize * 8].copy_from_slice(&joined[l..r]);
+        }
+        let name = format!("fall-{moment}.png");
+        save_wide(&name, &side, WIDTH * 2);
+        // The eye of the guest, who looks through its own fallen body's head: its height.
+        let eye = guest.camera(16.0 / 9.0).position;
+        println!(
+            "{moment}: the guest's eye at {:.3} m; the server's record {:?}; the guest's {:?}",
+            eye[1],
+            host_fall(&host, other).map(|f| (f.stage, f.since_tick, f.pose.position)),
+            shown_fall(&guest, other).map(|f| (f.resting, f.since_tick, f.centre)),
+        );
+        // The window's clocks as it draws this moment: the server's tick it shows, and the
+        // tick its own simulation runs on.
+        let clocks = guest.host_mut().execute("net.profile", &json!({})).unwrap();
+        let render = clocks["render_tick"].as_u64().expect("the render tick");
+        let own_tick = clocks["prediction"]["tick"]
+            .as_u64()
+            .expect("the prediction's tick");
+        eyes.push((moment, eye[1]));
+        drawn.push(name);
+        moments.push((
+            moment,
+            host_fall(&host, other).map(|f| (f.stage, f.since_tick)),
+            shown_fall(&guest, other).map(|f| (f.resting, f.since_tick, f.centre)),
+            shown_fall(&guest, own).map(|f| (f.resting, f.since_tick, f.centre)),
+            (render, own_tick),
+        ));
+    }
+    for m in &moments {
+        println!("{m:?}");
+    }
+    assert_eq!(drawn.len(), 3, "three moments drawn");
+    let (midway, rested, after) = (&moments[0], &moments[1], &moments[2]);
+    // Late in the swing: the server has it falling; the client shows it fallen
+    // and not yet at rest, with the fall begun at the same moment of its own clock: its
+    // since_tick is the server's moved by the gap between the simulation's clock and the tick
+    // it shows. The eye of the guest, who looks through its own fallen body's head, is well
+    // down from where it stood.
+    let (stage, since_server) = midway.1.expect("the server has a record");
+    assert!(
+        stage != gamecraft_sim::collapse::FallStage::Resting,
+        "falling on the server"
+    );
+    let (_, since_shown, _) = midway.2.expect("the client shows the other's fall");
+    let (render, own_tick) = midway.4;
+    let lead = i64::try_from(own_tick).unwrap() - i64::try_from(render).unwrap();
+    let shift = i64::try_from(since_shown).unwrap() - i64::try_from(since_server).unwrap();
+    println!(
+        "the fall began at {since_server} on the server; at this moment the window shows tick \
+         {render} on its clock {own_tick} (a lead of {lead}); its record carries a shift of {shift}"
+    );
+    // The shift was settled when the word came, by the lead the window had then, and kept: a
+    // lead of a dozen ticks or so, and it does not follow the lead of later frames.
+    assert!(
+        (6..=16).contains(&shift),
+        "begun at the same moment of the window's own clock: a shift of {shift}"
+    );
+    assert_eq!(
+        midway.3.unwrap().1,
+        since_shown,
+        "the window's own body carries the same shift"
+    );
+    assert!(!midway.2.unwrap().0, "not yet at rest midway");
+    assert!(!midway.3.unwrap().0, "its own not yet at rest midway");
+    let (eye_midway, eye_rested, eye_after) = (eyes[0].1, eyes[1].1, eyes[2].1);
+    println!(
+        "the guest's eye: {eye_midway:.3} m midway, {eye_rested:.3} at rest, {eye_after:.3} after"
+    );
+    // Standing it is 1.65 (the character's eye height), lying 0.125: well down from standing
+    // and not yet on the ground. The swing goes by the square of its share and the window
+    // shows a packet behind the server, so the eye is a little higher than the server's box.
+    assert!(
+        eye_midway < 1.3,
+        "the eye goes down with the head during the swing: {eye_midway:.3} m"
+    );
+    // Rested: both at rest; the client's record says so too; its box is the server's; the eye
+    // is on the ground, at the height of the head of a body that lies.
+    assert_eq!(
+        rested.1.map(|m| m.0),
+        Some(gamecraft_sim::collapse::FallStage::Resting)
+    );
+    let rested_client = rested
+        .2
+        .as_ref()
+        .expect("the client shows the other's fall");
+    assert!(rested_client.0, "the client shows it at rest");
+    assert!(rested.3.unwrap().0, "its own at rest");
+    assert!(
+        (eye_rested - 0.2).abs() < 0.15,
+        "the eye at the height of a lying head: {eye_rested:.3} m"
+    );
+    // Long after: the same pose as at rest, on both, and nothing moved again.
+    assert_eq!(
+        rested_client.2,
+        after.2.unwrap().2,
+        "the other's box does not move again"
+    );
+    assert_eq!(
+        rested.3.unwrap().2,
+        after.3.unwrap().2,
+        "its own box does not move again"
+    );
+    assert!((eye_after - eye_rested).abs() < 1e-3, "the eye stays down");
+    // The shift was kept: the same over the three moments, while the window's lead grew.
+    assert_eq!(
+        midway.2.unwrap().1,
+        rested.2.unwrap().1,
+        "kept: midway and rested"
+    );
+    assert_eq!(
+        rested.2.unwrap().1,
+        after.2.unwrap().1,
+        "kept: rested and after"
     );
     for line in guest.take_notices() {
         println!("told: {line}");
