@@ -50,7 +50,8 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, which keeps the way the action had
+    /// of it to the action with `replace: "device"`, a pick, which keeps the way and the side
+    /// the action had and leaves the other devices alone
     /// (`gamecraft_engine::controls::ActionMap::pick`), and the wait is over; `None` when no
     /// rebind waits. For a
     /// key that another action has too the menu asks what to do ([`Host::rebind`]), and the
@@ -162,8 +163,9 @@ impl Host {
         self.frame.is_some()
     }
 
-    /// Rebinds `action` to `key` through `input.bind` (replace on: the binding names no
-    /// trigger, so the action keeps the way it had): what was sent and, on the menu, the
+    /// Rebinds `action` to `key` through `input.bind` with `replace: "device"` (a pick: the
+    /// binding names no trigger, so the action keeps the way and the side it had, and the other
+    /// devices' bindings stand): what was sent and, on the menu, the
     /// refusal or its end. A key other actions have too, a press of which would act
     /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
     /// (`input.unbind`, sent after the bind) or stays with both (the binding is `shared`), and
@@ -179,7 +181,7 @@ impl Host {
             (Some(_), Some(false)) => json!({"input": key, "shared": true}),
             _ => json!(key),
         };
-        let params = json!({"action": action, "binding": binding, "replace": true});
+        let params = json!({"action": action, "binding": binding, "replace": "device"});
         let (entry, mut error) = sent(self, "input.bind", params);
         let mut out = vec![entry];
         if error.is_none() && take == Some(true) {

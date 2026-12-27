@@ -14,7 +14,7 @@ use crate::common;
 
 use common::{TempDir, ask, err, execute, host, host_in, ok};
 use gamecraft_automation::Host;
-use gamecraft_engine::controls::{Input, Layer};
+use gamecraft_engine::controls::{Device, Input, Layer};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -763,6 +763,46 @@ fn the_way_it_had(shipped: &[Value], key: &str) -> String {
     way
 }
 
+/// Whether two inputs are held by the same hands: for a pick the keyboard and the mouse are
+/// one device (a player has both on the desk: `fire` on MouseLeft picked to a key must not stay
+/// on the mouse too), the pad is the other.
+fn same_side(a: Input, b: Input) -> bool {
+    let pad = |i: Input| i.device() == Device::Pad;
+    pad(a) == pad(b)
+}
+
+/// What a pick of `key` must leave of `shipped`: the bindings of the other device, in their
+/// order and to the letter (none of them gave way: the picked keys are nobody's), and for an
+/// axis, held or relative, the other side of its own device too (W picked away leaves S; the
+/// up notch picked away leaves the down one).
+fn the_other_device_keeps(shipped: &[Value], key: &str) -> Vec<Value> {
+    let picked = Input::parse(key).unwrap();
+    let side = the_side_it_keeps(shipped, key);
+    shipped
+        .iter()
+        .filter(|b| {
+            let input = Input::parse(b["input"].as_str().unwrap()).unwrap();
+            !same_side(input, picked) || (b["scale"].as_f64().unwrap_or(1.0) * side < 0.0)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The side a picked key takes on an axis: the scale of the first binding on its own device
+/// (the plus key for the action's plus key: W is +1 and S is -1, and the first is W), else 1.
+/// A pick names an action, never a key, so it can only take the side the row names first.
+fn the_side_it_keeps(shipped: &[Value], key: &str) -> f64 {
+    let picked = Input::parse(key).unwrap();
+    shipped
+        .iter()
+        .filter(|b| {
+            let input = Input::parse(b["input"].as_str().unwrap()).unwrap();
+            same_side(input, picked)
+        })
+        .find_map(|b| b["scale"].as_f64())
+        .unwrap_or(1.0)
+}
+
 /// What one walk of the controls found: the table's lines, a line for every pick or reset that
 /// changed more than the key, and how many actions were walked.
 struct Walk {
@@ -794,11 +834,75 @@ impl Walk {
     }
 }
 
-/// Walks every action the listing shows, as the controls list picks a key: what each is bound
-/// to as it ships; after a pick of each key of [`PICKS`] (`input.bind` with `replace`, the
-/// command the list sends), each pick from the shipped bindings; and after a reset. The
+/// How a key is picked: by the list (`ui.act` rebind with the key, what the window's press
+/// while it waits comes to); by command as a pick (`input.bind` with `replace: "device"`, what
+/// the list sends); or by command as "the only binding" (`replace: true`), which is not a
+/// pick: it is asked to do what it says, one key on every device.
+#[derive(Clone, Copy, Debug)]
+enum Road {
+    List,
+    Pick,
+    Only,
+}
+
+impl Road {
+    /// Whether this road is a pick: the other devices' bindings must stand.
+    fn is_a_pick(self) -> bool {
+        matches!(self, Road::List | Road::Pick)
+    }
+}
+
+/// Picks `key` for `id` on `road`; the bindings the map has for the action after it, or the
+/// refusal's words.
+fn pick(h: &mut Host, road: Road, id: &str, key: &str) -> Result<Vec<Value>, String> {
+    let reply = match road {
+        Road::Only => execute(
+            h,
+            "input.bind",
+            json!({"action": id, "binding": key, "replace": true}),
+        ),
+        Road::Pick => execute(
+            h,
+            "input.bind",
+            json!({"action": id, "binding": key, "replace": "device"}),
+        ),
+        Road::List => {
+            ok(h, "ui.open", json!({"menu": "pause"}));
+            let answer = ok(
+                h,
+                "ui.act",
+                json!({"op": "rebind", "action": id, "key": key, "take": true}),
+            );
+            // The list's refusal is the menu's: the `input.bind` it sent came back refused,
+            // and nothing was bound.
+            for sent in answer["sent"].as_array().into_iter().flatten() {
+                if sent["ok"] != json!(true) {
+                    return Err(sent["error"].as_str().unwrap_or("").to_owned());
+                }
+            }
+            return Ok(find(&ok(h, "input.actions", json!({})), id)["bindings"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default());
+        }
+    };
+    if reply["ok"] != json!(true) {
+        return Err(reply["error"].as_str().unwrap_or("").to_owned());
+    }
+    Ok(reply["result"]["bindings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// Walks every action the listing shows, as a key is picked for it on `road`: what each is
+/// bound to as it ships; after a pick of each key of [`PICKS`], each pick from the shipped
+/// bindings; and after a reset. Of every pick it asks three things: the picked key is the
+/// action's **only one on its own device**, with the way the action had there
+/// ([`the_way_it_had`]) and, for an axis, the side it had ([`the_side_it_keeps`]); and **every
+/// binding of the other device stands, to the letter** ([`the_other_device_keeps`]). The
 /// listing's order.
-fn walk(h: &mut Host) -> Walk {
+fn walk(h: &mut Host, road: Road) -> Walk {
     let listed = ok(h, "input.actions", json!({}));
     let mut walk = Walk {
         lines: Vec::new(),
@@ -817,34 +921,68 @@ fn walk(h: &mut Host) -> Walk {
         let mut cells = Vec::new();
         for (key, _device) in PICKS {
             ok(h, "input.reset", json!({}));
-            let reply = execute(
-                h,
-                "input.bind",
-                json!({"action": id, "binding": key, "replace": true}),
-            );
-            if reply["ok"] != json!(true) {
-                let why = reply["error"].as_str().unwrap_or("");
-                let kept = why
-                    .split("which is ")
-                    .nth(1)
-                    .unwrap_or(why)
-                    .split(':')
-                    .next()
-                    .unwrap_or(why);
-                cells.push(format!("refused: {kept}"));
-                continue;
-            }
-            let after = reply["result"]["bindings"].clone();
-            let text = written(after.as_array().map_or(&[], Vec::as_slice));
+            let after = match pick(h, road, id, key) {
+                Ok(after) => after,
+                Err(why) => {
+                    let kept = why
+                        .split("which is ")
+                        .nth(1)
+                        .unwrap_or(&why)
+                        .split(':')
+                        .next()
+                        .unwrap_or(&why);
+                    cells.push(format!("refused: {kept}"));
+                    continue;
+                }
+            };
+            let text = written(after.as_slice());
             cells.push(text.clone());
+            let picked = Input::parse(key).unwrap();
+            let side_kept = the_side_it_keeps(&shipped, key);
+            let on = |b: &Value| {
+                let input = Input::parse(b["input"].as_str().unwrap()).unwrap();
+                same_side(input, picked) && b["scale"].as_f64().unwrap_or(1.0) * side_kept > 0.0
+            };
+            let own: Vec<Value> = after.iter().filter(|b| on(b)).cloned().collect();
+            let others: Vec<Value> = after.iter().filter(|b| !on(b)).cloned().collect();
             let way = the_way_it_had(&shipped, key);
-            let list = after.as_array().map(|list| list.len());
-            if after[0]["input"] != json!(key)
-                || after[0]["trigger"] != json!(way)
-                || list != Some(1)
-            {
+            // A pick keeps the way and the side the action had; `replace: true` is as
+            // written: a press, and the scale of the binding as it was sent (1).
+            let (way, side) = if road.is_a_pick() {
+                (way, the_side_it_keeps(&shipped, key))
+            } else {
+                ("press".to_owned(), 1.0)
+            };
+            let mine = own.first().cloned().unwrap_or(Value::Null);
+            let scale = mine["scale"].as_f64().unwrap_or(1.0);
+            let own_is_right = mine["input"] == json!(key)
+                && mine["trigger"] == json!(way)
+                && (scale - side).abs() <= 1e-9
+                && own.len() == 1;
+            if !own_is_right {
                 walk.faults.push(format!(
-                    "{id}: a pick of `{key}` made it `{text}`; the way it had there was `{way}`"
+                    "{road:?}: {id}: a pick of `{key}` left `{}` on its own device; wanted \
+                     `{key}` with the way `{way}` and the side `{side}`, and nothing else",
+                    written(own.as_slice())
+                ));
+            }
+            let want = written(the_other_device_keeps(&shipped, key).as_slice());
+            let got = written(others.as_slice());
+            // A pick leaves the other devices alone; `replace: true` says the picked key is
+            // the action's only binding, on every device, and does it.
+            let others_are_right = if road.is_a_pick() {
+                got == want
+            } else {
+                others.is_empty()
+            };
+            if !others_are_right {
+                let owed = if road.is_a_pick() {
+                    format!("it had `{want}` and must keep it to the letter")
+                } else {
+                    "it says the picked key is the only binding".to_owned()
+                };
+                walk.faults.push(format!(
+                    "{road:?}: {id}: a pick of `{key}` left `{got}` on the other device; {owed}"
                 ));
             }
         }
@@ -853,7 +991,7 @@ fn walk(h: &mut Host) -> Walk {
         let reset = written(now.as_array().map_or(&[], Vec::as_slice));
         if reset != written(&shipped) {
             walk.faults.push(format!(
-                "{id}: after a reset `{reset}`; as shipped it was `{}`",
+                "{road:?}: {id}: after a reset `{reset}`; as shipped it was `{}`",
                 written(&shipped)
             ));
         }
@@ -866,28 +1004,33 @@ fn walk(h: &mut Host) -> Walk {
     walk
 }
 
-/// The table of the controls list: for every action it shows, on the keyboard, the mouse,
-/// the pad and the wheel, what it is bound to as it ships and after a key is picked for it
-/// there, over the engine's defaults and over a pack that toggles the crouch. **The pick changes the key, never
-/// the trigger** (`docs/design/controls.md`, *A pick keeps the way*). Until 2026-12-27 a pick
-/// made the action a plain press: Courier's crouch, a toggle on C, was a hold on the key picked
-/// for it, and the row still showed a bare key.
+/// The table of a picked key: for every action the list shows, on the keyboard, the mouse, the
+/// pad and the wheel, what it is bound to as it ships and after a key is picked for it there,
+/// over the engine's defaults and over a pack that toggles the crouch, **on both roads**: the
+/// list's own pick and the command's. **The pick changes the key, never the trigger**
+/// (`docs/design/controls.md`, *A pick keeps the way*), and **a key picked for one device leaves
+/// the other devices alone** (*A pick keeps the other device's keys*): every binding of the
+/// other device stands to the letter. Until 2026-12-27 a pick made the action a plain press and
+/// its picked key its only one on every device: who picked another key for Crouch lost the
+/// pad's button, and a forward key picked took backward away.
 #[test]
-fn a_key_picked_in_the_controls_list_keeps_the_way_the_action_had() {
-    let mut h = host();
-    let engine = walk(&mut h);
-    println!("## The engine's defaults\n{}", engine.table());
-    let mut pack = host();
-    pack.controls_mut()
-        .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
-    let pack_walk = walk(&mut pack);
-    println!("## A pack that toggles the crouch\n{}", pack_walk.table());
-    let faults: Vec<String> = engine
-        .faults
-        .iter()
-        .chain(&pack_walk.faults)
-        .cloned()
-        .collect();
+fn a_key_picked_for_one_device_keeps_the_way_and_leaves_the_other_devices_alone() {
+    let mut faults = Vec::new();
+    for road in [Road::List, Road::Pick, Road::Only] {
+        let mut h = host();
+        let engine = walk(&mut h, road);
+        println!("## The engine's defaults, {road:?}\n{}", engine.table());
+        faults.extend(engine.faults);
+        let mut pack = host();
+        pack.controls_mut()
+            .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
+        let pack_walk = walk(&mut pack, road);
+        println!(
+            "## A pack that toggles the crouch, {road:?}\n{}",
+            pack_walk.table()
+        );
+        faults.extend(pack_walk.faults);
+    }
     assert!(
         faults.is_empty(),
         "a pick changed more than the key:\n{}",
@@ -904,8 +1047,10 @@ fn bound_now(h: &mut Host, id: &str) -> String {
 
 /// The controls list's own pick (`ui.act` rebind, then the key pressed while it waits), over
 /// a pack that toggles the crouch: F4 picked on the keyboard and the pad's Mode button picked
-/// on the pad toggle still. The pick undone (`cancel_rebind`, what Escape does in the window)
-/// binds nothing, and a reset gives the pack's keys again.
+/// on the pad toggle still. **A key picked for one device leaves the other alone**: F4 picked,
+/// the pad's north button stays, and the pad's Mode button picked, F4 stays (before
+/// 2026-12-27 each pick threw the other device's key away). The pick undone (`cancel_rebind`,
+/// what Escape does in the window) binds nothing, and a reset gives the pack's keys again.
 #[test]
 fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
     let mut h = host();
@@ -926,8 +1071,11 @@ fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
     );
     assert_eq!(
         h.controls().user().to_json()["bindings"]["crouch"],
-        json!([{"input": "F4", "modifiers": [], "trigger": "toggle"}]),
-        "what the player's file holds"
+        json!([
+            {"input": "F4", "modifiers": [], "trigger": "toggle"},
+            {"input": "PadNorth", "modifiers": [], "trigger": "toggle"}
+        ]),
+        "what the player's file holds: the picked key in the C's place, then the pad's"
     );
     ok(
         &mut h,
@@ -942,7 +1090,7 @@ fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
         json!("toggle"),
         "{sent}"
     );
-    assert_eq!(bound_now(&mut h, "crouch"), "PadMode toggle");
+    assert_eq!(bound_now(&mut h, "crouch"), "F4 toggle, PadMode toggle");
     // Undone: the wait is called off, the next key is nobody's pick, and nothing moved.
     ok(
         &mut h,
@@ -951,7 +1099,7 @@ fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
     );
     ok(&mut h, "ui.act", json!({"op": "cancel_rebind"}));
     assert_eq!(h.press_for_rebind("F3"), None);
-    assert_eq!(bound_now(&mut h, "crouch"), "PadMode toggle");
+    assert_eq!(bound_now(&mut h, "crouch"), "F4 toggle, PadMode toggle");
     // A reset: the pack's keys, with the pack's way.
     ok(&mut h, "input.reset", json!({"action": "crouch"}));
     assert_eq!(bound_now(&mut h, "crouch"), "KeyC toggle, PadNorth toggle");
@@ -959,9 +1107,11 @@ fn a_key_picked_in_the_list_keeps_the_way_and_a_pick_undone_binds_nothing() {
 
 /// What a person or a pack writes out in full still wins, by command: a binding that names
 /// its trigger gets it, a `press` included, with `replace` or added; one that names none is a
-/// plain press when it is added, and keeps the way the action had with `replace`.
+/// plain press when it is added **and with `replace: true`**, which is the action's only
+/// binding as written; the way the action had is kept by `replace: "device"` alone, the pick
+/// the controls list sends.
 #[test]
-fn by_command_a_named_trigger_wins_and_one_without_a_trigger_keeps_the_way_with_replace() {
+fn by_command_a_named_trigger_wins_and_only_a_pick_keeps_the_way() {
     let mut h = host();
     h.controls_mut()
         .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
@@ -986,7 +1136,8 @@ fn by_command_a_named_trigger_wins_and_one_without_a_trigger_keeps_the_way_with_
         json!("toggle"),
         "{change}"
     );
-    // With `replace`, naming none (the short form or an object): the way the action had.
+    // With `replace: true`, naming none (the short form or an object): as written, a press,
+    // and the action's only key on every device: the pad's goes.
     for binding in [
         json!("F4"),
         json!({"input": "F4"}),
@@ -998,8 +1149,34 @@ fn by_command_a_named_trigger_wins_and_one_without_a_trigger_keeps_the_way_with_
             json!({"action": "crouch", "binding": binding, "replace": true}),
         );
         assert_eq!(inputs(&change), ["F4"]);
+        assert_eq!(change["bindings"][0]["trigger"], json!("press"), "{change}");
+    }
+    // With `replace: "device"`, naming none: the way the action had, and the other device's
+    // key stands. From the pack's keys again (the loop above left F4 alone), each time: the
+    // short form or an object, `shared` or not.
+    for binding in [
+        json!("F4"),
+        json!({"input": "F4"}),
+        json!({"input": "F4", "shared": true}),
+    ] {
+        ok(&mut h, "input.reset", json!({"action": "crouch"}));
+        let change = ok(
+            &mut h,
+            "input.bind",
+            json!({"action": "crouch", "binding": binding, "replace": "device"}),
+        );
+        assert_eq!(
+            inputs(&change),
+            ["F4", "PadNorth"],
+            "the key in the C's place"
+        );
         assert_eq!(
             change["bindings"][0]["trigger"],
+            json!("toggle"),
+            "{change}"
+        );
+        assert_eq!(
+            change["bindings"][1]["trigger"],
             json!("toggle"),
             "{change}"
         );
@@ -1041,12 +1218,12 @@ fn a_controls_file_saved_before_the_pick_kept_the_way_is_read_as_it_was_written(
     .unwrap();
     assert_eq!(h.read_user_controls(&file), None);
     assert_eq!(bound_now(&mut h, "crouch"), "F4 toggle");
-    // What a pick writes now is read back the same.
+    // What a pick writes now is read back the same: the pad's key and the one picked.
     ok(&mut h, "input.reset", json!({}));
     ok(
         &mut h,
         "input.bind",
-        json!({"action": "crouch", "binding": "F3", "replace": true}),
+        json!({"action": "crouch", "binding": "F3", "replace": "device"}),
     );
     let picked = dir.path().join("picked.json");
     h.write_user_controls(&picked).unwrap();
@@ -1055,7 +1232,10 @@ fn a_controls_file_saved_before_the_pick_kept_the_way_is_read_as_it_was_written(
         .controls_mut()
         .set_pack(Layer::parse(CROUCH_TOGGLE).unwrap());
     assert_eq!(fresh.read_user_controls(&picked), None);
-    assert_eq!(bound_now(&mut fresh, "crouch"), "F3 toggle");
+    assert_eq!(
+        bound_now(&mut fresh, "crouch"),
+        "F3 toggle, PadNorth toggle"
+    );
 }
 
 /// A pack's own action with a toggle, picked in the list: the same rule. The radio a pack
@@ -1081,11 +1261,11 @@ fn a_pack_s_own_action_with_a_toggle_keeps_it_when_a_key_is_picked_for_it() {
     let sent = h.press_for_rebind("F4").expect("the menu waits for a key");
     assert_eq!(sent["ok"], json!(true), "{sent}");
     assert_eq!(bound_now(&mut h, "radio_talk"), "F4 toggle");
-    // And by command, the same.
+    // And by command, the same: a pick is `replace: "device"`.
     let change = ok(
         &mut h,
         "input.bind",
-        json!({"action": "radio_talk", "binding": "PadMode", "replace": true}),
+        json!({"action": "radio_talk", "binding": "PadMode", "replace": "device"}),
     );
     assert_eq!(
         change["bindings"][0]["trigger"],
