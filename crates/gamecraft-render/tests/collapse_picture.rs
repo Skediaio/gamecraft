@@ -1123,9 +1123,10 @@ fn near_xyz(a: [f64; 3], b: [f64; 3], axis: usize, what: &str) {
     );
 }
 
-/// The mannequin's file with a clip more in it (an empty one): another upload of the body, the
-/// same skeleton, rest pose and clips, so the renderer loads it and the pose is the same.
-fn body_with_arm_turned() -> Vec<u8> {
+/// The mannequin's file with one clip more, an empty one (the hips' rotation on its rest, one
+/// key): another upload of the body, the same skeleton, rest pose and clips, so the renderer
+/// loads it and the pose is the same.
+fn body_with_a_clip_more() -> Vec<u8> {
     let bytes = body();
     let (text, bin) = gamecraft_project::model::split_glb(&bytes).expect("a glb");
     let mut bin: Vec<u8> = bin.unwrap_or_default().to_vec();
@@ -1378,7 +1379,7 @@ fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
     }
     let _ = still(&mut kept, camera, clock(&sim), "");
     let _ = still(&mut fresh, camera, clock(&sim), "");
-    let again = body_with_arm_turned();
+    let again = body_with_a_clip_more();
     kept.provide_asset(BODY, again.clone());
     fresh.provide_asset(BODY, again);
     // The model is made again at the next sync, as a host's is.
