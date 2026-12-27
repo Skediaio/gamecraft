@@ -842,6 +842,11 @@ impl GameView {
         // picture before: from the next picture on each foot is on it.
         self.renderer
             .set_feet_ground(game.feet_ground(&self.renderer));
+        // The ground under the player's support elbow, as the host finds it under where it
+        // stood in the picture before: from the next picture on a lying body's elbows rest
+        // on it. One ray a frame, only for a lying first person viewer.
+        self.renderer
+            .set_elbow_ground(game.elbow_ground(&self.renderer));
         // What the simulation has of the launchers' separable parts: the cover and the bolt
         // held by state, the cases and magazines loose in the world, and the nodes of a
         // weapon's model that are out while their parts are.

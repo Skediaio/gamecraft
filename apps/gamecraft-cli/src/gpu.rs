@@ -6,7 +6,7 @@ use gamecraft_automation::{
     SocketFrame,
 };
 use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
-use gamecraft_render::foot_ik::{FootGround, under_feet};
+use gamecraft_render::foot_ik::{ElbowGround, FootGround, under_elbow, under_feet};
 use gamecraft_render::frame_profile::{self, Drawn, FrameProfile, SHADOW_PASS, Totals};
 use gamecraft_render::held::Held;
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
@@ -335,6 +335,7 @@ impl GpuPictures {
         // The ground of the picture before is not this one's: the feet are looked for from the
         // pose on none, below.
         gpu.renderer.set_feet_ground(BTreeMap::new());
+        gpu.renderer.set_elbow_ground(BTreeMap::new());
         // What the simulation has of the launchers' separable parts: held by state, loose in
         // the world, and the nodes of a weapon's model that are out.
         gpu.renderer.set_held_parts(
@@ -704,6 +705,36 @@ impl GpuPictures {
                 );
             }
             gpu.renderer.set_feet_ground(feet);
+            // The ground under the support elbow of a character the picture looks through
+            // the eyes of, when it lies (`docs/design/held-weapon.md`, *Prone in the first
+            // person*): one ray, under where the elbow stood in the pose above, as for a foot.
+            let mut elbows: BTreeMap<EntityId, ElbowGround> = BTreeMap::new();
+            if let Some(viewer) = gpu.renderer.hidden_character()
+                && let Some(at) = gpu.renderer.support_elbow(viewer)
+                && let Some(e) = world.entity(viewer)
+            {
+                let found = under_elbow(
+                    at,
+                    gamecraft_sim::STEP_HEIGHT_M,
+                    e.position[1],
+                    |origin, max_m| {
+                        let found = ray::cast_in(
+                            world,
+                            heights,
+                            None,
+                            origin,
+                            [0.0, -1.0, 0.0],
+                            max_m,
+                            |hit| collisions_pass_over(world, &layers, viewer, hit),
+                        )?;
+                        Some((found.hit.distance_m, found.hit.normal))
+                    },
+                );
+                if let Some(ground) = found {
+                    elbows.insert(viewer, ground);
+                }
+            }
+            gpu.renderer.set_elbow_ground(elbows);
         }
         let posed_ms = ms(pose_clock);
         if !draw {
@@ -887,6 +918,23 @@ impl GpuPictures {
         };
         if let (Some(held), Some(info)) = (held_info, rendered.info.as_object_mut()) {
             info.insert("held".into(), held);
+        }
+        // A lying body's pose for its weapon (`docs/design/held-weapon.md`, *Prone in the
+        // first person*): said when the body lies in the first person, with how far the
+        // weapon came towards the eye along its bore, and absent otherwise.
+        if let Some(info) = rendered.info.as_object_mut()
+            && let Some(held) = request
+                .hidden
+                .and_then(|viewer| gpu.renderer.hold_of(viewer))
+            && held.report.lying
+        {
+            info.insert(
+                "lying".into(),
+                json!({
+                    "weapon_towards_eye_m": held.report.pull_m,
+                    "shoulder_sag_deg": held.report.shoulder_sag_deg,
+                }),
+            );
         }
         Ok(Some(rendered))
     }
