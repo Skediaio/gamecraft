@@ -4044,7 +4044,7 @@ impl NetClient {
                         count(&mut self.stats.falls_released, 1);
                     }
                 }
-                Some(word) => {
+                Some(mut word) => {
                     if word.since_tick > newest.saturating_add(FALL_TICK_SLACK) {
                         first_error.get_or_insert(NetError::Malformed {
                             what: "reliable message",
@@ -4058,6 +4058,15 @@ impl NetClient {
                             ),
                         });
                         continue;
+                    }
+                    // The same fall, told again (its rest, once it rests) keeps the tick it
+                    // began at on this clock: that was settled when the word of the fall came,
+                    // with the clocks of then, and a later word comes with later ones.
+                    if let Some(settled) = self.falls.get(&id)
+                        && settled.since_tick == word.since_tick
+                        && let Some(shown_from) = settled.shown_from
+                    {
+                        word.shown_from = Some(shown_from);
                     }
                     self.falls.insert(id, word);
                     count(&mut self.stats.falls_received, 1);

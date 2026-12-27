@@ -307,7 +307,19 @@ fn run(
     peers: &mut [Peer],
     watched: &[EntityId],
     ticks: RangeInclusive<u64>,
+    act: impl FnMut(usize, u64, &mut NetClient, &Host) -> Option<Map<String, Value>>,
+) {
+    run_with(host, peers, watched, ticks, act, |_, _| {});
+}
+
+/// [`run`], and `each` sees every peer after its client's tick, to turn a link.
+fn run_with(
+    host: &mut Host,
+    peers: &mut [Peer],
+    watched: &[EntityId],
+    ticks: RangeInclusive<u64>,
     mut act: impl FnMut(usize, u64, &mut NetClient, &Host) -> Option<Map<String, Value>>,
+    mut each: impl FnMut(usize, &mut Peer),
 ) {
     for now in ticks {
         for peer in peers.iter_mut() {
@@ -366,6 +378,7 @@ fn run(
             for frame in peer.client.send(now, stamped).unwrap() {
                 peer.up.send(now, frame).unwrap();
             }
+            each(index, peer);
         }
     }
 }
@@ -401,7 +414,10 @@ fn predict(peer: &mut Peer, now: u64, tick: u64, input: Option<&Map<String, Valu
         .entities()
         .filter_map(|id| Some((id, timeline.pose(id, render)?)))
         .collect();
-    let falls = peer.client.falls_at(render);
+    // As a window's: the fall's tick on this client's own clock, settled when the word came
+    // and kept, before the tick the prediction is about to step.
+    peer.client.settle_falls(render, tick);
+    let falls = peer.client.falls_shown_from(render, tick);
     let version = peer.client.world_version();
     if peer.predictor.is_none() {
         let Some((at, exact)) = peer.last_exact else {
@@ -1101,9 +1117,23 @@ fn a_client_s_own_character_that_goes_down_is_shown_by_the_server_s_word() {
     // What the client shows is the render tick's, a few ticks behind the server's.
     let render = peers[0].client.render_tick();
     let ours = host.fallen_at(ana, render).expect("at rest on the server");
-    assert_eq!(predicted.since_tick, ours.since_tick);
+    // The tick it began at is the server's put on the window's own clock, as the window gives
+    // it: the same shift as the record the client shows of it.
+    let shown = peers[0]
+        .client
+        .falls_shown_from(render, peers[0].predictor.as_ref().unwrap().tick());
+    assert_eq!(predicted.since_tick, shown[&ana].since_tick);
+    assert!(
+        predicted.since_tick.abs_diff(ours.since_tick) < LEAD + INTERP_TICKS + 8,
+        "the server's {} moved by the window's lead: {}",
+        ours.since_tick,
+        predicted.since_tick
+    );
     assert_eq!(predicted.fall, ours.fall);
-    assert_eq!(predicted.stage, ours.stage);
+    // The stage as the window shows it on its own clock: at rest there once the swing is
+    // done, though the tick it shows (behind) still says settling.
+    assert_eq!(predicted.stage, shown[&ana].stage);
+    assert_eq!(predicted.rested, shown[&ana].rested);
     assert!(close(predicted.pose.position, ours.pose.position, REST_M));
     // Its prediction was not compared with the server's word once that came: a correction
     // costs the ticks since, every tick, for a body that lies a millimetre from the word.
@@ -1447,4 +1477,94 @@ fn a_client_that_returns_to_its_seat_is_told_again_of_the_bodies_that_lie() {
         stats.falls_sent >= 1,
         "a word sent to the seat since it returned: {stats:?}"
     );
+}
+
+/// The word of the rest, coming late, keeps the settled clock. A client that predicts steps its
+/// own simulation every frame, and the shift that puts a fall's tick on that clock is settled
+/// once, when the word of the fall came. The word of the rest is the same fall later, with
+/// `since_tick` the same: until 2026-12-27 it replaced the first word with nothing settled, the
+/// shift was worked out again with the clocks of that moment, and with the word late the fall
+/// began again on the window's clock and the body rose to fall again.
+#[test]
+fn the_word_of_the_rest_coming_late_keeps_the_tick_the_fall_began_at_on_the_window_s_clock() {
+    let place = place(0, true, [200.0, 0.0, 200.0]);
+    let late = Profile {
+        latency_ticks: 6,
+        jitter_ticks: 2,
+        loss_per_mille: 100,
+        duplicate_per_mille: 0,
+    };
+    let (mut host, mut peers) = seated(&place, 1000.0, 1100.0, late);
+    let bo = place.bo;
+    let own = peers[0].client.welcome().unwrap().owned[0];
+    // Ana is the one who predicts, as the player at a window does.
+    peers[0].predict = true;
+    kill(&mut host, bo);
+    let watched = place.watched();
+    let mut since: Option<u64> = None;
+    let mut rest_at: Option<u64> = None;
+    let late = std::cell::Cell::new(false);
+    let ticks = host.next(200);
+    run_with(
+        &mut host,
+        &mut peers,
+        &watched,
+        ticks,
+        |index, now, client, _| {
+            if index != 0 {
+                return None;
+            }
+            let (has_rest, has_word) = client
+                .fall(bo)
+                .map_or((false, false), |word| (word.rest.is_some(), true));
+            if has_word {
+                if !has_rest && since.is_none() {
+                    // The word of the fall came: the tick it began at on this clock, as a
+                    // window settles it when the word comes.
+                    let render = client.render_tick();
+                    client.settle_falls(render, now + LEAD);
+                    since = client
+                        .falls_shown_from(render, now + LEAD)
+                        .get(&bo)
+                        .map(|fallen| fallen.since_tick);
+                    // From now on everything to Ana is 40 ticks late, the word of the rest
+                    // included.
+                    late.set(true);
+                }
+                if has_rest && rest_at.is_none() {
+                    rest_at = Some(now);
+                }
+            }
+            None
+        },
+        |index, peer| {
+            if index == 0 && late.get() {
+                peer.down.set_profile(Profile {
+                    latency_ticks: 40,
+                    jitter_ticks: 0,
+                    loss_per_mille: 0,
+                    duplicate_per_mille: 0,
+                });
+            }
+        },
+    );
+    let _ = own;
+    let client = &peers[0].client;
+    let word = client.fall(bo).expect("told of the fall and its rest");
+    assert!(
+        rest_at.is_some(),
+        "the word of the rest came, 40 ticks late"
+    );
+    assert!(word.rest.is_some(), "with the pose it rests in");
+    let render = client.render_tick();
+    let shown = client.falls_shown_from(render, peers[0].predictor.as_ref().unwrap().tick());
+    let since_now = shown[&bo].since_tick;
+    assert_eq!(
+        since_now,
+        since.expect("the word of the fall came"),
+        "the fall began at the same tick of this clock as before the word of the rest came"
+    );
+    // The body did not rise: at every tick after the rest, the box lay where it rests.
+    let rest_y = client.fallen_at(bo, render).map(|f| f.pose.position[1]);
+    assert!(rest_y.is_some_and(|y| y < 0.3), "lying: {rest_y:?}");
 }
