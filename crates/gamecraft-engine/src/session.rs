@@ -689,6 +689,9 @@ pub struct Session {
     pub(crate) records: crate::record_cmds::Records,
     /// Whether every tick is noted for [`Self::gaits`] ([`Self::keep_gaits`]).
     keeps_gaits: bool,
+    /// Whether the running simulation's falls are given ([`Session::set_falls_given`]): kept
+    /// over a start again.
+    falls_given: bool,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -759,6 +762,7 @@ impl Session {
             locale: crate::locale_cmds::Locale::default(),
             records: crate::record_cmds::Records::default(),
             keeps_gaits: false,
+            falls_given: false,
         }
     }
 
@@ -1282,6 +1286,40 @@ impl Session {
         self.keeps_gaits
     }
 
+    /// Makes the falls of the running world **given**, or the simulation's own again
+    /// (`Sim::set_falls_given`): for a host that shows a server's world, where the server
+    /// alone decides how a body falls (`docs/design/networking.md`, *In a shared game*). Given,
+    /// no character that goes down is made to fall by this simulation and no body that fell is
+    /// swung, settled or rested by it: what it holds of a fall was written by
+    /// [`Session::give_falls`]. Kept over a start again. Not a command: nothing of the
+    /// document, the hash or the journal depends on it, and a server never gives its falls.
+    pub fn set_falls_given(&mut self, given: bool) {
+        self.falls_given = given;
+        if let Some(sim) = self.live.as_mut() {
+            sim.set_falls_given(given);
+        }
+    }
+
+    /// Whether the falls of the running world are given ([`Session::set_falls_given`]).
+    pub fn falls_given(&self) -> bool {
+        self.falls_given
+    }
+
+    /// Writes what a server said of the falls of the running world into it, whole
+    /// (`gamecraft_net::NetClient::falls_at`; `Sim::give_fall`): every record of `falls` is
+    /// held from now on where its box is, in place of what was given for its entity, and a
+    /// character that was given one and is not among them holds none. Only while something
+    /// plays whose falls are given; nothing is stepped, and a tick goes on holding them where
+    /// they are. Not a command.
+    pub fn give_falls(
+        &mut self,
+        falls: BTreeMap<gamecraft_world::EntityId, gamecraft_sim::collapse::Fallen>,
+    ) {
+        if let Some(sim) = self.live.as_mut() {
+            sim.give_falls(falls);
+        }
+    }
+
     /// Notes the tick that just ended for [`Self::gaits`], if a host asked for them.
     pub(crate) fn note_gaits(&mut self) {
         if self.keeps_gaits
@@ -1682,7 +1720,10 @@ impl Session {
 
     /// Starts playing `sim`, with an empty play log and a new journal of `world`, the
     /// document it started from.
-    pub(crate) fn start_live(&mut self, sim: Sim, world: World) {
+    pub(crate) fn start_live(&mut self, mut sim: Sim, world: World) {
+        if self.falls_given {
+            sim.set_falls_given(true);
+        }
         self.live = Some(sim);
         self.play = PlayLog::new();
         self.play.graphs = self.pack_graphs();

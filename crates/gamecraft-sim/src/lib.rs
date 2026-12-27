@@ -1929,6 +1929,12 @@ pub struct Sim {
     downs: BTreeMap<EntityId, Downed>,
     /// The characters whose body fell ([`collapse`]): where each lies and how far its fall is.
     fallen: BTreeMap<EntityId, collapse::Fallen>,
+    /// Whether the falls are given to this simulation by its host, from what a server said, so
+    /// that it makes and steps none ([`collapse::FallSaid`]).
+    falls_given: bool,
+    /// How many records a write of the fallen wrote in all (`collapse::Sim::fallen_writes`):
+    /// counted, to prove a host's word is written once.
+    fallen_writes: u64,
     /// The physics the falling bodies meet: derived from the world, and nothing while nobody
     /// falls.
     fall_world: fall_world::FallWorld,
@@ -2339,6 +2345,8 @@ impl Sim {
             pending_downs: BTreeMap::new(),
             downs: BTreeMap::new(),
             fallen: BTreeMap::new(),
+            falls_given: false,
+            fallen_writes: 0,
             fall_world: fall_world::FallWorld::default(),
             struck: BTreeMap::new(),
             bleeds: BTreeMap::new(),
@@ -6757,7 +6765,8 @@ impl Sim {
                 // is chosen. It stood still this tick; from the next the fall carries it.
                 let falls_now = entity.is_down()
                     && character.collapse.is_some()
-                    && !self.fallen.contains_key(&id);
+                    && !self.fallen.contains_key(&id)
+                    && !self.falls_given;
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;

@@ -360,7 +360,10 @@ const GPU: &[Gpu] = &[
     // pictures of prefabs alone: an estimate until its first gate in CI.
     gpu("gamecraft", "gm_placing_pictures", 40),
     gpu("gamecraft", "gm_pictures", 53),
-    gpu("gamecraft", "net_pictures", 90),
+    // Two joined-window pictures, and a fall drawn by the server and two clients alike at four
+    // moments (four stills of 2880x540, three windows): about 50 s on the build server's
+    // software adapter (2026-12-27).
+    gpu("gamecraft", "net_pictures", 150),
     gpu("gamecraft", "offscreen", 470),
     gpu("gamecraft-cli", "attachment_textures", 80),
     gpu("gamecraft-cli", "courier_pictures", 125),

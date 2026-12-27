@@ -1,10 +1,11 @@
 # Death: a body that falls, and a ragdoll
 
 A design of 2026-12-25 for M6. **Built: the simulation of step 1** (2026-12-25; its gate green
-2026-12-26; *As built*, below it). Its picture, its network and step 2 are not. A character whose health is used up
-should fall the way it was hit, stop at what is solid, and come to lie on the ground. Two steps,
-each shippable alone: **deathfall** (a fall clip and a corpse that is one rigid box) and
-**ragdoll** (the same corpse as eleven jointed parts).
+2026-12-26; *As built*, below it), **its picture** (2026-12-26) and **its network**
+(2026-12-27: `design/networking.md`, *As built: a body that falls*). Step 2 is not. A character
+whose health is used up should fall the way it was hit, stop at what is solid, and come to lie on
+the ground. Two steps, each shippable alone: **deathfall** (a fall clip and a corpse that is one
+rigid box) and **ragdoll** (the same corpse as eleven jointed parts).
 
 Statements about today's engine marked *(read)* were read in the code or the documents on that
 date. Those marked *(inferred)* follow from what was read and were not run. Costs marked
@@ -489,6 +490,32 @@ What it is not, said with its numbers: the engine's own fall is a straight, stif
 mannequin at rest than a person, and its differences per body are modest; the weapon stays in the
 hands and the gear follows the body; the eye off the wall is drawn in the window, not in a picture
 of `view.render` (no layers of a running world there).
+
+The network, 2026-12-27 (`gamecraft-net`: `fall.rs`, the replica's flags and box, the session's
+`note_falls` and the client's record; `gamecraft-sim`: the falls given; the window:
+`game/net.rs`). The server decides; a client's simulation makes no fall of its own and holds what
+its host wrote from the server's word. What travels and what it costs is in
+`design/networking.md`, *As built: a body that falls*; here what it means for a body:
+
+- **While the body moves** its replica carries the frame of its box (position, three angles,
+  three flag bits); a client shows it on the line between two states as every body, within the
+  interpolation. **At rest** the replica is a character's again, and the pose travelled once,
+  reliably, with the fall and its tick: a client at rest is the server's within a millimetre
+  and a step of a turn, on nothing lost, a tenth lost and 150 ms each way.
+- **A joiner and whoever comes near** see the body at rest at once, from one word: nothing is
+  played. A body out of a seat's sight is nothing to it, through the knowledge filters too.
+- **The picture plays the fall on the clock the client shows.** A window that predicts steps
+  its own simulation every frame while the tick it shows may stand still, so the tick the fall
+  began at on that clock is settled once, when the word comes, and kept (`FallWord::shown_from`,
+  `Fall::begun_at`); the swing and the rest follow on that clock. A client's own character that
+  goes down is shown by the server's word, not predicted: the picture and the eye go with the
+  head, and its prediction is not compared with the word once that came (the word's millimetres
+  are not the server's bits). Proven in `net_pictures` with three stills side by side: in the
+  swing the eye is down with the head (1.18 m from 1.65 standing) and the view rolled; at rest
+  it lies on the ground (0.125 m), level, and nothing moves again.
+- **A body whose head goes over the edge of the world** has no ground to lie on and goes on
+  falling in its settling: the settling has no floor under the world. Seen in a test world at
+  its edge, not fixed here.
 
 ### Size and risks
 

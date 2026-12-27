@@ -366,7 +366,20 @@ fn play_round(guest_frame_s: f64) -> (Vec<Game>, ServerReplicas, Value) {
             "{seat}: a round of half a minute checks its interest often"
         );
         if guest_every == 1 {
-            assert_eq!(interest["matched"].as_u64(), Some(sent), "{seat}");
+            // Every check was answered with the server's hash, or its answer is on its way:
+            // the last check may have gone out ticks before the state was read, and the answer
+            // needs the link there and back. At most one waits (a check every `check_ticks`),
+            // and none was lost (2026-12-27: on a full machine `matched` was 8 of 9 `sent`,
+            // the ninth on its way; the state did not say so, and the test asked too much).
+            let matched = interest["matched"].as_u64().expect("matched");
+            let waiting = interest["waiting"].as_u64().expect("waiting");
+            assert!(waiting <= 1, "{seat}: at most one check on its way");
+            assert_eq!(
+                sent,
+                matched + waiting,
+                "{seat}: every check answered or waiting"
+            );
+            assert_eq!(interest["unanswered"], json!(0), "{seat}");
             assert_eq!(interest["differed"], json!(0), "{seat}");
             assert_eq!(interest["repairs"], json!(0), "{seat}");
         } else {

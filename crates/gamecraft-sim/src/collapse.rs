@@ -26,7 +26,7 @@ use std::sync::Arc;
 use gamecraft_math::{
     DQuat, DVec3, Portable, Rng, StateHasher, deg_to_rad, wrap_deg_signed, yaw_forward,
 };
-use gamecraft_world::limits::{FALL_BOX_MAX_M, FALL_BOX_MIN_M};
+use gamecraft_world::limits::{FALL_BOX_MAX_M, FALL_BOX_MIN_M, FALL_DOWN_MAX_S, FALL_DOWN_MIN_S};
 use gamecraft_world::{
     BodySide, Character, ClipFall, Collapse, Entity, EntityId, FallStance, HeightField, Lies,
     LiesOn, World,
@@ -225,6 +225,19 @@ impl Fallen {
         self.swing.size.first().copied().unwrap_or(self.size)
     }
 
+    /// Where the entity of this body is, as the simulation writes it each tick ([`Sim::step`]):
+    /// on the ground under the end of the box its sole is at. What a host places the entity by
+    /// when it holds the record and the simulation does not.
+    pub fn feet(&self) -> [f64; 3] {
+        self.placed().feet()
+    }
+
+    /// The way the body faced when it went down, as a yaw in degrees: the yaw its entity keeps
+    /// while it lies.
+    pub fn yaw_deg(&self) -> f64 {
+        self.swing.yaw_deg
+    }
+
     /// Whether the ordinary step of a character still moves it.
     fn walks(&self) -> bool {
         self.stage == FallStage::Floating
@@ -290,6 +303,150 @@ impl Placed {
             .fold(0.0, f64::max);
         self.centre.y += up;
         up
+    }
+}
+
+/// What a server says of a fall, in plain numbers: what [`Fallen::given`] makes the record of
+/// on a client, beside the frame the replicas carry while the body moves
+/// (`docs/design/networking.md`, *In a shared game*). The choice and what began it: what the
+/// picture and the readings need and a client cannot derive from the document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FallSaid {
+    /// The tick it went down in.
+    pub since_tick: u64,
+    /// The fall: the name of its model's clip, or of the engine's own when `own`.
+    pub fall: String,
+    /// Whether it is the engine's own.
+    pub own: bool,
+    /// Which way its head goes, as a yaw in degrees.
+    pub to_deg: f64,
+    /// The way the body faced when it went down, as a yaw in degrees: the yaw its entity keeps
+    /// while it lies.
+    pub yaw_deg: f64,
+    /// What it lies on at the end of the fall.
+    pub lies: LiesOn,
+    /// The box: across the body, sole to crown, back to chest, metres.
+    pub size: [f64; 3],
+    /// When the body has reached the ground, seconds from the tick it went down in
+    /// ([`Fallen::down_s`]).
+    pub down_s: f64,
+    /// Whether the body already lay prone when it went down ([`Fallen::began_prone`]).
+    pub began_prone: bool,
+    /// The box the body began its fall in ([`Fallen::began_in`]).
+    pub began_in: [f64; 3],
+}
+
+impl FallSaid {
+    /// Of a record of the simulation.
+    pub fn of(fallen: &Fallen) -> FallSaid {
+        FallSaid {
+            since_tick: fallen.since_tick,
+            fall: fallen.fall.clone(),
+            own: fallen.own,
+            to_deg: fallen.to_deg,
+            yaw_deg: fallen.swing.yaw_deg,
+            lies: fallen.lies,
+            // The box the fall ends in: while the body swings the record's own is between
+            // the one it began in and this one.
+            size: fallen.swing.size[1],
+            down_s: fallen.swing.down_s,
+            began_prone: fallen.began_prone(),
+            began_in: fallen.began_in(),
+        }
+    }
+
+    /// The same with every number made safe: a way that is not a number is north, a box is
+    /// never under [`FALL_BOX_MIN_M`] nor over [`FALL_BOX_MAX_M`] any way, and a swing is
+    /// [`FALL_DOWN_MIN_S`] to [`FALL_DOWN_MAX_S`] seconds. What came over a wire is hostile.
+    pub fn sane(self) -> FallSaid {
+        let side = |v: f64| {
+            if v.is_finite() {
+                v.clamp(FALL_BOX_MIN_M, FALL_BOX_MAX_M)
+            } else {
+                FALL_BOX_MIN_M
+            }
+        };
+        FallSaid {
+            to_deg: if self.to_deg.is_finite() {
+                self.to_deg
+            } else {
+                0.0
+            },
+            yaw_deg: if self.yaw_deg.is_finite() {
+                self.yaw_deg
+            } else {
+                0.0
+            },
+            size: self.size.map(side),
+            down_s: if self.down_s.is_finite() {
+                self.down_s.clamp(FALL_DOWN_MIN_S, FALL_DOWN_MAX_S)
+            } else {
+                OWN_DOWN_S
+            },
+            began_in: self.began_in.map(side),
+            ..self
+        }
+    }
+}
+
+impl Fallen {
+    /// The record of a fall as its server said it ([`FallSaid`]), with its box at `pose` and
+    /// moving at `velocity`, in `stage`: what a client's simulation holds, which never
+    /// chooses a fall nor steps one ([`Sim::set_falls_given`]). Every number is made safe; what
+    /// the simulation keeps for itself (what it lies on, how long it has been still) is empty,
+    /// for nothing here reads it back.
+    pub fn given(said: &FallSaid, stage: FallStage, pose: Pose, velocity: Velocity) -> Fallen {
+        let said = said.clone().sane();
+        let turn = DQuat::from_array(pose.rotation);
+        let turn = if turn.is_finite() && turn.length_squared() > 1e-8 {
+            turn.normalize()
+        } else {
+            DQuat::IDENTITY
+        };
+        let at = DVec3::from_array(pose.position);
+        let at = if at.is_finite() {
+            at.clamp(
+                DVec3::splat(-gamecraft_world::limits::MAX_COORDINATE_M),
+                DVec3::splat(gamecraft_world::limits::MAX_COORDINATE_M),
+            )
+        } else {
+            DVec3::ZERO
+        };
+        let safe = |v: [f64; 3]| v.map(|x| if x.is_finite() { x } else { 0.0 });
+        Fallen {
+            since_tick: said.since_tick,
+            fall: said.fall.clone(),
+            own: said.own,
+            to_deg: said.to_deg,
+            lies: said.lies,
+            stage,
+            size: said.size,
+            pose: Pose {
+                position: at.to_array(),
+                rotation: turn.to_array(),
+            },
+            velocity: Velocity {
+                linear: safe(velocity.linear),
+                angular: safe(velocity.angular),
+            },
+            rested: stage == FallStage::Resting,
+            supports: Vec::new(),
+            ground: [0.0; 5],
+            swing: Swing {
+                sole: at.to_array(),
+                yaw_deg: said.yaw_deg,
+                to_deg: said.to_deg,
+                end_yaw_deg: said.yaw_deg,
+                // The first tilt says whether the body lay prone already ([`Fallen::began_prone`]).
+                tilt_deg: [if said.began_prone { 90.0 } else { 0.0 }, 90.0],
+                size: [said.began_in, said.size],
+                drift: [0.0; 2],
+                down_s: said.down_s,
+            },
+            still: (said.since_tick, at.to_array()),
+            tips: 0,
+            position: at.to_array(),
+        }
     }
 }
 
@@ -810,6 +967,115 @@ impl Sim {
         &self.fallen
     }
 
+    /// How many records were written into the bodies in all since the simulation began: one
+    /// write of a body per record a write of the fallen holds. For a host that gives what a
+    /// server said ([`Sim::give_falls`]): written once a tick, not once a record.
+    pub fn fallen_writes(&self) -> u64 {
+        self.fallen_writes
+    }
+
+    /// Whether the falls of this simulation are **given**: no character that goes down is
+    /// made to fall in it, no body that fell is swung, settled or rested by it, and the records
+    /// it holds were written by its host ([`Sim::give_fall`]) from what a server said. A
+    /// client's simulation is one, for the server decides how a body falls
+    /// (`docs/design/networking.md`, *In a shared game*); a server's and a single player's make
+    /// their own.
+    pub fn falls_given(&self) -> bool {
+        self.falls_given
+    }
+
+    /// Makes the falls given ([`Sim::falls_given`]), or the simulation's own again: what was
+    /// given is dropped then, and a character that is down falls in the next tick.
+    pub fn set_falls_given(&mut self, given: bool) {
+        if self.falls_given == given {
+            return;
+        }
+        self.falls_given = given;
+        if !given {
+            self.fallen.clear();
+            for body in self.bodies.values_mut() {
+                body.posture.laid = None;
+            }
+        }
+    }
+
+    /// Writes what its server said of the fall of the character `id` into a simulation whose
+    /// falls are given: the record is held from now on, and the entity and its body lie where
+    /// its box is at once. A name that is no fall of its model is the engine's own, named by
+    /// where the head lies. `false` and nothing held when the falls are the simulation's own,
+    /// or `id` is no character that is down with a `collapse` block: the server's word is then
+    /// not this world's yet.
+    pub fn give_fall(&mut self, id: EntityId, record: &Fallen) -> bool {
+        if !self.falls_given || !self.hold_fall(id, record.clone()) {
+            return false;
+        }
+        self.write_fallen();
+        true
+    }
+
+    /// Takes all the records `falls` holds in place of what was given: a record whose
+    /// character is not among them is taken away ([`Sim::take_fall`]), every other is held as
+    /// [`Sim::give_fall`] holds one, and the bodies are written once at the end. Only while
+    /// the falls are given; `false` when they are the simulation's own.
+    pub fn give_falls(&mut self, falls: BTreeMap<EntityId, Fallen>) -> bool {
+        if !self.falls_given {
+            return false;
+        }
+        let over: Vec<EntityId> = self
+            .all_fallen()
+            .keys()
+            .filter(|id| !falls.contains_key(*id))
+            .copied()
+            .collect();
+        let taken = !over.is_empty();
+        for id in over {
+            self.take_fall(id);
+        }
+        let mut held = false;
+        for (id, record) in falls {
+            if self.hold_fall(id, record) {
+                held = true;
+            }
+        }
+        if held || taken {
+            self.write_fallen();
+        }
+        held
+    }
+
+    /// Holds the record `record` of `id` without writing the bodies: [`Sim::give_fall`] for a
+    /// host that gives many at once ([`Sim::give_falls`] writes them once).
+    fn hold_fall(&mut self, id: EntityId, mut record: Fallen) -> bool {
+        let Some(entity) = self.world.entity(id).filter(|e| e.is_down()) else {
+            return false;
+        };
+        let Some(character) = entity.character().filter(|c| c.collapse.is_some()) else {
+            return false;
+        };
+        if !self.bodies.contains_key(&id) {
+            return false;
+        }
+        if !record.own && !names_a_fall(&self.world, entity, &record.fall) {
+            record.own = true;
+            record.fall = own_name(&record.placed(), entity, character);
+        }
+        self.fallen.insert(id, record);
+        true
+    }
+
+    /// Takes the record of `id` away: its server said the body is up again, or that it holds
+    /// none. Its body stands as it did. Nothing when the falls are the simulation's own.
+    pub fn take_fall(&mut self, id: EntityId) {
+        if !self.falls_given {
+            return;
+        }
+        if self.fallen.remove(&id).is_some()
+            && let Some(body) = self.bodies.get_mut(&id)
+        {
+            body.posture.laid = None;
+        }
+    }
+
     /// Whether the body of `id` is where its fall has it: no step of a character moves it.
     pub(crate) fn lies_fallen(&self, id: EntityId) -> bool {
         self.fallen.get(&id).is_some_and(|f| !f.walks())
@@ -929,6 +1195,15 @@ impl Sim {
     /// who went down begins to fall, and every body that has not come to rest goes on. What
     /// came to rest is said, in id order; and how many boxes the choices tested.
     pub(crate) fn step_falls(&mut self) -> (Vec<EventKind>, u64) {
+        if self.falls_given {
+            // Nobody falls here ([`Sim::set_falls_given`]): a record whose character is up
+            // again or gone goes, and every other lies where its host put it.
+            self.stand_risen();
+            if !self.fallen.is_empty() {
+                self.write_fallen();
+            }
+            return (Vec::new(), 0);
+        }
         let struck = std::mem::take(&mut self.struck);
         self.stand_risen();
         let new: Vec<EntityId> = self
@@ -987,13 +1262,17 @@ impl Sim {
             if let Some(body) = self.bodies.get_mut(&id) {
                 body.posture.laid = None;
             }
-            let at = self
-                .world
-                .entity(id)
-                .filter(|e| !e.is_down())
-                .and_then(|e| self.free_place(e));
-            if let (Some(at), Some(entity)) = (at, self.world.entity_mut(id)) {
-                entity.position = at;
+            // A simulation that makes its own falls stands it on the nearest free ground; one
+            // whose falls are given leaves it where its host has it, for the server stood it.
+            if !self.falls_given {
+                let at = self
+                    .world
+                    .entity(id)
+                    .filter(|e| !e.is_down())
+                    .and_then(|e| self.free_place(e));
+                if let (Some(at), Some(entity)) = (at, self.world.entity_mut(id)) {
+                    entity.position = at;
+                }
             }
         }
     }
@@ -1455,6 +1734,7 @@ impl Sim {
 
     /// Writes where every fallen body is: the position of its entity, and what is met of it.
     fn write_fallen(&mut self) {
+        self.fallen_writes = self.fallen_writes.saturating_add(self.fallen.len() as u64);
         for (id, record) in &mut self.fallen {
             let placed = record.placed();
             if !record.walks()
@@ -1493,6 +1773,9 @@ impl Sim {
     /// resting body that has lost one it lay on, or has one over it now, settles again.
     pub(crate) fn falls_after_change(&mut self, touched: Option<&[EntityId]>) {
         self.stand_risen();
+        if self.falls_given {
+            return;
+        }
         match touched {
             Some(ids) => ids.iter().for_each(|id| self.fall_world.forget(*id)),
             None => self.fall_world.forget_all(),
@@ -1838,5 +2121,346 @@ mod tests {
         assert!(!going.moving);
         assert!(going.drift.iter().all(|v| v.is_finite()), "{going:?}");
         assert!(going.sole.iter().all(|v| v.is_finite()));
+    }
+
+    /// What a server says of the man of [`live_man`], hit from the north so that his head goes
+    /// south: the engine's own `fall_back`, in the box that fall ends in.
+    fn said() -> FallSaid {
+        FallSaid {
+            since_tick: 1,
+            fall: "fall_back".into(),
+            own: true,
+            to_deg: 180.0,
+            yaw_deg: 0.0,
+            lies: LiesOn::Supine,
+            size: [0.42, 1.8, CORPSE_THICKNESS_M],
+            down_s: OWN_DOWN_S,
+            began_prone: false,
+            began_in: [0.42, 1.8, CORPSE_THICKNESS_M],
+        }
+    }
+
+    /// The record of [`said`] at rest: on its back, its chest to the sky, its head end to the
+    /// south, its sole end at the origin and the box on the ground.
+    fn given_rest() -> Fallen {
+        Fallen::given(
+            &said(),
+            FallStage::Resting,
+            Pose {
+                position: [0.0, 0.125, 0.9],
+                rotation: turned(DVec3::X, deg_to_rad(90.0)).to_array(),
+            },
+            Velocity::ZERO,
+        )
+    }
+
+    /// Downs it by a command, as `entity.set_component` does; `heal` stands it up again.
+    fn heal(sim: &mut Sim, id: EntityId) {
+        let mut next = sim.world().clone();
+        next.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 100.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(next).unwrap();
+    }
+
+    /// Whether two places are the same to a nanometre.
+    fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_simulation_whose_falls_are_given_makes_none_and_holds_what_its_host_writes() {
+        let (mut sim, id) = live_man(Collapse::default());
+        assert!(!sim.falls_given());
+        sim.set_falls_given(true);
+        kill(&mut sim, id);
+        sim.step(30);
+        assert!(
+            sim.fallen(id).is_none(),
+            "a client never chooses a fall: {:?}",
+            sim.fallen(id)
+        );
+        // The server's word: it lies at rest.
+        assert!(sim.give_fall(id, &given_rest()));
+        assert_eq!(
+            sim.fallen(id).expect("the record is held").stage,
+            FallStage::Resting
+        );
+        // The entity is where the box has its feet, and its body lies in the box.
+        let feet = [0.0, 0.0, 0.0];
+        assert!(
+            near(sim.world().entity(id).unwrap().position, feet),
+            "{:?}",
+            sim.world().entity(id).unwrap().position
+        );
+        let laid = sim
+            .body(id)
+            .and_then(|body| body.posture.laid.as_ref())
+            .expect("it lies");
+        assert!((laid.up[2] - 1.0).abs() < 1e-9, "{}", laid.up[2]);
+        // No tick moves it, settles it or rests it again: the host's word is where it lies.
+        sim.step(300);
+        let record = sim.fallen(id).expect("still held");
+        assert_eq!(record.stage, FallStage::Resting);
+        assert_eq!(record.pose.position, given_rest().pose.position);
+        assert!(near(sim.world().entity(id).unwrap().position, feet));
+        // The server says it holds nothing of it any more.
+        sim.take_fall(id);
+        assert!(sim.fallen(id).is_none());
+        assert!(sim.body(id).unwrap().posture.laid.is_none());
+    }
+
+    #[test]
+    fn a_given_record_moves_only_as_its_host_moves_it() {
+        let (mut sim, id) = live_man(Collapse::default());
+        sim.set_falls_given(true);
+        kill(&mut sim, id);
+        sim.step(2);
+        // Falling: upright where it stood, as the swing begins.
+        let start = Fallen::given(
+            &said(),
+            FallStage::Falling,
+            Pose {
+                position: [0.0, 0.9, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+            Velocity::ZERO,
+        );
+        assert!(sim.give_fall(id, &start));
+        sim.step(10);
+        let held = sim.fallen(id).expect("held");
+        assert_eq!(held.stage, FallStage::Falling);
+        assert_eq!(held.pose.position, [0.0, 0.9, 0.0], "nothing swung it");
+        assert_eq!(held.since_tick, said().since_tick);
+        // The host writes where the server has it now.
+        let midway = Fallen::given(
+            &said(),
+            FallStage::Settling,
+            given_rest().pose,
+            Velocity {
+                linear: [0.0, -0.5, 0.0],
+                angular: [0.0; 3],
+            },
+        );
+        assert!(sim.give_fall(id, &midway));
+        assert_eq!(sim.fallen(id).unwrap().stage, FallStage::Settling);
+        // Left there, it never comes to rest by itself, nor moves.
+        sim.step(600);
+        let held = sim.fallen(id).expect("held");
+        assert_eq!(held.stage, FallStage::Settling);
+        assert_eq!(held.pose.position, given_rest().pose.position);
+    }
+
+    #[test]
+    fn a_simulation_that_makes_its_own_falls_takes_none() {
+        let (mut sim, id) = live_man(Collapse::default());
+        kill(&mut sim, id);
+        assert!(!sim.give_fall(id, &given_rest()), "it makes its own");
+        sim.step(3);
+        let own = sim.fallen(id).expect("it fell by itself").clone();
+        assert_eq!(own.stage, FallStage::Falling);
+        sim.take_fall(id);
+        assert!(
+            sim.fallen(id).is_some(),
+            "a record the simulation made is not the host's to take"
+        );
+    }
+
+    #[test]
+    fn a_simulation_that_makes_its_own_falls_again_drops_what_was_given() {
+        let (mut sim, id) = live_man(Collapse::default());
+        sim.set_falls_given(true);
+        kill(&mut sim, id);
+        sim.step(2);
+        assert!(sim.give_fall(id, &given_rest()));
+        sim.set_falls_given(false);
+        assert!(sim.fallen(id).is_none());
+        assert!(sim.body(id).unwrap().posture.laid.is_none());
+        sim.step(5);
+        assert_eq!(
+            sim.fallen(id).expect("it falls by itself now").stage,
+            FallStage::Falling
+        );
+    }
+
+    #[test]
+    fn what_a_server_says_of_a_record_makes_that_record_again() {
+        let (mut sim, id) = live_man(Collapse::default());
+        kill(&mut sim, id);
+        sim.step(600);
+        let own = sim.fallen(id).expect("at rest").clone();
+        assert_eq!(own.stage, FallStage::Resting);
+        let again = Fallen::given(&FallSaid::of(&own), own.stage, own.pose, own.velocity);
+        assert_eq!(again.since_tick, own.since_tick);
+        assert_eq!(again.fall, own.fall);
+        assert_eq!(again.own, own.own);
+        assert_eq!(again.to_deg, own.to_deg);
+        assert_eq!(again.lies, own.lies);
+        assert_eq!(again.stage, own.stage);
+        assert_eq!(again.size, own.size);
+        assert_eq!(again.pose.position, own.pose.position);
+        assert_eq!(again.velocity.linear, own.velocity.linear);
+        assert_eq!(again.down_s(), own.down_s());
+        assert_eq!(again.began_prone(), own.began_prone());
+        assert_eq!(again.began_in(), own.began_in());
+        for (x, y) in again.pose.rotation.iter().zip(own.pose.rotation) {
+            let same = (x - y).abs() < 1e-12 || (x + y).abs() < 1e-12;
+            assert!(same, "{x} against {y}");
+        }
+        // It lies as the simulation has it: the same feet, the same sole.
+        let (a, b) = (again.placed(), own.placed());
+        for (x, y) in a.feet().iter().zip(b.feet()) {
+            assert!((x - y).abs() < 1e-9, "{} against {}", x, y);
+        }
+        assert!((a.up() - b.up()).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_fall_that_is_not_a_number_is_made_safe_and_no_name_is_trusted() {
+        let wild = FallSaid {
+            to_deg: f64::NAN,
+            yaw_deg: f64::INFINITY,
+            size: [f64::NAN, 1.0e300, -5.0],
+            down_s: f64::NAN,
+            began_in: [0.0; 3],
+            ..said()
+        };
+        let record = Fallen::given(
+            &wild,
+            FallStage::Resting,
+            Pose {
+                position: [f64::NAN; 3],
+                rotation: [0.0; 4],
+            },
+            Velocity {
+                linear: [f64::INFINITY; 3],
+                angular: [f64::NEG_INFINITY; 3],
+            },
+        );
+        assert!(sound(&record), "{record:?}");
+        assert_eq!(record.to_deg, 0.0);
+        assert_eq!(
+            record.size,
+            [FALL_BOX_MIN_M, FALL_BOX_MAX_M, FALL_BOX_MIN_M]
+        );
+        assert_eq!(record.down_s(), OWN_DOWN_S);
+        assert_eq!(record.pose.position, [0.0; 3]);
+        assert_eq!(record.pose.rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(record.velocity.linear, [0.0; 3]);
+        // A swing out of the range is held into it.
+        let held = FallSaid {
+            down_s: 30.0,
+            ..said()
+        }
+        .sane();
+        assert_eq!(held.down_s, FALL_DOWN_MAX_S);
+        // A name no model names is the engine's own, by where the head lies.
+        let (mut sim, id) = live_man(Collapse::default());
+        sim.set_falls_given(true);
+        kill(&mut sim, id);
+        sim.step(2);
+        let stray = FallSaid {
+            fall: "a_clip_of_nobody".into(),
+            own: false,
+            ..said()
+        };
+        assert!(sim.give_fall(
+            id,
+            &Fallen::given(
+                &stray,
+                FallStage::Resting,
+                given_rest().pose,
+                Velocity::ZERO
+            )
+        ));
+        let held = sim.fallen(id).expect("held");
+        assert!(held.own, "{}", held.fall);
+        assert_eq!(held.fall, "fall_back");
+    }
+
+    #[test]
+    fn a_given_record_leaves_when_its_character_is_up_again_and_the_body_is_not_moved() {
+        let (mut sim, id) = live_man(Collapse::default());
+        sim.set_falls_given(true);
+        kill(&mut sim, id);
+        sim.step(2);
+        assert!(sim.give_fall(id, &given_rest()));
+        let before = sim.world().entity(id).unwrap().position;
+        heal(&mut sim, id);
+        sim.step(3);
+        assert!(sim.fallen(id).is_none());
+        assert!(sim.body(id).unwrap().posture.laid.is_none());
+        // A simulation that makes its own falls stands a risen character on the nearest free
+        // ground; one whose falls are given leaves it where its host has it.
+        assert!(near(sim.world().entity(id).unwrap().position, before));
+        // Nor does it take a fall for one that is up.
+        assert!(!sim.give_fall(id, &given_rest()));
+    }
+    /// Sixty-four bodies down, each told its record once: the records are written once, not once
+    /// per record given (a write rewrites every record the simulation holds). Until 2026-12-27
+    /// `give_fall` wrote all of them for each one given, every tick: 4096 writes for 64 bodies.
+    #[test]
+    fn sixty_four_bodies_given_their_records_write_them_once() {
+        let mut world = World::new("hostile", 11);
+        world.terrain = Some(Terrain {
+            size_m: 256.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let mut ids = Vec::new();
+        for n in 0..64 {
+            let at = [2.0 * (n % 8) as f64, 0.0, 2.0 * (n / 8) as f64];
+            ids.push(
+                world
+                    .add_entity(EntityDraft {
+                        name: format!("man{n}"),
+                        position: at,
+                        components: vec![
+                            Component::Character(Character::falling()),
+                            Component::Health(Health {
+                                max: 100.0,
+                                current: 0.0,
+                                armor: 0.0,
+                                blood_volume_ml: None,
+                                bleed_down_share: None,
+                                incapacitation: None,
+                            }),
+                        ],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap(),
+            );
+        }
+        let mut sim = Sim::new(world).unwrap();
+        sim.set_falls_given(true);
+        sim.step(1);
+        let falls: BTreeMap<EntityId, Fallen> = ids
+            .iter()
+            .map(|id| {
+                let mut record = given_rest();
+                record.position = [
+                    2.0 * ((id.0 - 1) % 8) as f64,
+                    0.0,
+                    2.0 * ((id.0 - 1) / 8) as f64,
+                ];
+                (*id, record)
+            })
+            .collect();
+        let before = sim.fallen_writes();
+        sim.give_falls(falls);
+        assert_eq!(
+            sim.fallen_writes() - before,
+            64,
+            "each record written once, not 64 times"
+        );
+        assert_eq!(sim.all_fallen().len(), 64);
     }
 }

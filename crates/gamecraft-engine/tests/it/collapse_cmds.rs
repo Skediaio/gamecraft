@@ -228,3 +228,56 @@ fn a_falling_body_is_down_for_its_team_from_the_first_tick() {
         json!([{"team": "blue", "alive": 1, "down": 1}])
     );
 }
+
+/// Two who go down in one tick, six metres apart on flat ground, each come to rest on the
+/// ground within the settling, and stay there: neither sinks, whatever tick they went down
+/// in. A body whose head goes over the edge of the world has no ground to lie on and goes on
+/// falling: that is the world's fault, not the fall's, so they stand well inside it.
+#[test]
+fn two_who_go_down_in_one_tick_each_rest_on_the_ground_within_the_settling() {
+    for down_at in [5_u64, 6, 7, 32, 33, 34, 35, 60, 61] {
+        let mut s = Session::new(World::new("Two", 9));
+        ok(
+            &mut s,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+        );
+        for (name, at) in [
+            ("Ana", [0.0, 0.0, 0.0]),
+            ("Ben", [-6.0, 0.0, 0.0]),
+            ("Cy", [6.0, 0.0, 0.0]),
+        ] {
+            ok(
+                &mut s,
+                "entity.add",
+                json!({"name": name, "position": at, "components": [
+                    {"type": "character", "collapse": {}},
+                    {"type": "health", "max": 100, "current": 100}]}),
+            );
+        }
+        ok(&mut s, "sim.start", json!({}));
+        ok(&mut s, "sim.step", json!({"ticks": down_at - 1}));
+        for name in ["Ben", "Cy"] {
+            ok(
+                &mut s,
+                "entity.set_component",
+                json!({"id": name, "component": {"type": "health", "max": 100, "current": 0}}),
+            );
+        }
+        ok(&mut s, "sim.step", json!({"ticks": 1}));
+        ok(&mut s, "sim.step", json!({"ticks": 420}));
+        for name in ["Ben", "Cy"] {
+            let fallen = ok(&mut s, "entity.get", json!({"id": name}))["fallen"].clone();
+            assert_eq!(
+                fallen["stage"],
+                json!("resting"),
+                "down at {down_at}, {name}: {fallen}"
+            );
+            let y = fallen["at"][1].as_f64().unwrap();
+            assert!(
+                (0.05..=0.3).contains(&y),
+                "down at {down_at}, {name}: the box at {y} m"
+            );
+        }
+    }
+}

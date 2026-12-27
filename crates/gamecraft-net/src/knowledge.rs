@@ -1315,4 +1315,73 @@ mod tests {
             }
         }
     }
+
+    /// A body that fell out of a seat's sight is nothing to it: the row `sim.state` gives
+    /// of it, with the fall and where it lies, is left out, and `entity.get` of it is
+    /// refused; the same answers about a body the seat holds keep the fall whole.
+    #[test]
+    fn a_body_that_fell_out_of_the_seat_s_sight_tells_it_nothing() {
+        // The example world's scout falls when it goes down; the session plays until it rests.
+        let mut world = example_world();
+        let scout = world
+            .entities()
+            .find(|e| e.character().is_some())
+            .expect("the scout")
+            .id;
+        *world
+            .entity_mut(scout)
+            .expect("the scout")
+            .character_mut()
+            .expect("a character") = Character::falling();
+        let mut playing = Session::new(world);
+        playing.run("sim.start", &json!({})).unwrap();
+        playing
+            .run(
+                "entity.set_component",
+                &json!({"id": scout.0, "component": {"type": "health", "max": 100, "current": 0}}),
+            )
+            .unwrap();
+        playing.run("sim.step", &json!({"ticks": 400})).unwrap();
+        let resting = playing
+            .live()
+            .and_then(|sim| sim.fallen(scout))
+            .is_some_and(|fallen| fallen.stage == gamecraft_sim::collapse::FallStage::Resting);
+        assert!(resting, "the scout lies at rest");
+        let state = playing.run("sim.state", &json!({})).unwrap();
+        let row = state["characters"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == json!(scout.0)))
+            .expect("the scout's row");
+        assert!(
+            row.get("fallen").is_some_and(|fallen| !fallen.is_null()),
+            "a row of a fallen body says so: {row}"
+        );
+        // A seat that does not hold the scout: its row is gone, and nothing of the fall stays.
+        let knowledge = Knowledge {
+            unknown: BTreeSet::from([scout]),
+            owned: Vec::new(),
+            enter_m: 50.0,
+        };
+        let (cut_state, hidden) = cut(&knowledge, "sim.state", state, json!({}));
+        let cut_state = cut_state.unwrap();
+        assert!(
+            cut_state["characters"]
+                .as_array()
+                .is_none_or(|rows| rows.iter().all(|row| row["id"] != json!(scout.0))),
+            "{cut_state}"
+        );
+        assert!(hidden > 0);
+        assert!(
+            !cut_state.to_string().contains("\"fallen\""),
+            "nothing of the fall: {cut_state}"
+        );
+        let get = playing.run("entity.get", &json!({"id": scout.0})).unwrap();
+        assert!(get.get("fallen").is_some_and(|fallen| !fallen.is_null()));
+        let (refused, _) = cut(&knowledge, "entity.get", get, json!({"id": scout.0}));
+        let sentence = refused.expect_err("refused");
+        assert!(
+            sentence.contains("which is not known to this seat"),
+            "{sentence}"
+        );
+    }
 }

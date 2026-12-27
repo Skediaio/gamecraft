@@ -242,7 +242,12 @@ stepped; `waiting_for` the peers a step waits for; `desync` the first difference
 both hashes as 16 hex digits; `asked` the rollback a late record asked for that waits for the
 step that runs it; `beyond_window` the first record that came the window or more past its tick
 and was not what the tick stepped with, and `records_beyond_window` how many came (2026-12-22).
-`warning` says a desync first, then a record beyond the window, then what it said before.
+What the tick stepped with is what a peer keeps of every tick it confirmed, and of every tick
+a late join replayed from the log it was given: a record a peer sends again for one of those
+(it does not know they were replayed) is nothing when it is the same, and is said when it is
+not (2026-12-27: until then a late join kept no log of its replay, and said `beyond_window` in
+every session). `warning` says a desync first, then a record beyond the window, then what it
+said before.
 
 ## Oracles
 

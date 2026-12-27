@@ -1,4 +1,5 @@
-//! The two packets of protocol version 1.
+//! The two packets of the protocol, of version [`PROTOCOL_VERSION`] (`crate`): version 1 until
+//! 2026-12-27, version 2 since the words of a fall travel in a session packet (`Message::Falls`).
 //!
 //! A **state packet** goes from the server to one client: its number, the tick it is of, the
 //! newest input of that client the server has taken, the entities that left the client's
@@ -493,10 +494,14 @@ mod tests {
     #[test]
     fn another_version_and_another_type_are_named() {
         let mut bytes = sample().encode();
-        bytes[0] = 2;
+        let other = PROTOCOL_VERSION.wrapping_add(1);
+        bytes[0] = other;
         assert_eq!(
             StatePacket::decode(&bytes),
-            Err(NetError::Version { got: 2, want: 1 })
+            Err(NetError::Version {
+                got: other,
+                want: PROTOCOL_VERSION,
+            })
         );
         let bytes = sample().encode();
         assert!(matches!(
