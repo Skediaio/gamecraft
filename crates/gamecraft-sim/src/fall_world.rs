@@ -621,4 +621,35 @@ mod tests {
             "the east wall"
         );
     }
+    /// Near two borders, in each of the four corners, both walls stand after the first
+    /// gather: a body in a corner hangs over either border, whichever its centre is nearer.
+    #[test]
+    fn both_walls_of_a_corner_stand_at_the_first_gather() {
+        let field = field(129, 129, 1.0, -3.0, 40.0);
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        for (corner, x, z) in [
+            ("south-west", x0 + 0.9, z0 + 1.0),
+            ("south-east", x1 - 0.9, z0 + 1.0),
+            ("north-west", x0 + 0.9, z1 - 1.0),
+            ("north-east", x1 - 0.9, z1 - 1.0),
+        ] {
+            let mut world = FallWorld::default();
+            world.lay_walls(&field, [x, 0.0, z]);
+            let made: Vec<usize> = world
+                .walls
+                .iter()
+                .enumerate()
+                .filter(|(_, wall)| wall.is_some())
+                .map(|(side, _)| side)
+                .collect();
+            println!("{corner}: walls {made:?} after one gather");
+            assert_eq!(
+                made.len(),
+                2,
+                "{corner}: both borders, not the nearest alone"
+            );
+            assert_eq!(world.range_reads.get(), 1, "{corner}: the range once");
+        }
+    }
 }
