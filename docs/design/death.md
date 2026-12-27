@@ -299,29 +299,32 @@ asked every triangle of its cell ([`crate::solid`]`::Mesh::touch`), where the ce
 great wall hold 1,800: a circle that does not reach the triangle's box is answered at once.
 
 A death beside great meshes, then (the tick the round lands in, less a standing tick; one build
-server of 32 cores under other work, load 20 to 45, medians of five):
+server of 32 cores under other work, load 20 to 45 for the first two columns and 11 to 31 for the
+third, medians of five):
 
-| | 2026-12-26 | 2026-12-27 |
-|---|---|---|
-| one death between two walls of 65,522 triangles | 17,886 µs | 4,869 µs |
-| sixty-five at once between them | 770,033 µs | 212,341 µs |
-| one beside a house of 65,000 | | 3,805 µs |
-| one on stairs of 65,000 | | 3,612 µs |
-| one beside a dense statue of 65,000 | | 5,220 µs |
+| | 2026-12-26 | 2026-12-27, the box test | 2026-12-27, the ray too |
+|---|---|---|---|
+| one death between two walls of 65,522 triangles | 17,886 µs | 4,869 µs | 3,352 µs |
+| sixty-five at once between them | 770,033 µs | 212,341 µs | 70,308 µs |
+| one beside a house of 65,000 | | 3,805 µs | 1,402 µs |
+| one on stairs of 65,000 | | 3,612 µs | 2,173 µs |
+| one beside a dense statue of 65,000 | | 5,220 µs | 5,226 µs |
 
-Of the 4.9 ms, the choice is about 0.7 ms (31 probes, 14,545 nodes of the trees at about 50 ns a
-node) and the settling the rest of the fall's 1.6 ms. **The other 2.2 ms is the flight of the
-round that kills**, which is not the fall's: on each of its eight substeps the round's ray goes
-through `ray::cut_mesh` for every great mesh near it, which places the mesh's triangles again
-from the document and tests every one (1.5 ms a ray through a wall of 65,522). The shot alone,
-into a man it cannot down, costs 2.3 ms between the walls and 0.14 ms without them
+Of the 4.9 ms, the choice was about 0.7 ms (31 probes, 14,545 nodes of the trees at about 50 ns a
+node) and the settling the rest of the fall's 1.6 ms. **The other 2.2 ms was the flight of the
+round that kills**, which is not the fall's: on each of its eight substeps the round's ray went
+through `ray::cut_mesh` for every great mesh near it, which placed the mesh's triangles again
+from the document and tested every one (about 3 ms a ray through a wall of 65,522). Since
+2026-12-27 the ray cuts through the placed triangles the simulation keeps once for each fixed
+mesh, over a grid (`ballistics.md`, *As built: a ray cuts a model's mesh through the placed
+triangles*; `docs/decisions.md`, the same day): the cut is the same to the bit over 130,000
+seeded rays and 1,062 ticks of scenes, the old way against the new. The shot alone, into a man it
+cannot down, now costs 0.12 ms between the walls (2.3 ms before) and 0.16 without them
 (`the_tick_of_the_shot_alone`). For sixty-five at once (`the_stages_of_the_death_tick`, three
-seeds, load 10 to 13): the tick 184 to 211 ms, of which the flights 110 to 118 and the falls 67 to
-92. Open, and another cause than this page's: let the flight cut through the triangles the
-simulation keeps placed once for each fixed mesh ([`crate::solid`]`::Footprint::Mesh`), with a
-grid to visit only the cells the ray leads through. It changes no answer (the same placed
-triangles, the same crossing test, the same order), but it is a seam through `combat::Field` into
-the ray, so it is proposed in the report of 2026-12-27 and not built here.
+seeds, load 11 to 31): the tick 92 to 157 ms, of which the flights 1.0 to 1.8 (they were 110 to
+118 of 184 to 211) and the rest the falls. The flight's own count: 16 triangles a death's tick,
+1,011 for sixty-five (`tests/it/ray_mesh.rs`), where every ray tested every triangle of every
+great mesh near it.
 
 `FALL_PROBES_A_TICK` bounds the count of box tests, not their time. A death near a great mesh
 meets it at most once a heading (the first tilt that meets ends the heading), so at most 40 such
@@ -483,9 +486,12 @@ rig) and the network (the replica and its flag) are not begun. It divides into t
 - During the swing an arm may enter a wall the box does not reach. Only the rest pose is promised.
 - A clip whose feet travel gets a large box. `model.check` says so; packs should author in place.
 - Mesh walls near many deaths: a box test that meets 65,536 triangles costs 3.7 µs since
-  2026-12-27 (*Cost*), and 172 ms to build the shape once. What still costs beside great meshes
-  is the round that kills: its ray tests every triangle of every great mesh near it on each
-  substep (2.2 ms a death, 150 ms for sixty-five at once). Open: *Cost*.
+  2026-12-27 (*Cost*), and 172 ms to build the shape once. The round that kills
+  no longer costs beside them: its ray cuts through the placed triangles the simulation keeps
+  (the same day;
+  the flight of a death 16 triangles, of sixty-five at once 1.0 to 1.8 ms; *Cost*). What
+  remains is the fall's own choice beside a dense mesh (5.2 ms beside a statue: 45,328
+  triangles looked at).
 - The engine ships no captured fall. The default character uses the engine's own until a licensed
   capture is found (open in `decisions.md`).
 
