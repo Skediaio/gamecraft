@@ -1634,10 +1634,12 @@ impl Picker<'_> {
     /// if a shape or model blocks it. The threat and the character itself block nothing.
     fn sight(&self, t: &Threat, to: [f64; 3]) -> Option<ray::Sight> {
         let me = self.ask.me;
+        let _casting = crate::placed::casting(crate::placed::Caster::Cover);
         let (sight, looked) = ray::line_of_sight_standing_counted(
             self.world,
             self.heights,
             self.standing,
+            Some(self.solids),
             t.point,
             to,
             |id| Some(id) == me || Some(id) == t.entity,
@@ -1665,6 +1667,7 @@ impl Picker<'_> {
             [t.point, to],
             &skip,
             &mut stopped,
+            Some(self.solids),
         );
         self.stopped.set(stopped);
         self.count(CoverWork::looked_at(looked));
@@ -1725,8 +1728,16 @@ impl Picker<'_> {
         let skip = |id: EntityId| Some(id) == me || self.solids.of_owner(id).next().is_none();
         // Without the index as the lines of a moment ask it, the whole question is asked: the
         // way is a line of this query all the same.
-        let (sight, looked) =
-            ray::line_of_sight_standing_counted(self.world, None, self.standing, from, to, skip);
+        let _casting = crate::placed::casting(crate::placed::Caster::Cover);
+        let (sight, looked) = ray::line_of_sight_standing_counted(
+            self.world,
+            None,
+            self.standing,
+            Some(self.solids),
+            from,
+            to,
+            skip,
+        );
         self.count(CoverWork::line(Line::Way, looked));
         match sight {
             Some(s) => match s.blocked_by {
@@ -1747,7 +1758,15 @@ impl Picker<'_> {
         let me = self.ask.me;
         let skip = |id| Some(id) == me || self.solids.of_owner(id).next().is_none();
         let line = [a, b].map(|p| [p[0], p[1] + KNEE_HEIGHT_M, p[2]]);
-        let (open, looked) = is_open(self.world, None, standing, line, &skip, stopped);
+        let (open, looked) = is_open(
+            self.world,
+            None,
+            standing,
+            line,
+            &skip,
+            stopped,
+            Some(self.solids),
+        );
         self.count(CoverWork::looked_at(looked));
         open
     }
@@ -1862,11 +1881,14 @@ fn is_open(
     [from, to]: [[f64; 3]; 2],
     skip: &dyn Fn(EntityId) -> bool,
     stopped: &mut Option<EntityId>,
+    solids: Option<&Solids>,
 ) -> (bool, ray::Looked) {
+    let _casting = crate::placed::casting(crate::placed::Caster::Cover);
     let between = ray::Between {
         skip,
         everywhere: standing.everywhere,
         last: *stopped,
+        solids,
     };
     let (blocked, by, looked) = ray::is_blocked(world, heights, standing.index, from, to, &between);
     if by.is_some() {
@@ -1885,12 +1907,21 @@ pub(crate) fn sees_body(
     me: EntityId,
     t: &Threat,
     [eyes, chest]: [[f64; 3]; 2],
+    solids: Option<&Solids>,
 ) -> (bool, CoverWork) {
     let skip = |id| id == me || Some(id) == t.entity;
     let mut stopped = None;
     let mut looked = ray::Looked::default();
     let mut sees = |to| {
-        let (open, found) = is_open(world, heights, standing, [t.point, to], &skip, &mut stopped);
+        let (open, found) = is_open(
+            world,
+            heights,
+            standing,
+            [t.point, to],
+            &skip,
+            &mut stopped,
+            solids,
+        );
         looked = looked.plus(found);
         open
     };

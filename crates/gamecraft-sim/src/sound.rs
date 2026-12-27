@@ -754,6 +754,7 @@ pub(crate) fn solids_between(
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> usize {
+    let _casting = crate::placed::casting(crate::placed::Caster::Sound);
     let [dx, dy, dz] = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
     let delta = [dx, dy, dz];
     let Some(dir) = ray::normalize(delta) else {
@@ -799,22 +800,33 @@ pub(crate) fn solids_between(
             && world.model_collider(e).is_some_and(|c| c.collides())
         {
             // The model's collider: each box, the hull of a `convex` collider by its faces,
-            // or the triangles of a `trimesh` collider.
-            world.model_parts_placed(e, &mut |part, _| {
-                if box_hit {
-                    return;
-                }
-                let met = match part {
-                    ModelPart::Box(b) => {
-                        ray::ray_box_oriented(from, dir, b.center, b.half, b.orientation())
+            // or the triangles of a `trimesh` collider, through the placed copy the
+            // simulation keeps of them where it keeps one ([`crate::placed`]).
+            if crate::placed::placed_meshes_used()
+                && e.model().is_none_or(|model| model.attachments.is_empty())
+                && field.solids.has_placed_meshes(e.id)
+            {
+                box_hit = field
+                    .solids
+                    .placed_meshes_of(e.id)
+                    .any(|mesh| mesh.hit_within(from, dir, reach).is_some());
+            } else {
+                world.model_parts_placed(e, &mut |part, _| {
+                    if box_hit {
+                        return;
                     }
-                    ModelPart::Hull(hull) => {
-                        ray::ray_convex(from, dir, hull.points(), hull.faces())
-                    }
-                    ModelPart::Mesh(mesh) => scan_mesh(from, dir, &mesh),
-                };
-                box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
-            });
+                    let met = match part {
+                        ModelPart::Box(b) => {
+                            ray::ray_box_oriented(from, dir, b.center, b.half, b.orientation())
+                        }
+                        ModelPart::Hull(hull) => {
+                            ray::ray_convex(from, dir, hull.points(), hull.faces())
+                        }
+                        ModelPart::Mesh(mesh) => scan_mesh(from, dir, &mesh),
+                    };
+                    box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
+                });
+            }
         }
         if shape_hit || box_hit {
             solids = solids.saturating_add(1);
@@ -1085,6 +1097,7 @@ pub(crate) fn reflect(
     sound: &Sound,
     echo: &Echo,
 ) -> Vec<Reflected> {
+    let _casting = crate::placed::casting(crate::placed::Caster::Sound);
     if !(echo.max_m.is_finite() && echo.max_m > 0.0) || !source.point.iter().all(|c| c.is_finite())
     {
         return Vec::new();
@@ -1093,10 +1106,11 @@ pub(crate) fn reflect(
     echo_directions(echo.rays)
         .into_iter()
         .filter_map(|dir| {
-            let found = ray::cast_in(
+            let found = ray::cast_in_solids(
                 field.world,
                 field.heights,
                 Some(field.index),
+                field.solids,
                 source.point,
                 dir,
                 echo.max_m,

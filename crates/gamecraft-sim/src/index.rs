@@ -1278,6 +1278,7 @@ mod tests {
                     skip: &|_| false,
                     everywhere: &index.standing_everywhere(&world),
                     last,
+                    solids: None,
                 };
                 let (blocked, _, _) =
                     crate::ray::is_blocked(&world, None, &index, origin, to, &between);
@@ -1781,6 +1782,7 @@ mod tests {
                 &world,
                 None,
                 Some(standing),
+                None,
                 from,
                 to,
                 |_| false,

@@ -863,3 +863,98 @@ fn a_ray_through_a_great_mesh() {
         }
     }
 }
+
+/// One round's tick beside two great walls, one death and sixty-five deaths at once: what the
+/// tick costs over a tick of standing, the old way (every ray places the mesh again and tests
+/// every one of its triangles) and the new way (the placed triangles and their grid); the
+/// median of fresh worlds. And what the placed meshes cost to be made once, at a take-over.
+/// The aims are 0.3 ms for the tick of one round, 3 ms for one death and 110 ms for
+/// sixty-five (`docs/design/death.md`, *Cost*). A measurement: run it in a release build with
+/// `--features profile`, `--ignored --nocapture`.
+#[cfg(feature = "profile")]
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_round_beside_great_meshes_the_old_way_and_the_new() {
+    use gamecraft_sim::placed::{PlacedMesh, use_placed_meshes};
+    let us = |s: f64| s * 1e6;
+    type Shots = Vec<(EntityId, f64, f64)>;
+    for (what, walls, make) in [
+        (
+            "one round's tick through a great room",
+            1,
+            (|| {
+                let (world, gun) = common::a_great_room();
+                (world, vec![(gun, 270.0, 0.0)])
+            }) as fn() -> (World, Shots),
+        ),
+        (
+            "one death between two great walls",
+            2,
+            (|| {
+                let (world, men) = common::corridors(1, 1);
+                (world, vec![(men[0].1, 0.0, 0.0)])
+            }) as fn() -> (World, Shots),
+        ),
+        (
+            "sixty-five deaths between great walls",
+            16,
+            (|| {
+                let (world, men) = common::corridors(8, 65);
+                (world, men.iter().map(|&(_, gun)| (gun, 0.0, 0.0)).collect())
+            }) as fn() -> (World, Shots),
+        ),
+    ] {
+        for old in [true, false] {
+            use_placed_meshes(!old);
+            let (mut ticks, mut standings, mut builds) = (Vec::new(), Vec::new(), Vec::new());
+            let runs = if walls > 2 { 5 } else { 15 };
+            for run in 0..runs {
+                let (mut world, shots) = make();
+                world.seed = run;
+                let start = Instant::now();
+                let mut sim = Sim::new(world).unwrap();
+                builds.push(us(start.elapsed().as_secs_f64()));
+                sim.step(30);
+                for _ in 0..7 {
+                    let start = Instant::now();
+                    sim.step(1);
+                    standings.push(us(start.elapsed().as_secs_f64()));
+                }
+                for &(gun, yaw_deg, pitch_deg) in &shots {
+                    sim.fire(gun, Some(yaw_deg), Some(pitch_deg)).unwrap();
+                }
+                let start = Instant::now();
+                sim.step(1);
+                let whole = us(start.elapsed().as_secs_f64());
+                let standing = median_of(&mut standings);
+                ticks.push(whole - standing);
+            }
+            use_placed_meshes(true);
+            let standing = median_of(&mut standings);
+            println!(
+                "{what}, {}: {:.0} us over a standing tick of {:.0} us (median of {runs}); the \
+                 world of {} great walls is taken over in {:.0} ms",
+                if old {
+                    "the old way "
+                } else {
+                    "the placed meshes"
+                },
+                median_of(&mut ticks),
+                standing,
+                walls,
+                median_of(&mut builds) / 1e3,
+            );
+        }
+    }
+    let wall = common::great_wall();
+    let start = Instant::now();
+    let placed = PlacedMesh::of(&wall, None);
+    let ms = start.elapsed().as_secs_f64() * 1e3;
+    let (cells, entries) = placed.grid_shape();
+    println!(
+        "a great wall of 65,522 triangles is placed with its grid in {ms:.1} ms: {cells} cells, \
+         {entries} entries, {} bytes for the grid, {} for the triangles",
+        placed.grid_bytes(),
+        placed.triangle_count() * std::mem::size_of::<gamecraft_sim::placed::Triangle>(),
+    );
+}

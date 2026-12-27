@@ -21,6 +21,8 @@
 //! surface it met is made of ([`Strike`]).
 
 use crate::index::{Reach, SpatialIndex, Standing};
+use crate::placed;
+use crate::solid::Solids;
 use gamecraft_math::Orientation;
 use gamecraft_world::{
     Entity, EntityId, HeightField, ModelPart, Road, Shape, ShapeKind, TriMesh, World,
@@ -794,7 +796,7 @@ pub fn ray_convex(
 
 /// Two surface points of a prism further apart than this along a ray are two surfaces: a
 /// wall's corner met by its two walls is one.
-const CUT_SAME_POINT_M: f64 = 1e-7;
+pub(crate) const CUT_SAME_POINT_M: f64 = 1e-7;
 
 /// The thickness a surface of a `trimesh` collider has to what goes through it when the mesh
 /// gives it no far side (a wall drawn as one side, a lone floor): [`cut_mesh`] then takes the
@@ -803,7 +805,7 @@ pub const MESH_SURFACE_M: f64 = 0.1;
 
 /// How far outside a triangle, as a share of the way between its corners, a ray still counts
 /// as crossing it: a ray on an edge two triangles share crosses both.
-const MESH_EDGE_TOLERANCE: f64 = 1e-9;
+pub(crate) const MESH_EDGE_TOLERANCE: f64 = 1e-9;
 
 /// A ray against a triangle mesh on the world axes ([`gamecraft_world::TriMesh`], a model's
 /// `trimesh` collider): every triangle it crosses, from whichever side. The entry is the
@@ -815,6 +817,105 @@ const MESH_EDGE_TOLERANCE: f64 = 1e-9;
 /// without a direction or one that crosses no triangle. A triangle that is not finite or has
 /// no area is skipped.
 pub fn cut_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option<Cut> {
+    let dir = normalize(direction)?;
+    let mut hits: Vec<(u32, RayHit)> = Vec::new();
+    for (n, triangle) in mesh.triangles().enumerate() {
+        let Ok(n) = u32::try_from(n) else {
+            break;
+        };
+        if let Some(hit) = cross(origin, dir, &triangle) {
+            hits.push((n, hit));
+        }
+    }
+    cut_of(&mut hits, dir)
+}
+
+/// Where the ray from `origin` along the unit `dir` crosses the `triangle`, from whichever
+/// side: the distance along the ray and the face's normal as it is wound (a mesh is met from
+/// either side, and the cut turns each crossing to its own side). Möller–Trumbore: the ray
+/// against the triangle's plane and where it lands in it; a ray counts as crossing a little
+/// outside the triangle ([`MESH_EDGE_TOLERANCE`]). `None` for a ray that runs in the
+/// triangle's plane, a triangle that is not finite or has no area, and a crossing behind the
+/// ray. The one crossing test of every way a ray meets a mesh ([`cut_mesh`]'s whole scan and
+/// the grid over a placed mesh, [`crate::placed`]), so both answer the same to the bit.
+pub(crate) fn cross(origin: [f64; 3], dir: [f64; 3], triangle: &[[f64; 3]; 3]) -> Option<RayHit> {
+    let [a, b, c] = *triangle;
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let scale = (dot(e1, e1) * dot(e2, e2)).sqrt();
+    let p = cross3(dir, e2);
+    let det = dot(e1, p);
+    if !scale.is_finite() || scale <= 0.0 || !det.is_finite() || det.abs() <= 1e-12 * scale {
+        return None;
+    }
+    let t = sub(origin, a);
+    let u = dot(t, p) / det;
+    let q = cross3(t, e1);
+    let v = dot(dir, q) / det;
+    let (low, high) = (-MESH_EDGE_TOLERANCE, 1.0 + MESH_EDGE_TOLERANCE);
+    if !(low..=high).contains(&u) || !(low..=high).contains(&v) || u + v > high {
+        return None;
+    }
+    let distance = dot(e2, q) / det;
+    if !distance.is_finite() || distance < 0.0 {
+        return None;
+    }
+    let normal = cross3(e1, e2);
+    let length = dot(normal, normal).sqrt();
+    if !length.is_finite() || length <= 0.0 {
+        return None;
+    }
+    // The face's normal as it is wound, kept for the crossing: a mesh is met from either
+    // side, and each crossing is turned to its own side of the cut.
+    let normal = [normal[0] / length, normal[1] / length, normal[2] / length];
+    finish(distance, normal)
+}
+
+/// The cut of a mesh from its crossings `hits`, each with the index of the triangle it is on:
+/// sorted by distance and, of equal distances, by that index (the order a whole scan gave,
+/// gathering its crossings in index order and sorting them stably). The entry is the nearest
+/// crossing ahead, with the triangle's normal turned to face the ray; the exit is the next
+/// crossing past it (the far side of a wall drawn with two, or the next surface of the mesh:
+/// a prism's roof and floor measure a room as solid, and so does this), or
+/// [`MESH_SURFACE_M`] on when the mesh gives the surface no far side. `None` without a
+/// crossing.
+pub(crate) fn cut_of(hits: &mut [(u32, RayHit)], dir: [f64; 3]) -> Option<Cut> {
+    hits.sort_by(|x, y| {
+        x.1.distance_m
+            .total_cmp(&y.1.distance_m)
+            .then_with(|| x.0.cmp(&y.0))
+    });
+    let turned = |hit: RayHit, along: bool| RayHit {
+        distance_m: hit.distance_m,
+        normal: if (dot(hit.normal, dir) > 0.0) == along {
+            hit.normal
+        } else {
+            [-hit.normal[0], -hit.normal[1], -hit.normal[2]]
+        },
+    };
+    // In with the normal facing the ray, as out of every solid; out with the normal on
+    // along it, as the outward normal of the face a ray leaves a box through.
+    let entry = turned(hits.first()?.1, false);
+    let exit = hits
+        .iter()
+        .map(|(_, hit)| *hit)
+        .find(|hit| hit.distance_m > entry.distance_m + CUT_SAME_POINT_M)
+        .map(|hit| turned(hit, true))
+        .unwrap_or_else(|| RayHit {
+            distance_m: entry.distance_m + MESH_SURFACE_M,
+            normal: [-entry.normal[0], -entry.normal[1], -entry.normal[2]],
+        });
+    Some(Cut::new(entry, exit))
+}
+
+/// Tests only: [`cut_mesh`] exactly as it was before 2026-12-27, every triangle tested in a
+/// whole scan and the crossings sorted by their distance alone (stably, as they came in index
+/// order), its own crossing test. Kept for the tests that hold the placed meshes and their
+/// grid ([`crate::placed`]) to the way every ray met a mesh (`tests/it/ray_mesh.rs`): the old
+/// answer is not rebuilt from the new functions but is the old code. Never built into a
+/// release.
+#[cfg(any(test, feature = "profile"))]
+pub fn cut_mesh_the_old_way(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option<Cut> {
     let dir = normalize(direction)?;
     let mut hits: Vec<RayHit> = Vec::new();
     for triangle in mesh.triangles() {
@@ -875,7 +976,6 @@ pub fn cut_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option
         });
     Some(Cut::new(entry, exit))
 }
-
 /// A ray against a triangle mesh ([`cut_mesh`]) without the exit.
 pub fn ray_mesh(origin: [f64; 3], direction: [f64; 3], mesh: &TriMesh) -> Option<RayHit> {
     cut_mesh(origin, direction, mesh).map(|cut| cut.hit)
@@ -1010,12 +1110,17 @@ pub type PlantCylinder = (f64, f64);
 
 /// Whom a ray meets beyond what it is cast against: the entities `skip` names it passes
 /// through, and what a plant is hit as (`plants`; `None` passes it through).
-struct Rules<'a> {
+struct Rules<'a, 's> {
     skip: &'a dyn Fn(EntityId) -> bool,
     plants: &'a dyn Fn(&Entity) -> Option<PlantCylinder>,
     /// The index as it is asked in this moment, where many rays are cast in it; it changes
     /// what is looked at and never what is met.
     standing: Option<Standing<'a>>,
+    /// The placed triangles of the models that stand still, which a ray cuts a mesh through
+    /// ([`Solids::placed_meshes_of`]) instead of placing it again; `None` where the caller
+    /// has none (a query of a document), and then every mesh is placed and scanned as it
+    /// always was. It changes what is looked at and never what is met.
+    solids: Option<&'s Solids>,
 }
 
 /// No plant is hit: what the simulation's own rays pass.
@@ -1125,7 +1230,7 @@ fn cast_among<'w>(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
-    rules: &Rules<'_>,
+    rules: &Rules<'_, 'w>,
 ) -> (Option<Strike<'w>>, Looked) {
     let mut best: Option<Strike<'w>> = None;
     let mut looked = Looked::default();
@@ -1209,16 +1314,31 @@ fn cast_among<'w>(
         // made of (else what the entity is); then
         // the collider of each of its attachments that declares one, where it lands (named by
         // its path), made of what the entity is.
-        world.model_parts_described(e, &mut |part, material, attachment| {
-            let met = match part {
-                ModelPart::Box(b) => {
-                    cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
-                }
-                ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
-                ModelPart::Mesh(mesh) => scan_mesh(origin, dir, &mesh),
-            };
-            consider(cut(met), material.or(own), attachment, &mut best);
-        });
+        // The model's collider: through the placed meshes the simulation keeps where it
+        // keeps them ([`Solids::placed_meshes_of`]; a body's, a character's and a door's
+        // model has none), else placed again for this cast.
+        let solids = placed::placed_meshes_used()
+            .then_some(rules.solids)
+            .flatten()
+            .filter(|_| e.model().is_none_or(|model| model.attachments.is_empty()))
+            .filter(|solids| solids.has_placed_meshes(e.id));
+        if let Some(solids) = solids {
+            for mesh in solids.placed_meshes_of(e.id) {
+                let met = mesh.cut_within(origin, dir, max_m);
+                consider(cut(met), mesh.material().or(own), None, &mut best);
+            }
+        } else {
+            world.model_parts_described(e, &mut |part, material, attachment| {
+                let met = match part {
+                    ModelPart::Box(b) => {
+                        cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
+                    }
+                    ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
+                    ModelPart::Mesh(mesh) => scan_mesh(origin, dir, &mesh),
+                };
+                consider(cut(met), material.or(own), attachment, &mut best);
+            });
+        }
         if met_this {
             looked.met += 1;
         }
@@ -1263,7 +1383,7 @@ fn cast_all<'w>(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
-    rules: &Rules<'_>,
+    rules: &Rules<'_, 'w>,
 ) -> (Option<Strike<'w>>, Looked) {
     cast_among(world, heights, world.entities(), origin, dir, max_m, rules)
 }
@@ -1289,6 +1409,7 @@ pub fn cast(
             skip: &skip,
             plants: &no_plants,
             standing: None,
+            solids: None,
         },
     );
     found.map(Strike::into_found)
@@ -1307,6 +1428,37 @@ pub fn cast_in(
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Found> {
     cast_counted(world, heights, index, origin, dir, max_m, skip).0
+}
+
+/// [`cast_in`] through the placed meshes of the running world (`solids`,
+/// [`Solids::placed_meshes_of`]): the same hit, and a model's mesh is cut through the
+/// triangles the simulation keeps placed instead of being placed again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cast_in_solids(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    solids: &Solids,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    skip: impl Fn(EntityId) -> bool,
+) -> Option<Found> {
+    let (found, _) = cast_among_indexed(
+        world,
+        heights,
+        index,
+        origin,
+        dir,
+        max_m,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+            standing: None,
+            solids: Some(solids),
+        },
+    );
+    found.map(Strike::into_found)
 }
 
 /// [`cast_in`], and how many entities were looked at: the work, counted.
@@ -1330,6 +1482,7 @@ pub fn cast_counted(
             skip: &skip,
             plants: &no_plants,
             standing: None,
+            solids: None,
         },
     );
     (found.map(Strike::into_found), looked.tested)
@@ -1347,7 +1500,9 @@ pub fn strike_in<'w>(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Strike<'w>> {
-    strike_in_with_plants(world, heights, index, origin, dir, max_m, skip, &no_plants)
+    strike_in_solids(
+        world, heights, index, None, origin, dir, max_m, skip, &no_plants,
+    )
 }
 
 /// [`strike_in`] with the plants `plants` says hit too: for a plant entity, `plants` gives
@@ -1367,6 +1522,27 @@ pub fn strike_in_with_plants<'w>(
     skip: impl Fn(EntityId) -> bool,
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> Option<Strike<'w>> {
+    strike_in_solids(
+        world, heights, index, None, origin, dir, max_m, skip, plants,
+    )
+}
+
+/// [`strike_in_with_plants`] through the placed meshes of the running world (`solids`,
+/// [`Solids::placed_meshes_of`]): the same strike, and a model's mesh is cut through the
+/// triangles the simulation keeps placed instead of being placed again. `None` where the
+/// caller has none, as [`strike_in_with_plants`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn strike_in_solids<'w>(
+    world: &'w World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    solids: Option<&'w Solids>,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    skip: impl Fn(EntityId) -> bool,
+    plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
+) -> Option<Strike<'w>> {
     let (found, _) = cast_among_indexed(
         world,
         heights,
@@ -1378,6 +1554,7 @@ pub fn strike_in_with_plants<'w>(
             skip: &skip,
             plants,
             standing: None,
+            solids,
         },
     );
     found
@@ -1392,7 +1569,7 @@ fn cast_among_indexed<'w>(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
-    rules: &Rules<'_>,
+    rules: &Rules<'_, 'w>,
 ) -> (Option<Strike<'w>>, Looked) {
     let (candidates, boxed) = match &rules.standing {
         Some(standing) => standing.ray_candidates(origin, dir, max_m),
@@ -1438,6 +1615,7 @@ pub fn cast_counted_with_plants(
             skip: &nobody,
             plants,
             standing: None,
+            solids: None,
         },
     );
     (found.map(Strike::into_found), looked.tested)
@@ -1493,6 +1671,10 @@ pub(crate) struct Between<'a> {
     pub(crate) everywhere: &'a [(EntityId, Reach)],
     /// What the same line stopped at the last time, tested first: it only says where to begin.
     pub(crate) last: Option<EntityId>,
+    /// The placed triangles of the models that stand still, which the line cuts a mesh
+    /// through ([`Solids::placed_meshes_of`]) instead of placing it again; `None` where the
+    /// caller has none.
+    pub(crate) solids: Option<&'a Solids>,
 }
 
 /// Whether something stands on the line from `from` to `to`: `true` exactly where
@@ -1519,6 +1701,7 @@ pub(crate) fn is_blocked(
                 skip: between.skip,
                 plants: &no_plants,
                 standing: None,
+                solids: between.solids,
             },
         );
         (sight.is_none_or(|s| s.blocked_by.is_some()), None, looked)
@@ -1546,7 +1729,7 @@ pub(crate) fn is_blocked(
         if let Some(road) = e.road() {
             roads.push((e, road));
         }
-        stands_in(world, heights, e, from, dir, reach)
+        stands_in(world, heights, e, from, dir, reach, between.solids)
     };
     if let Some(last) = between.last
         && stops(last)
@@ -1613,7 +1796,9 @@ pub(crate) fn is_blocked(
 }
 
 /// Whether a ray meets the shape or the model's collider of `e` within `max_m`, as
-/// [`cast_among`] meets them: solid or not.
+/// [`cast_among`] meets them: solid or not. The model's meshes through the placed copies
+/// `solids` keeps of them, where it keeps them, else placed again.
+#[allow(clippy::too_many_arguments)]
 fn stands_in(
     world: &World,
     heights: Option<&HeightField>,
@@ -1621,6 +1806,7 @@ fn stands_in(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
+    solids: Option<&Solids>,
 ) -> bool {
     let met = |cut: Option<Cut>| cut.is_some_and(|cut| cut.hit.distance_m <= max_m);
     if met(e
@@ -1628,6 +1814,15 @@ fn stands_in(
         .and_then(|shape| cut_shape_on(origin, dir, e, shape, heights)))
     {
         return true;
+    }
+    if placed::placed_meshes_used()
+        && let Some(solids) = solids
+        && e.model().is_none_or(|model| model.attachments.is_empty())
+        && solids.has_placed_meshes(e.id)
+    {
+        return solids
+            .placed_meshes_of(e.id)
+            .any(|mesh| mesh.hit_within(origin, dir, max_m).is_some());
     }
     let mut stands = false;
     world.model_parts_placed(e, &mut |part, _| {
@@ -1664,14 +1859,20 @@ pub(crate) fn line_of_sight_standing(
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Sight> {
-    line_of_sight_standing_counted(world, heights, standing, from, to, skip).0
+    line_of_sight_standing_counted(world, heights, standing, None, from, to, skip).0
 }
 
 /// [`line_of_sight_standing`], and what the line looked at ([`Looked`]): the work, counted.
+/// Through the placed meshes of the running world (`solids`,
+/// [`Solids::placed_meshes_of`]) where the caller has them: the same sight, and a model's
+/// mesh is cut through the triangles the simulation keeps placed instead of being placed
+/// again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn line_of_sight_standing_counted(
     world: &World,
     heights: Option<&HeightField>,
     standing: Option<Standing<'_>>,
+    solids: Option<&Solids>,
     from: [f64; 3],
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
@@ -1686,8 +1887,37 @@ pub(crate) fn line_of_sight_standing_counted(
             skip: &skip,
             plants: &no_plants,
             standing,
+            solids,
         },
     )
+}
+
+/// [`line_of_sight_counted`] through the placed meshes of the running world (`solids`,
+/// [`Solids::placed_meshes_of`]): the same sight, and a model's mesh is cut through the
+/// triangles the simulation keeps placed instead of being placed again.
+pub(crate) fn line_of_sight_counted_solids(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    solids: &Solids,
+    from: [f64; 3],
+    to: [f64; 3],
+    skip: impl Fn(EntityId) -> bool,
+) -> (Option<Sight>, usize) {
+    let (sight, looked) = line_of_sight_in_rule(
+        world,
+        heights,
+        index,
+        from,
+        to,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+            standing: None,
+            solids: Some(solids),
+        },
+    );
+    (sight, looked.tested)
 }
 
 /// [`line_of_sight_in`], and how many entities were looked at in all.
@@ -1709,6 +1939,7 @@ pub fn line_of_sight_counted(
             skip: &skip,
             plants: &no_plants,
             standing: None,
+            solids: None,
         },
     );
     (sight, looked.tested)
@@ -1734,6 +1965,7 @@ pub fn line_of_sight_counted_with_plants(
             skip: &nobody,
             plants,
             standing: None,
+            solids: None,
         },
     );
     (sight, looked.tested)
@@ -1741,13 +1973,13 @@ pub fn line_of_sight_counted_with_plants(
 
 /// [`line_of_sight_counted`] with the entities `rules` names skipped and the plants `rules`
 /// says hit, and what the line looked at.
-fn line_of_sight_in_rule(
-    world: &World,
+fn line_of_sight_in_rule<'w>(
+    world: &'w World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
     from: [f64; 3],
     to: [f64; 3],
-    rules: &Rules<'_>,
+    rules: &Rules<'_, 'w>,
 ) -> (Option<Sight>, Looked) {
     let delta = sub(to, from);
     if delta.iter().any(|c| !c.is_finite()) {

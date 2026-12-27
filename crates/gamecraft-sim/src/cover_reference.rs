@@ -980,6 +980,7 @@ fn is_open(
         skip,
         everywhere: standing.everywhere,
         last: *stopped,
+        solids: None,
     };
     let (blocked, by, _) = ray::is_blocked(world, heights, standing.index, from, to, &between);
     if by.is_some() {
@@ -1708,6 +1709,7 @@ mod proof {
                 skip: &|_: EntityId| false,
                 everywhere: &everywhere,
                 last: None,
+                solids: None,
             },
         );
         println!("COUNT is_blocked: {blocked} {by:?} {looked:?}");
