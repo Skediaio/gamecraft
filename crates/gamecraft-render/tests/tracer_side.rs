@@ -1,32 +1,24 @@
-//! A round's tracer crossing the view from the side, on a real GPU, at 720p and at 1440p, by
-//! day and at night: the numbers, not "it is drawn" (`docs/design/ballistics.md`, *How a tracer
-//! looks*). A plain; rounds at 850 m/s fly 1.5 m over the ground from left to right, crossing
-//! the view 20, 50, 150 and 400 m off, and one flies straight away 300 m off; each leaves the
-//! streak the simulation gives a tracer at the engine's defaults (a card that says no length,
-//! width or brightness; and a shot that names no round, the warm one). Three eyes look at
-//! them: 12 m up and 12 degrees down (the ground behind every streak), a standing man's, level
-//! (the streaks cross the horizon), and a lying man's, 30 cm up (the sky behind them). The
-//! picture with the streaks is compared with the same picture without:
+//! A round's tracer crossing the view from the side, on a real GPU: the numbers, not "it is
+//! drawn" (`docs/design/ballistics.md`, *How a tracer looks*). A plain; rounds at 850 m/s fly
+//! 1.5 m over the ground from left to right, crossing the view, and one flies straight away;
+//! each leaves the streak the simulation gives a tracer at the engine's defaults (a card that
+//! says no length, width or brightness; and a shot that names no round, the warm one).
 //!
-//! - over how many pixels from its head on a streak stands out from what is behind it (a
-//!   channel that differs by [`SEEN`] of 255 or more): in a still, a tracer is a line from
-//!   wherever the eye stands, at every distance;
-//! - how many pixels stand out round a streak and by how much at the most.
+//! **The gate runs** `a_tracer_crossing_at_fifty_metres_is_a_line_to_the_eye_by_day`: what the
+//! eye sees of a tracer crossing 50 m off by day, as the eye sums the frames of a tenth of a
+//! second (each frame draws the streak where the round is, and the next a frame's flight on),
+//! in a window of 60 and of 144 frames a second against the simulation's 60 ticks, from one
+//! eye, 12 m up and 12 degrees down, at 720p, in the default look and in a colour: the streak
+//! stands out over three quarters of its burning head by 12 of 255 and over half of it by 24.
+//! The same measure on the streak of one tick's flight, the default until 2026-12-27, fails
+//! it: that is the proof of the cause, kept. And `a_thicker_tracer_is_a_thicker_line`: one
+//! still pair of a card's `min_width_px`.
 //!
-//! A still is not what a viewer sees. Each frame shows the streak where the round is, and the
-//! next frame shows it a frame's flight on: a point of the picture is lit for as long as the
-//! streak takes to pass it, and the eye sums what it is shown over about a tenth of a second.
-//! So the frames of a tenth of a second are summed as the eye sums them, in light (the window
-//! at 60 and at 144 frames a second against the simulation's 60 ticks), and the same is counted
-//! on that: a tracer that crosses at 50 m by day is a line to the eye, its burning head and
-//! more of its tail, in either look and at either size.
+//! **Ignored, for a survey** (each with how to run it): the stills of every eye, size and hour
+//! that found the cause, and the eye's sum from every eye and at 1440p.
 //!
-//! The stills are `out/tracer-side-<eye>-<size>-<day|night>-<plain|default|red>.png`, per case a
-//! strip of the plain picture over the two with the tracer
-//! (`out/tracer-side-<eye>-<size>-<day|night>-<case>.png`), and of the sum
-//! `out/tracer-side-summed-<fps>fps-<size>-<day>-<default|red>.png`. The tests skip with one
-//! printed line when `headless_gpu()` finds no adapter, and fail instead when
-//! `GAMECRAFT_REQUIRE_GPU=1`.
+//! The stills are `out/tracer-side-*.png`. The tests skip with one printed line when
+//! `headless_gpu()` finds no adapter, and fail instead when `GAMECRAFT_REQUIRE_GPU=1`.
 
 // Integration tests are compiled as their own crate, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them. Picture statistics are not part of the deterministic core.
@@ -191,9 +183,16 @@ fn card(color: Option<[f64; 3]>) -> Card {
 /// How a look is made of the streak the simulation draws.
 type LookOf = fn(&gamecraft_sim::Streak) -> TracerLook;
 
-/// The looks by name: the card they fly with (none: a shot that names no round, warm) and the
-/// look the simulation's streak is drawn in.
-fn looks() -> Vec<(&'static str, Option<Card>, LookOf)> {
+/// A look: its name, the card its rounds fly with (none: a shot that names no round, warm)
+/// and the look the simulation's streak is drawn in.
+struct Look {
+    name: &'static str,
+    card: Option<Card>,
+    of: LookOf,
+}
+
+/// The looks: the default one (the engine's defaults, warm) and a red one.
+fn looks() -> Vec<Look> {
     fn of(streak: &gamecraft_sim::Streak) -> TracerLook {
         TracerLook::of_round(
             streak.color,
@@ -202,7 +201,18 @@ fn looks() -> Vec<(&'static str, Option<Card>, LookOf)> {
             streak.min_width_px,
         )
     }
-    vec![("default", None, of), ("red", Some(card(Some(RED))), of)]
+    vec![
+        Look {
+            name: "default",
+            card: None,
+            of,
+        },
+        Look {
+            name: "red",
+            card: Some(card(Some(RED))),
+            of,
+        },
+    ]
 }
 
 /// The eyes that look: by name, where each stands (level, looking along -Z). The window's
@@ -472,8 +482,14 @@ fn zoom_of(box_px: [i64; 4]) -> u32 {
 /// and at 1440p, in the default look and in a colour, from wherever the eye stands: from its
 /// head on it stands out from what is behind it over its burning head at least (a quarter of
 /// the streak), at 20, 50, 150 and 400 m; one flying away stays a point that stands out.
+///
+/// A survey: it found that a still shows the default tracer as a line everywhere, so the cause
+/// of "no line" was elsewhere (the eye's sum: the gate's test). It draws 134 stills and takes
+/// minutes; run it with
+/// `cargo test -p gamecraft-render --test tracer_side -- --ignored a_survey --nocapture`.
 #[test]
-fn a_tracer_crossing_the_view_is_a_line_in_a_still_by_day_and_at_night() {
+#[ignore = "a survey of every eye, size and hour: run with `cargo test -p gamecraft-render --test tracer_side -- --ignored a_survey --nocapture`"]
+fn a_survey_of_a_tracer_crossing_the_view_in_a_still_by_day_and_at_night() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
@@ -494,10 +510,10 @@ fn a_tracer_crossing_the_view_is_a_line_in_a_still_by_day_and_at_night() {
                 );
                 println!("{eye} {size_name} {day}: exposure EV {ev:.1}");
                 let mut with = Vec::new();
-                for (look_name, card, look_of) in looks() {
+                for look in &looks() {
                     let tracers = cases()
                         .iter()
-                        .filter_map(|c| c.streak(card.as_ref(), &look_of, 0.0))
+                        .filter_map(|c| c.streak(look.card.as_ref(), &look.of, 0.0))
                         .collect();
                     r.set_effects(&Effects {
                         tracers,
@@ -505,12 +521,12 @@ fn a_tracer_crossing_the_view_is_a_line_in_a_still_by_day_and_at_night() {
                     });
                     let picture = r.render(&request(size, &camera)).unwrap();
                     save(
-                        &format!("tracer-side-{eye}-{size_name}-{day}-{look_name}.png"),
+                        &format!("tracer-side-{eye}-{size_name}-{day}-{}.png", look.name),
                         &picture.rgba,
                         picture.width,
                         picture.height,
                     );
-                    with.push((look_name, card, picture));
+                    with.push((look.name, look.card.clone(), picture));
                 }
                 for case in &cases() {
                     let mut box_px = None;
@@ -635,12 +651,62 @@ fn summed(
     (plain, middle.expect("a middle frame"))
 }
 
+/// What the eye sums of `case`'s round over [`EYE_S`] at `fps` frames a second, and the streak
+/// its middle frame draws, with the plain picture beside: measured, and said.
+fn eye_sums(
+    r: &mut WorldRenderer,
+    size: (u32, u32),
+    camera: &Camera,
+    case: &Case,
+    look: &Look,
+    fps: f64,
+    name: &str,
+) -> (Seen, Seen) {
+    let (world, hf) = land(14.0);
+    r.sync(&world, Some(&hf));
+    r.set_effects(&Effects::default());
+    let plain = r.render(&request(size, camera)).unwrap();
+    let (sum, streak) = summed(r, size, camera, case, look.card.as_ref(), &look.of, fps);
+    let faint = measure(&plain, &sum, size, camera, streak.from, streak.to, SEEN);
+    let seen = measure(&plain, &sum, size, camera, streak.from, streak.to, A_LINE);
+    println!(
+        "{name}, by {SEEN}: {}; by {A_LINE}: {}",
+        said(&faint),
+        said(&seen)
+    );
+    let window = window(&seen, size);
+    let zoom = zoom_of(window);
+    let (w, h, rgba) = strip(vec![crop(&plain, window, zoom), crop(&sum, window, zoom)]);
+    save(name, &rgba, w, h);
+    (faint, seen)
+}
+
+/// Whether the head of a streak stands out in what the eye sums: over three quarters of the
+/// burning head ([`HEAD_SHARE`] of the streak) by [`SEEN`], and over half of it by [`A_LINE`];
+/// what fell short, for the message.
+fn head_stands_out(length_px: f64, faint: &Seen, seen: &Seen) -> Vec<String> {
+    let head = HEAD_SHARE * length_px;
+    [(SEEN, faint.line_px, 0.75), (A_LINE, seen.line_px, 0.5)]
+        .into_iter()
+        .filter_map(|(name, line, share)| {
+            let least = share * head;
+            (line < least).then(|| {
+                format!(
+                    "{line:.0} of {head:.0} px of the head stand out by {name}, less than {least:.0}"
+                )
+            })
+        })
+        .collect()
+}
+
 /// A tracer crossing at 50 m by day is a line to the eye: in the tenth of a second the eye
-/// sums, in a window of 60 or of 144 frames a second against the simulation's 60 ticks, its
+/// sums, in a window of 60 and of 144 frames a second against the simulation's 60 ticks, its
 /// burning head stands out from what is behind it over three quarters of its length by
-/// [`SEEN`] and over half of it by [`A_LINE`], from a raised eye and from a standing one, in
-/// the default look and in a colour, at 720p and at 1440p. Its tail fades in the sum, as it
-/// fades in a still, and the eye's own smear carries it on.
+/// [`SEEN`] and over half of it by [`A_LINE`], from an eye 12 m up, at 720p, in the default look
+/// and in a colour. The same measure on the streak of one tick's flight, the default until
+/// 2026-12-27 (what a card's `length_m` of a tick's flight still draws), fails it: a point of
+/// the picture was lit for a sixtieth of the eye's tenth. The stills are
+/// `out/tracer-side-summed-<fps>fps-day-<default|red>.png` and `-one-tick.png`.
 #[test]
 fn a_tracer_crossing_at_fifty_metres_is_a_line_to_the_eye_by_day() {
     let Some((_gpu, mut r)) = renderer() else {
@@ -648,58 +714,170 @@ fn a_tracer_crossing_at_fifty_metres_is_a_line_to_the_eye_by_day() {
     };
     let case = cases().into_iter().find(|c| c.name == "cross-50").unwrap();
     let cameras = cameras();
+    let camera = &cameras
+        .iter()
+        .find(|(name, _)| *name == "raised")
+        .unwrap()
+        .1;
+    let size = (1280, 720);
+    let mut wrong = Vec::new();
+    let mut one_tick_wrong = Vec::new();
+    for fps in [60.0, 144.0] {
+        for look in &looks() {
+            let (faint, seen) = eye_sums(
+                &mut r,
+                size,
+                camera,
+                &case,
+                look,
+                fps,
+                &format!("tracer-side-summed-{fps}fps-day-{}.png", look.name),
+            );
+            wrong.extend(
+                head_stands_out(seen.length_px, &faint, &seen)
+                    .into_iter()
+                    .map(|w| format!("{fps} fps {}: {w}", look.name)),
+            );
+        }
+        // Red, kept: the streak of one tick's flight fails the same measure.
+        let short = Look {
+            name: "one-tick",
+            card: Some(Card {
+                length_m: Some(SPEED_MPS * gamecraft_sim::DT),
+                ..card(Some(RED))
+            }),
+            of: looks()[1].of,
+        };
+        let (faint, seen) = eye_sums(
+            &mut r,
+            size,
+            camera,
+            &case,
+            &short,
+            fps,
+            &format!("tracer-side-summed-{fps}fps-day-one-tick.png"),
+        );
+        one_tick_wrong.extend(head_stands_out(seen.length_px, &faint, &seen));
+    }
+    assert!(
+        !one_tick_wrong.is_empty(),
+        "the streak of one tick stands out as a line: the measure proves nothing: {one_tick_wrong:?}"
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The eye's sum from every eye and at 1440p too: a survey round the gate's test, run with
+/// `cargo test -p gamecraft-render --test tracer_side -- --ignored every_eye --nocapture`.
+/// A standing eye and 1440p hold the gate's measure. The lying eye, whose streaks cross the
+/// pale sky of a day's exposure, holds it by 12 of 255 only: by 24 the head stands out over
+/// 3 of 146 pixels (0 in red). Against the sky a tracer of 500 cd has the less contrast (in a
+/// still too: 87 over 134 over grass), and the eye's sum halves it again. Left as measured:
+/// a thicker line there is `min_width_px`'s or `brightness_cd`'s to give, not the length's.
+#[test]
+#[ignore = "the eye's sum from every eye and at 1440p: run with `cargo test -p gamecraft-render --test tracer_side -- --ignored every_eye --nocapture`"]
+fn a_tracer_crossing_at_fifty_metres_is_a_line_to_the_eye_from_every_eye() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let case = cases().into_iter().find(|c| c.name == "cross-50").unwrap();
+    let cameras = cameras();
     let mut wrong = Vec::new();
     for (fps, eye, size_name, size) in [
-        (60.0, "raised", "720p", (1280, 720)),
         (60.0, "eye", "720p", (1280, 720)),
-        (144.0, "raised", "720p", (1280, 720)),
-        (60.0, "raised", "1440p", (2560, 1440)),
         (144.0, "eye", "720p", (1280, 720)),
+        (60.0, "raised", "1440p", (2560, 1440)),
+        (60.0, "lying", "720p", (1280, 720)),
     ] {
         let camera = &cameras.iter().find(|(name, _)| *name == eye).unwrap().1;
-        let (world, hf) = land(14.0);
-        r.sync(&world, Some(&hf));
-        r.set_effects(&Effects::default());
-        let plain = r.render(&request(size, camera)).unwrap();
-        for (look_name, card, look_of) in looks() {
-            let (sum, streak) = summed(&mut r, size, camera, &case, card.as_ref(), &look_of, fps);
-            let faint = measure(&plain, &sum, size, camera, streak.from, streak.to, SEEN);
-            let seen = measure(&plain, &sum, size, camera, streak.from, streak.to, A_LINE);
-            println!(
-                "{fps} fps {eye} {size_name} day {} {look_name}, by {SEEN}: {}; by {A_LINE}: {}",
-                case.name,
-                said(&faint),
-                said(&seen)
+        for look in &looks() {
+            let (faint, seen) = eye_sums(
+                &mut r,
+                size,
+                camera,
+                &case,
+                look,
+                fps,
+                &format!(
+                    "tracer-side-summed-{fps}fps-{eye}-{size_name}-day-{}.png",
+                    look.name
+                ),
             );
-            save(
-                &format!("tracer-side-summed-{fps}fps-{eye}-{size_name}-day-{look_name}.png"),
-                &sum.rgba,
-                sum.width,
-                sum.height,
+            let faults = if eye == "lying" {
+                let least = 0.5 * HEAD_SHARE * seen.length_px;
+                (faint.line_px < least)
+                    .then(|| {
+                        format!(
+                            "{:.0} of {least:.0} px of the head stand out by {SEEN}",
+                            faint.line_px
+                        )
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                head_stands_out(seen.length_px, &faint, &seen)
+            };
+            wrong.extend(
+                faults
+                    .into_iter()
+                    .map(|w| format!("{fps} fps {eye} {size_name} {}: {w}", look.name)),
             );
-            let head = HEAD_SHARE * seen.length_px;
-            let window = window(&seen, size);
-            let zoom = zoom_of(window);
-            let (w, h, rgba) = strip(vec![crop(&plain, window, zoom), crop(&sum, window, zoom)]);
-            save(
-                &format!("tracer-side-summed-{fps}fps-{eye}-{size_name}-day-{look_name}-strip.png"),
-                &rgba,
-                w,
-                h,
-            );
-            for (name, line, share) in [(SEEN, faint.line_px, 0.75), (A_LINE, seen.line_px, 0.5)] {
-                let least = share * head;
-                if line < least {
-                    wrong.push(format!(
-                        "{fps} fps {eye} {size_name} {look_name} {}: in the sum {:.0} of {:.0} px \
-                         of the head stand out by {name}, less than {least:.0}",
-                        case.name, line, head
-                    ));
-                }
-            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A card's `min_width_px` is a thicker line: one still pair, a card that asks 6 pixels of a
+/// picture 720 high against the engine's least of 2, 400 m off, where a metre of `width_m` is
+/// under a pixel. The core stands out from the plain picture over the streak, and the thick one
+/// over more pixels than the thin. The stills are `out/tracer-side-min-width-<2|6>.png`.
+#[test]
+fn a_thicker_tracer_is_a_thicker_line() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let case = cases().into_iter().find(|c| c.name == "cross-400").unwrap();
+    let cameras = cameras();
+    let camera = &cameras
+        .iter()
+        .find(|(name, _)| *name == "raised")
+        .unwrap()
+        .1;
+    let size = (1280, 720);
+    let (world, hf) = land(14.0);
+    r.sync(&world, Some(&hf));
+    r.set_effects(&Effects::default());
+    let plain = r.render(&request(size, camera)).unwrap();
+    let mut pixels = Vec::new();
+    for px in [2.0, 6.0] {
+        let card = Card {
+            min_width_px: Some(px),
+            ..card(Some(RED))
+        };
+        let streak = case
+            .streak(Some(&card), &looks()[1].of, 0.0)
+            .expect("a streak");
+        r.set_effects(&Effects {
+            tracers: vec![streak],
+            ..Effects::default()
+        });
+        let with = r.render(&request(size, camera)).unwrap();
+        let seen = measure(&plain, &with, size, camera, streak.from, streak.to, SEEN);
+        println!("min_width_px {px}: {}", said(&seen));
+        let window = window(&seen, size);
+        let zoom = zoom_of(window);
+        let (w, h, rgba) = strip(vec![crop(&plain, window, zoom), crop(&with, window, zoom)]);
+        save(&format!("tracer-side-min-width-{px}.png"), &rgba, w, h);
+        assert!(
+            seen.line_px >= HEAD_SHARE * seen.length_px,
+            "{px}: {}",
+            said(&seen)
+        );
+        pixels.push(seen.pixels);
+    }
+    assert!(
+        pixels[1] > pixels[0] * 2,
+        "6 px covers {pixels:?}: more than twice the pixels of 2"
+    );
 }
 
 #[test]

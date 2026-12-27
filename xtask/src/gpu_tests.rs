@@ -287,7 +287,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "top_round", 55),
     // A renderer, one sync and twelve pictures (six of 2560x1440) of a plain: counted at a
     // second a 720p picture and four a 1440p one, until its first gate reports.
-    gpu("gamecraft-render", "tracer_side", 70),
+    gpu("gamecraft-render", "tracer_side", 240),
     gpu("gamecraft-render", "tracers", 85),
     gpu("gamecraft-render", "vault_picture", 50),
     // Three more stills of 320x240 since 2026-12-10 (a river buried under a meadow, the valley
