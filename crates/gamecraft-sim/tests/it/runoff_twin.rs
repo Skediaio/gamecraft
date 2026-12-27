@@ -25,6 +25,7 @@
 
 use gamecraft_math::Rng;
 use gamecraft_sim::Sim;
+use gamecraft_world::limits::{RUNOFF_CELLS_MAX, RUNOFF_DRAWN_M};
 use gamecraft_world::soil::{Amount, Footprint};
 use gamecraft_world::{
     Component, EntityDraft, EntityId, GridHeights, Material, RunoffCell, RunoffSource,
@@ -168,6 +169,33 @@ impl Twin {
             "the revision at tick {}",
             self.kept.tick()
         );
+        // Every held cell's ground is the terrain's height at its middle: a cell that was
+        // written back into another's place would carry another's ground.
+        for sim in [&self.kept, &self.afresh] {
+            let Some(heights) = sim.heights() else {
+                continue;
+            };
+            let cell_m = sim.runoff().cell_m();
+            for read in sim.runoff().read() {
+                let x = (read.cell[0] as f64 + 0.5) * cell_m;
+                let z = (read.cell[1] as f64 + 0.5) * cell_m;
+                let Some(ground) = sim.runoff().ground_of(read.cell) else {
+                    continue;
+                };
+                let Some(height) = heights.height_at(x, z) else {
+                    continue;
+                };
+                assert!(
+                    (ground - height).abs() < 1e-9,
+                    "the ground of cell {:?} is {} and the terrain's height at its middle is \
+                     {} at tick {}",
+                    read.cell,
+                    ground,
+                    height,
+                    sim.tick()
+                );
+            }
+        }
     }
 }
 
@@ -459,5 +487,142 @@ fn play(seed: u64) {
 fn kept_arrays_and_arrays_made_again_agree_after_every_tick() {
     for seed in [1u64, 2, 3] {
         play(seed);
+    }
+}
+
+/// A world 192 m square in cells of 1 m, flat asphalt: 36,864 terrain cells, so a layer of
+/// 32,768 can be full, with films, deep cells and dry ground beside each other.
+fn full_site() -> World {
+    let mut world = World::new("full", 5);
+    // Ground that rises to the east and falls to the south with a gentle bend in it: every
+    // cell's ground differs from its neighbours', so a cell written back into another's
+    // place is seen.
+    let (size, sample) = (192.0, 2.0);
+    let n = (size / sample) as usize + 1;
+    let mut heights = Vec::with_capacity(n * n);
+    for row in 0..n {
+        for col in 0..n {
+            let x = -0.5 * size + col as f64 * sample;
+            let z = -0.5 * size + row as f64 * sample;
+            heights.push(0.01 * x - 0.008 * z + 0.0002 * x * z);
+        }
+    }
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: size,
+        cell_m: sample,
+        source: gamecraft_world::TerrainSource::Grid {
+            cols: n as u32,
+            rows: n as u32,
+            heights: GridHeights::from(heights),
+        },
+        material: Some("asphalt".to_owned()),
+        ..gamecraft_world::Terrain::default()
+    });
+    world.materials.insert("asphalt".to_owned(), material());
+    world.runoff = Some(gamecraft_world::Runoff {
+        cell_m: Some(1.0),
+        ..gamecraft_world::Runoff::default()
+    });
+    world.environment.rain = 0.0;
+    world
+}
+
+/// The layer full from the document, in the order of its index: every cell of the
+/// terrain's square (192 m at 1 m: 36,864 cells) but the north-east 64 x 64, so 32,768
+/// films of 1 mm exactly, with a block of 20 x 20 cells of 2 cm at (12..32, 32..52), whose
+/// east side is the dry block: the films it spreads into give way, and the new cells it
+/// makes receive the drawn depth or more. Wetness 0 everywhere.
+fn full_document() -> Vec<gamecraft_world::RunoffCell> {
+    let mut cells: Vec<gamecraft_world::RunoffCell> = Vec::with_capacity(RUNOFF_CELLS_MAX);
+    for ix in -96..96 {
+        for iz in -96..96 {
+            if ix >= 32 && iz >= 32 {
+                continue;
+            }
+            let deep = (12..32).contains(&ix) && (32..52).contains(&iz);
+            cells.push(gamecraft_world::RunoffCell {
+                cell: [ix, iz],
+                depth_m: if deep { 0.02 } else { 0.001 },
+                wetness: 0.0,
+            });
+        }
+    }
+    assert_eq!(cells.len(), RUNOFF_CELLS_MAX);
+    cells
+}
+
+#[test]
+fn a_full_layer_where_the_flow_makes_room_agrees_tick_by_tick_and_keeps_its_grounds() {
+    for seed in [11u64, 12] {
+        let mut world = full_site();
+        world.runoff = Some(gamecraft_world::Runoff {
+            cells: full_document(),
+            cell_m: Some(1.0),
+            ..gamecraft_world::Runoff::default()
+        });
+        let mut twin = Twin {
+            kept: Sim::new(world.clone()).unwrap(),
+            afresh: Sim::new(world).unwrap(),
+            sources: Vec::new(),
+            ponds: Vec::new(),
+            cell_m: 1.0,
+            rain: 0.0,
+        };
+        assert_eq!(
+            twin.kept.runoff().len(),
+            RUNOFF_CELLS_MAX,
+            "the layer is full"
+        );
+        let deep = twin
+            .kept
+            .runoff()
+            .read()
+            .filter(|read| read.depth_m >= RUNOFF_DRAWN_M)
+            .count();
+        println!("TWIN full seed {seed}: {deep} cells hold the drawn depth; the layer is full");
+
+        // Pours, springs, rain on the films, and the flow spreading the deep block east:
+        // films give way, in both layers alike.
+        let mut rng = Rng::new(seed);
+        let mut gave = 0usize;
+        for _ in 0..400 {
+            let x = rng.range(-94.0, 94.0);
+            let z = rng.range(-94.0, 94.0);
+            match rng.below(8) {
+                0..=3 => twin.step(rng.range(1.0, 8.0) as u32),
+                4 => {
+                    pour(&mut twin, [x, z], rng.range(0.5, 5.0));
+                }
+                5 => {
+                    if twin.sources.len() < 12 {
+                        source_comes(&mut twin, [x, z], rng.range(0.01, 0.2));
+                    }
+                }
+                6 if !twin.sources.is_empty() => {
+                    let which = rng.below(twin.sources.len() as u64) as usize;
+                    source_goes(&mut twin, which);
+                }
+                _ => {
+                    let to = if twin.rain > 0.0 { 0.0 } else { 0.3 };
+                    rain(&mut twin, to);
+                }
+            }
+            gave = gave.max(twin.kept.runoff().work().gave_way);
+        }
+        twin.step(120);
+        println!(
+            "TWIN full seed {seed}: the most films that gave way in a step {gave}; the layer \
+             holds {} cells, {} of them over the drawn depth",
+            twin.kept.runoff().len(),
+            twin.kept
+                .runoff()
+                .read()
+                .filter(|read| read.depth_m >= RUNOFF_DRAWN_M)
+                .count()
+        );
+        assert!(
+            gave > 0,
+            "the flow made films give way: the test reaches the rule"
+        );
     }
 }

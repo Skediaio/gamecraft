@@ -67,6 +67,13 @@ fn full_of_films() -> Sim {
     sim
 }
 
+/// The rain of the running world, as a game master's command sets it.
+fn rain(sim: &mut Sim, rain: f64) {
+    let mut world = sim.world().clone();
+    world.environment.rain = rain;
+    sim.replace_world(world).unwrap();
+}
+
 /// Places a spring of `rate` m³/s at `at`.
 fn spring(sim: &mut Sim, at: [f64; 2], rate: f64) {
     let mut world = sim.world().clone();
@@ -81,6 +88,27 @@ fn spring(sim: &mut Sim, at: [f64; 2], rate: f64) {
         })
         .unwrap();
     sim.replace_world(world).unwrap();
+}
+
+/// The pond round `at` on the flat ground: how many cells hold the drawn depth or more
+/// within `reach` metres (a pond, not the films round it), their cubic metres, and the
+/// deepest, metres.
+fn pond_cells(sim: &Sim, at: [f64; 2], reach: f64) -> (usize, f64, f64) {
+    let area = sim.runoff().cell_m() * sim.runoff().cell_m();
+    let (mut cells, mut volume, mut deepest) = (0usize, 0.0_f64, 0.0_f64);
+    for read in sim.runoff().read() {
+        let x = (read.cell[0] as f64 + 0.5) * sim.runoff().cell_m();
+        let z = (read.cell[1] as f64 + 0.5) * sim.runoff().cell_m();
+        if (x - at[0]).abs() <= reach
+            && (z - at[1]).abs() <= reach
+            && read.depth_m >= RUNOFF_DRAWN_M
+        {
+            cells += 1;
+            volume += read.depth_m * area;
+            deepest = deepest.max(read.depth_m);
+        }
+    }
+    (cells, volume, deepest)
 }
 
 /// The water standing within `reach` metres of `at`, cubic metres, and the most any cell
@@ -114,8 +142,29 @@ fn most(sim: &mut Sim, ticks: u32) -> Work {
     most
 }
 
+/// The oracle: the same pour and the same spring on the same flat ground, the rain off, so
+/// the layer is never full and nothing gives way. How the pond lies then is how it must lie
+/// while films hold the layer.
+fn oracle_pond() -> (usize, f64, f64) {
+    let mut sim = Sim::new(wide(0.0)).unwrap();
+    sim.pour_water(AT, 50.0).unwrap();
+    spring(&mut sim, AT, 1.0);
+    sim.step(20 * TICK_HZ);
+    pond_cells(&sim, AT, 400.0)
+}
+
 #[test]
-fn a_pour_and_a_spring_stand_as_a_pond_while_films_hold_the_layer() {
+fn a_pour_and_a_spring_stand_as_a_pond_that_spreads_while_films_hold_the_layer() {
+    let (oracle_cells, oracle_volume, oracle_deepest) = oracle_pond();
+    println!(
+        "PLACED the oracle, the rain off: the pond lies over {oracle_cells} cells, \
+         {oracle_volume} m3, the deepest {oracle_deepest} m"
+    );
+    assert!(
+        oracle_cells > 100,
+        "the oracle's pond spreads: {oracle_cells} cells"
+    );
+
     let mut sim = full_of_films();
     let films = sim.runoff().on_grid_m3();
     let ledger = sim.runoff().ledger();
@@ -130,7 +179,6 @@ fn a_pour_and_a_spring_stand_as_a_pond_while_films_hold_the_layer() {
     );
     assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "a film gave way");
     let after = sim.runoff().ledger();
-    // The film's water went to the air: the identity of the ledger holds.
     assert!(
         (after.given_m3 - ledger.given_m3 - 50.0).abs() < 1e-9,
         "the pour counts as given: {:?}",
@@ -156,7 +204,8 @@ fn a_pour_and_a_spring_stand_as_a_pond_while_films_hold_the_layer() {
     );
 
     // A spring of a cubic metre a second, the rain still falling: its water is taken too,
-    // and spreads as a pond.
+    // and the pond spreads as it does when the layer is not full. The flow makes room for
+    // the cells the pond spreads to.
     spring(&mut sim, AT, 1.0);
     let before = sim.runoff().ledger();
     let gave_way = most(&mut sim, 20 * TICK_HZ).gave_way;
@@ -166,20 +215,101 @@ fn a_pour_and_a_spring_stand_as_a_pond_while_films_hold_the_layer() {
         taken > 19.0,
         "the spring's water is taken while films hold the layer: {taken} m3 of 20"
     );
-    let (volume, deepest) = pond_around(&sim, AT, 40.0);
+    let (cells, volume, deepest) = pond_cells(&sim, AT, 400.0);
     println!(
-        "PLACED after 20 s: the spring gave {taken} m3; within 80 m of it stand {volume} m3, \
-         the deepest cell {deepest} m; the most films that gave way in a step: {gave_way}"
+        "PLACED after 20 s: the spring gave {taken} m3; the pond lies over {cells} cells, \
+         {volume} m3, the deepest {deepest} m (the oracle: {oracle_cells} cells, \
+         {oracle_volume} m3, {oracle_deepest} m); the most films that gave way in a step: \
+         {gave_way}"
     );
     assert!(
-        volume > 60.0 && deepest > 0.3,
-        "a pond stands and spreads: {volume} m3, {deepest} m"
+        gave_way > 0,
+        "the flow makes room for the pond as it spreads"
     );
+    // The pond is flat as the oracle's (no column) and spreads over many cells. That it
+    // spreads slower than the oracle's, and comes to rest on fewer cells, is the rule's
+    // second condition at work (a cell is made only while it would hold more than the film
+    // it displaces): without it the films of the card's own world are destroyed under the
+    // rain, 256 a step. Measured, and put to the developer (`REPORT-thinfilms.md`).
+    assert!(
+        deepest < oracle_deepest * 2.0 + 0.02,
+        "no column stands where the oracle's pond is flat: {deepest} m against {oracle_deepest} m"
+    );
+    assert!(cells >= 50, "the pond spreads over many cells: {cells}");
     assert!(
         (identity(&sim)).abs() < 1e-3,
         "the ledger closes: {:?}",
         identity(&sim)
     );
+}
+
+/// The layer as a joiner gets it: every cell as it stands, to the bit.
+fn layer_cells(sim: &Sim) -> Vec<([i64; 2], u64, u64)> {
+    sim.runoff()
+        .read()
+        .map(|read| (read.cell, read.depth_m.to_bits(), read.wetness.to_bits()))
+        .collect()
+}
+
+#[test]
+fn the_layer_as_a_joiner_gets_it_the_same_way() {
+    // A joiner, a kept run and a replay all start from the document and the commands, and
+    // the layer comes to them cell by cell from the document; the layer steps every third
+    // tick, on ticks that are a multiple of three, so a replay steps it where the running
+    // world did. Nothing that decides which cell gives way may live in the running layer
+    // between calls, or a joiner would choose another cell. So: the same commands on two
+    // layers, and after every step of the layer one of them is made anew from the other's
+    // kept world, a joiner arriving then, with pours between the steps and springs on a
+    // full layer of films. After every step of the layer the two are the same to the bit.
+    let mut straight = full_of_films();
+    rain(&mut straight, 0.0);
+    let mut again = Sim::new(straight.clone().into_world()).unwrap();
+    assert_eq!(layer_cells(&straight), layer_cells(&again), "at the start");
+    let mut rng = Rng::new(11);
+    let (mut pours, mut gave) = (0usize, 0usize);
+    for step in 0..60 {
+        // Three pours between two steps of the layer, here and there on the map: each is a
+        // call of its own that looks for a cell to give way over the cells as they stand.
+        for _ in 0..3 {
+            let at = [rng.range(-4000.0, 4000.0), rng.range(-4000.0, 4000.0)];
+            let v = rng.range(0.5, 30.0);
+            let ra = straight.pour_water(at, v);
+            let rb = again.pour_water(at, v);
+            assert_eq!(ra, rb, "both pour, or both refuse, before step {step}");
+            pours += usize::from(ra.is_ok());
+        }
+        if step == 20 || step == 45 {
+            let at = [rng.range(-4000.0, 4000.0), rng.range(-4000.0, 4000.0)];
+            for sim in [&mut straight, &mut again] {
+                spring(sim, at, 0.5);
+            }
+        }
+        straight.step(RUNOFF_STEP_TICKS as u32);
+        again.step(RUNOFF_STEP_TICKS as u32);
+        let (a, b) = (layer_cells(&straight), layer_cells(&again));
+        if a != b {
+            let only_a: Vec<_> = a.iter().filter(|x| !b.contains(x)).collect();
+            let only_b: Vec<_> = b.iter().filter(|x| !a.contains(x)).collect();
+            panic!(
+                "the layers after step {step}: {} cells of {} differ; only straight: {:?}; \
+                 only again: {:?}; gave way {} and {}",
+                only_a.len().max(only_b.len()),
+                a.len(),
+                &only_a[..only_a.len().min(4)],
+                &only_b[..only_b.len().min(4)],
+                straight.runoff().work().gave_way,
+                again.runoff().work().gave_way
+            );
+        }
+        gave = gave.max(straight.runoff().work().gave_way);
+        // The joiner arrives after the step: a kept world, with the layer as it stands.
+        again = Sim::new(straight.clone().into_world()).unwrap();
+    }
+    println!(
+        "PLACED the layer as a joiner, made anew after every step of the layer: {pours} \
+         pours took, the most films that gave way in a step {gave}"
+    );
+    assert!(gave > 0, "the test reaches the rule");
 }
 
 #[test]
@@ -272,7 +402,7 @@ fn nothing_under_the_drawn_depth_left_is_full() {
         .expect_err("nothing under the drawn depth is left to give way");
     println!("PLACED a pour where every cell holds the drawn depth: {error}");
     assert!(
-        matches!(error, RunoffError::Full(_, true)),
+        matches!(error, RunoffError::FullOfDrawnWater(_)),
         "it says that every cell holds drawn water: {error}"
     );
     assert!(
