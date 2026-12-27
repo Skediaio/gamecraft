@@ -8,6 +8,41 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A key picked for one device leaves the others alone
+
+- **A pick replaces the bindings of its own device and leaves the others.** Before, a key
+  picked in the controls list made the picked key the action's only binding on every device:
+  over the engine's defaults and a pack's layer, 180 picks on the list's road (179 by command)
+  threw another device's key away, 97 different picks of 37 actions (who picked V for a crouch
+  on C and on the pad's north button lost the north button; a key picked for `aim` lost the
+  mouse's click or the pad's press), and a forward key picked took backward away.
+- **Keyboard and mouse are one device for this**, the pad the other (`Input::same_hands`): a
+  player has both hands on them, and `fire` on MouseLeft picked to a key must not stay on the
+  mouse. The wheel belongs to the keyboard and the mouse.
+- **On an axis, held or relative, a pick replaces only the keys of its own side.** A pick names
+  an action, never a key (`Target` is an element and a row), so it can only take the side the
+  row names first: the scale of the action's first binding on its own hands (W is +1, and the
+  first). So a key picked for walking forward takes W's place and leaves S, one picked for the
+  pace (`pace_adjust`, the wheel's two notches) takes the up notch's place and leaves the down
+  one, and the pad's sticks stand. *Why not the other way round*: a player who gives "Walk
+  forward" another key means the forward key; taking backward away is the worst of it, as the
+  brief said, and the walking row shows both keys as one.
+- **Two keys on one device are both replaced** (`interact` on E and F): they are that device's,
+  and a player who gives Interact a key means one key. Nothing in the code or the tests spoke
+  against the rule.
+- **The picked key takes the place of the first binding it replaced**, so a row keeps its
+  order, and picking the key an action has already leaves it as it was (no choice of the
+  player's remains, so the map says nothing changed).
+- **The command keeps its words.** `input.bind {replace: true}` is still the action's *only*
+  binding, on every device, as written: a test said "Interact moves to F alone, as the user's
+  choice", and a pack or an agent that says "the only binding" is entitled to it. The list sends
+  `replace: "device"` for a pick, and both roads end in `ActionMap::pick`, so a command and the
+  list cannot drift apart. My first cut let a plain `replace: true` keep the way and leave the
+  pad alone, and broke that test: the words of a command are a promise, and were kept.
+- **A file is never re-read**: what the old list wrote, one key where there were two, reads as
+  it was written. A player who wants the other device's key back resets the action.
+- **Not changed**: a pick names no modifier (`mute` loses its Ctrl).
+
 ### 2026-12-27: A key picked in the controls list keeps the way the action had
 
 - **The pick changes the key, never the trigger.** A key picked in the controls list is

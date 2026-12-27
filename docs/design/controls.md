@@ -417,18 +417,35 @@ other actions of a key it is given and asks whether both keep it, and its list m
 `input.conflicts` lists but those a mode makes with the engine's own keys (`design/ui.md`, *A key another action has is asked about*).
 
 **A pick keeps the way** (2026-12-27). A key picked for an action in the controls list is
-`input.bind {action, binding: key, replace: true}`: a binding that names no trigger, made the
-action's only one. Such a binding keeps the trigger the action had: that of its binding on the
-same device as the picked key (the way it acts there), else that of its first binding, else a
-press, for an action that was bound to nothing. **The pick changes the key, never the trigger.**
+`input.bind {action, binding: key, replace: "device"}`, a pick: a binding that names no trigger
+and the action's only one on its own device. Such a binding keeps the trigger the action had:
+that of its binding on the same device as the picked key (the way it acts there), else that of
+its first binding, else a press, for an action that was bound to nothing. **The pick changes the
+key, never the trigger.**
 A crouch that toggles on C and on the pad's north button, as Courier's does, toggles still on V
 and on the pad's button picked for it; `aim`, a click on the mouse and a press on the pad,
 stays a click under the mouse button picked for it and a press under the pad's. What a person
 or a pack writes out in full still wins: a binding that names a trigger, `press` included, gets
-it, with `replace` or added, and one added that names none is a plain press. A file is read as
-it was written, always: the plain binding the list wrote for a toggle action before this day is
-a press still, for that is what the player saved. The pick makes the picked key the action's
-only one, on every device: the other keys it had go, as before.
+it, with `replace` true or added, and one added, or made the only one with `replace: true`, that
+names none is a plain press. A file is read as it was written, always: the plain binding the
+list wrote for a toggle action before this day is a press still, for that is what the player
+saved.
+
+**A pick keeps the other device's keys** (2026-12-27). **A key picked for one device leaves the
+others alone.** The keyboard and the mouse are one pair of hands (a player has both on the desk:
+`fire` on MouseLeft picked to a key must not stay on the mouse too), the pad is the other. A pick
+replaces the bindings of the picked key's own hands, and every binding of the other hands stands,
+to the letter and in its place: who picks V for a crouch that was on C and on the pad's north
+button has V and the north button; who then picks the pad's Mode button has V and Mode. The
+picked key takes the place of the first binding it replaced, so the row keeps its order, and
+picking the key an action has already leaves the row as it was. On an axis, held or relative, a
+pick replaces only the keys of its own side and takes that side's scale: a key picked for walking
+forward takes W's place and leaves S, and one picked for the pace takes the up notch's place and
+leaves the down one; the pad's sticks stand. Two keys on one device (`interact` on E and F) are
+both replaced, as a player who gives Interact one key means. **The command keeps its words**:
+`replace: true` is still the action's *only* binding, on every device, as written; the list sends
+`replace: "device"` for a pick, and both end in the same place (`ActionMap::pick`), so a command
+and the list cannot drift apart.
 
 **The wheel has no length** (2026-12-27). A notch is a press and a release at one instant
 (`Resolver::wheel`). Through the resolver a `press` is on for a tick, a `release` and a `tap`
