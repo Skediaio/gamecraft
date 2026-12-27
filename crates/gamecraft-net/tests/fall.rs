@@ -1257,3 +1257,48 @@ fn a_packet_of_the_protocol_before_this_one_is_refused_with_a_sentence() {
         "a client refuses it alike"
     );
 }
+
+/// The tick a fall began at on a host's own clock is settled once, when the word came, and
+/// kept: a window that predicts steps its own simulation every frame while the server's tick
+/// it shows stands still (nothing it holds changes), and a shift worked out again each tick
+/// would move the fall further back the longer the world is still, and the body rise to fall
+/// again.
+#[test]
+fn a_fall_s_tick_on_the_window_s_own_clock_is_settled_once_and_kept() {
+    let place = place(0, true, [200.0, 0.0, 200.0]);
+    let (mut host, mut peers) = seated(&place, 1000.0, 1100.0, clean());
+    let bo = place.bo;
+    kill(&mut host, bo);
+    let watched = place.watched();
+    let ticks = host.next(300);
+    run(&mut host, &mut peers, &watched, ticks, |_, _, _, _| None);
+    let client = &mut peers[0].client;
+    let render = client.render_tick();
+    let server_since = host.since_tick(bo).unwrap();
+    // Not settled: shown with the server's tick.
+    assert_eq!(
+        client.falls_shown_from(render, render)[&bo].since_tick,
+        server_since
+    );
+    // The window's clock is 10 ahead of the tick it shows: settled so, once.
+    client.settle_falls(render, render + 10);
+    let since = client.falls_shown_from(render, render)[&bo].since_tick;
+    assert_eq!(
+        since,
+        server_since + 10,
+        "begun 10 ticks later on this clock"
+    );
+    // The world is still: the tick it shows stays, the window's clock runs on for seconds, and
+    // the fall stays where it began on this clock.
+    for ahead in [11_u64, 40, 400, 4000] {
+        client.settle_falls(render, render + ahead);
+        assert_eq!(
+            client.falls_shown_from(render, render)[&bo].since_tick,
+            since,
+            "{ahead} ticks on"
+        );
+    }
+    // That a body rests on this clock once its swing is done there, though the tick it shows
+    // still says settling, is what the window's picture proves (a clock that stands still
+    // while nothing changes): `net_pictures`' fall.
+}

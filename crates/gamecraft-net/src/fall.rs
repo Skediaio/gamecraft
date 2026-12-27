@@ -141,6 +141,11 @@ pub struct FallWord {
     pub began_in_mm: [u16; 3],
     /// The pose it came to rest in, once it did.
     pub rest: Option<RestPose>,
+    /// Not from the wire: the tick of a host's own clock that this fall began at, as the client
+    /// that holds this word settled it when the word came ([`NetClient::falls_shown_from`]).
+    /// A host's clock runs on while the server's tick it shows may stand still, so it is
+    /// settled once and kept, never worked out again.
+    pub shown_from: Option<u64>,
 }
 
 /// The record's turn as a replica's three angles, degrees.
@@ -170,6 +175,7 @@ impl FallWord {
             began_prone: said.began_prone,
             began_in_mm: said.began_in.map(side_mm),
             rest: (fallen.stage == FallStage::Resting).then(|| RestPose::of(fallen)),
+            shown_from: None,
         }
     }
 
@@ -439,6 +445,7 @@ pub fn read_word(id: EntityId, value: Value) -> Result<FallWord, NetError> {
         began_prone,
         began_in_mm: began.map(small),
         rest,
+        shown_from: None,
     })
 }
 

@@ -3456,8 +3456,8 @@ impl NetClient {
     pub fn fallen_at(&self, id: EntityId, tick: u64) -> Option<Fallen> {
         let word = self.falls.get(&id)?;
         // A body that came to rest is sent no more: its last state is the last that moved it.
-        // Once the render tick is a window past that state, the body is where the word says it
-        // rests, wherever that last state had it.
+        // Once the render tick is a window past that state (and the server said it rests), the
+        // body is where the word says it rests, wherever that last state had it.
         let stale_from = self
             .timeline
             .newest_tick()
@@ -3491,6 +3491,54 @@ impl NetClient {
             .keys()
             .filter_map(|id| self.fallen_at(*id, tick).map(|fallen| (*id, fallen)))
             .collect()
+    }
+
+    /// The same, with the tick each fall began on put on the clock of the host that shows it
+    /// ([`NetClient::settle_falls`], once; [`FallWord::shown_from`]): a window that predicts
+    /// its character runs ahead of the server's tick and one that shows the others runs behind
+    /// it, and a picture times a fall by the ticks of the simulation it is handed
+    /// (`gamecraft_render::collapse_pose::Fall::since_s`). The body is where the server had it
+    /// at `tick`; the clip plays from the tick of that clock the fall began at. A fall not
+    /// settled yet is shown with the server's tick.
+    ///
+    /// On that clock, a body whose rest the server said has come to rest once its swing is
+    /// done (`own_tick`): the window's clock runs on while the tick it shows may stand still,
+    /// and the picture is to hold the body still from then, not to stir it as one settling.
+    pub fn falls_shown_from(&self, tick: u64, own_tick: u64) -> BTreeMap<EntityId, Fallen> {
+        self.falls
+            .iter()
+            .filter_map(|(id, word)| Some((*id, word, self.fallen_at(*id, tick)?)))
+            .map(|(id, word, mut fallen)| {
+                if let Some(since) = word.shown_from {
+                    fallen.since_tick = since;
+                    if word.rest.is_some()
+                        && since.saturating_add(u64::from(word.down_ticks)) <= own_tick
+                    {
+                        fallen.stage = FallStage::Resting;
+                        fallen.rested = true;
+                        fallen.velocity = Velocity {
+                            linear: [0.0; 3],
+                            angular: [0.0; 3],
+                        };
+                    }
+                }
+                (id, fallen)
+            })
+            .collect()
+    }
+
+    /// Settles, for every fall this client holds and has not settled yet, the tick it began at
+    /// on the clock of a host whose own tick is `own_tick` while it shows the server's `tick`
+    /// ([`FallWord::shown_from`]). Called when a word came, with the clocks as they are then.
+    pub fn settle_falls(&mut self, tick: u64, own_tick: u64) {
+        // The shift is signed: a host may run behind the server as well as ahead.
+        let shift = i128::from(own_tick) - i128::from(tick);
+        for word in self.falls.values_mut() {
+            if word.shown_from.is_none() {
+                let since = (i128::from(word.since_tick) + shift).clamp(0, i128::from(u64::MAX));
+                word.shown_from = Some(u64::try_from(since).unwrap_or(0));
+            }
+        }
     }
 
     /// Where the client is in the handshake.

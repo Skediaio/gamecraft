@@ -4414,6 +4414,13 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
+    /// The posture the picture draws the character `id` in at this moment between two ticks
+    /// ([`Poses::posture_at`]): what the window interpolates, not a tick's. `None` for a
+    /// character it does not pose.
+    pub fn shown_posture(&self, id: EntityId) -> Option<Posture> {
+        self.poses.posture_at(id, self.step.alpha())
+    }
+
     /// The runs of the effects for a frame and the clock to step them to: while the world
     /// plays, what the engine lists on the clock drawn with ([`Self::time_s`]), without what a
     /// hit on the player raises while the view is through its eyes; a document that is not played

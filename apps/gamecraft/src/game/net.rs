@@ -976,7 +976,13 @@ impl Joined {
         let mut reached = states.partition_point(|(_, tick, _)| *tick <= predictor.tick());
         session.swap_running(predictor.session_mut());
         let predicted_already = states.get(..reached).unwrap_or(&[]);
-        let caught = caught_up(predictor, catch_up, predicted_already, &falls(&self.client));
+        settle_falls(&mut self.client, predictor.tick().saturating_add(1));
+        let caught = caught_up(
+            predictor,
+            catch_up,
+            predicted_already,
+            &falls(&self.client, predictor.tick().saturating_add(1)),
+        );
         session.swap_running(predictor.session_mut());
         caught?;
         // The tick the prediction steps to: the server's when it is behind, the next one
@@ -1032,17 +1038,17 @@ impl Joined {
             )?;
             let input = planned.as_ref().or(input);
             session.swap_running(predictor.session_mut());
-            let falls = self.client.falls_at(self.client.render_tick());
-            let stepped = predicted(predictor, input, proxies, &falls).and_then(|answer| {
-                let mut compared = Ok(());
-                while let Some((_, tick, exact)) = states.get(reached)
-                    && *tick <= predictor.tick()
-                {
-                    compared = predictor.reconcile(*tick, exact).map(|_| ());
-                    reached += 1;
-                }
-                compared.map(|()| answer)
-            });
+            let stepped = predicted(predictor, input, proxies, &falls(&self.client, now + 1))
+                .and_then(|answer| {
+                    let mut compared = Ok(());
+                    while let Some((_, tick, exact)) = states.get(reached)
+                        && *tick <= predictor.tick()
+                    {
+                        compared = predictor.reconcile(*tick, exact).map(|_| ());
+                        reached += 1;
+                    }
+                    compared.map(|()| answer)
+                });
             session.swap_running(predictor.session_mut());
             answer = stepped?;
             let next = predictor.tick();
@@ -1118,8 +1124,10 @@ impl Joined {
             }
         }
         // What the server said of the bodies that fell, as the client shows them: the proxies'
-        // simulation makes no fall of its own.
-        session.give_falls(falls(&self.client));
+        // simulation makes no fall of its own, and its clock is its own.
+        let next = session.live().map_or(0, |sim| sim.tick().saturating_add(1));
+        settle_falls(&mut self.client, next);
+        session.give_falls(falls(&self.client, next));
         let answer = session
             .run("sim.step", &json!({ "ticks": 1, "hash": false }))
             .map_err(|e| NetError::Predict(format!("the client's world did not step: {e}")))?;
@@ -1161,12 +1169,20 @@ fn predicted(
     Ok(predictor.stepped().cloned())
 }
 
-/// What the server said of every body that fell, as the client shows it at its render
-/// tick: what the prediction and the proxies hold of a fall, in place of what they held
-/// (`Session::give_falls`). The server decides how a body falls; a client's simulation
-/// makes none of its own.
-fn falls(client: &NetClient) -> BTreeMap<EntityId, gamecraft_sim::collapse::Fallen> {
-    client.falls_at(client.render_tick())
+/// What the server said of every body that fell, as the client shows it at its render tick,
+/// each fall begun at the tick of this window's clock ([`NetClient::falls_shown_from`]): what
+/// the prediction and the proxies hold of a fall, in place of what they held
+/// (`Session::give_falls`). The server decides how a body falls; a client's simulation makes
+/// none of its own.
+fn falls(client: &NetClient, own_tick: u64) -> BTreeMap<EntityId, gamecraft_sim::collapse::Fallen> {
+    client.falls_shown_from(client.render_tick(), own_tick)
+}
+
+/// Settles, for a fall whose word just came, the tick it began at on this window's clock
+/// ([`NetClient::settle_falls`]): its simulation is about to step `own_tick`.
+fn settle_falls(client: &mut NetClient, own_tick: u64) {
+    let render = client.render_tick();
+    client.settle_falls(render, own_tick);
 }
 
 /// The client's state, as `net.state` writes it.
