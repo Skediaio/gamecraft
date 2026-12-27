@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A shape test against a mesh stops at the first triangle that overlaps
+
+A box test of a fall against a mesh of 65,536 triangles cost 1.4 ms, and a death beside such a
+wall up to 56 ms: sixty-five at once, 3.6 s. The cause was not the mesh's size but what was
+asked of it. The library's contact test of a composite shape walks every leaf of the mesh's tree
+whose bounds meet the probe's, asks its triangle test of each and keeps the deepest contact.
+Every box test of a fall went through it and read one bit of the answer.
+
+- **A yes or a no is walked for a yes or a no** (`gamecraft-sim`, `physics::mesh_overlaps`):
+  the tree is walked as the library walks it, a triangle the probe lies clear of (by its
+  bounds, and for a box by the thirteen separating axes of a box and a triangle) is not asked,
+  and the walk ends at the first triangle that overlaps. The library's own triangle test
+  answers each triangle that is asked, with the pose the library gives it.
+- **The answer is the library's, to the bit.** The deepest contact mattered only when two
+  triangles are both within rounding of the probe, and then both answers are the same yes. Held
+  by two seeded sweeps (`tests/it/fall_mesh.rs`): 96,000 box tests beside five kinds of great
+  mesh, and 160 deaths whose chosen fall, record and state hash after resting are compared
+  with the old way. The old way is kept for those tests only (`physics::ask_every_triangle`,
+  under the `profile` feature).
+- **Counted, not timed, as the gate.** `FALL_MESH_ASKS_A_DEATH_MAX` (8) bounds the triangles
+  one death asks of the library; it was 6,256. `physics::mesh_triangles_looked`,
+  `mesh_triangles_asked` and `mesh_nodes_visited` say what a test looked at. No bound on time
+  or on triangles is imposed, and no answer changes with the number of triangles, so there is
+  no cap to say: `collapse.inspect` already says the probes.
+- **Two asks that were not needed at all** were found by the same counting: the fall's world
+  took a fixed body's mass from its mesh (4.5 ms a wall) each time it stood it there, and a
+  circle's question to a mesh footprint tested every triangle of its cell. Both are gone.
+- **Not in this change:** the round that kills. Its ray tests every triangle of every great mesh
+  near it on each substep (`ray::cut_mesh`), 2.2 ms a death, 110 to 118 ms of the 184 to 211 for
+  sixty-five at once: now the larger share beside great meshes. The fix is to cut through the placed triangles the
+  simulation keeps once per fixed mesh, with a grid; it is a seam through `combat::Field`, and
+  is proposed, not built (`docs/design/death.md`, *Cost*).
+
+Why: rule 18 says to count work, and the count said the mesh was asked 65,000 times for one bit;
+a bound on top of that would have hidden the ask, not removed it. The sweeps are the oracle rule
+11 asks for: the old path stays in the tests until the bit is proved the same.
+
 ### 2026-12-27: A pack's dust, sparks and splash decide what a hit raises; the engine's defaults fill what the pack left
 
 The dust of a hit was `IMPACT_DUST_COUNT` (36) over whatever count a pack's own effect said,

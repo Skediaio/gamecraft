@@ -125,10 +125,13 @@ use rapier::geometry::{
     TriMeshFlags,
 };
 use rapier::math::{Pose as LibraryPose, Rotation, Vector};
+use rapier::parry::bounding_volume::Aabb;
 use rapier::parry::bounding_volume::BoundingVolume;
+use rapier::parry::partitioning::{BvhNode, TraversalAction};
+use rapier::parry::query::{DefaultQueryDispatcher, QueryDispatcher};
 use rapier::parry::query::{ShapeCastOptions, cast_shapes, contact};
-use rapier::parry::shape::ConvexPolyhedron;
 use rapier::parry::shape::Shape as LibraryShape;
+use rapier::parry::shape::{ConvexPolyhedron, TriMesh as LibraryTriMesh, Triangle};
 use rapier::parry::transformation::vhacd::{VHACD, VHACDParameters};
 use rapier::pipeline::QueryPipeline;
 use rapier::pipeline::{PhysicsWorld, QueryFilter};
@@ -209,6 +212,20 @@ const CHARACTER_PUSH_FORCE_N: f64 = 250.0;
 thread_local! {
     /// Walks over every body of a physics world on this thread.
     static BODY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Triangles of meshes the shape tests of this thread looked at since it started
+    /// ([`mesh_overlaps`]).
+    static MESH_TRIANGLES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Of those, the ones asked of the library's contact test: the others lie clear of the
+    /// probe by their bounds or by their plane, and were left out.
+    static MESH_ASKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Nodes of the meshes' trees the shape tests of this thread visited since it started.
+    static MESH_NODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests only: the meshes asked as the library asks one for a contact, every triangle
+    /// in the probe's bounds for the deepest, as every test did before 2026-12-27. Built
+    /// with the tests of the crate and with the `profile` feature, which the tests of a
+    /// measurement build with; never in a release.
+    #[cfg(any(test, feature = "profile"))]
+    static EVERY_TRIANGLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How many times something walked over every body of a physics world on this thread since
@@ -218,6 +235,48 @@ thread_local! {
 /// is not part of any state.
 pub fn body_walks() -> u64 {
     BODY_WALKS.with(std::cell::Cell::get)
+}
+
+/// How many triangles of meshes the shape tests of this thread looked at since it started
+/// ([`Physics::overlaps`] and its kin, against a triangle mesh): every triangle whose bounds
+/// meet the probe's ([`mesh_overlaps`]). A measure for tests that assert a test costs what it
+/// answers and not what stands beside it (AGENTS.md rule 18). It never affects a world and is
+/// not part of any state.
+pub fn mesh_triangles_looked() -> u64 {
+    MESH_TRIANGLES.with(std::cell::Cell::get)
+}
+
+/// How many of the triangles the shape tests looked at were asked of the library's contact
+/// test ([`mesh_triangles_looked`]): the others were left out, clear of the probe.
+pub fn mesh_triangles_asked() -> u64 {
+    MESH_ASKS.with(std::cell::Cell::get)
+}
+
+/// How many nodes of the meshes' trees the shape tests of this thread visited since it
+/// started ([`mesh_triangles_looked`]).
+pub fn mesh_nodes_visited() -> u64 {
+    MESH_NODES.with(std::cell::Cell::get)
+}
+
+/// Tests only: whether from now on a shape test asks a mesh as the library asks one for a
+/// contact, every triangle in the probe's bounds for the deepest (`true`), or walks it for
+/// the first triangle that overlaps, as the simulation does (`false`). The way of the library
+/// is the one every test had before 2026-12-27, kept for the tests that compare the two.
+#[cfg(any(test, feature = "profile"))]
+pub fn ask_every_triangle(every: bool) {
+    EVERY_TRIANGLE.with(|cell| cell.set(every));
+}
+
+/// Whether a shape test asks every triangle of a mesh ([`ask_every_triangle`]); never, outside
+/// the tests.
+#[cfg(any(test, feature = "profile"))]
+fn every_triangle() -> bool {
+    EVERY_TRIANGLE.with(std::cell::Cell::get)
+}
+
+#[cfg(not(any(test, feature = "profile")))]
+fn every_triangle() -> bool {
+    false
 }
 
 /// Who may push a body, in its collision groups: a character's capsule (kinematic) meets
@@ -4975,6 +5034,10 @@ impl Physics {
                 continue;
             };
             let mut copy = ColliderBuilder::new(collider.shared_shape().clone())
+                // No mass: the body is fixed here, and the library would else take the
+                // collider's mass from its shape each time a body takes it on, which for a
+                // mesh is a walk over every triangle (4.5 ms for 65,000 of them).
+                .density(0.0)
                 .friction(collider.friction())
                 .restitution(collider.restitution())
                 .collision_groups(collider.collision_groups())
@@ -8411,17 +8474,221 @@ pub fn overlaps_character(
 
 /// Whether two shapes overlap: further into each other than merely touching. Asked of the
 /// library's contact test, which knows every pair a query meets here (the terrain's
-/// triangles included); its plain intersection test does not know the terrain.
+/// triangles included); its plain intersection test does not know the terrain. A triangle
+/// mesh is walked by its own tree instead, triangle by triangle, and the walk stops at the
+/// first that overlaps ([`mesh_overlaps`]): the library's test walks every triangle in the
+/// probe's bounds to find the deepest contact, where a yes or a no is all that is asked
+/// here, and beside a mesh of 65,000 triangles that was a test of a millisecond and a half.
 fn overlapping(
     first: &LibraryPose,
     shape: &dyn LibraryShape,
     second: &LibraryPose,
     other: &dyn LibraryShape,
 ) -> Result<bool, SimError> {
+    if let Some(mesh) = other.as_shape::<LibraryTriMesh>() {
+        let pos12 = first.inv_mul(second);
+        return Ok(mesh_overlaps(&pos12.inverse(), mesh, shape));
+    }
+    if let Some(mesh) = shape.as_shape::<LibraryTriMesh>() {
+        return Ok(mesh_overlaps(&first.inv_mul(second), mesh, other));
+    }
     // No prediction: what is at a distance is not overlapping.
     contact(first, shape, second, other, 0.0)
         .map(|contact| contact.is_some_and(|contact| contact.dist < 0.0))
         .map_err(|_| unsupported_cast())
+}
+
+/// Whether the `probe` at `pose12`, its pose in the frame of the `mesh`, overlaps any of the
+/// mesh's triangles: further into it than merely touching. The mesh's tree is walked as the
+/// library walks it for a contact with a composite shape (its
+/// `contact_composite_shape_shape`): every node whose bounds meet the probe's, and so every
+/// triangle whose bounds do, in the tree's order; each is asked of the library's contact test
+/// with the pose the library gives it, so the answer is the one the library gives when it
+/// walks them all for the deepest contact, to the bit. A yes or a no is all that is asked
+/// here, so the walk stops at the first triangle that overlaps, and a triangle the probe
+/// cannot reach, by its bounds or by its plane, is not asked of the library at all
+/// ([`Skip`]). What was looked at is counted ([`mesh_triangles_looked`]).
+fn mesh_overlaps(pose12: &LibraryPose, mesh: &LibraryTriMesh, probe: &dyn LibraryShape) -> bool {
+    // The query as the library makes it: the probe's bounds, met inclusively.
+    let bounds = probe.compute_aabb(pose12).loosened(0.0);
+    let query = BvhNode::leaf(bounds, 0);
+    let skip = Skip {
+        probe,
+        pose: pose12,
+    };
+    let every = every_triangle();
+    let mut met = false;
+    mesh.bvh().traverse(|node| {
+        if !node.intersects(&query) {
+            return TraversalAction::Prune;
+        }
+        MESH_NODES.with(|nodes| nodes.set(nodes.get().saturating_add(1)));
+        if !node.is_leaf() {
+            return TraversalAction::Continue;
+        }
+        let Some(n) = node.leaf_data() else {
+            return TraversalAction::Prune;
+        };
+        MESH_TRIANGLES.with(|seen| seen.set(seen.get().saturating_add(1)));
+        if !every && skip.by_bounds(&node.aabb()) {
+            return TraversalAction::Continue;
+        }
+        let triangle = mesh.triangle(n);
+        if !every && skip.whole(&triangle) {
+            return TraversalAction::Continue;
+        }
+        MESH_ASKS.with(|asks| asks.set(asks.get().saturating_add(1)));
+        let overlaps = matches!(
+            DefaultQueryDispatcher.contact(pose12, &triangle, probe, 0.0),
+            Ok(Some(c)) if c.dist < 0.0
+        );
+        met |= overlaps;
+        if overlaps && !every {
+            TraversalAction::EarlyExit
+        } else {
+            TraversalAction::Continue
+        }
+    });
+    met
+}
+
+/// A gap wider than this, metres, between a probe and a triangle's bounds or its plane is
+/// one no rounding of either test closes: the triangle cannot overlap the probe, and the
+/// library's contact test cannot call it overlapping either.
+const SKIP_CLEAR_M: f64 = 1.0e-7;
+
+/// What a shape test of a triangle mesh need not ask the library: the probe as a box, a ball
+/// or a capsule at its pose in the mesh's frame, and how far it reaches from its middle along
+/// a direction. A triangle is left out only when the probe lies wholly clear of it by more
+/// than [`SKIP_CLEAR_M`], so none the library calls overlapping is ever left out, and the
+/// answer stays the library's.
+struct Skip<'a> {
+    probe: &'a dyn LibraryShape,
+    pose: &'a LibraryPose,
+}
+
+impl Skip<'_> {
+    /// The probe's three axes in the mesh's frame, from its turn.
+    fn axes(&self) -> [Vector; 3] {
+        [Vector::X, Vector::Y, Vector::Z].map(|axis| self.pose.rotation * axis)
+    }
+
+    /// How far the probe reaches from its middle along `way`; `None` for a shape that is none
+    /// of a box, a ball and a capsule, for which nothing is left out.
+    fn reach(&self, way: Vector) -> Option<f64> {
+        if let Some(cuboid) = self.probe.as_cuboid() {
+            let half = cuboid.half_extents;
+            let [x, y, z] = self.axes();
+            return Some(
+                half.x * x.dot(way).abs() + half.y * y.dot(way).abs() + half.z * z.dot(way).abs(),
+            );
+        }
+        let (along, radius) = match (self.probe.as_ball(), self.probe.as_capsule()) {
+            (Some(ball), _) => (0.0, ball.radius),
+            (None, Some(capsule)) => {
+                let [_, y, _] = self.axes();
+                (capsule.half_height() * y.dot(way).abs(), capsule.radius)
+            }
+            (None, None) => return None,
+        };
+        Some(along + radius * way.length())
+    }
+
+    /// Whether the bounds `of` of a triangle, in the mesh's frame, lie wholly clear of the
+    /// probe: a box by its three axes, a ball by the nearest point of the bounds to its
+    /// middle; never for another shape.
+    fn by_bounds(&self, of: &Aabb) -> bool {
+        let middle = (of.mins + of.maxs) * 0.5;
+        let extent = (of.maxs - of.mins) * 0.5;
+        let apart = middle - self.pose.translation;
+        if let Some(cuboid) = self.probe.as_cuboid() {
+            let half = cuboid.half_extents;
+            let [ax, ay, az] = self.axes();
+            // Clear along an axis when the gap between the box and the bounds is wider than
+            // the margin there.
+            let clear = |half: f64, axis: Vector| {
+                apart.dot(axis).abs() > half + extent.dot(axis.abs()) + SKIP_CLEAR_M
+            };
+            return clear(half.x, ax) || clear(half.y, ay) || clear(half.z, az);
+        }
+        if let Some(ball) = self.probe.as_ball() {
+            let t = self.pose.translation;
+            let nearest = Vector::new(
+                t.x.clamp(of.mins.x, of.maxs.x),
+                t.y.clamp(of.mins.y, of.maxs.y),
+                t.z.clamp(of.mins.z, of.maxs.z),
+            );
+            return (nearest - t).length() > ball.radius + SKIP_CLEAR_M;
+        }
+        false
+    }
+
+    /// Whether the `triangle` lies wholly clear of the probe: a box by every axis of the two
+    /// ([`box_clear_of_triangle`]), a ball or a capsule by its plane.
+    fn whole(&self, triangle: &Triangle) -> bool {
+        if let Some(cuboid) = self.probe.as_cuboid() {
+            return box_clear_of_triangle(self.pose, &cuboid.half_extents, triangle);
+        }
+        self.by_plane(triangle)
+    }
+
+    /// Whether the `triangle` lies wholly clear of the probe: its plane does not cut it.
+    fn by_plane(&self, triangle: &Triangle) -> bool {
+        let normal = (triangle.b - triangle.a).cross(triangle.c - triangle.a);
+        let Some(reach) = self.reach(normal) else {
+            return false;
+        };
+        let off = (self.pose.translation - triangle.a).dot(normal);
+        off.abs() > reach + SKIP_CLEAR_M * normal.length()
+    }
+}
+
+/// Whether the box of half extents `half` at `pose` lies wholly clear of the `triangle`, by
+/// more than [`SKIP_CLEAR_M`] on some axis of the two: the box's three, the triangle's own
+/// normal, and the nine between its edges and the box's axes. The separating axis test of a
+/// box against a triangle, exact: a triangle that overlaps the box has no such axis, and
+/// none the library calls overlapping is ever called clear here.
+fn box_clear_of_triangle(pose: &LibraryPose, half: &Vector, triangle: &Triangle) -> bool {
+    // The triangle in the box's frame.
+    let local = |p: &Vector| pose.inverse_transform_vector(*p - pose.translation);
+    let (a, b, c) = (local(&triangle.a), local(&triangle.b), local(&triangle.c));
+    let edges = [b - a, c - b, a - c];
+    // Clear along an axis when the triangle's reach on it lies beyond the box's, past the
+    // margin; `scale` is the axis's length, the projections' and the margin's.
+    let clear = |reach: f64, low: f64, high: f64, scale: f64| {
+        let margin = SKIP_CLEAR_M * scale;
+        low > reach + margin || high < -reach - margin
+    };
+    // The box's axes.
+    for (h, axis) in [
+        (half.x, Vector::X),
+        (half.y, Vector::Y),
+        (half.z, Vector::Z),
+    ] {
+        let (p, q, r) = (a.dot(axis), b.dot(axis), c.dot(axis));
+        if clear(h, p.min(q).min(r), p.max(q).max(r), 1.0) {
+            return true;
+        }
+    }
+    // The triangle's plane: its normal through `a`, and how far the box reaches along it.
+    let normal = edges[0].cross(edges[1]);
+    let reach = half.x * normal.x.abs() + half.y * normal.y.abs() + half.z * normal.z.abs();
+    if clear(reach, normal.dot(a), normal.dot(a), normal.length()) {
+        return true;
+    }
+    // Its edges against the box's axes.
+    for edge in edges {
+        for axis in [Vector::X, Vector::Y, Vector::Z] {
+            let between = axis.cross(edge);
+            let reach =
+                half.x * between.x.abs() + half.y * between.y.abs() + half.z * between.z.abs();
+            let (p, q, r) = (between.dot(a), between.dot(b), between.dot(c));
+            if clear(reach, p.min(q).min(r), p.max(q).max(r), between.length()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The first strike of a sweep of `probe` from `from` (travelling `travel`) against one shape

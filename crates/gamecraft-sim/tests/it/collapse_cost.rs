@@ -1,8 +1,9 @@
 //! What the parts of a falling body cost, measured before they are built
 //! (`docs/design/death.md`, *Cost*): a settling box a tick, a box tested against what is solid,
 //! and a mesh wall of 65,536 triangles built, copied and asked; and a fall through the
-//! simulation itself: the choice, a tick of falling, of settling and of resting, for a body. A
-//! measurement: run it in a release build with `--ignored --nocapture`.
+//! simulation itself: the choice, a tick of falling, of settling and of resting, for a body; and
+//! deaths beside mesh walls of 65,522 triangles. A measurement: run it in a release build with
+//! `--ignored --nocapture`.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,8 +14,13 @@
 
 use std::time::Instant;
 
+use crate::common::{self, MeshKind};
+
+use gamecraft_math::Portable;
 use gamecraft_sim::collapse::FallStage;
-use gamecraft_sim::physics::Physics;
+use gamecraft_sim::physics::{
+    Physics, mesh_nodes_visited, mesh_triangles_asked, mesh_triangles_looked,
+};
 use gamecraft_sim::{Dynamic, Groups, Material, Pose, Probe, Shape, Sim, TICK_HZ, Velocity};
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, TriMesh, World,
@@ -36,39 +42,12 @@ fn upright(position: [f64; 3]) -> Pose {
     }
 }
 
-/// A sheet of `side` by `side` cells of `cell_m`, waved by `wave_m`: level, or a wall that faces
-/// along Z.
-fn sheet(side: u32, cell_m: f64, wave_m: f64, wall: bool) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
-    let mut points = Vec::new();
-    let mut triangles = Vec::new();
-    let middle = f64::from(side) * cell_m * 0.5;
-    for r in 0..=side {
-        for c in 0..=side {
-            let (a, b) = (f64::from(c) * cell_m - middle, f64::from(r) * cell_m);
-            let off = wave_m * f64::from((c * 7 + r * 13) % 5) / 5.0;
-            points.push(if wall {
-                [a, b, off]
-            } else {
-                [a, off, b - middle]
-            });
-        }
-    }
-    for r in 0..side {
-        for c in 0..side {
-            let at = |c: u32, r: u32| r * (side + 1) + c;
-            triangles.push([at(c, r), at(c + 1, r + 1), at(c + 1, r)]);
-            triangles.push([at(c, r), at(c, r + 1), at(c + 1, r + 1)]);
-        }
-    }
-    (points, triangles)
-}
-
 #[test]
 #[ignore = "a measurement: it asserts nothing"]
 fn a_settling_box_a_tick() {
     for count in [1u64, 8, 64] {
         let mut physics = Physics::new();
-        let (points, triangles) = sheet(64, 1.0, 0.3, false);
+        let (points, triangles) = common::sheet(64, 1.0, 0.3, false);
         physics
             .add_fixed_trimesh(GROUND, &points, &triangles, MATERIAL)
             .unwrap();
@@ -122,7 +101,7 @@ fn a_settling_box_a_tick() {
 #[ignore = "a measurement: it asserts nothing"]
 fn a_box_test_and_a_mesh_wall() {
     // 181 by 181 cells: 65,522 triangles, the most a model may have.
-    let (points, triangles) = sheet(181, 0.05, 0.1, true);
+    let (points, triangles) = common::sheet(181, 0.05, 0.1, true);
     let mesh = TriMesh::new(points, triangles.into_iter().flatten().collect());
     let start = Instant::now();
     let mut physics = Physics::new();
@@ -140,7 +119,7 @@ fn a_box_test_and_a_mesh_wall() {
         "a world that holds it is copied in {:.1} us",
         start.elapsed().as_secs_f64() * 1e6 / copies.len() as f64
     );
-    let (points, triangles) = sheet(16, 1.0, 0.3, false);
+    let (points, triangles) = common::sheet(16, 1.0, 0.3, false);
     let ground = TriMesh::new(points, triangles.into_iter().flatten().collect());
     let start = Instant::now();
     physics
@@ -207,24 +186,13 @@ fn men(count: u64, falls: bool, down: bool) -> World {
                 position: [1.5 * (n % side) as f64, 0.0, 1.5 * (n / side) as f64],
                 components: vec![
                     Component::Character(character),
-                    Component::Health(health(if down { 0.0 } else { 100.0 })),
+                    Component::Health(common::health(if down { 0.0 } else { 100.0 })),
                 ],
                 ..EntityDraft::default()
             })
             .unwrap();
     }
     world
-}
-
-fn health(current: f64) -> Health {
-    Health {
-        max: 100.0,
-        current,
-        armor: 0.0,
-        blood_volume_ml: None,
-        bleed_down_share: None,
-        incapacitation: None,
-    }
 }
 
 /// Downs everybody at once by a command, as `entity.set_component` does.
@@ -238,7 +206,7 @@ fn kill_all(sim: &mut Sim) {
     for id in men {
         next.entity_mut(id)
             .unwrap()
-            .set_component(Component::Health(health(0.0)));
+            .set_component(Component::Health(common::health(0.0)));
     }
     sim.replace_world(next).unwrap();
 }
@@ -356,4 +324,542 @@ fn a_fall_through_the_simulation() {
         std::mem::size_of::<gamecraft_sim::collapse::Fallen>(),
         4
     );
+}
+
+/// Most men that fit in a corridor.
+/// What the tick they go down in costs, less a tick of standing, and what it looks at: the
+/// median of five worlds (`worlds` takes the seed), as the falls that fit alike are drawn.
+/// Every man is shot from behind in the tick.
+fn the_death_tick(worlds: impl Fn(u64) -> (World, Vec<(EntityId, EntityId)>)) -> f64 {
+    let us = |s: f64| s * 1e6;
+    let (world, _) = worlds(0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    let mut standing = Vec::new();
+    for _ in 0..60 {
+        let start = Instant::now();
+        sim.step(1);
+        standing.push(us(start.elapsed().as_secs_f64()));
+    }
+    let standing = median_of(&mut standing);
+    let mut deaths = Vec::new();
+    let mut work = (0u64, 0u64, 0u64, 0u64);
+    for seed in 0..5 {
+        let (mut world, men) = worlds(seed);
+        world.seed = seed;
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        for (man, gun) in &men {
+            // The way he faces: the gun behind him fires over him.
+            let yaw_deg = sim.world().entity(*man).map_or(0.0, |e| e.rotation_y_deg);
+            sim.fire(*gun, Some(yaw_deg), Some(0.0)).unwrap();
+        }
+        let (looked, asked, nodes) = (
+            mesh_triangles_looked(),
+            mesh_triangles_asked(),
+            mesh_nodes_visited(),
+        );
+        let start = Instant::now();
+        sim.step(1);
+        deaths.push(us(start.elapsed().as_secs_f64()) - standing);
+        work = (
+            sim.tick_work().fall_probes,
+            mesh_triangles_looked() - looked,
+            mesh_triangles_asked() - asked,
+            mesh_nodes_visited() - nodes,
+        );
+    }
+    let (probes, looked, asked, nodes) = work;
+    let median = median_of(&mut deaths);
+    println!(
+        "  the tick {median:.0} us over a standing tick of {standing:.0} us (median of 5); at \
+         most {probes} probes, {looked} triangles looked at, {asked} of them asked of the \
+         library, {nodes} nodes visited"
+    );
+    median
+}
+
+/// One death beside a mesh of 65,000 triangles: between two great walls (the corridor of
+/// [`corridors`]), on the floor of a house facing its front wall, on a step facing up the
+/// stairs, and beside a dense statue facing it; and sixty-five at once between the walls. With
+/// what the tick looks at.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_death_beside_a_mesh() {
+    println!("one death between mesh walls of 65,522 triangles:");
+    the_death_tick(|_| common::corridors(1, 1));
+    for (what, kind, at, yaw_deg) in [
+        ("a house", MeshKind::House, [-2.0, 0.0, 2.0], 180.0),
+        ("stairs", MeshKind::Stairs, [0.0, 1.2, 1.05], 180.0),
+        ("a dense statue", MeshKind::Statue, [1.4, 0.0, 0.0], 90.0),
+    ] {
+        println!("one death beside {what} of 65,000 triangles:");
+        the_death_tick(|_| common::beside_a_mesh(kind, 65_000, at, yaw_deg));
+    }
+    println!("65 deaths at once between mesh walls of 65,522 triangles:");
+    the_death_tick(|_| common::corridors(8, 65));
+}
+
+/// A tick with everybody standing between the walls, and the same men without the walls: what
+/// the walls cost a tick in which nobody falls, and how many solids the steps tested.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_standing_tick_between_mesh_walls() {
+    let us = |s: f64| s * 1e6;
+    for walls in [false, true] {
+        let (world, _) = common::corridors(if walls { 8 } else { 0 }, 65);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        let mut ticks = Vec::new();
+        for _ in 0..30 {
+            let start = Instant::now();
+            sim.step(1);
+            ticks.push(us(start.elapsed().as_secs_f64()));
+        }
+        let work = sim.tick_work();
+        println!(
+            "65 standing {}: {:.0} us a tick (median of 30); solid_tests {}, character_tests {}, \
+             held_solid_tests {}",
+            if walls {
+                "between 16 mesh walls"
+            } else {
+                "without walls"
+            },
+            median_of(&mut ticks),
+            work.solid_tests,
+            work.character_tests,
+            work.held_solid_tests
+        );
+    }
+}
+
+/// Half the box of a fall, less its skin (`gamecraft_sim::collapse`): across, sole to crown,
+/// back to chest.
+const FALL_HALF: [f64; 3] = [0.27, 0.87, 0.095];
+/// A turn of `deg` about the axis with component 1 of `axis`, as a quaternion.
+fn turned(deg: f64, axis: [f64; 3]) -> [f64; 4] {
+    let (half_sin, half_cos) = gamecraft_math::deg_to_rad(deg * 0.5).psin_cos();
+    [
+        axis[0] * half_sin,
+        axis[1] * half_sin,
+        axis[2] * half_sin,
+        half_cos,
+    ]
+}
+
+/// Half way through a fall forwards (turned 45 degrees about x): its reach along y and z is
+/// then 0.6824 m.
+fn leaned() -> [f64; 4] {
+    turned(45.0, [1.0, 0.0, 0.0])
+}
+/// Half way through a fall sideways (turned 45 degrees about z): its reach along x and y is
+/// 0.6824 m.
+fn leaned_aside() -> [f64; 4] {
+    turned(45.0, [0.0, 0.0, 1.0])
+}
+/// On its side: a body lying, its length along z.
+fn lying() -> [f64; 4] {
+    turned(90.0, [1.0, 0.0, 0.0])
+}
+/// Leaning sideways in a doorway 1 m wide (turned 14 degrees about z): its reach along x is
+/// 0.47 m.
+fn in_a_doorway() -> [f64; 4] {
+    turned(14.0, [0.0, 0.0, 1.0])
+}
+/// How far a box is into what it meets, or off what it nearly meets, metres.
+const IN_M: f64 = 0.02;
+const OFF_M: f64 = 0.005;
+/// The reach of the leaned box along y and z.
+const LEAN_M: f64 = 0.6824;
+
+/// Where the box of a fall stands towards a mesh of `kind`: 2 cm into it, 5 mm off it, and
+/// clear of it; upright, half way through its fall, lying, and in a doorway.
+fn places(kind: MeshKind) -> Vec<(&'static str, Pose)> {
+    let upright = |at: [f64; 3]| Pose {
+        position: at,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let turned = |at: [f64; 3], rotation: [f64; 4]| Pose {
+        position: at,
+        rotation,
+    };
+    match kind {
+        MeshKind::Floor => vec![
+            ("standing on it, 2 cm in", upright([0.0, 0.095 - IN_M, 0.0])),
+            (
+                "standing on it, 5 mm off",
+                upright([0.0, 0.095 + OFF_M, 0.0]),
+            ),
+            (
+                "half way through its fall, 2 cm in",
+                turned([0.0, LEAN_M - IN_M, 0.0], leaned()),
+            ),
+            (
+                "half way through its fall, 5 mm off",
+                turned([0.0, LEAN_M + OFF_M, 0.0], leaned()),
+            ),
+            ("a metre above it", upright([0.0, 1.0, 0.0])),
+        ],
+        MeshKind::Wall => vec![
+            ("2 cm into it", upright([0.0, 1.0, 0.08 - 0.095 + IN_M])),
+            ("5 mm from it", upright([0.0, 1.0, 0.08 + 0.095 + OFF_M])),
+            (
+                "half way through its fall, 2 cm into it",
+                turned([0.0, 1.0, 0.08 - LEAN_M + IN_M], leaned()),
+            ),
+            (
+                "half way through its fall, 5 mm from it",
+                turned([0.0, 1.0, 0.08 + LEAN_M + OFF_M], leaned()),
+            ),
+            ("a metre from it", upright([0.0, 1.0, 1.0])),
+        ],
+        MeshKind::House => vec![
+            (
+                "at its front wall, 2 cm in",
+                upright([-2.0, 1.0, 2.5 - 0.095 + IN_M]),
+            ),
+            (
+                "at its front wall, 5 mm off",
+                upright([-2.0, 1.0, 2.5 - 0.095 - OFF_M]),
+            ),
+            ("in its doorway", upright([0.0, 0.9, 2.5])),
+            (
+                "in its doorway, leaning sideways",
+                turned([0.0, 0.9, 2.5], in_a_doorway()),
+            ),
+            ("on its floor, 2 cm in", upright([0.0, 0.095 - IN_M, 0.0])),
+            (
+                "half way through its fall at its front wall, 2 cm in",
+                turned([-2.0, LEAN_M + OFF_M, 2.5 - LEAN_M + IN_M], leaned()),
+            ),
+        ],
+        MeshKind::Stairs => vec![
+            (
+                "on a step, 2 cm in",
+                upright([0.0, 1.2 + 0.095 - IN_M, 0.325]),
+            ),
+            (
+                "on a step, 5 mm off",
+                upright([0.0, 1.2 + 0.095 + OFF_M, 0.325]),
+            ),
+            (
+                "lying on the steps, 2 cm in",
+                turned([0.0, 1.2 + 0.095 - IN_M, 0.325], lying()),
+            ),
+            (
+                "lying on the steps, 5 mm off",
+                turned([0.0, 1.2 + 0.095 + OFF_M, 0.325], lying()),
+            ),
+            (
+                "half way through its fall on the steps, 2 cm in",
+                turned([0.0, 1.2 + LEAN_M - IN_M, 0.325], leaned()),
+            ),
+        ],
+        MeshKind::Statue => vec![
+            ("2 cm into it", upright([0.5 + 0.27 - IN_M, 0.5, 0.0])),
+            ("5 mm from it", upright([0.5 + 0.27 + OFF_M, 0.5, 0.0])),
+            (
+                "half way through its fall, 2 cm into it",
+                turned([0.5 + LEAN_M - IN_M, 0.5, 0.0], leaned_aside()),
+            ),
+            (
+                "half way through its fall, 5 mm from it",
+                turned([0.5 + LEAN_M + OFF_M, 0.5, 0.0], leaned_aside()),
+            ),
+            ("a metre from it", upright([1.5, 0.5, 0.0])),
+        ],
+    }
+}
+
+/// What one box test against a mesh looks at, by counting: the triangles whose bounds meet
+/// the box's, those asked of the library, the nodes of the tree visited, and the answer; for
+/// a flat floor, a wall, a house, stairs and a dense statue of 1,000, 16,000 and 65,000
+/// triangles, and the box of a fall 2 cm into it, 5 mm off it and clear of it. With its time.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_box_test_against_meshes_by_count() {
+    let probe = Probe::Box { half: FALL_HALF };
+    for kind in [
+        MeshKind::Floor,
+        MeshKind::Wall,
+        MeshKind::House,
+        MeshKind::Stairs,
+        MeshKind::Statue,
+    ] {
+        for triangles in [1_000u32, 16_000, 65_000] {
+            let mesh = kind.mesh(triangles);
+            let mut physics = Physics::new();
+            let start = Instant::now();
+            physics
+                .add_fixed_meshes(WALL, std::slice::from_ref(&mesh), &[], MATERIAL)
+                .unwrap();
+            let built = start.elapsed().as_secs_f64() * 1e3;
+            println!(
+                "{} of {} triangles is built in {built:.0} ms",
+                kind.name(),
+                mesh.triangle_count()
+            );
+            for (what, pose) in places(kind) {
+                let (looked, asked, nodes) = (
+                    mesh_triangles_looked(),
+                    mesh_triangles_asked(),
+                    mesh_nodes_visited(),
+                );
+                let met = physics
+                    .overlaps(WALL, &probe, pose, Groups::EVERYWHERE)
+                    .unwrap();
+                let (looked, asked, nodes) = (
+                    mesh_triangles_looked() - looked,
+                    mesh_triangles_asked() - asked,
+                    mesh_nodes_visited() - nodes,
+                );
+                let runs = 300;
+                let start = Instant::now();
+                for _ in 0..runs {
+                    let _ = physics.overlaps(WALL, &probe, pose, Groups::EVERYWHERE);
+                }
+                let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+                println!(
+                    "  {what}: {}; {looked} triangles looked at, {asked} asked, {nodes} nodes; \\
+                     {us:.1} us a test",
+                    if met { "met" } else { "not met" }
+                );
+            }
+        }
+    }
+}
+
+/// One box test against the wall of 65,522 triangles, at the poses the choice of a fall uses
+/// (turned by a quarter turn about an axis that is itself turned: a body falling at a
+/// heading): its count and its time, next to the same box turned by a neat 45 degrees.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_box_test_at_the_poses_of_a_fall() {
+    let probe = Probe::Box { half: FALL_HALF };
+    let mesh = common::great_wall();
+    let mut physics = Physics::new();
+    physics
+        .add_fixed_meshes(WALL, std::slice::from_ref(&mesh), &[], MATERIAL)
+        .unwrap();
+    let quarter = std::f64::consts::FRAC_1_SQRT_2;
+    for (what, rotation, z) in [
+        ("neat 45 about x", leaned(), 0.08 - LEAN_M + IN_M),
+        (
+            "falling towards the wall, 30 degrees turned",
+            [
+                quarter * 0.25881904510252074,
+                0.0,
+                quarter * 0.9659258262890683,
+                quarter,
+            ],
+            0.08 - LEAN_M + IN_M,
+        ),
+        (
+            "falling towards the wall, 60 degrees turned",
+            [quarter * 0.5, 0.0, quarter * 0.8660254037844386, quarter],
+            0.08 - LEAN_M + IN_M,
+        ),
+        (
+            "falling along it, 30 degrees turned",
+            [
+                quarter * 0.25881904510252074,
+                0.0,
+                quarter * 0.9659258262890683,
+                quarter,
+            ],
+            1.0,
+        ),
+        (
+            "falling along it, 60 degrees turned",
+            [quarter * 0.5, 0.0, quarter * 0.8660254037844386, quarter],
+            1.0,
+        ),
+    ] {
+        let pose = Pose {
+            position: [-4.0, 0.7, z],
+            rotation,
+        };
+        let (looked, asked, nodes) = (
+            mesh_triangles_looked(),
+            mesh_triangles_asked(),
+            mesh_nodes_visited(),
+        );
+        let met = physics
+            .overlaps(WALL, &probe, pose, Groups::EVERYWHERE)
+            .unwrap();
+        let counts = (
+            mesh_triangles_looked() - looked,
+            mesh_triangles_asked() - asked,
+            mesh_nodes_visited() - nodes,
+        );
+        let runs = 300;
+        let start = Instant::now();
+        for _ in 0..runs {
+            let _ = physics.overlaps(WALL, &probe, pose, Groups::EVERYWHERE);
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+        println!(
+            "  {what}: {}; {} triangles, {} asked, {} nodes; {us:.1} us a test ({:.0} ns a node)",
+            if met { "met" } else { "not met" },
+            counts.0,
+            counts.1,
+            counts.2,
+            us * 1e3 / counts.2.max(1) as f64
+        );
+    }
+}
+
+/// The stages of the tick the men go down in between mesh walls of 65,522 triangles, one and
+/// sixty-five at once, by the simulation's own marks (`gamecraft_sim::profile`): where the tick
+/// goes.
+#[cfg(feature = "profile")]
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn the_stages_of_the_death_tick() {
+    println!("sixty-five at once:");
+    stages_of(|seed| {
+        let (mut world, men) = common::corridors(8, 65);
+        world.seed = seed;
+        (world, men)
+    });
+    println!("one:");
+    stages_of(|seed| {
+        let (mut world, men) = common::corridors(1, 1);
+        world.seed = seed;
+        (world, men)
+    });
+}
+
+/// The stages of the tick the men of `worlds(seed)` go down in between great walls, by the
+/// simulation's own marks, for three seeds: the whole tick and every stage over 50 µs.
+#[cfg(feature = "profile")]
+fn stages_of(worlds: impl Fn(u64) -> (World, Vec<(EntityId, EntityId)>)) {
+    gamecraft_sim::profile::set_hook(Some(Box::new(|stage| {
+        let now = Instant::now();
+        let last = STAGE_START.with(|t| t.replace(Some(now)));
+        if let Some(start) = last {
+            STAGES.with(|stages| stages.borrow_mut().push((stage, now - start)));
+        }
+    })));
+    for seed in 0..3 {
+        let (mut world, men) = worlds(seed);
+        world.seed = seed;
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(30);
+        for (man, gun) in &men {
+            let yaw_deg = sim.world().entity(*man).map_or(0.0, |e| e.rotation_y_deg);
+            sim.fire(*gun, Some(yaw_deg), Some(0.0)).unwrap();
+        }
+        STAGES.with(|stages| stages.borrow_mut().clear());
+        STAGE_START.with(|t| t.set(Some(Instant::now())));
+        let start = Instant::now();
+        sim.step(1);
+        let whole = start.elapsed();
+        println!("seed {seed}: the tick {:.0} us", whole.as_secs_f64() * 1e6);
+        let mut sum = 0.0;
+        STAGES.with(|stages| {
+            for (stage, took) in stages.borrow().iter() {
+                sum += took.as_secs_f64() * 1e6;
+                if took.as_secs_f64() * 1e6 > 50.0 {
+                    println!("  {stage}: {:.0} us", took.as_secs_f64() * 1e6);
+                }
+            }
+        });
+        println!("  (marked: {sum:.0} us)");
+    }
+    gamecraft_sim::profile::set_hook(None);
+}
+
+#[cfg(feature = "profile")]
+thread_local! {
+    static STAGE_START: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static STAGES: std::cell::RefCell<Vec<(&'static str, std::time::Duration)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The tick of the shot alone: the same round between the walls, into a man it cannot down
+/// (health 1e9), against the same shot without walls and a tick without a shot. The cost of
+/// the flight and of the hit beside great meshes, apart from the fall. A fresh world a shot:
+/// the launcher reloads.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn the_tick_of_the_shot_alone() {
+    let us = |s: f64| s * 1e6;
+    let unkillable = || {
+        Component::Health(Health {
+            max: 1.0e9,
+            current: 1.0e9,
+            armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
+            incapacitation: None,
+        })
+    };
+    for walls in [false, true] {
+        for shot in [false, true] {
+            let mut ticks = Vec::new();
+            for run in 0..30 {
+                let (mut world, men) = common::corridors(if walls { 1 } else { 0 }, 1);
+                if !walls {
+                    let man = world.entity_mut(men[0].0).unwrap();
+                    man.position = [0.0, 0.0, 0.5];
+                    let gun = world.entity_mut(men[0].1).unwrap();
+                    gun.position = [0.0, 0.0, 0.86];
+                }
+                world
+                    .entity_mut(men[0].0)
+                    .unwrap()
+                    .set_component(unkillable());
+                world.seed = run;
+                let mut sim = Sim::new(world).unwrap();
+                sim.step(30);
+                if shot {
+                    let yaw_deg = sim
+                        .world()
+                        .entity(men[0].0)
+                        .map_or(0.0, |e| e.rotation_y_deg);
+                    sim.fire(men[0].1, Some(yaw_deg), Some(0.0)).unwrap();
+                }
+                let start = Instant::now();
+                sim.step(1);
+                ticks.push(us(start.elapsed().as_secs_f64()));
+            }
+            println!(
+                "{} {}: {:.0} us (median of 30)",
+                if walls {
+                    "between the walls"
+                } else {
+                    "without walls   "
+                },
+                if shot { "a shot" } else { "no shot" },
+                median_of(&mut ticks)
+            );
+        }
+    }
+}
+
+/// One ray through the wall of 65,522 triangles, along it (crossing nothing) and into it: the
+/// time of `gamecraft_sim::ray::cut_mesh` a call, against the same ray through a wall of
+/// 1,000 triangles.
+#[test]
+#[ignore = "a measurement: it asserts nothing"]
+fn a_ray_through_a_great_mesh() {
+    let great = common::sheet(181, 0.05, 0.1, true);
+    let mesh = TriMesh::new(great.0, great.1.into_iter().flatten().collect());
+    let small = common::sheet(22, 0.05, 0.1, true);
+    let small = TriMesh::new(small.0, small.1.into_iter().flatten().collect());
+    for (what, mesh) in [("968", &small), ("65,522", &mesh)] {
+        for (way, dir) in [
+            ("along it, crossing nothing", [1.0, 0.0, 0.0]),
+            ("into it", [0.0, 0.0, -1.0]),
+        ] {
+            let runs = 2000;
+            let start = Instant::now();
+            for _ in 0..runs {
+                let _ = gamecraft_sim::ray::cut_mesh([-4.0, 1.0, 0.05], dir, mesh);
+            }
+            let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+            println!("  a ray {way} through a wall of {what} triangles: {us:.1} us");
+        }
+    }
 }
