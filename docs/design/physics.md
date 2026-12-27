@@ -402,6 +402,40 @@ What is built:
   vehicles keep moving hashes as before. How long a vehicle has rested is not hashed, as the
   library's own count of a body's stillness is not.
 
+### The edge of the world (2026-12-27)
+
+The terrain ends at its last cell. A character that goes beyond it falls to `FALL_FLOOR_M`
+(1,000 m under the sea) and lands there as on any ground (`design/death.md`, *The edge of the
+world*: a corpse too stays inside the square). A loose thing, a vehicle, a trunk or a piece had
+no end at all: it fell, a step every tick, its position without bound, and nobody was told.
+Measured before the rule (`gamecraft-sim`, `tests/it/edge_things.rs`): a crate pushed over
+the edge was at −15,777 m after a minute and at −231,752 m after ten minutes, one body awake,
+46 µs a tick; a dumper driven over it with a driver and a passenger at −194,686 m after ten
+minutes, two bodies awake, 217 µs a tick, its people still in their seats, never down.
+
+- **What passes the floor stops there.** In the tick a body's middle passes `FALL_FLOOR_M` it
+  is put with its lowest point on the floor, taken out of the physics and of the solids, and
+  its entity lies there at rest and keeps its `body`: a body the world may move again. It
+  costs nothing more (no body awake, no pose written), and `came_to_floor` says it once, with
+  the entity and where it stopped. The list of the bodies at the floor is in the state hash,
+  under a mark of its own and only while any is, so a world where nothing fell off hashes as
+  before. There is no clock in it: a save, an undo and a late joiner's replay end on the
+  same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`).
+- **A command that puts the thing back makes it move again as before**: `entity.set` of its
+  place, `body.teleport`, a game master's hand. The body is built again where the world puts
+  it, with the ground and the fixed colliders a world keeps while it has a dynamic body, which
+  went when the last one stopped at the floor.
+- **The people in a vehicle** meet what a character at that floor meets today: when the
+  vehicle stops they stand where their seats left them, above the floor, and fall the rest;
+  they land on it with the speed of the fall (1,000 m: 134 m/s), the landing is a `fall` of
+  the whole of their health, and they go down. Their body is then the collapse's: it lies
+  where the fall's swing puts it, which today is at the rim when the seat was over the edge
+  (the swing reads the ground under the sole's x and z, and the terrain there is 1,000 m up).
+- **No wall for them.** A car may drive off the world: that is the level's business. The
+  walls the fall's world lays are for the bodies of characters only (`design/death.md`).
+- **Not here**: a level's own kill plane as data, which takes a thing away or moves it
+  somewhere. A trigger on `came_to_floor` can do both today.
+
 ### Units, axes and orientation
 
 Metres, seconds, Y up, the ground plane x and z, as in both libraries (Box3D's default gravity

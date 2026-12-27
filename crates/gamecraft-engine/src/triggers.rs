@@ -470,6 +470,7 @@ impl Happening {
             | (Happening::Sim(EventKind::VehicleTyreFlat { .. }), When::VehicleTyreFlat { .. })
             | (Happening::Sim(EventKind::PlantFelled { .. }), When::PlantFelled { .. })
             | (Happening::Sim(EventKind::TrunkLanded { .. }), When::TrunkLanded { .. })
+            | (Happening::Sim(EventKind::CameToFloor { .. }), When::CameToFloor { .. })
             | (Happening::Sim(EventKind::EntityBroken { .. }), When::EntityBroken { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
@@ -1193,7 +1194,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         // About a character, a vehicle or a felled plant, with nobody acting.
         When::LimbLost { target }
         | When::VehicleTyreFlat { target }
-        | When::TrunkLanded { target } => (target.as_ref(), None, "target"),
+        | When::TrunkLanded { target }
+        | When::CameToFloor { target } => (target.as_ref(), None, "target"),
         When::Interact { target, who }
         | When::Reperfused { who, target }
         | When::Entered { who, target }

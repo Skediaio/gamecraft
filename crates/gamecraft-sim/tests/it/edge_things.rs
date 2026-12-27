@@ -19,7 +19,7 @@
 
 use std::time::Instant;
 
-use gamecraft_sim::{FALL_FLOOR_M, Sim, VehicleInput};
+use gamecraft_sim::{EventKind, FALL_FLOOR_M, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource,
     World,
@@ -144,20 +144,27 @@ fn cost(sim: &mut Sim, ticks: u32) -> (u64, f64) {
     )
 }
 
-/// Steps a minute and ten minutes and says where `id` is and what a tick costs.
-fn follow(sim: &mut Sim, id: EntityId) {
-    let (place, body, dynamic) = where_it_is(sim, id);
-    println!("  at the start: {place:?}, body {body}, dynamic {dynamic}");
-    let (awake, us) = cost(sim, 60 * 60);
-    let (place, body, dynamic) = where_it_is(sim, id);
-    println!(
-        "  after 60 s: {place:?}, body {body}, dynamic {dynamic}; {awake} awake, {us:.0} us a tick"
-    );
-    let (awake, us) = cost(sim, 9 * 60 * 60);
-    let (place, body, dynamic) = where_it_is(sim, id);
-    println!(
-        "  after 600 s: {place:?}, body {body}, dynamic {dynamic}; {awake} awake, {us:.0} us a tick"
-    );
+/// Steps until `id` is said to have come to the floor (at most `most` ticks): the tick and
+/// where it stopped. Every event of the ticks stepped is taken.
+fn until_on_the_floor(sim: &mut Sim, id: EntityId, most: u64) -> Option<(u64, [f64; 3])> {
+    let mut ticks = 0;
+    while ticks < most {
+        sim.step(1);
+        ticks += 1;
+        let found = sim
+            .take_events()
+            .into_iter()
+            .find_map(|event| match event.kind {
+                EventKind::CameToFloor { target, position } if target == id => {
+                    Some((event.tick, position))
+                }
+                _ => None,
+            });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }
 
 /// Measures every case by numbers: where each thing is after a minute and after ten minutes,
@@ -208,8 +215,24 @@ fn what_becomes_of_things_over_the_edge() {
     println!("  problems: {:?}", sim.problems());
 }
 
-/// A crate pushed over the edge stops at the floor: after ten minutes it is at rest there,
-/// out of the physics, and a tick costs nothing for it.
+/// Steps a minute and ten minutes and says where `id` is and what a tick costs.
+fn follow(sim: &mut Sim, id: EntityId) {
+    let (place, body, dynamic) = where_it_is(sim, id);
+    println!("  at the start: {place:?}, body {body}, dynamic {dynamic}");
+    let (awake, us) = cost(sim, 60 * 60);
+    let (place, body, dynamic) = where_it_is(sim, id);
+    println!(
+        "  after 60 s: {place:?}, body {body}, dynamic {dynamic}; {awake} awake, {us:.0} us a tick"
+    );
+    let (awake, us) = cost(sim, 9 * 60 * 60);
+    let (place, body, dynamic) = where_it_is(sim, id);
+    println!(
+        "  after 600 s: {place:?}, body {body}, dynamic {dynamic}; {awake} awake, {us:.0} us a tick"
+    );
+}
+
+/// A crate pushed over the edge stops at the floor: said once, with where it stopped; out of
+/// the physics, at rest, its entity keeping its `body`; and it costs nothing more.
 #[test]
 fn a_crate_over_the_edge_stops_at_the_floor() {
     let mut world = ground();
@@ -218,31 +241,52 @@ fn a_crate_over_the_edge_stops_at_the_floor() {
     sim.step(30);
     sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
         .unwrap();
-    cost(&mut sim, 60 * 60);
-    let (place, _, dynamic) = where_it_is(&sim, the_crate);
-    println!("the crate after a minute: {place:?}, dynamic {dynamic}");
-    let (_, us) = cost(&mut sim, 600);
-    let (place, _, _) = where_it_is(&sim, the_crate);
+    let (tick, at) = until_on_the_floor(&mut sim, the_crate, 60 * 60)
+        .expect("the crate is said to have come to the floor within a minute");
+    let said = sim
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::CameToFloor { target, .. } if target == the_crate))
+        .count();
+    let (place, body, dynamic) = where_it_is(&sim, the_crate);
+    println!(
+        "the crate came to the floor at tick {tick}, at {at:?}; its entity at {place:?}, body \\
+         {body}, dynamic {dynamic}; said again {said} times"
+    );
     assert!(
-        place.is_some_and(|p| p[1] > FALL_FLOOR_M - 1.0 && p[1] < FALL_FLOOR_M + 2.0),
-        "{place:?}: it stopped at the floor"
+        at[1] <= FALL_FLOOR_M + 1.2 && at[1] >= FALL_FLOOR_M,
+        "{at:?}"
+    );
+    assert_eq!(place, Some(at));
+    assert!(
+        body,
+        "its entity keeps its `body`: a command may move it again"
     );
     assert!(!dynamic, "out of the physics");
-    assert_eq!(sim.tick_work().physics.awake_bodies, 0);
-    let _ = us;
+    assert_eq!(said, 0, "said once");
+    // At rest, and nothing more to pay: no body awake, no pose written.
+    let (awake, us) = cost(&mut sim, 600);
+    let after = where_it_is(&sim, the_crate).0;
+    println!("  then: {awake} awake, {us:.0} us a tick, at {after:?}");
+    assert_eq!(after, Some(at));
+    assert_eq!(awake, 0);
+    assert_eq!(sim.tick_work().poses_written, 0);
+    assert!(sim.problems().is_empty(), "nothing went wrong: it stopped");
 }
 
-/// A vehicle driven over the edge with a driver and a passenger stops at the floor.
+/// A vehicle driven over the edge with a driver and a passenger stops at the floor, said
+/// once; its people are out of their seats, on the floor as a character that falls without
+/// ground is today: at rest on it, with what a landing from that height does to them.
 #[test]
-fn a_vehicle_over_the_edge_stops_at_the_floor() {
+fn a_vehicle_over_the_edge_stops_at_the_floor_and_its_people_meet_the_floor() {
     let mut world = dumper_at_the_edge();
     let at = world.entity(DUMPER).map(|e| e.position).unwrap_or([0.0; 3]);
     let driver = a_man(&mut world, "driver", [at[0] - 0.65, at[1], at[2] + 0.7]);
-    let _passenger = a_man(&mut world, "passenger", [at[0] + 0.65, at[1], at[2] + 0.7]);
+    let passenger = a_man(&mut world, "passenger", [at[0] + 0.65, at[1], at[2] + 0.7]);
     let mut sim = Sim::new(world).unwrap();
     sim.step(30);
     sim.enter(driver, DUMPER, Some("driver")).unwrap();
-    sim.enter(_passenger, DUMPER, Some("passenger")).unwrap();
+    sim.enter(passenger, DUMPER, Some("passenger")).unwrap();
     sim.step(5);
     sim.set_vehicle_input(
         DUMPER,
@@ -252,22 +296,78 @@ fn a_vehicle_over_the_edge_stops_at_the_floor() {
         },
     )
     .unwrap();
-    cost(&mut sim, 60 * 60);
+    let (tick, at) = until_on_the_floor(&mut sim, DUMPER, 60 * 60)
+        .expect("the dumper is said to have come to the floor within a minute");
     let (place, body, dynamic) = where_it_is(&sim, DUMPER);
-    println!("the dumper after a minute: {place:?}, body {body}, dynamic {dynamic}");
-    assert!(
-        place.is_some_and(|p| p[1] >= FALL_FLOOR_M && p[1] < FALL_FLOOR_M + 4.0),
-        "{place:?}: it stopped at the floor"
+    println!(
+        "the dumper came to the floor at tick {tick}, at {at:?}; its entity at {place:?}, body \\
+         {body}, dynamic {dynamic}"
     );
-    assert!(body && !dynamic);
+    assert!(
+        at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 4.0,
+        "{at:?}"
+    );
+    assert_eq!(place, Some(at));
+    assert!(body);
+    assert!(!dynamic);
+    // Its people meet what a character that falls without ground meets today: out of their
+    // seats when the vehicle stops, they land on the floor with the speed of the fall, the
+    // landing is a `fall` of the whole of their health (1000 m at 134 m/s), and they go down.
+    let people = [(driver, "the driver"), (passenger, "the passenger")];
+    let mut landed: Vec<(EntityId, f64, [f64; 3])> = Vec::new();
+    let mut gone: Vec<EntityId> = Vec::new();
+    let mut ticks = 0;
+    while ticks < 60 * 60 && (landed.len() < 2 || gone.len() < 2) {
+        sim.step(1);
+        ticks += 1;
+        for event in sim.take_events() {
+            match event.kind {
+                EventKind::Fall { who, speed_mps, .. } => {
+                    landed.push((who, speed_mps, common::pos(&sim, who)))
+                }
+                EventKind::Down { who, .. } => gone.push(who),
+                _ => {}
+            }
+        }
+    }
+    for (who, what) in people {
+        let (_, speed_mps, at_the_landing) = *landed
+            .iter()
+            .find(|(id, _, _)| *id == who)
+            .unwrap_or_else(|| panic!("{what}: the landing is said, as a fall"));
+        let down = gone.contains(&who);
+        let seated = sim.body(who).and_then(|b| b.seated);
+        let rests = sim.fallen(who).map(|f| (f.stage, f.rested));
+        println!(
+            "  {what}: landed {ticks} ticks after the dumper stopped, at {at_the_landing:?} \
+             with {speed_mps:.1} m/s, down {down}, seated {seated:?}, its body {:?} at {:?}",
+            rests,
+            common::pos(&sim, who),
+        );
+        assert!(speed_mps > 100.0, "a fall of a kilometre: {speed_mps} m/s");
+        assert!(
+            at_the_landing.iter().all(|v| v.is_finite()),
+            "{at_the_landing:?}"
+        );
+        assert!(
+            down,
+            "the landing of a fall from a kilometre is deadly, as any such landing"
+        );
+        assert!(seated.is_none());
+    }
+    // Nothing awake any more, nothing to pay.
+    let (awake, _) = cost(&mut sim, 120);
+    assert_eq!(awake, 0);
 }
 
-/// A thing in tow over the edge stops at the floor with what tows it.
+/// A thing in tow goes with what tows it: a crate jointed to another that is pushed over
+/// the edge stops at the floor too, said once for each.
 #[test]
 fn a_thing_in_tow_over_the_edge_stops_at_the_floor() {
     let mut world = ground();
     let ahead = a_crate(&mut world, "ahead", [EDGE_M - 4.0, 0.5, 0.0], 120.0);
     let towed = a_crate(&mut world, "towed", [EDGE_M - 5.5, 0.5, 0.0], 120.0);
+    // The joint of the towed one: fixed to the one ahead, 0.75 m along x either side.
     let mut joint = gamecraft_world::Joint::to_entity(
         gamecraft_world::JointKind::Fixed(gamecraft_world::joint::Fixed {}),
         ahead,
@@ -283,14 +383,76 @@ fn a_thing_in_tow_over_the_edge_stops_at_the_floor() {
     sim.step(30);
     sim.impulse_body(ahead, [9000.0, 0.0, 0.0], [0.0; 3], None)
         .unwrap();
-    cost(&mut sim, 60 * 60);
-    for (what, id) in [("ahead", ahead), ("towed", towed)] {
-        let (place, _, dynamic) = where_it_is(&sim, id);
-        println!("{what} after a minute: {place:?}, dynamic {dynamic}");
+    let (tick_ahead, at_ahead) =
+        until_on_the_floor(&mut sim, ahead, 60 * 60).expect("the one ahead stops at the floor");
+    let (tick_towed, at_towed) =
+        until_on_the_floor(&mut sim, towed, 60 * 60).expect("the one in tow stops at the floor");
+    println!("ahead: tick {tick_ahead} at {at_ahead:?}; towed: tick {tick_towed} at {at_towed:?}");
+    // Jointed, they reach the floor one after the other: each is stopped in its own tick.
+    assert!(
+        tick_ahead.abs_diff(tick_towed) <= 3,
+        "{tick_ahead} and {tick_towed}"
+    );
+    for at in [at_ahead, at_towed] {
         assert!(
-            place.is_some_and(|p| p[1] >= FALL_FLOOR_M && p[1] < FALL_FLOOR_M + 2.0),
-            "{place:?}: it stopped at the floor"
+            at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 1.2,
+            "{at:?}"
         );
-        assert!(!dynamic);
     }
+    assert_ne!(sim.physics().is_dynamic(towed), Some(true));
+}
+
+/// A command that puts the thing back makes it move again as before: `entity.set` of its
+/// place, and `body.teleport`: the body is built again where the world puts it, and is a
+/// body like any other.
+#[test]
+fn a_command_that_puts_a_thing_back_makes_it_move_again() {
+    let mut world = ground();
+    let the_crate = a_crate(&mut world, "crate", [EDGE_M - 3.0, 0.5, 0.0], 120.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
+        .unwrap();
+    until_on_the_floor(&mut sim, the_crate, 60 * 60).expect("it stops at the floor");
+    assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
+
+    // entity.set of its position: back on the ground, well inside the map.
+    let mut next = sim.world().clone();
+    next.entity_mut(the_crate).unwrap().position = [0.0, 0.5, 0.0];
+    sim.replace_world(next).unwrap();
+    assert_eq!(
+        sim.physics().is_dynamic(the_crate),
+        Some(true),
+        "a body again"
+    );
+    sim.step(60);
+    let place = common::pos(&sim, the_crate);
+    println!("after entity.set to the origin: at {place:?}");
+    assert!(
+        place[0].abs() < 3.0 && place[1] > 0.0 && place[1] < 2.0,
+        "{place:?}: on the ground again"
+    );
+
+    // Over again, and back by body.teleport.
+    sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
+        .unwrap();
+    until_on_the_floor(&mut sim, the_crate, 60 * 60).expect("it stops at the floor again");
+    sim.teleport_body(the_crate, Some([0.0, 2.0, 0.0]), None)
+        .unwrap();
+    assert_eq!(sim.physics().is_dynamic(the_crate), Some(true));
+    sim.step(60);
+    let place = common::pos(&sim, the_crate);
+    println!("after body.teleport above the origin: at {place:?}");
+    assert!(
+        place[1] > 0.0 && place[1] < 2.0,
+        "{place:?}: it fell and lies on the ground"
+    );
+    // Said once for each time it stopped, and no more.
+    sim.step(60);
+    let said = sim
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::CameToFloor { .. }))
+        .count();
+    assert_eq!(said, 0);
 }
