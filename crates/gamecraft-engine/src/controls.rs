@@ -5150,7 +5150,6 @@ mod tests {
         assert_eq!(on_c(&again), ["crouch", "stance_cycle"]);
     }
 
-    /// The bindings of `action` as the map lists them: each input with the way it acts.
     /// Picks `input` for `action` as the controls list does: the short form, naming no
     /// trigger and no scale, so the action's way and side are kept.
     fn pick(map: &mut ActionMap, action: &str, input: Input) -> Change {
@@ -5185,6 +5184,7 @@ mod tests {
         map.pick(action, Binding::press(input), &written)
     }
 
+    /// The bindings of `action` as the map lists them: each input with the way it acts.
     fn ways(map: &ActionMap, action: &str) -> Vec<(Input, Trigger)> {
         map.bindings(action).map_or_else(Vec::new, |(list, _)| {
             list.iter().map(|b| (b.input, b.trigger)).collect()
