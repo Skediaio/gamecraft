@@ -8594,7 +8594,8 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     let listed = game.session_mut().run("hud.list", &json!({})).unwrap();
     assert_eq!(listed["current"], json!("two"));
     assert_eq!(answer["current"], json!("two"));
-    // A control's row: the menu waits for its key; the key pressed is input.bind, replace on.
+    // A control's row: the menu waits for its key; the key pressed is input.bind with
+    // replace "device", a pick (2026-12-27): the other devices' keys stand.
     let run = placed
         .rows_of("controls")
         .iter()
@@ -8610,7 +8611,7 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     assert_eq!(pressed["ok"], json!(true), "{pressed}");
     assert_eq!(
         pressed["params"],
-        json!({"action": "run", "binding": "KeyT", "replace": true})
+        json!({"action": "run", "binding": "KeyT", "replace": "device"})
     );
     assert_eq!(game.menu_rebinding(), None);
     let listed = execute(&mut game, "input.actions", json!({}));
@@ -9889,7 +9890,9 @@ fn a_quick_load_under_the_pause_menu_keeps_the_menu() {
         let bound = of_id.flat_map(|l| l.bindings);
         bound.map(|(b, _)| b.input).collect::<Vec<_>>()
     };
-    assert_eq!(keys(&game, "run"), [Input::F9]);
+    // F9 runs, beside the pad's left thumb (a pick leaves the other device's keys,
+    // 2026-12-27), and loads nothing.
+    assert_eq!(keys(&game, "run"), [Input::F9, Input::PadLeftThumb]);
     assert!(!keys(&game, "quick_load").contains(&Input::F9));
     assert!(game.menu_open());
 }

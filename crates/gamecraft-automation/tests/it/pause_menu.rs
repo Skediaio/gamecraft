@@ -171,10 +171,11 @@ fn a_rebind_in_the_menu_is_what_input_bind_does() {
         &mut menu,
         json!({"op": "rebind", "action": "reload", "key": "KeyT"}),
     );
+    // The list sends a pick, `replace: "device"` (2026-12-27): the other devices' keys stand.
     let direct = ok(
         &mut agent,
         "input.bind",
-        json!({"action": "reload", "binding": "KeyT", "replace": true}),
+        json!({"action": "reload", "binding": "KeyT", "replace": "device"}),
     );
     assert_eq!(
         answer["sent"][0]["command"],
@@ -183,7 +184,7 @@ fn a_rebind_in_the_menu_is_what_input_bind_does() {
     );
     assert_eq!(
         answer["sent"][0]["params"],
-        json!({"action": "reload", "binding": "KeyT", "replace": true})
+        json!({"action": "reload", "binding": "KeyT", "replace": "device"})
     );
     assert_eq!(answer["sent"][0]["result"], direct);
     let (menu_actions, agent_actions) = (
@@ -206,10 +207,11 @@ fn a_rebind_in_the_menu_is_what_input_bind_does() {
     assert_eq!(answer["sent"], json!([]));
     assert_eq!(answer["rebinding"], json!("fire"));
     let pressed = menu.press_for_rebind("KeyG").unwrap();
+    // A pick: `replace: "device"`, as the list sends it.
     let direct = ok(
         &mut agent,
         "input.bind",
-        json!({"action": "fire", "binding": "KeyG", "replace": true}),
+        json!({"action": "fire", "binding": "KeyG", "replace": "device"}),
     );
     assert_eq!(pressed["command"], json!("input.bind"));
     assert_eq!(pressed["ok"], json!(true), "{pressed}");
@@ -227,7 +229,7 @@ fn a_rebind_in_the_menu_is_what_input_bind_does() {
     let refused = err(
         &mut agent,
         "input.bind",
-        json!({"action": "jump", "binding": "Nope", "replace": true}),
+        json!({"action": "jump", "binding": "Nope", "replace": "device"}),
     );
     assert_eq!(pressed["ok"], json!(false), "{pressed}");
     assert_eq!(pressed["error"], json!(refused));
