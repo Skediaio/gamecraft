@@ -57,7 +57,7 @@ jobs:
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: ALSA (cpal)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
@@ -66,6 +66,9 @@ jobs:
       - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
       - run: cargo xtask layers
       - run: cargo xtask wasm
+      # xtask must build where the release's Windows job runs it (a check needs no linker):
+      # a release stood still on it (2026-12-27).
+      - run: cargo xtask windows
       - run: cargo test -p xtask
 
   # The other job of a pull request: the tests of the crates it changes (CPU; a GPU test skips

@@ -18,11 +18,13 @@ mod workflows;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|gate-proof|appimage|export>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|windows|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|gate-proof|appimage|export>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
+  windows       cargo check --locked -p xtask --target x86_64-pc-windows-msvc: xtask builds
+                where a release's Windows job runs it (a check needs no linker)
   wasm-hash [--time]
                 the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN);
@@ -33,7 +35,8 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 T1g: picture tests when render, window or CLI pictures change
   ci [--no-gpu-tests] [--nextest]
                 T2: full gate, once per integration batch, not per task
-                lockfile, fmt, clippy, tests, layers and wasm, stopping at the first failure; with
+                lockfile, fmt, clippy, tests, layers, wasm and the Windows check, stopping at the
+                first failure; with
                 --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
                 cargo-nextest and runs doc tests separately
   gpu-build <empty-dir>
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
     let result = match (command.as_deref(), extra) {
         (Some("layers"), None) => run_layers(),
         (Some("wasm"), None) => run_wasm(),
+        (Some("windows"), None) => run_windows(),
         (Some("wasm-hash"), None) => wasm_hash::run(&cargo(), false),
         (Some("wasm-hash"), Some((first, mut rest))) => {
             no_extra((first != "--time").then_some(first.as_str()))
@@ -259,10 +263,39 @@ fn run_wasm() -> Result<(), String> {
     Ok(())
 }
 
+/// The target a release builds its programs for besides Linux: the Windows job of
+/// `release.yml` runs xtask there.
+pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+
+/// The command of the Windows check, as ci.yml's job `quick` runs it and as [`run_ci`] does:
+/// one text, so a test can keep the two equal.
+pub(crate) const WINDOWS_STEP: &str = "cargo xtask windows";
+
+/// `cargo xtask windows`: `cargo check --locked -p xtask --target x86_64-pc-windows-msvc`, the
+/// check a release's Windows job makes of xtask (a check needs no linker). Until 2026-12-27
+/// xtask did not compile there: a function existed under unix only while its caller was
+/// compiled everywhere, and every release stood still on `cargo xtask export --list`. If the
+/// target is not installed the step says the line that adds it and fails; it never skips.
+pub(crate) fn run_windows() -> Result<(), String> {
+    let help = format!(
+        "xtask must build for {WINDOWS_TARGET} (a release's Windows job runs it there); is the \
+         target installed (`rustup target add {WINDOWS_TARGET}`)?"
+    );
+    run_cargo(&[
+        "check",
+        "--locked",
+        "-p",
+        "xtask",
+        "--target",
+        WINDOWS_TARGET,
+    ])
+    .map_err(|e| format!("{e} {help}"))
+}
+
 #[derive(Debug, PartialEq, Eq)]
-struct CiFlags {
-    with_gpu: bool,
-    nextest: bool,
+pub(crate) struct CiFlags {
+    pub(crate) with_gpu: bool,
+    pub(crate) nextest: bool,
 }
 
 fn no_extra(arg: Option<&str>) -> Result<(), String> {
@@ -343,8 +376,33 @@ fn check_lockfile() -> Result<(), String> {
 /// `cargo xtask ci`; without `with_gpu` the test step leaves out the binaries of
 /// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
 fn run_ci(flags: CiFlags) -> Result<(), String> {
-    type Step = (&'static str, fn() -> Result<(), String>);
-    let tests: Step = if flags.nextest && flags.with_gpu {
+    let steps = ci_steps(flags);
+    println!(
+        "== ci step 1/{}: cargo metadata --locked --format-version 1",
+        steps.len() + 1
+    );
+    check_lockfile()?;
+    for (index, (name, step)) in steps.iter().enumerate() {
+        println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
+        step().map_err(|e| {
+            format!(
+                "{e}\nci: step {} ({name}) failed; fix it and run `cargo xtask ci` again.",
+                index + 2
+            )
+        })?;
+    }
+
+    println!("ci: all steps passed");
+    Ok(())
+}
+
+/// One step of [`ci_steps`]: its name and what it runs.
+type CiStep = (&'static str, fn() -> Result<(), String>);
+
+/// The steps of [`run_ci`], in order: their names are what the gate proof's log says, and
+/// [`workflows`] keeps the last one equal to ci.yml's job `quick`.
+fn ci_steps(flags: CiFlags) -> Vec<CiStep> {
+    let tests: CiStep = if flags.nextest && flags.with_gpu {
         (
             "cargo nextest run --workspace --profile gate and doc tests",
             || run_nextest(true),
@@ -364,7 +422,7 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
             gpu_tests::run_without_gpu,
         )
     };
-    let steps: [Step; 5] = [
+    let steps: [CiStep; 6] = [
         ("cargo fmt --all --check", || {
             run_cargo(&["fmt", "--all", "--check"])
         }),
@@ -375,24 +433,9 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
         tests,
         ("cargo xtask layers", run_layers),
         ("cargo xtask wasm", run_wasm),
+        (WINDOWS_STEP, run_windows),
     ];
-    println!(
-        "== ci step 1/{}: cargo metadata --locked --format-version 1",
-        steps.len() + 1
-    );
-    check_lockfile()?;
-    for (index, (name, step)) in steps.iter().enumerate() {
-        println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
-        step().map_err(|e| {
-            format!(
-                "{e}\nci: step {} ({name}) failed; fix it and run `cargo xtask ci` again.",
-                index + 2
-            )
-        })?;
-    }
-
-    println!("ci: all steps passed");
-    Ok(())
+    steps.to_vec()
 }
 
 #[cfg(test)]
