@@ -2,6 +2,8 @@
 //! release's games, checked and printed, what the command line refuses before it reads a
 //! file or asks cargo anything, and a `gamecraft-cli` older than the tree, refused.
 
+// Only under unix: the stand-in for cargo is a shell script, a program by its permission bits.
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

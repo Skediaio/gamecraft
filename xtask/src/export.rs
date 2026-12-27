@@ -1804,7 +1804,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // The other spelling of a folder here is a symbolic link, made with no privilege on unix
+    // only.
     #[test]
+    #[cfg(unix)]
     fn an_out_that_reaches_the_project_through_another_spelling_is_still_inside_it() {
         // A folder has spellings that are not its own: through a link on Unix, and on Windows
         // the plain one beside the verbatim path (`\\?\D:\...`) that `canonicalize` answers.
@@ -1903,7 +1906,10 @@ mod tests {
         );
     }
 
+    // AppRun is a shell script, a program by its permission bits, run beside shell stand-ins
+    // for the programs: unix only.
     #[test]
+    #[cfg(unix)]
     fn cli_alone_opens_the_project_the_marker_names() {
         // The script runs as the AppImage runs it: beside a marker and two stand-ins for the
         // programs, which write their arguments down.
@@ -1946,7 +1952,7 @@ mod tests {
                 .env("APPDIR", &here)
                 .env("XDG_STATE_HOME", dir.join("state"))
                 .current_dir(&dir);
-            crate::appimage::output_again_while_busy(&mut command)
+            crate::appimage::output_again_while_busy(&mut command).unwrap()
         };
         let wrote = || std::fs::read_to_string(dir.join("args.txt")).unwrap();
 

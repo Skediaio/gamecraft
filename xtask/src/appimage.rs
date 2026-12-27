@@ -747,11 +747,11 @@ fn link(_link: &Path, _target: &str) -> Result<(), String> {
 
 /// How many times more [`output_again_while_busy`] starts the program again while the system
 /// says it is busy: with [`BUSY_WAIT`] between two tries, at most a second.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 const BUSY_TRIES: u32 = 100;
 
 /// How long [`output_again_while_busy`] waits between two tries.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Runs `command` for a test and gives its output, again while the system says the program is
@@ -759,9 +759,14 @@ const BUSY_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
 /// child for a moment after the writing thread closed it, and in that moment the script a test
 /// wrote refuses to run (`Text file busy`, ETXTBSY): the system's moment, not the script's. At
 /// most a second is waited for it ([`BUSY_TRIES`] of [`BUSY_WAIT`]); what is still busy then is
-/// the error, as any other failure to start is.
-#[cfg(test)]
-pub(crate) fn output_again_while_busy(command: &mut Command) -> std::process::Output {
+/// the error, as any other failure to start is: a test unwraps it where it stands, for clippy
+/// allows `unwrap` in a test only, and does not know `all(test, unix)` for one. Only under
+/// unix: the file held busy is a shell script, a program by its permission bits there, and only
+/// a unix kernel answers `Text file busy`.
+#[cfg(all(test, unix))]
+pub(crate) fn output_again_while_busy(
+    command: &mut Command,
+) -> std::io::Result<std::process::Output> {
     let mut tries = 0;
     loop {
         match command.output() {
@@ -769,7 +774,7 @@ pub(crate) fn output_again_while_busy(command: &mut Command) -> std::process::Ou
                 tries += 1;
                 std::thread::sleep(BUSY_WAIT);
             }
-            result => return result.unwrap(),
+            result => return result,
         }
     }
 }
@@ -777,9 +782,9 @@ pub(crate) fn output_again_while_busy(command: &mut Command) -> std::process::Ou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
-    /// [`output_again_while_busy`], as the tests below call it.
+    /// [`output_again_while_busy`], as the tests below call it (all of them under unix).
+    #[cfg(unix)]
     use super::output_again_while_busy as output;
 
     /// The command line, as the binary gets it.
@@ -787,13 +792,18 @@ mod tests {
         main(args.iter().map(|arg| (*arg).to_owned()))
     }
 
-    /// Writes an executable shell script.
+    /// Writes an executable shell script: under unix only, where a file is a program by its
+    /// permission bits and a script starts from its `#!` line (Windows has neither).
+    #[cfg(unix)]
     fn script(path: &Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
         fs::write(path, text).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    // `Text file busy` is a unix kernel's answer for a program held open for writing: unix only.
     #[test]
+    #[cfg(unix)]
     fn a_script_runs_once_the_child_that_holds_it_busy_lets_go() {
         // Another execution context holds the script open for writing, as a forked child of
         // another test thread does for a moment after the script was written and closed:
@@ -817,7 +827,7 @@ mod tests {
         });
         give.send(held).unwrap();
         let started = std::time::Instant::now();
-        let out = output(&mut Command::new(&run));
+        let out = output(&mut Command::new(&run)).unwrap();
         assert!(
             started.elapsed() >= std::time::Duration::from_millis(100),
             "it did not wait for the holder"
@@ -830,7 +840,9 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n");
     }
 
+    // AppRun is a shell script, run beside a stand-in for zenity found on `PATH`: unix only.
     #[test]
+    #[cfg(unix)]
     fn a_window_that_cannot_start_without_a_terminal_says_so_in_a_dialog() {
         // The AppImage as a file manager starts it: no terminal on stderr. The window is a
         // stand-in that fails as the loader does when the system's glibc is too old, and
@@ -862,7 +874,8 @@ mod tests {
             std::process::Command::new(&run)
                 .env("PATH", path)
                 .env("XDG_STATE_HOME", temp.0.join("state")),
-        );
+        )
+        .unwrap();
         assert_eq!(
             out.status.code(),
             Some(127),
@@ -879,7 +892,9 @@ mod tests {
         assert!(log.contains("GLIBC_2.43 not found"), "{log}");
     }
 
+    // AppRun is a shell script, a program by its permission bits: unix only.
     #[test]
+    #[cfg(unix)]
     fn a_window_that_ends_well_shows_no_dialog_and_a_name_is_quoted() {
         let temp = Temp::new("no-dialog");
         let here = temp.0.join("AppDir");
@@ -910,7 +925,8 @@ mod tests {
             std::process::Command::new(&run)
                 .env("PATH", path)
                 .env("XDG_STATE_HOME", temp.0.join("state")),
-        );
+        )
+        .unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -991,8 +1007,11 @@ mod tests {
         }
     }
 
+    // An AppDir carries unix permission bits and a `.DirIcon` that is a symbolic link: unix only.
     #[test]
+    #[cfg(unix)]
     fn the_appdir_holds_the_window_the_cli_the_launcher_the_desktop_file_and_the_icon() {
+        use std::os::unix::fs::PermissionsExt;
         let temp = Temp::new("appdir");
         let release = temp.path().join("release");
         fs::create_dir_all(&release).unwrap();

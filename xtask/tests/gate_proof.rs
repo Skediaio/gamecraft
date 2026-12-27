@@ -3,6 +3,9 @@
 //! each way a proof can be wrong, `publish` with a local bare repository as the origin, and the
 //! script of the release's `proof` job on a good, a missing, another tree's and a broken proof.
 
+// Only under unix: the stand-ins for cargo, rustc and `cargo xtask` are shell scripts, programs
+// by their permission bits, and every step of a proof runs through `sh`.
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
