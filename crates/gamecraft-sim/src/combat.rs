@@ -795,6 +795,10 @@ pub(crate) struct Field<'a> {
     /// Where the mounts stand, by vehicle and seat ([`crate::mounts`]): a zone that hangs
     /// under a mount's node ([`gamecraft_world::VehicleZone::on`]) is turned as its mount is.
     pub(crate) mounts: &'a BTreeMap<crate::mounts::MountAt, crate::mounts::MountState>,
+    /// The health of the vehicles' zones, where a round in flight reads it ([`ZoneHealth`]):
+    /// an opening shot out is a hole. `None` where no round meets a zone (a shot being made,
+    /// a test): every zone stands as the document has it.
+    pub(crate) zone_health: Option<&'a dyn ZoneHealth>,
     /// The plant species the engine handed over ([`crate::Sim::set_plant_species`]): the trunk
     /// a round meets of a standing plant that has one, health or no health ([`standing_trunk`]).
     /// Empty for a simulation on its own, whose rounds then pass through every plant.
@@ -1417,6 +1421,7 @@ pub(crate) fn fly(
                     bodies: &*bodies,
                     zoned,
                     mounts,
+                    zone_health: Some(&*zones),
                     plants,
                     down,
                 },
@@ -1951,6 +1956,7 @@ mod cells_tests {
                         bodies: &bodies,
                         zoned: &zoned,
                         mounts: &BTreeMap::new(),
+                        zone_health: None,
                         plants: &no_plants,
                         down: &down,
                     };
