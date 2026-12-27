@@ -11,13 +11,19 @@
 //!   of the far side or into whatever is behind.
 //! - **An opening in a wall (2026-12-27).** A zone may say `opens`, the name of another zone of
 //!   the vehicle whose wall it is an opening in ([`VehicleZone::opens`]): a windscreen in a
-//!   cab's wall, a port in a gun shield. Where a round crosses a face of the wall at a point
-//!   that lies in the opening's box, and the opening lies within [`OPENING_IN_WALL_M`] of that
-//!   face, the wall's armour is not paid; the opening's own is, once, whichever way the round
-//!   goes, in or out ([`in_opening`], [`next`], [`meet`]). An opening is hollow whatever its
-//!   `part`: the round goes on into the zone behind with what it has left. Outside the opening
-//!   the wall is what it was, right up to the edge. An opening that is shot out keeps its
-//!   place as a hole: a round through it pays nothing, and nothing of the wall.
+//!   cab's wall, a port in a gun shield. The wall's armour is not paid where two things hold
+//!   of a face the round crosses: the point lies in the opening's box (within
+//!   [`OPENING_IN_WALL_M`] of the face, flush, a hair proud or sunk in it), and the round's own
+//!   line meets that box within the wall, no further along its path than the slant makes of
+//!   [`OPENING_IN_WALL_M`] ([`in_opening`], [`next`], [`meet`]). The opening's own armour is
+//!   paid, once, whichever way the round goes, in or out. The footprint alone is not enough:
+//!   a slanted round that crosses the face within it and misses the glass pays the wall, and
+//!   so does a round from the side that meets the strip of a side wall beside the pane's
+//!   thickness; else every slanted round went in for nothing, a slit round every windscreen.
+//!   An opening is hollow whatever its `part`: the round goes on into the zone behind with
+//!   what it has left. Outside the opening the wall is what it was, right up to the edge. An
+//!   opening that is shot out keeps its place as a hole, for exactly the lines that went
+//!   through the glass: a round through it pays nothing, and nothing of the wall.
 //! - **The rule of the armour.** A round meets the armour of the face it enters, thicker along
 //!   its path as the path is more oblique: `armour_mm / cos(angle)` ([`armour_along_mm`]). It
 //!   goes through what its card lets at its speed: `penetration_mm x (speed / ref)^2`
@@ -842,11 +848,26 @@ fn opens_a_zone(face: &Face<'_>) -> bool {
         .is_some_and(|zone| zone.opens.is_some())
 }
 
-/// Whether the face of the wall `wall` of the vehicle `id` whose outward normal is `normal`
-/// is crossed in an opening at `point`: one of the zones that open that wall has its box on
-/// the face's normal through the point, within [`OPENING_IN_WALL_M`] of the face on either
-/// side, as the mount it hangs under turned it ([`cut_of`]). Outside the opening the wall is
-/// what it is, right up to the edge.
+/// Whether the face of the wall `wall` of the vehicle `id`, whose outward normal is `normal`,
+/// crossed at `point` by the round that flies along the unit `dir`, is crossed in an
+/// opening. Two things must hold, and both do for a pane flush with the wall, a hair proud
+/// of it or sunk in it by a hand's width:
+///
+/// - The point lies in the opening: one of the zones that open that wall has its box on the
+///   face's normal through the point, within [`OPENING_IN_WALL_M`] of the face on either
+///   side, as the mount it hangs under turned it ([`cut_of`]).
+/// - The round's own line meets that opening's box within the wall: from the point, forward
+///   or back, no further along the round's path than the slant makes of [`OPENING_IN_WALL_M`],
+///   that is [`OPENING_IN_WALL_M`] / cos(angle between the path and the face's normal).
+///
+/// The footprint alone is not enough: a slanted round that crosses the face within it and
+/// misses the glass, as the glass is sunk and the round passes beside its edge, pays the
+/// wall, and so does a round from the side that meets the strip of a side wall beside the
+/// pane's thickness. Else the wall would be free armour for every slanted round, a slit
+/// round every windscreen. And the line alone is not enough either: a round that leaves a
+/// pane standing proud of the wall through its side crosses the wall's plane beside the
+/// pane, where the wall is whole, and pays it. Outside the opening the wall is what it is,
+/// right up to the edge.
 fn in_opening(
     field: &Field<'_>,
     id: EntityId,
@@ -854,6 +875,7 @@ fn in_opening(
     wall: &VehicleZone,
     point: [f64; 3],
     normal: [f64; 3],
+    dir: [f64; 3],
 ) -> bool {
     let Some(vehicle) = entity.vehicle() else {
         return false;
@@ -864,10 +886,26 @@ fn in_opening(
         .filter(|opening| opening.opens.as_deref() == Some(wall.name.as_str()))
         .any(|opening| {
             let turned = turned_of(id, vehicle, opening, field.mounts);
-            let from = ray::along(point, normal, OPENING_IN_WALL_M);
+            // The point lies in the opening: its box on the face's normal through the point.
             let back = [-normal[0], -normal[1], -normal[2]];
-            cut_of(field.world, entity, opening, turned, from, back)
-                .is_some_and(|cut| cut.hit.distance_m <= 2.0 * OPENING_IN_WALL_M)
+            let from = ray::along(point, normal, OPENING_IN_WALL_M);
+            let on_the_normal = cut_of(field.world, entity, opening, turned, from, back)
+                .is_some_and(|cut| cut.hit.distance_m <= 2.0 * OPENING_IN_WALL_M);
+            if !on_the_normal {
+                return false;
+            }
+            // And the round's own line meets it within the wall, forward or back.
+            let cos = (dir[0] * normal[0] + dir[1] * normal[1] + dir[2] * normal[2]).abs();
+            if !(cos.is_finite() && cos >= COS_MIN) {
+                return false;
+            }
+            let reach = OPENING_IN_WALL_M / cos;
+            let back = [-dir[0], -dir[1], -dir[2]];
+            // Forward from the point, and back from a point as far before it as the slant
+            // allows: the opening lies between the two.
+            let from = ray::along(point, back, reach);
+            cut_of(field.world, entity, opening, turned, from, dir)
+                .is_some_and(|cut| cut.hit.distance_m <= 2.0 * reach)
         })
 }
 
@@ -967,7 +1005,15 @@ pub(crate) fn next<'a>(
             .and_then(|vehicle| vehicle.zones.get(face.zone))
         && wall.opens.is_none()
     {
-        face.opening = in_opening(field, face.vehicle, face.entity, wall, crossed, face.normal);
+        face.opening = in_opening(
+            field,
+            face.vehicle,
+            face.entity,
+            wall,
+            crossed,
+            face.normal,
+            dir,
+        );
     }
     Some(face)
 }
@@ -2197,9 +2243,10 @@ mod tests {
 
     /// What a round with a card of `card_mm` meets from `o` along the unit `d`, by hand, and
     /// whether its flight ends in the truck. The cab's front wall is not paid where the round
-    /// crosses it within the glass's footprint and the glass lies within
-    /// [`OPENING_IN_WALL_M`] of the wall's plane; a glass flush with the wall is met first.
-    /// `Err` where the ray comes too near the glass's edge to say.
+    /// crosses it within the glass's footprint (the glass within [`OPENING_IN_WALL_M`] of
+    /// the wall's plane) and its own line meets the glass within the wall, no further along
+    /// its path than the slant makes of [`OPENING_IN_WALL_M`]; a glass flush with the wall is
+    /// met first. `Err` where the ray comes too near the glass's edge to say.
     fn by_hand(o: [f64; 3], d: [f64; 3], sunk: f64, card_mm: f64) -> Result<ByHand, &'static str> {
         let glass = glass(sunk);
         let at = |t: f64| [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
@@ -2260,7 +2307,11 @@ mod tests {
                 )
             };
             let p = at(t);
-            // The footprint is the glass's, on the face of the wall it is in.
+            // A hole where the round crosses the front wall within the glass's footprint and
+            // its own line meets the glass within the wall: within what the slant makes of
+            // OPENING_IN_WALL_M along its path, forward or back from the face. A round that
+            // crosses within the footprint and misses the glass pays the wall.
+            let reach = OPENING_IN_WALL_M / d[2].abs().max(COS_MIN);
             let hole = is_cab
                 && a == 2
                 && p[0] >= glass[0][0]
@@ -2268,7 +2319,11 @@ mod tests {
                 && p[1] >= glass[0][1]
                 && p[1] <= glass[1][1]
                 && glass[0][2] <= CAB[0][2] + OPENING_IN_WALL_M
-                && glass[1][2] >= CAB[0][2] - OPENING_IN_WALL_M;
+                && glass[1][2] >= CAB[0][2] - OPENING_IN_WALL_M
+                && pane.is_some_and(|(enter, leave)| {
+                    let t_glass = enter.map_or(leave, |(t, _)| t);
+                    (t_glass - t).abs() <= reach
+                });
             // A hole never bounces; a wall bounces when the angle between its path and the
             // face is below the zone's default `ricochet_deg` (the zones say nothing else).
             let angle_deg = d[a].abs().pasin().to_degrees();
@@ -2345,6 +2400,7 @@ mod tests {
         use gamecraft_math::Rng;
         let mut rng = Rng::new(2026_1227);
         let (mut checked, mut too_close) = (0usize, 0usize);
+        let mut free = 0usize;
         let mut wrong = Vec::new();
         let index = SpatialIndex::new();
         let no_bodies: BTreeMap<EntityId, crate::Body> = BTreeMap::new();
@@ -2453,6 +2509,18 @@ mod tests {
                     if taken.len() != paid.iter().filter(|paid| **paid).count() {
                         wrong.push(format!("{case}: took off {taken:?}"));
                     }
+                    // A round that went in through the cab's wall as through a hole and went
+                    // on, having paid nothing at all, is free armour: counted, and 0. A round
+                    // that ended in the wall or in the glass paid by stopping there, with all it
+                    // had, and a round from within pays nothing on its way out, as the cabin's
+                    // rule is.
+                    let into_cab = got
+                        .iter()
+                        .any(|(zone, outcome, _)| *zone == "cab" && *outcome == "Through");
+                    if into_cab && !ended && !got.iter().any(|(_, _, paid)| *paid) {
+                        free += 1;
+                        wrong.push(format!("{case}: into the cab and paid nothing"));
+                    }
                 }
             }
         }
@@ -2461,5 +2529,6 @@ mod tests {
             checked > 3000,
             "{checked} rays checked, {too_close} too near an edge to say"
         );
+        assert_eq!(free, 0, "a round into the cab paid nothing");
     }
 }

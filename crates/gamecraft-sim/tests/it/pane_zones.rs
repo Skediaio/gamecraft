@@ -974,6 +974,267 @@ fn a_slanted_round_through_a_proud_windscreen_that_crosses_the_wall_beside_it_pa
     }
 }
 
+/// How far into the cab's front face a round that passes the sunk pane aslant crosses it:
+/// 8 mm within the footprint of the glass (x = 0.5), so that it passes the glass itself,
+/// 3 cm further in, `PASS_AT_GLASS` beside its edge, without touching it.
+const PASS_X_AT_WALL: f64 = 0.492;
+
+/// Where the round that passes the sunk pane aslant (20 degrees) is when it comes to the
+/// depth of the glass's back: beside the glass's edge, never in it.
+fn pass_x_at_glass(sunk: f64) -> f64 {
+    PASS_X_AT_WALL + sunk * deg_to_rad(SLANT_DEG).ptan()
+}
+
+#[test]
+fn a_sunk_windscreen_passed_aslant_is_the_wall_paid_once() {
+    // A round 20 degrees aslant crosses the cab's front face 8 mm within the footprint of
+    // the glass, which is sunk 3 cm into the wall, and passes it 3 mm beside its edge: it
+    // never touches the glass. The wall is whole on its line, and is paid once, as any wall
+    // is; the glass is not touched. Before, the footprint alone made the wall a hole: free
+    // armour for every slanted round, a slit round every windscreen.
+    let sunk = 0.03;
+    let at_glass = pass_x_at_glass(sunk);
+    assert!(
+        at_glass > 0.5 && at_glass < 0.505,
+        "beside the glass, not in it: {at_glass}"
+    );
+    let yaw = SOUTH + SLANT_DEG;
+    let (mut sim, car) = scene(zones(sunk), false, |w, base| {
+        gun_at(
+            w,
+            "slip",
+            base,
+            heavy(0.0),
+            [PASS_X_AT_WALL, PANE_Y],
+            CAB_FRONT_Z,
+            (yaw, 0.0),
+        );
+    });
+    let slip = named(&sim, "slip");
+    let events = shoot(&mut sim, slip, yaw, 0.0);
+    assert_eq!(
+        mets(&events),
+        vec![paid("cab")],
+        "the wall is paid once: {:?}",
+        names(&events)
+    );
+    // Along a path 20 degrees from the wall's normal the wall is thicker, 17 / cos 20 mm,
+    // and what it costs is what that path costs.
+    let along = WALL_MM / deg_to_rad(SLANT_DEG).pcos();
+    assert!(
+        close(damage(&events, "cab"), heavy_damage_through(along), 3.0),
+        "what one slanted wall costs: {}",
+        damage(&events, "cab")
+    );
+    assert_eq!(
+        health(&sim, car, "windscreen"),
+        LASTING,
+        "the glass is not touched"
+    );
+    assert_eq!(health(&sim, car, "cab"), LASTING - damage(&events, "cab"));
+    // On through the cab and out of its back, slanting: the round does not end in the truck.
+    if let Some(end) = stop(&events) {
+        assert_ne!(end.target, Some(car), "{end:?}");
+    }
+}
+
+#[test]
+fn from_inside_out_a_sunk_windscreen_passed_aslant_is_the_cabin_s_way_out() {
+    // The same line backwards, from a muzzle inside the cab: the round passes the sunk glass
+    // beside its edge and leaves the cab through its front wall. The glass is not touched.
+    // The way out of a hollow zone is no meeting, as it is for the cabin through any of its
+    // walls (physics.md, *Vehicle damage*, 2026-12-08): a round that starts inside pays
+    // nothing to get out, through a wall of steel as through an opening it misses. What a
+    // round pays on its way in is the rule of the opening; its way out is the cabin's own.
+    let sunk = 0.03;
+    let yaw = SLANT_DEG;
+    // A muzzle 0.45 m behind the front face, on the line through (PASS_X_AT_WALL, PANE_Y)
+    // of the face: it is beside the glass's edge all along, and still inside the cab.
+    let muzzle_x = PASS_X_AT_WALL + (sunk + PANE_SIZE[2] + 0.4) * deg_to_rad(SLANT_DEG).ptan();
+    assert!(
+        muzzle_x > pass_x_at_glass(sunk) && muzzle_x < 0.7,
+        "{muzzle_x}"
+    );
+    let (mut sim, car) = scene(zones(sunk), false, |w, base| {
+        inside_gun(
+            w,
+            "inside",
+            base,
+            heavy(0.0),
+            [muzzle_x, PANE_Y, CAB_FRONT_Z + sunk + PANE_SIZE[2] + 0.4],
+        );
+    });
+    let inside = named(&sim, "inside");
+    let events = shoot(&mut sim, inside, yaw, 0.0);
+    assert_eq!(mets(&events), vec![], "{:?}", names(&events));
+    assert_eq!(health(&sim, car, "windscreen"), LASTING);
+    assert_eq!(health(&sim, car, "cab"), LASTING);
+    if let Some(end) = stop(&events) {
+        assert_ne!(end.target, Some(car), "{end:?}");
+    }
+}
+
+/// The cab with a windscreen that reaches to its very sides: as wide as the cab, sunk 3 cm
+/// into its front wall, flush with the front of the roof and the floor's line at y = 0.7.
+fn edge_zones(health: f64) -> Vec<VehicleZone> {
+    vec![
+        cab(LASTING),
+        pane_in(
+            [0.0, PANE_Y, 0.0],
+            [CAB_SIZE[0], PANE_SIZE[1], PANE_SIZE[2]],
+            CAB_FRONT_Z,
+            0.03,
+            health,
+            None,
+        ),
+    ]
+}
+
+/// A gun at the truck's right, `RANGE_M` from the cab's side wall, firing west (yaw 90,
+/// along -x), level: its round crosses the plane x = 1 of the truck's own frame (the cab's
+/// right side wall) at the depth `z` of the truck's frame, over the glass's middle
+/// (y = PANE_Y). It stands on the ground; its muzzle height is over its own position.
+fn side_gun_at(w: &mut gamecraft_world::World, base: [f64; 3], name: &str, z: f64) {
+    let launcher = heavy(0.0);
+    let d = aim_direction(90.0, 0.0);
+    let mut launcher = launcher;
+    launcher.muzzle_height_m = base[1] + PANE_Y - GROUND;
+    let at = [
+        base[0] + CAB_SIZE[0] / 2.0 - d[0] * RANGE_M,
+        GROUND,
+        base[2] + z - d[2] * RANGE_M,
+    ];
+    add_gun(w, name, at, launcher);
+}
+
+/// The depth of the middle of the sunk glass of the edge zones.
+const EDGE_GLASS_MID_Z: f64 = CAB_FRONT_Z + 0.03 + PANE_SIZE[2] / 2.0;
+/// How far behind the glass's back the round of the side wall's strip passes: clear of the
+/// turn that 17 mm of armour gives a round (2 mrad a millimetre, 34 mrad in all).
+const BESIDE_GLASS_M: f64 = 0.02;
+
+#[test]
+fn a_pane_to_the_cab_s_side_and_a_round_from_there_is_the_wall_paid_once() {
+    // The windscreen reaches to the cab's sides: the strip of each side wall that is as thick
+    // as the glass lies beside the pane's thickness. A round from the right crosses that strip
+    // behind the glass and goes on into the cab without touching the glass: the side wall is
+    // paid once, as any wall is. Before, the footprint alone made a hole of
+    // that strip: free armour from the side, wherever a pane reaches to the edge of its wall.
+    let (mut sim, car) = scene(edge_zones(LASTING), false, |w, base| {
+        side_gun_at(
+            w,
+            base,
+            "behind",
+            EDGE_GLASS_MID_Z + PANE_SIZE[2] / 2.0 + BESIDE_GLASS_M,
+        );
+    });
+    let behind = named(&sim, "behind");
+    let events = shoot(&mut sim, behind, 90.0, 0.0);
+    let got = mets(&events);
+    // The wall is paid once, and first: the strip beside the glass is no hole. The round,
+    // turned by the armour, may graze the glass's back as it goes on: a ricochet, that pays
+    // nothing more.
+    assert_eq!(got.first(), Some(&paid("cab")), "{:?}", names(&events));
+    assert_eq!(
+        got.iter().filter(|met| met.zone == "cab").count(),
+        1,
+        "{:?}",
+        names(&events)
+    );
+    assert!(!got.iter().any(|met| met.zone == "windscreen" && met.paid));
+    let taken = damage(&events, "cab");
+    assert!(
+        close(taken, heavy_damage_through(WALL_MM), 3.0),
+        "what one wall costs: {taken}"
+    );
+    assert_eq!(health(&sim, car, "windscreen"), LASTING);
+    assert_eq!(health(&sim, car, "cab"), LASTING - taken);
+}
+
+#[test]
+fn a_pane_to_the_cab_s_side_met_in_its_thickness_is_the_glass_paid_once() {
+    // The same round from the right, through the middle of the glass's thickness. The pane's
+    // side is on the cab's side wall, a face the two share, and the opening wins it as a
+    // flush pane does: the glass is met first and paid along its thickness, 17 mm of it,
+    // once; the wall behind it is crossed in the opening, for nothing. A pane to the edge of
+    // its wall is a pane there as anywhere else, not a hole beside the glass.
+    let (mut sim, car) = scene(edge_zones(LASTING), false, |w, base| {
+        side_gun_at(w, base, "through", EDGE_GLASS_MID_Z);
+    });
+    let through = named(&sim, "through");
+    let events = shoot(&mut sim, through, 90.0, 0.0);
+    assert_eq!(
+        mets(&events),
+        vec![paid("windscreen"), hole("cab")],
+        "{:?}",
+        names(&events)
+    );
+    let taken = damage(&events, "windscreen");
+    assert!(
+        close(taken, heavy_damage_through(PANE_SIZE[2] * 1000.0), 3.0),
+        "along its thickness: {taken}"
+    );
+    assert_eq!(health(&sim, car, "windscreen"), LASTING - taken);
+    assert_eq!(health(&sim, car, "cab"), LASTING, "the wall is not paid");
+    // On through the cab, and out of its far side.
+    if let Some(end) = stop(&events) {
+        assert_ne!(end.target, Some(car), "{end:?}");
+    }
+}
+
+#[test]
+fn a_pane_to_the_cab_s_side_shot_out_is_a_hole_for_the_glass_and_no_hole_in_the_side_wall() {
+    // The pane shot out from the front is a hole for exactly the lines that went through the
+    // glass. The side wall beside its thickness is whole: the same round from the right,
+    // behind the glass, is paid the wall once, as with the glass in.
+    let (mut sim, car) = scene(edge_zones(100.0), false, |w, base| {
+        front_gun(w, "front", base, heavy(0.0), 0.0, PANE_Y);
+        side_gun_at(
+            w,
+            base,
+            "behind",
+            EDGE_GLASS_MID_Z + PANE_SIZE[2] / 2.0 + BESIDE_GLASS_M,
+        );
+    });
+    let front = named(&sim, "front");
+    let events = shoot(&mut sim, front, SOUTH, 0.0);
+    // The pane is sunk 3 cm: the front wall is crossed in it, for nothing, then the glass.
+    assert_eq!(
+        mets(&events),
+        vec![hole("cab"), paid("windscreen")],
+        "{:?}",
+        names(&events)
+    );
+    assert_eq!(health(&sim, car, "windscreen"), 0.0, "shot out");
+    let cab_whole = health(&sim, car, "cab");
+    let behind = named(&sim, "behind");
+    let events = shoot(&mut sim, behind, 90.0, 0.0);
+    let got = mets(&events);
+    // The hole is where the glass was, and the round, turned by the wall, goes on through
+    // it for nothing. The side wall beside its thickness is whole, and paid once.
+    assert_eq!(got.first(), Some(&paid("cab")), "{:?}", names(&events));
+    assert_eq!(got.iter().filter(|met| met.zone == "cab").count(), 1);
+    assert!(!got.iter().any(|met| met.zone == "windscreen" && met.paid));
+    let taken = damage(&events, "cab");
+    assert!(close(taken, heavy_damage_through(WALL_MM), 3.0), "{taken}");
+    assert_eq!(health(&sim, car, "cab"), cab_whole - taken);
+    // Mended, the glass is back and the side wall is a wall still.
+    assert_eq!(
+        sim.repair_vehicle(car, Some(1)).unwrap(),
+        vec!["windscreen"]
+    );
+    let behind = named(&sim, "behind");
+    let events = shoot(&mut sim, behind, 90.0, 0.0);
+    let got = mets(&events);
+    assert_eq!(got.first(), Some(&paid("cab")), "{:?}", names(&events));
+    assert!(!got.iter().any(|met| met.zone == "windscreen" && met.paid));
+    assert_eq!(
+        health(&sim, car, "windscreen"),
+        100.0,
+        "the strip beside the glass is no glass to pay"
+    );
+}
+
 /// An input record that looks at `yaw_deg` and `pitch_deg`.
 fn look(yaw_deg: f64, pitch_deg: f64) -> Input {
     Input {
@@ -1203,16 +1464,31 @@ fn oracle(
             return Err("the round crosses the wall too near the glass");
         }
     }
-    // In the opening where the face is the front wall's and the glass is there: its
-    // footprint holds the point, and its box lies within a hand's width of the wall's plane.
-    let in_opening = |p: [f64; 3], axis: usize| {
-        axis == 2
-            && p[0] >= pane[0][0]
+    // In the opening where the face is the front wall's and the round's own line meets the
+    // glass within the wall: the point where it crosses the face lies in the glass's
+    // footprint, and the line, from there forward or back, comes into the glass's box within
+    // `OPENING_NEAR_WALL_M` of the face along its path (what the slant makes of it: a round
+    // at `angle` to the face's normal travels that far through the wall). A round that
+    // crosses the face within the footprint and misses the glass pays the wall.
+    let in_opening = |p: [f64; 3], t_wall: f64, axis: usize| {
+        if axis != 2 {
+            return false;
+        }
+        let within = p[0] >= pane[0][0]
             && p[0] <= pane[1][0]
             && p[1] >= pane[0][1]
             && p[1] <= pane[1][1]
             && pane[0][2] <= cab[0][2] + OPENING_NEAR_WALL_M
-            && pane[1][2] >= cab[0][2] - OPENING_NEAR_WALL_M
+            && pane[1][2] >= cab[0][2] - OPENING_NEAR_WALL_M;
+        let within_reach = |t: f64| {
+            let reach = OPENING_NEAR_WALL_M / d[2].abs().max(0.02);
+            (t - t_wall).abs() <= reach
+        };
+        within
+            && pane_slab.is_some_and(|(entry, leave)| {
+                let t_glass = entry.map_or(leave, |(t, _)| t);
+                within_reach(t_glass)
+            })
     };
     // What the round comes into first along its way, with the axis of the face it enters by;
     // a glass flush with the wall is met first where the two are as far.
@@ -1235,7 +1511,7 @@ fn oracle(
         // the face: the angle between them, in degrees.
         let angle_deg = d[axis].abs().pasin().to_degrees();
         if is_cab {
-            if in_opening(at(t), axis) {
+            if in_opening(at(t), t, axis) {
                 met.push(hole("cab"));
             } else if angle_deg < RICOCHET_DEG {
                 met.push(ricochet);
@@ -1306,6 +1582,7 @@ fn over_a_sweep_of_seeded_rounds_the_walk_meets_what_the_two_boxes_say_by_hand()
     let mut rng = Rng::new(2026_1227);
     let (mut checked, mut too_close) = (0usize, 0usize);
     let mut wrong = Vec::new();
+    let mut free = 0usize;
     let rounds = 40;
     for sunk in [0.0, 0.01, 0.03] {
         for heavy_round in [true, false] {
@@ -1368,11 +1645,16 @@ fn over_a_sweep_of_seeded_rounds_the_walk_meets_what_the_two_boxes_say_by_hand()
                             "{case}: the cab is crossed in the opening and paid"
                         ));
                     }
-                    // Never none: a round from outside that comes into the cab through its
-                    // front wall met a zone there, the glass or the wall.
-                    let reaches_wall = ray.from[2] < CAB_FRONT_Z && ray.dir[2] > 0.0;
-                    if reaches_wall && got.is_empty() {
-                        wrong.push(format!("{case}: into the cab and met nothing"));
+                    // Never none: a round from outside that came through the cab's front wall
+                    // into the cab paid for it, the glass or the wall. A round that went in
+                    // through the wall as through a hole and went on, having paid nothing at
+                    // all, is free armour: counted, and 0. A round that ended in the wall or
+                    // in the glass paid by stopping there, with all it had.
+                    let into_cab = got.iter().any(|m| m.zone == "cab" && !m.paid);
+                    let ended = stop(&events).is_some();
+                    if into_cab && !ended && !got.iter().any(|m| m.paid) {
+                        free += 1;
+                        wrong.push(format!("{case}: into the cab and paid nothing"));
                     }
                 }
             }
@@ -1383,4 +1665,5 @@ fn over_a_sweep_of_seeded_rounds_the_walk_meets_what_the_two_boxes_say_by_hand()
         checked > 350,
         "{checked} rounds checked of 480, {too_close} too close to call"
     );
+    assert_eq!(free, 0, "a round into the cab paid nothing");
 }
