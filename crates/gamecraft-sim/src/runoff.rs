@@ -182,6 +182,49 @@ impl PartialEq for Beside {
     }
 }
 
+/// The step's own arrays, kept from step to step so that a step allocates nothing: the cells
+/// in the order of their index, what each holds, and the places in that order of the four
+/// cells beside it. [`Arrays::kept`] says whether they are the layer's cells as the map of
+/// cells holds them. Then a step takes them as they are, reads again only the cells given to
+/// since ([`Arrays::touched`]), and neither copies the map out nor finds the neighbours
+/// again: a layer at its cap under rain, where every step moves the water and never a cell,
+/// was copied out and linked afresh at every step. Whatever else changes the cells, their
+/// ground or what they keep of their faces lets them go.
+///
+/// Derived, and no part of the state ([`Beside`]): never hashed, never written to a document
+/// or sent, and equal to every other. A copy of a layer takes them along as they are.
+#[derive(Clone, Debug, Default)]
+struct Arrays {
+    /// Whether `order` and `lives` are the layer's cells, in the order of their index and as
+    /// the map holds them, and `around` the places of their neighbours.
+    kept: bool,
+    /// The cells of the step, in the order of their index.
+    order: Vec<[i64; 2]>,
+    /// The cells as they stand, in the order of `order`: as the map holds them between
+    /// steps, and as they stood at the start of the flow while it runs.
+    lives: Vec<Live>,
+    /// For each of `order`, the places in it of the four cells beside it ([`FACES`],
+    /// [`NO_CELL`] where the layer holds none).
+    around: Vec<[u32; 4]>,
+    /// Whether the flow looks at each of `order`: the cell holds the film or more, or a cell
+    /// beside it does.
+    flowing: Vec<bool>,
+    /// The cells the sources, the rain, a pour or the document gave to since the arrays
+    /// were last taken, whose water is read again.
+    touched: Vec<[i64; 2]>,
+    /// The cells the last step left with neither water nor soak: they left the layer.
+    gone: Vec<[i64; 2]>,
+    /// The cells the flow of the step makes, as the layer will hold them, without water: a
+    /// flux that makes one names its place here ([`FlowTo::Made`]), so that a flux is small.
+    fresh: Vec<([i64; 2], Live)>,
+}
+
+impl PartialEq for Arrays {
+    fn eq(&self, _: &Arrays) -> bool {
+        true
+    }
+}
+
 /// The four faces of a cell, in the order the step looks at them: west, east, north, south,
 /// as the step to the cell beside.
 const FACES: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
@@ -228,11 +271,14 @@ pub struct Work {
     /// its height, whether it is on the terrain and whether a water stands over it.
     pub probes: usize,
     /// The cells the flow looked at: that hold the film or more ([`FILM_M`]), or lie beside
-    /// one that does. Only they can give over a face or be given to.
+    /// one that does. Only they can give over a face or be given to; the flow does not look
+    /// at the others, which the soak and the dry still take.
     pub flowed: usize,
     /// How many cells the step went through in its passes over the whole layer: copied out
-    /// of the map of cells into the step's arrays, their neighbours found, written back, and
-    /// gone through at the end for the empty ones to leave.
+    /// of the map of cells into the step's arrays, their neighbours found, and written back
+    /// from the copy they soak and dry in. A layer at rest in its cells, where nothing makes
+    /// or empties one, is gone through once; the cells given to since are looked up one by
+    /// one ([`Work::lookups`]) and are no pass.
     pub passes: usize,
 }
 
@@ -322,21 +368,15 @@ pub struct Runoff {
     cells: BTreeMap<[i64; 2], Live>,
     /// The sources of the running world, in id order: the entity and its rate.
     sources: Vec<(EntityId, f64)>,
-    /// The cells of the step, in the order of their index: reused from step to step so the
-    /// step allocates nothing.
-    order: Vec<[i64; 2]>,
     /// The flow's transfers of the step, in the order they were found, and what each cell of
-    /// `order` would give over its faces and then has left to give: empty between steps, and
-    /// reused from step to step so the step allocates nothing.
+    /// the step's order of cells would give over its faces and then has left to give: empty
+    /// between steps, and reused from step to step so the step allocates nothing.
     fluxes: Vec<Flux>,
     demand: Vec<f64>,
     left: Vec<f64>,
-    /// The cells of the step as they stand, in the step's order, and for each the places in
-    /// that order of the four cells beside it ([`FACES`], [`NO_CELL`] where the layer holds
-    /// none): the step works on these and asks the map of cells for nothing. Empty between
-    /// steps, reused from step to step.
-    lives: Vec<Live>,
-    around: Vec<[u32; 4]>,
+    /// The cells of the step as arrays, and what it keeps of them from one step to the next
+    /// ([`Arrays`]): the step works on these and asks the map of cells for nothing.
+    arrays: Arrays,
     /// The water the layer was given and where it went.
     ledger: Ledger,
     /// How many steps it stepped.
@@ -388,12 +428,10 @@ impl Runoff {
             store_m: settings.store_m(),
             cells: BTreeMap::new(),
             sources: Vec::new(),
-            order: Vec::new(),
             fluxes: Vec::new(),
             demand: Vec::new(),
             left: Vec::new(),
-            lives: Vec::new(),
-            around: Vec::new(),
+            arrays: Arrays::default(),
             ledger: Ledger::default(),
             steps: 0,
             rereads: 0,
@@ -526,6 +564,8 @@ impl Runoff {
         if !to_m.is_finite() || to_m <= 0.0 || to_m == self.cell_m {
             return;
         }
+        // Other cells altogether.
+        self.arrays.kept = false;
         let from_m = self.cell_m;
         let cells = std::mem::take(&mut self.cells);
         self.settings.cell_m = Some(to_m);
@@ -624,8 +664,8 @@ impl Runoff {
             return;
         }
         let (cell_m, half_m) = (self.cell_m, self.half_m);
-        // The cells to read, in the order of their index and once each: `order` between steps.
-        self.order.clear();
+        // The cells to read, in the order of their index and once each.
+        let mut order: Vec<[i64; 2]> = Vec::new();
         for rect in moved {
             let (Some(first), Some(last)) = (
                 Kept::cell_of(cell_m, rect.min[0], rect.min[1]),
@@ -671,20 +711,19 @@ impl Runoff {
             if across.saturating_mul(down) <= self.cells.len() as u64 {
                 for ix in first[0]..=last[0] {
                     for iz in first[1]..=last[1] {
-                        self.order.push([ix, iz]);
+                        order.push([ix, iz]);
                     }
                 }
             } else {
                 for (cell, _) in self.cells.range([first[0], i64::MIN]..=[last[0], i64::MAX]) {
                     if cell[1] >= first[1] && cell[1] <= last[1] {
-                        self.order.push(*cell);
+                        order.push(*cell);
                     }
                 }
             }
         }
-        self.order.sort_unstable();
-        self.order.dedup();
-        let order = std::mem::take(&mut self.order);
+        order.sort_unstable();
+        order.dedup();
         let mut spilled = 0.0;
         let mut read = 0u64;
         let mut changed = false;
@@ -708,7 +747,6 @@ impl Runoff {
                 }
             }
         }
-        self.order = order;
         self.ledger.spilled_m3 += spilled;
         self.rereads = self.rereads.saturating_add(read);
         if changed {
@@ -717,8 +755,10 @@ impl Runoff {
     }
 
     /// Lets go of what every cell keeps of the ground beside it ([`Beside`]): the next step
-    /// reads it again.
+    /// reads it again. The step's arrays go with it ([`Arrays::kept`]): they hold what the
+    /// cells kept.
     fn forget_faces(&mut self) {
+        self.arrays.kept = false;
         for live in self.cells.values_mut() {
             live.beside = Beside::default();
         }
@@ -727,8 +767,10 @@ impl Runoff {
     /// Lets go of what the cells keep of the ground beside them where the ground moved under
     /// `moved`: a face looks at the ground under the middle of the cell beside, so the cells
     /// within one cell of a rectangle forget. Where a rectangle cannot be placed on the
-    /// grid, every cell forgets.
+    /// grid, every cell forgets. The step's arrays go with what the cells forgot
+    /// ([`Arrays::kept`]).
     fn forget_faces_near(&mut self, moved: &[MovedRect]) {
+        self.arrays.kept = false;
         let cell_m = self.cell_m;
         for rect in moved {
             let (Some(first), Some(last)) = (
@@ -782,6 +824,8 @@ impl Runoff {
         {
             live.volume_m3 += volume;
             live.wetness = live.wetness.max(wetness.clamp(0.0, 1.0));
+            // The step's arrays hear of it when they are taken again ([`Arrays::touched`]).
+            self.arrays.touched.push(cell);
             return Given::Cell;
         }
         // A new cell: the ground must be there, above no water, and there must be room.
@@ -820,6 +864,7 @@ impl Runoff {
                 beside: Beside::default(),
             },
         );
+        self.arrays.kept = false;
         self.revision = self.revision.wrapping_add(1);
         Given::Cell
     }
@@ -922,6 +967,7 @@ impl Runoff {
                     live.volume_m3 += per_visit;
                     self.ledger.given_m3 += per_visit;
                     changed = true;
+                    self.arrays.touched.push(cell);
                     continue;
                 }
                 let Some(ground) = heights
@@ -939,6 +985,13 @@ impl Runoff {
                 if falls <= takes {
                     continue;
                 }
+                // The layer is full: the visit is refused, as [`Self::offer`] finds it after
+                // reading the ground here once more, which was read just above.
+                if self.cells.len() >= RUNOFF_CELLS_MAX {
+                    self.ledger.refused_m3 += per_visit;
+                    changed = true;
+                    continue;
+                }
                 changed |= self.offer(world, heights, areas, [cx, cz], per_visit);
             }
         }
@@ -950,37 +1003,85 @@ impl Runoff {
         //    receives in the step is given on in it, and the order the cells are gone through
         //    changes no number: a face between two held cells is looked at once, by the cell
         //    with the lower index, a face to ground the layer holds no cell of by the cell
-        //    beside it.
+        //    beside it; and only the faces of cells that can give or be given to are looked
+        //    at.
         let mut fluxes = std::mem::take(&mut self.fluxes);
         let mut demand = std::mem::take(&mut self.demand);
         let mut left = std::mem::take(&mut self.left);
-        let mut lives = std::mem::take(&mut self.lives);
-        let mut around = std::mem::take(&mut self.around);
+        let mut arrays = std::mem::take(&mut self.arrays);
         fluxes.clear();
         demand.clear();
         left.clear();
-        lives.clear();
+        arrays.fresh.clear();
         // The cells as they stand, in the order of their index: the step works on this copy
         // of them and reaches a neighbour by its place in the order, so that it asks the map
         // of cells for nothing (at a full layer that was a quarter of a million lookups a
-        // step). The arithmetic and its order are what they were.
-        self.order.clear();
-        for (cell, live) in &self.cells {
-            self.order.push(*cell);
-            lives.push(*live);
+        // step). Where the arrays are the layer's cells as the map holds them
+        // ([`Arrays::kept`]), they are that copy already and only the cells given to since
+        // are looked up; else the map is copied out and the neighbours found by one pass
+        // over the order. The arithmetic and its order are what they were.
+        let kept = arrays.kept && arrays.order.len() == self.cells.len();
+        if kept {
+            for cell in arrays.touched.drain(..) {
+                self.work.lookups += 1;
+                if let Some(now) = self.cells.get(&cell)
+                    && let Ok(at) = arrays.order.binary_search(&cell)
+                    && let Some(live) = arrays.lives.get_mut(at)
+                {
+                    *live = *now;
+                }
+            }
+        } else {
+            arrays.order.clear();
+            arrays.lives.clear();
+            for (cell, live) in &self.cells {
+                arrays.order.push(*cell);
+                arrays.lives.push(*live);
+            }
+            self.work.passes += arrays.order.len();
+            profile::mark("runoff: copy out");
+            neighbours(&arrays.order, &mut arrays.around);
+            self.work.passes += arrays.around.len();
         }
-        self.work.cells = self.order.len();
-        self.work.passes += self.order.len();
-        demand.resize(self.order.len(), 0.0);
-        profile::mark("runoff: copy out");
-        neighbours(&self.order, &mut around);
-        self.work.passes += around.len();
+        arrays.touched.clear();
         profile::mark("runoff: neighbours");
+        self.work.cells = arrays.order.len();
+        demand.resize(arrays.order.len(), 0.0);
         let held = self.cells.len();
         // The cells the step will add, for the cap.
         let mut new_cells = 0usize;
-        for (i, cell) in self.order.iter().copied().enumerate() {
-            let (Some(a), Some(beside)) = (lives.get(i), around.get(i).copied()) else {
+        // The cells the flow looks at ([`Work::flowed`]). A cell that holds less than the
+        // film gives nothing over any face, and is given nothing by a neighbour that holds
+        // less than the film too ([`face_volume`]): where a cell and every cell beside it
+        // hold less, none of its faces is looked at, and it only soaks and dries. After the
+        // rain a layer of films is so, cell by cell as they dry.
+        arrays.flowing.clear();
+        arrays.flowing.resize(arrays.order.len(), false);
+        for (i, live) in arrays.lives.iter().enumerate() {
+            if live.volume_m3 / area < FILM_M {
+                continue;
+            }
+            if let Some(flows) = arrays.flowing.get_mut(i) {
+                *flows = true;
+            }
+            if let Some(around) = arrays.around.get(i) {
+                for at in around {
+                    if *at == NO_CELL {
+                        continue;
+                    }
+                    if let Some(flows) = arrays.flowing.get_mut(*at as usize) {
+                        *flows = true;
+                    }
+                }
+            }
+        }
+        profile::mark("runoff: cells that can flow");
+        for (i, cell) in arrays.order.iter().copied().enumerate() {
+            if !arrays.flowing.get(i).is_some_and(|flows| *flows) {
+                continue;
+            }
+            let (Some(a), Some(beside)) = (arrays.lives.get(i), arrays.around.get(i).copied())
+            else {
                 continue;
             };
             self.work.flowed += 1;
@@ -991,7 +1092,7 @@ impl Runoff {
                 // The cell beside, where the layer holds one: its water, its ground and its
                 // roughness.
                 let b = (at != NO_CELL)
-                    .then(|| lives.get(at as usize))
+                    .then(|| arrays.lives.get(at as usize))
                     .flatten()
                     .map(|b| (b.volume_m3, b.ground_m, b.manning_n));
                 // A face between two held cells is the business of the cell with the lower
@@ -1039,10 +1140,16 @@ impl Runoff {
                 // The ground beside is not held: on the terrain and under no water it takes
                 // a new cell; off the terrain or under a water it is a drop, and what runs
                 // over it is spilt. What is there was read when the face was first looked
-                // at and is kept with the cell ([`Beside`]).
+                // at and is kept with the cell ([`Beside`]). The layer being full, a face
+                // known to be ground makes no cell and is left there; one not looked at yet
+                // is looked at once, to know whether it is a drop, and a drop spills as ever.
                 let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
-                let [cx, cz] = Kept::centre_of(other, cell_m);
                 let known = faces_a.0.get(face).copied().unwrap_or_default();
+                let full = held.saturating_add(new_cells) >= RUNOFF_CELLS_MAX;
+                if full && matches!(known, Face::Ground(_)) {
+                    continue;
+                }
+                let [cx, cz] = Kept::centre_of(other, cell_m);
                 let found = if let Face::Unknown = known {
                     self.work.probes += 1;
                     let read = heights
@@ -1050,7 +1157,8 @@ impl Runoff {
                         .filter(|_| self.on_square(cx, cz))
                         .filter(|ground_b| !under_water(areas, cx, cz, *ground_b))
                         .map_or(Face::Drop, Face::Ground);
-                    if let Some(kept) = lives
+                    if let Some(kept) = arrays
+                        .lives
                         .get_mut(i)
                         .and_then(|live| live.beside.0.get_mut(face))
                     {
@@ -1082,7 +1190,7 @@ impl Runoff {
                     }
                     continue;
                 };
-                if held.saturating_add(new_cells) >= RUNOFF_CELLS_MAX {
+                if full {
                     continue;
                 }
                 let volume = face_volume(depth_a, ground_a, manning_a, ground_b, 0.0, area, cell_m);
@@ -1091,20 +1199,22 @@ impl Runoff {
                 }
                 let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
                 new_cells += 1;
+                let fresh = arrays.fresh.len();
+                arrays.fresh.push((
+                    other,
+                    Live {
+                        volume_m3: 0.0,
+                        wetness: 0.0,
+                        ground_m: ground_b,
+                        soak_mps,
+                        manning_n,
+                        beside: Beside::default(),
+                    },
+                ));
                 fluxes.push(Flux {
                     from: i,
                     volume_m3: volume,
-                    to: FlowTo::Made(
-                        other,
-                        Live {
-                            volume_m3: 0.0,
-                            wetness: 0.0,
-                            ground_m: ground_b,
-                            soak_mps,
-                            manning_n,
-                            beside: Beside::default(),
-                        },
-                    ),
+                    to: FlowTo::Made(fresh),
                 });
                 if let Some(wants) = demand.get_mut(i) {
                     *wants += volume;
@@ -1115,7 +1225,7 @@ impl Runoff {
         // No cell gives more than it holds: where what it would give over its faces is more
         // than that, each face carries its share of what it holds, alike, and the last of
         // them no more than what is left.
-        left.extend(lives.iter().map(|live| live.volume_m3));
+        left.extend(arrays.lives.iter().map(|live| live.volume_m3));
         for flux in &mut fluxes {
             let (Some(hold), Some(wants)) =
                 (left.get(flux.from).copied(), demand.get(flux.from).copied())
@@ -1138,7 +1248,7 @@ impl Runoff {
                 changed = true;
             }
         }
-        for (live, still) in lives.iter_mut().zip(&left) {
+        for (live, still) in arrays.lives.iter_mut().zip(&left) {
             live.volume_m3 = *still;
         }
         // Then every transfer is made, in the order it was found: what was taken is given,
@@ -1153,18 +1263,20 @@ impl Runoff {
             match flux.to {
                 FlowTo::Spill => spilled += volume,
                 FlowTo::Held(to) => {
-                    if let Some(live) = lives.get_mut(to) {
+                    if let Some(live) = arrays.lives.get_mut(to) {
                         live.volume_m3 += volume;
                     }
                 }
-                FlowTo::Made(to, fresh) => {
+                FlowTo::Made(at) => {
                     self.work.lookups += 1;
-                    made.entry(to)
-                        .and_modify(|live| live.volume_m3 += volume)
-                        .or_insert(Live {
-                            volume_m3: volume,
-                            ..fresh
-                        });
+                    if let Some((to, fresh)) = arrays.fresh.get(at) {
+                        made.entry(*to)
+                            .and_modify(|live| live.volume_m3 += volume)
+                            .or_insert(Live {
+                                volume_m3: volume,
+                                ..*fresh
+                            });
+                    }
                 }
             }
         }
@@ -1173,9 +1285,11 @@ impl Runoff {
 
         // 4. Soak and dry, in the order of the cells' index, and the cells are written back
         //    as they now stand. Where the step made no cell, which is nearly always, the
-        //    cells soak and dry in the copy and are written back in one pass over the map;
-        //    where it made some, they are written back, the new ones join them, and all
-        //    soak and dry in the map, the new ones at their places in the order.
+        //    cells soak and dry in the copy and are written back in one pass over the map,
+        //    which notes those left with neither water nor soak: they leave below, and the
+        //    map is not gone through again for them. Where it made some, they are written
+        //    back first, the new ones join them, and all soak and dry in the map, the new
+        //    ones at their places in the order.
         let weather = Weather {
             rain,
             evaporation: self.evaporation_mps * area * dt,
@@ -1184,47 +1298,56 @@ impl Runoff {
             area,
             store: self.store_m * area,
         };
-        if made.is_empty() {
-            for live in &mut lives {
+        let made_cells = !made.is_empty();
+        arrays.gone.clear();
+        if !made_cells {
+            for live in &mut arrays.lives {
                 changed |= soak_and_dry(live, &weather, &mut self.ledger);
             }
             profile::mark("runoff: soak and dry");
-            for (live, now) in self.cells.values_mut().zip(&lives) {
+            for ((cell, live), now) in self.cells.iter_mut().zip(&arrays.lives) {
                 *live = *now;
+                if !(live.volume_m3 > 0.0 || live.wetness > 0.0) {
+                    arrays.gone.push(*cell);
+                }
             }
             self.work.passes += self.cells.len();
         } else {
-            for (live, now) in self.cells.values_mut().zip(&lives) {
+            for (live, now) in self.cells.values_mut().zip(&arrays.lives) {
                 *live = *now;
             }
             self.work.passes += self.cells.len();
             self.work.lookups += made.len();
             self.cells.append(&mut made);
             self.revision = self.revision.wrapping_add(1);
-            for live in self.cells.values_mut() {
+            for (cell, live) in self.cells.iter_mut() {
                 changed |= soak_and_dry(live, &weather, &mut self.ledger);
+                if !(live.volume_m3 > 0.0 || live.wetness > 0.0) {
+                    arrays.gone.push(*cell);
+                }
             }
         }
         profile::mark("runoff: soak, dry and write back");
         fluxes.clear();
         demand.clear();
         left.clear();
-        lives.clear();
-        around.clear();
         self.fluxes = fluxes;
         self.demand = demand;
         self.left = left;
-        self.lives = lives;
-        self.around = around;
 
-        // 5. Cells left with neither water nor soak leave the layer.
-        let before = self.cells.len();
-        self.work.passes += before;
-        self.cells
-            .retain(|_, live| live.volume_m3 > 0.0 || live.wetness > 0.0);
-        if self.cells.len() != before {
+        // 5. Cells left with neither water nor soak leave the layer. Where none did and
+        //    none was made, the arrays are the layer's cells as the map holds them, and the
+        //    next step keeps them.
+        if arrays.gone.is_empty() {
+            arrays.kept = !made_cells;
+        } else {
+            for cell in &arrays.gone {
+                self.cells.remove(cell);
+            }
+            arrays.kept = false;
             changed = true;
         }
+        self.arrays = arrays;
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
@@ -1458,7 +1581,9 @@ impl Runoff {
 
 /// A transfer the flow of a step found over one face ([`Runoff::step`]): every one of them
 /// is found from the state at the start of the step before any is made, and each is taken
-/// from one cell and given to the other.
+/// from one cell and given to the other. Kept small, two words and where the water goes: a
+/// step of a full layer of films finds tens of thousands, and the cell one makes is named by
+/// its place in [`Arrays::fresh`] instead of being carried along.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Flux {
     /// The cell that gives, by its place in the step's order of cells.
@@ -1476,9 +1601,9 @@ enum FlowTo {
     Spill,
     /// A cell the layer holds, by its place in the step's order of cells.
     Held(usize),
-    /// Ground the layer holds no cell of yet: the cell as the layer will make it, without
-    /// water.
-    Made([i64; 2], Live),
+    /// Ground the layer holds no cell of yet: the place, in the step's list of the cells it
+    /// makes ([`Arrays::fresh`]), of the cell as the layer will make it, without water.
+    Made(usize),
 }
 
 /// What soaks and dries a cell in one step: the same for every cell of the step.
