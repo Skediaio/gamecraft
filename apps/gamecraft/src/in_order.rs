@@ -33,6 +33,11 @@ impl<T> InOrder<T> {
         number
     }
 
+    /// How many asks were made so far.
+    pub fn issued(&self) -> u64 {
+        self.issued
+    }
+
     /// The result of ask `number` arrived. One that was never asked, or that arrived before,
     /// is dropped.
     pub fn arrive(&mut self, number: u64, result: T) {

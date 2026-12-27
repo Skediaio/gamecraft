@@ -15,6 +15,7 @@ use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::hold::{self, HeldPose, HoldKit};
+use crate::images_ahead::{DecodedAhead, ImageDecodes, ImagesAhead, SharedBudget};
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::{LocomotionReport, LocomotionState};
@@ -3767,6 +3768,9 @@ pub struct WorldRenderer {
     model_uploads: u64,
     /// The models a host read ahead of the frames ([`WorldRenderer::provide_model_ahead`]).
     models_ahead: ModelsAhead,
+    /// The images a host decoded ahead of the frames
+    /// ([`WorldRenderer::provide_decoded_ahead`]): what the builds would decode on theirs.
+    images_ahead: ImagesAhead,
     /// The room the last build asked the renderer for before it uploaded the models' meshes
     /// ([`missing_room`], [`WorldRenderer::reserved_meshes`]): `None` when that build uploaded
     /// none (a count of work for tests).
@@ -4685,6 +4689,7 @@ impl WorldRenderer {
             surfaces: BTreeMap::new(),
             model_uploads: 0,
             models_ahead: ModelsAhead::default(),
+            images_ahead: ImagesAhead::default(),
             reserved_meshes: None,
             model_textures: TextureCache::default(),
             followed: None,
@@ -4773,6 +4778,9 @@ impl WorldRenderer {
         // A foretelling after this sync compares the next world with this one.
         self.foretold = Some(mounted.clone());
         self.foretold_shape = heights.map(FieldShape::of);
+        // The build finished: what was decoded ahead and not taken is one build older, and
+        // what has seen enough builds is let go of, its room back to the threads.
+        self.images_ahead.end_of_sync();
         self.timings.sync_ms = elapsed_ms(sync_clock);
         problems
     }
@@ -5742,7 +5750,7 @@ impl WorldRenderer {
         for path in paths {
             if self
                 .sprite_textures
-                .size_of(&path, &self.asset_files)
+                .size_of(&path, &self.asset_files, &mut self.images_ahead)
                 .is_none()
             {
                 continue;
@@ -5803,7 +5811,8 @@ impl WorldRenderer {
             let (scope_quads, problems) = {
                 let files = &self.asset_files;
                 let textures = &mut self.sprite_textures;
-                let mut size_of = |image: &str| textures.size_of(image, files);
+                let decoded = &mut self.images_ahead;
+                let mut size_of = |image: &str| textures.size_of(image, files, decoded);
                 frame.quads(width.max(1), height.max(1), &mut size_of)
             };
             let unreadable = scope_quads
@@ -5945,7 +5954,8 @@ impl WorldRenderer {
         };
         let files = &self.asset_files;
         let textures = &mut self.sprite_textures;
-        let mut size_of = |image: &str| textures.size_of(image, files);
+        let decoded = &mut self.images_ahead;
+        let mut size_of = |image: &str| textures.size_of(image, files, decoded);
         let (quads, problems) = held_view_quads(
             &frame,
             f64::from(width.max(1)),
@@ -6852,7 +6862,7 @@ impl WorldRenderer {
             return;
         }
         self.file_needs.add(pipelines::FileNeeds::of(path, &bytes));
-        self.asset_files.insert(path.to_string(), bytes);
+        let changed = self.asset_files.insert(path.to_string(), bytes).is_some();
         if let Some(bytes) = self.asset_files.get(path) {
             self.far_cache.file(path, bytes);
         }
@@ -6922,6 +6932,14 @@ impl WorldRenderer {
         }
         // And one a sprite shows (a held view's overlay, card or font).
         self.sprite_textures.forget(path);
+        // A surface or a layer's images made ahead from the file's last version are stale
+        // when the file changed (a file handed over for the first time stales nothing: a
+        // result made without it is not taken, by its content); an image made ahead is known
+        // by its bytes, which a new version does not match.
+        if changed {
+            let now = self.asset_files.get(path).map(Vec::as_slice);
+            self.images_ahead.forget(path, now);
+        }
         self.ui.forget(path);
         self.forget_map_file(path);
     }
@@ -6940,6 +6958,74 @@ impl WorldRenderer {
             return;
         }
         self.models_ahead.models.insert(ahead.path.clone(), ahead);
+    }
+
+    /// Hands over what a host's threads decoded and baked ahead of the frames
+    /// ([`images_ahead`]): an image's pixels, a road surface's baked images, a terrain
+    /// layer's images. A build takes each in the place of its own work when the files the
+    /// renderer holds then are exactly those the making saw; otherwise the build makes the
+    /// thing itself, as it always did, and what was made ahead waits for its bound. Nothing
+    /// is built or uploaded here, and a picture is the same with it and without. The files
+    /// themselves are handed over as ever ([`WorldRenderer::provide_asset`]): before or
+    /// after, in any order.
+    pub fn provide_decoded_ahead(&mut self, decoded: DecodedAhead) {
+        for image in decoded.images {
+            self.images_ahead.keep_image(image);
+        }
+        for surface in decoded.surfaces {
+            self.images_ahead.keep_surface(surface);
+        }
+        for layer in decoded.layers {
+            self.images_ahead.keep_layer(layer);
+        }
+    }
+
+    /// How the builds came by the images they needed, so far: how many were taken from a
+    /// result made ahead and how many a build decoded, baked or read itself, how many results
+    /// a thread did not make for lack of room, and what waits. A count of work for tests; the
+    /// clock is not looked at.
+    pub fn image_decodes(&self) -> ImageDecodes {
+        self.images_ahead.counts()
+    }
+
+    /// The files the builds are done with, by their paths inside `assets/`: models (their
+    /// asset), road materials (their files), terrain layers' images, decals' and sheets'
+    /// images, whether the upload succeeded or failed (a failure stays until the file
+    /// changes, and then the hand-over asks again). A host that asks its threads to decode
+    /// ahead again as room comes free leaves these out: their images were decoded on the
+    /// spot, and a result for them that came later would be dropped
+    /// ([`crate::images_ahead::ImagesAhead::keep_image`]).
+    pub fn uploaded_images(&self) -> BTreeSet<String> {
+        self.models
+            .keys()
+            .cloned()
+            .chain(
+                self.surfaces
+                    .keys()
+                    .flat_map(|surface| surface.files().map(str::to_string)),
+            )
+            .chain(
+                self.layer_details
+                    .keys()
+                    .flat_map(|images| images.0.iter().chain(images.1.iter()).cloned()),
+            )
+            .chain(self.decal_images.keys().cloned())
+            .chain(self.sheet_images.keys().cloned())
+            .collect()
+    }
+
+    /// The budget of all that waits decoded, shared with the threads that decode ahead of
+    /// the frames ([`crate::images_ahead::DecodeBudget`]): what a host's reader reserves
+    /// from before it decodes.
+    pub fn decode_budget(&self) -> SharedBudget {
+        std::sync::Arc::clone(self.images_ahead.budget())
+    }
+
+    /// Decodes ahead under another budget ([`Self::decode_budget`]): what waited under the
+    /// old one is dropped, its room given back. For a host that makes its own budget, as the
+    /// window does for a game.
+    pub fn set_decode_budget(&mut self, budget: SharedBudget) {
+        self.images_ahead = ImagesAhead::over(budget);
     }
 
     /// How the builds came by the models they needed, so far: (the reads taken from a read
@@ -10184,6 +10270,7 @@ impl WorldRenderer {
                     &mut self.model_textures,
                     &parts,
                     &self.models_ahead,
+                    &mut self.images_ahead,
                 );
                 self.models_ahead.models.remove(asset);
                 if made.is_ok() {
@@ -11444,6 +11531,7 @@ impl WorldRenderer {
             &mut self.reserved_meshes,
             &mut 0,
             &mut self.models_ahead,
+            &mut self.images_ahead,
         ));
         self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
@@ -11473,12 +11561,14 @@ impl WorldRenderer {
             world,
             &mut self.decal_images,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         upload_sheet_images(
             &mut self.renderer,
             world,
             &mut self.sheet_images,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         self.build_timings.plan_ms = lap.take();
         // The tile maps of the build before: kept where all but the tiles is the same.
@@ -11535,6 +11625,7 @@ impl WorldRenderer {
                 &layers,
                 &mut self.layer_details,
                 &self.asset_files,
+                &mut self.images_ahead,
             ) {
                 Ok(()) => {
                     self.layers = layers.clone();
@@ -11564,6 +11655,7 @@ impl WorldRenderer {
             world,
             &mut self.surfaces,
             &self.asset_files,
+            &mut self.images_ahead,
         );
         self.build_timings.prepare_ms = lap.take();
         let mut cells = std::mem::take(&mut self.built.hlod);
@@ -11937,13 +12029,14 @@ fn set_terrain_layers(
     layers: &[TerrainLayer],
     details: &mut LayerDetails,
     files: &BTreeMap<String, Vec<u8>>,
+    decoded: &mut ImagesAhead,
 ) -> Result<(), String> {
     let set: Vec<vc::TerrainLayer> = if layers.is_empty() {
         default_layers().to_vec()
     } else {
         layers
             .iter()
-            .map(|l| vc_layer(l, layer_detail(r, l, details, files)))
+            .map(|l| vc_layer(l, layer_detail(r, l, details, files, decoded)))
             .collect()
     };
     r.set_terrain_layers(&set)?;
@@ -11973,11 +12066,12 @@ fn layer_detail(
     l: &TerrainLayer,
     details: &mut LayerDetails,
     files: &BTreeMap<String, Vec<u8>>,
+    decoded: &mut ImagesAhead,
 ) -> Option<vc::TerrainDetail> {
     let material = l.material.as_ref()?;
     let key = terrain_surface::images(material);
     if !details.contains_key(&key) {
-        let made = terrain_surface::upload(r, material, files);
+        let made = terrain_surface::upload_with(r, material, files, decoded);
         details.insert(key.clone(), made);
     }
     match details.get(&key) {
@@ -12153,7 +12247,10 @@ fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<Strin
 /// [`gamecraft_world::TOP_ROUND_NODE`]): what the model is read with, so that the parts are
 /// lists of their own. `held` adds the launchers' nodes of the items characters hold, by their
 /// model's asset ([`crate::held_item::separable`]): those items are not in the scene's world.
-fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<String, Vec<String>> {
+pub(crate) fn separable_of(
+    world: &World,
+    held: &[(String, Vec<String>)],
+) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // The magazine's visible top round is drawn and put out by the simulation, node by node:
     // its nodes are parts too, where the host measured them.
@@ -12400,6 +12497,7 @@ fn upload_missing(
     reserved: &mut Option<MeshRoom>,
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
+    decoded: &mut ImagesAhead,
 ) -> Vec<String> {
     let wanted = wanted_models(world);
     let sockets = world.all_model_sockets();
@@ -12420,7 +12518,7 @@ fn upload_missing(
     }
     for (asset, sets) in wanted {
         problems.extend(upload_asset(
-            r, &asset, sets, &separable, resident, files, uploads, textures, bytes, ahead,
+            r, &asset, sets, &separable, resident, files, uploads, textures, bytes, ahead, decoded,
         ));
     }
     for e in world.entities() {
@@ -12487,11 +12585,12 @@ fn upload_asset(
     textures: &mut TextureCache,
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
+    decoded: &mut ImagesAhead,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     if !resident.contains_key(asset) {
         let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
-        let made = upload_model(r, asset, files, textures, parts, ahead);
+        let made = upload_model(r, asset, files, textures, parts, ahead, decoded);
         // The read made ahead is spent: the model is on the GPU, or said why not.
         ahead.models.remove(asset);
         if let Ok(model) = &made {
@@ -12666,32 +12765,20 @@ fn upload_surfaces(
     world: &World,
     resident: &mut BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     files: &BTreeMap<String, Vec<u8>>,
+    decoded: &mut ImagesAhead,
 ) {
     for surface in wanted_surfaces(world) {
         if resident.contains_key(&surface) {
             continue;
         }
-        let made = road_surface::upload(r, &surface, files);
+        let made = road_surface::upload_with(r, &surface, files, decoded);
         resident.insert(surface, made);
     }
 }
 
-/// The road materials `world` shows, one per look.
+/// The road materials `world` shows, one per look ([`crate::roads::surfaces_of`]).
 fn wanted_surfaces(world: &World) -> BTreeSet<crate::roads::RoadSurface> {
-    let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
-    for e in world.entities() {
-        if let Some(road) = e.road() {
-            if let RoadLook::Textured(surface) = RoadLook::of(road) {
-                wanted.insert(surface);
-            }
-            if let Some(wall) = road.flatten.as_ref().and_then(|f| f.wall.as_ref())
-                && let RoadLook::Textured(surface) = RoadLook::of_wall(wall)
-            {
-                wanted.insert(surface);
-            }
-        }
-    }
-    wanted
+    crate::roads::surfaces_of(world.entities())
 }
 
 /// Uploads every image the world's decals and road markings show that is not resident yet
@@ -12703,6 +12790,7 @@ fn upload_decals(
     world: &World,
     images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
     files: &BTreeMap<String, Vec<u8>>,
+    decoded: &mut ImagesAhead,
 ) {
     for (image, repeat) in wanted_decals(world) {
         match images.get(&image) {
@@ -12718,7 +12806,7 @@ fn upload_decals(
             Some(Err(_)) => continue,
             None => {}
         }
-        let made = upload_image(r, &image, files, repeat);
+        let made = upload_image(r, &image, files, repeat, decoded);
         images.insert(image, made);
     }
 }
@@ -12748,6 +12836,7 @@ fn upload_image(
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
     repeat: bool,
+    decoded: &mut ImagesAhead,
 ) -> Result<ResidentImage, FailedImage> {
     let Some(bytes) = files.get(path) else {
         return Err(
@@ -12756,7 +12845,10 @@ fn upload_image(
                 .to_string(),
         );
     };
-    let image = model::decode_image(bytes).map_err(|e| format!("the image cannot be read: {e}"))?;
+    // Decoded ahead when a host's thread saw these bytes, else here: the same pixels.
+    let image = decoded
+        .decode(bytes)
+        .map_err(|e| format!("the image cannot be read: {e}"))?;
     let texture = r
         .add_texture(&vc::TextureDesc {
             width: image.width,
@@ -12776,13 +12868,17 @@ fn upload_sheet_images(
     world: &World,
     images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
     files: &BTreeMap<String, Vec<u8>>,
+    decoded: &mut ImagesAhead,
 ) {
     let wanted: BTreeSet<&str> = world.sheets.values().map(|s| s.image.as_str()).collect();
     for image in wanted {
         if images.contains_key(image) {
             continue;
         }
-        images.insert(image.to_string(), upload_image(r, image, files, false));
+        images.insert(
+            image.to_string(),
+            upload_image(r, image, files, false, decoded),
+        );
     }
 }
 
@@ -13775,6 +13871,7 @@ impl TextureCache {
         bytes: &[u8],
         repeat: bool,
         role: Role,
+        decoded: &mut ImagesAhead,
     ) -> Result<vc::TextureId, String> {
         let hash = gamecraft_project::textures::content_hash(bytes);
         let bucket = self.by_hash.entry(hash).or_default();
@@ -13785,7 +13882,8 @@ impl TextureCache {
             t.users += 1;
             return Ok(t.id);
         }
-        let img = model::decode_image(bytes)?;
+        // Decoded ahead when a host's thread saw these bytes, else here: the same pixels.
+        let img = decoded.decode(bytes)?;
         let img = if role == Role::Orm {
             model::orm_from_metal_rough(img, false)
         } else {
@@ -13957,6 +14055,45 @@ impl ModelAhead {
         &self.path
     }
 
+    /// What the model's distinct images cost decoded, by their headers
+    /// ([`crate::images_ahead::DecodeBudget::image_cost`]): `None` when the model could not
+    /// be read or an image's header cannot be.
+    pub fn images_cost(&self) -> Option<u64> {
+        let Ok((data, _)) = &self.read else {
+            return None;
+        };
+        let mut seen = BTreeSet::new();
+        data.images
+            .iter()
+            .filter(|bytes| seen.insert(gamecraft_project::textures::content_hash(bytes)))
+            .map(|bytes| crate::images_ahead::DecodeBudget::image_cost(bytes))
+            .try_fold(0u64, |sum, cost| Some(sum.saturating_add(cost?)))
+    }
+
+    /// The model's own images, decoded ahead on plain data for a host's thread
+    /// ([`crate::images_ahead::DecodeBudget::decode_image`]): one per distinct image the read
+    /// names (two of the same bytes are one image), for the upload's textures, which take
+    /// them by their bytes. All of them or none: the budget has room for the model's images
+    /// together (`None` when it has not, or for a model that could not be read), as a build
+    /// uploads a model whole.
+    pub fn decode_images_ahead(
+        &self,
+        budget: &crate::images_ahead::SharedBudget,
+    ) -> Option<Vec<crate::images_ahead::ImageAhead>> {
+        let Ok((data, _)) = &self.read else {
+            return None;
+        };
+        let mut seen = BTreeSet::new();
+        let images: Vec<(String, Vec<u8>)> = data
+            .images
+            .iter()
+            .filter(|bytes| seen.insert(gamecraft_project::textures::content_hash(bytes)))
+            .map(|bytes| (self.path.clone(), bytes.clone()))
+            .collect();
+        // The sum is reserved once, before any is decoded: all of them or none.
+        budget.decode_images(images)
+    }
+
     /// Whether `files` holds every file the read asked for as the read saw it.
     fn holds(&self, files: &BTreeMap<String, Vec<u8>>) -> bool {
         self.seen
@@ -13972,6 +14109,18 @@ impl ModelAhead {
 /// (`docs/design/streaming.md`, *Reading off the frame*).
 pub fn read_model_ahead(path: &str, files: &BTreeMap<String, Vec<u8>>) -> ModelAhead {
     read_ahead_with(path, files, &[])
+}
+
+/// [`read_model_ahead`] with the nodes `parts` apart ([`crate::renderer::separable_of`]): the
+/// read a build makes of a model with parts of its own, for its room and for its upload, made
+/// on plain data for a host's thread that knows the parts (`gamecraft_render::makes_of` says
+/// which a world gives).
+pub fn read_model_ahead_with_parts(
+    path: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    parts: &[String],
+) -> ModelAhead {
+    read_ahead_with(path, files, parts)
 }
 
 /// [`read_model_ahead`] with the nodes `parts` apart.
@@ -14167,6 +14316,7 @@ fn upload_model(
     textures: &mut TextureCache,
     parts: &[String],
     ahead: &ModelsAhead,
+    decoded: &mut ImagesAhead,
 ) -> Result<ResidentModel, FailedModel> {
     let (data, used) = ahead.read(path, files, &[], parts)?;
     let mut out = ResidentModel {
@@ -14215,7 +14365,7 @@ fn upload_model(
             .images
             .get(slot.image)
             .ok_or_else(|| format!("image {} does not exist", slot.image))
-            .and_then(|b| textures.take(r, b, slot.repeat, role));
+            .and_then(|b| textures.take(r, b, slot.repeat, role, decoded));
         let id = match made {
             Ok(id) => {
                 out.textures.push(id);

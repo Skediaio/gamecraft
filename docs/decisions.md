@@ -8,6 +8,59 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-26: A window decodes the images, bakes the road materials and reads the layers' images on its reading threads, and the build takes them by their content; what waits is bounded
+
+While a game loaded, a step of the loading screen still took long on the frame's own thread:
+a road material 0.25 to 0.43 s (two large images decoded, baked with the wear), what a model
+shows 0.14 to 0.2 s (its images decoded in the upload), the layers' and the decals' images.
+All of it is plain data work: bytes in, pixels out. Decided by the orchestrator's agent, as
+the models' reads of 2026-12-16:
+
+- **The threads are the window's, as before**; `gamecraft_render` starts none (rule 9) and
+  offers the functions on plain data: `decode_image_ahead`, `bake_surface_ahead` and
+  `read_layer_ahead` are the read and the bake the build uses, over the bytes the build
+  would read, and `makes_of` says what a look's entities let a thread make (the surfaces
+  their roads show; the layers' images when they may have changed). The window's reader
+  runs them in the job that reads the files (`apps/gamecraft/src/asset_reader.rs`): every
+  image file is decoded with its read, a model's own images with its model, a road's surface
+  in the job that reads its base image (the normal map read again for the baking, from a
+  want the host names), a layer's images in the job that reads its base image. The results
+  are handed over with the files, in the order asked, as part of the same batch.
+- **A result is taken by its content**, as a read ahead of a model is: only while the bytes
+  the making saw are the bytes the renderer holds then; otherwise the build decodes, bakes
+  or reads the thing itself, by the same functions over the same bytes. A picture made ahead
+  is one made on the spot to the pixel. Not chosen: trusting the order of arrival; a hash of
+  the files alone.
+- **One budget for all that waits decoded, wherever it waits**: 256 MiB, shared by the
+  threads and the renderer. A thread reserves an image's cost from its header before it
+  decodes; what has no room is not decoded ahead, the frame decodes it, and it is asked
+  again as the uploads free room, never for a file the view is done with (so no image is
+  decoded twice); a cost dearer than the whole budget is dropped at once. The room comes
+  back when a frame takes the result, when it is dropped or forgotten, or when a job
+  panics. A model's images are reserved together: all or none. Room first for the road
+  surfaces and the layers, then for the images decals and sheets show, then for the
+  models'. **A result is let go of at the end of the second finished build after it
+  came**, whatever is missing: the simplest rule that gives every room back in a long game
+  (a late result is dropped by content anyway, and a later build asks through the
+  hand-over); two builds, because the icons are drawn after the sync; not "when nothing
+  waits for a file", because a file that never comes would then hold room for good. Not
+  chosen: bounding only what the renderer keeps (the first cut, refused on
+  review: the reader decoded a whole batch, 2.6 GB for the big game's models, and nine
+  tenths of it was dropped and decoded again by the frames); dropping the smallest waiting
+  to make room (nothing decoded is thrown away for something bigger); refusing the new;
+  deciding by the host's catalog whether a model is still shown (the catalog is the pack's,
+  not the world's: a model whose entity went is decoded once more than needed, and let
+  go of).
+- **Hostile files stay errors**: the decode's size limits hold on the thread, and a broken
+  image ahead is the same sentence as on the spot; a job that panics is done again where it
+  was asked, as ever.
+- **Counted, not timed**: `WorldRenderer::image_decodes` (images, surfaces and layers taken
+  ahead against made on the frame, what was dropped, what waits).
+- **Not moved**: the mip chains of the uploaded textures (VisionCraft draws them on the GPU
+  in the upload), those the processor makes for the interface's sprite images (small), the
+  map sheet (its own stepping), a surface whose files were all handed over before (a wear
+  changed alone), and the page, which has no threads and stays as it is.
+
 ### 2026-12-26: The lines of the search for cover are counted by question; a plant on its own is met through its box, and a box is asked with the line's reciprocals; no answer changes
 
 The lines of the search for cover (`design/ai.md`, *Cover*) were 6 to 8 ms of a busy tick with

@@ -122,6 +122,10 @@ const GPU: &[Gpu] = &[
     // above.
     gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "decals", 195),
+    // An estimate until its first gate reports: seven renderers made for stills (140 s), seven
+    // syncs with a model, a road material and a layer uploaded (50 s), seventeen pictures of
+    // 480x320 (15 s), and 30 s for the rest.
+    gpu("gamecraft-render", "decode_ahead", 235),
     gpu("gamecraft-render", "depth", 155),
     // Counted until its first gate reports: two renderers made for stills (40 s), four syncs
     // with models uploaded (32 s), five pictures of 1280x720 (10 s), and 30 s for the rest.
@@ -303,6 +307,9 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
+    // A window drawn while its game is read on a thread, four tests with a renderer each and
+    // small pictures of 640x360 (an estimate).
+    gpu("gamecraft", "window_first", 110),
     // A first start whose pipelines are all compiled under the loading screen, and what comes
     // into the game after one: a renderer and a few pictures of 320x180 each (2026-12-26,
     // estimates).

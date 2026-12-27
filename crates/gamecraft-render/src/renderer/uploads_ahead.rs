@@ -122,6 +122,8 @@ impl WorldRenderer {
             return false;
         };
         let files = &self.asset_files;
+        // What was decoded ahead of this step is taken here, and what was not is made here.
+        let decoded = &mut self.images_ahead;
         match next {
             Upload::Room(asset) => {
                 let parts = uploads.separable.get(&asset).map_or(&[][..], Vec::as_slice);
@@ -158,6 +160,7 @@ impl WorldRenderer {
                     &mut self.model_textures,
                     &mut 0,
                     &mut self.models_ahead,
+                    decoded,
                 );
                 self.problems_ahead.extend(problems);
             }
@@ -177,19 +180,25 @@ impl WorldRenderer {
             Upload::Layer(at) => {
                 let layer = view.terrain.as_ref().and_then(|t| t.layers.get(at));
                 if let Some(layer) = layer {
-                    layer_detail(&mut self.renderer, layer, &mut self.layer_details, files);
+                    layer_detail(
+                        &mut self.renderer,
+                        layer,
+                        &mut self.layer_details,
+                        files,
+                        decoded,
+                    );
                 }
             }
             Upload::Surface(surface) => {
-                let made = road_surface::upload(&mut self.renderer, &surface, files);
+                let made = road_surface::upload_with(&mut self.renderer, &surface, files, decoded);
                 self.surfaces.insert(surface, made);
             }
             Upload::Decal(image, tiled) => {
-                let made = upload_image(&mut self.renderer, &image, files, tiled);
+                let made = upload_image(&mut self.renderer, &image, files, tiled, decoded);
                 self.decal_images.insert(image, made);
             }
             Upload::Sheet(image) => {
-                let made = upload_image(&mut self.renderer, &image, files, false);
+                let made = upload_image(&mut self.renderer, &image, files, false, decoded);
                 self.sheet_images.insert(image, made);
             }
         }

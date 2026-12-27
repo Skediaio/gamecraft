@@ -34,7 +34,7 @@ use gamecraft_project::{
 };
 use gamecraft_world::held::LENS_MAGNIFICATION_MIN;
 use gamecraft_world::held::Lens;
-use gamecraft_world::named::{Named, visit_named};
+use gamecraft_world::named::{Look, Named, visit_named};
 use gamecraft_world::{
     Component, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, ModelCollider, ModelHulls,
     ModelMeshes, Socket, World, is_image_path, is_model_path,
@@ -1350,11 +1350,20 @@ impl Host {
     /// in this order, so that what is drawn never depends on which read finished first
     /// (`docs/design/streaming.md`, *Reading off the frame*).
     pub fn wanted_assets(&mut self) -> Vec<AssetWant> {
+        self.wanted_assets_with(&mut |_| {})
+    }
+
+    /// [`Host::wanted_assets`], after letting `over` see the look it was over
+    /// ([`gamecraft_world::named::Look`]): what a window's reader makes of the entities
+    /// besides their files (a road's material to bake) is decided over the look's entities
+    /// and no others, so a frame in which one character walked reads nothing of the rest.
+    pub fn wanted_assets_with(&mut self, over: &mut dyn FnMut(&Look<'_>)) -> Vec<AssetWant> {
         let mut wants: Vec<AssetWant> = Vec::new();
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
         // frame in which one character walked looks at that character, not at every entity.
         let look = self.looks.look(world);
+        over(&look);
         let mut assets = BTreeSet::new();
         look.visit(&mut |file| {
             if !assets.contains(file.inside()) {
@@ -1444,6 +1453,24 @@ impl Host {
             });
         }
         wants
+    }
+
+    /// Where the file `path` (inside `assets/`) of the open project lies, as a hand-over
+    /// would read it, whether it was handed over or not: for a reader's job that makes
+    /// something of files its own hand-over does not carry (a road surface's normal map,
+    /// handed over before its base image). `None` when no pack of the project has it.
+    pub fn asset_want(&self, path: &str) -> Option<AssetWant> {
+        let asset = self.assets.get(path)?;
+        let inside = format!("{ASSETS_DIR}/{path}");
+        let file = asset.asset.files.iter().find(|file| *file == &inside)?;
+        Some(AssetWant {
+            asset: path.to_string(),
+            path: path.to_string(),
+            source: AssetSource::File {
+                dir: asset.dir.clone(),
+                file: file.clone(),
+            },
+        })
     }
 
     /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked

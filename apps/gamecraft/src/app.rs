@@ -157,6 +157,14 @@ struct Gpu {
     view: GameView,
 }
 
+/// Says which files the view uploaded already, while anything waits to be asked again for
+/// the threads ([`crate::game::Game::note_uploaded`]): a frame's cost only then.
+fn tell_uploaded(gpu: &mut Gpu, game: &mut Game) {
+    if game.has_deferred() {
+        game.note_uploaded(gpu.view.uploaded_images());
+    }
+}
+
 impl Gpu {
     /// A device for `window`'s surface, the surface configured, the renderer made.
     async fn new(
@@ -1006,8 +1014,10 @@ impl App {
             self.screen.resized(size.width, size.height);
         }
         if let Some(gpu) = self.screen.gpu() {
+            tell_uploaded(gpu, game);
             gpu.view.provide_assets(files);
             gpu.view.provide_models_ahead(game.take_models_ahead());
+            gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
             gpu.view.ticked(ticks, tick_ms);
             let drew = gpu.draw(game, now);
             if drew && !self.first_frame_told && !gpu.view.loading() {
@@ -1115,6 +1125,11 @@ impl App {
             game.cursor(at.x, at.y, size.width, size.height);
         }
         self.host_told = false;
+        // The reader's threads and the renderer share one budget for what waits decoded.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(gpu) = self.screen.gpu() {
+            gpu.view.share_decode_budget(game.decode_budget());
+        }
         self.game = Some(game);
     }
 
@@ -1133,8 +1148,10 @@ impl App {
             // No time passes: a slice of the start's commands runs.
             game.frame(0.0);
         }
+        tell_uploaded(gpu, game);
         gpu.view.provide_assets(game.poll_assets());
         gpu.view.provide_models_ahead(game.take_models_ahead());
+        gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
         let _ = gpu
             .view
             .load_step(game, game.joining(), game.assets_progress());
@@ -1156,8 +1173,10 @@ impl App {
             // The model files that arrived go to the view first, so a frame taken now shows
             // what the next frame shows.
             Some(gpu) => {
+                tell_uploaded(gpu, game);
                 gpu.view.provide_assets(game.poll_assets());
                 gpu.view.provide_models_ahead(game.take_models_ahead());
+                gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
                 control.serve(game, &mut Frames { gpu }, &mut out);
             }
             None => {
@@ -1848,8 +1867,14 @@ impl crate::control::Window for Frames<'_> {
     fn picture(&mut self, game: &mut Game) -> Result<Rendered, String> {
         // A picture on demand shows the world with every file in: it waits for the reader,
         // so what it shows never depends on how far the reading was.
+        if game.has_deferred() {
+            game.note_uploaded(self.gpu.view.uploaded_images());
+        }
         self.gpu.view.provide_assets(game.take_assets());
         self.gpu.view.provide_models_ahead(game.take_models_ahead());
+        self.gpu
+            .view
+            .provide_decoded_ahead(game.take_decoded_ahead());
         take_picture(game, self.gpu)
     }
 
@@ -1866,8 +1891,14 @@ impl crate::control::Window for Frames<'_> {
     }
 
     fn stats(&mut self, game: &mut Game, reset: bool) -> Result<serde_json::Value, String> {
+        if game.has_deferred() {
+            game.note_uploaded(self.gpu.view.uploaded_images());
+        }
         self.gpu.view.provide_assets(game.take_assets());
         self.gpu.view.provide_models_ahead(game.take_models_ahead());
+        self.gpu
+            .view
+            .provide_decoded_ahead(game.take_decoded_ahead());
         let out = self.gpu.view.stats();
         if reset {
             self.gpu.view.reset_stats();
