@@ -937,7 +937,10 @@ impl NetServer {
         }
         seat.state = SeatState::Absent;
         seat.inputs.clear();
+        // What it was told of the falls goes with the records: a client that returns starts
+        // afresh and is told again, or it would never hear of the bodies that lie.
         seat.records.clear();
+        seat.falls.clear();
         // A client that returns is sent the document afresh: its cells are placed again then.
         seat.statics.clear();
         seat.residency = None;
@@ -1267,10 +1270,12 @@ impl NetServer {
         seat.last_heard = now;
         seat.name = hello.name;
         seat.target = hello.target;
-        // A returning client starts afresh: a new channel, and nothing held.
+        // A returning client starts afresh: a new channel, and nothing held, the falls it was
+        // told included.
         seat.outbox = Outbox::new();
         seat.inbox = Inbox::new();
         seat.records.clear();
+        seat.falls.clear();
         seat.residency = residency;
         seat.statics = statics;
         // The cells it starts with came in, as later ones do.

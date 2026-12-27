@@ -35,8 +35,8 @@ use gamecraft_math::{DQuat, DVec3};
 use gamecraft_net::packet::packet_type;
 use gamecraft_net::{
     ClientId, ClientState, Event, Exact, Hello, INTERP_TICKS, Link, Loopback, NetClient, NetError,
-    NetServer, PROTOCOL_VERSION, Pose, Predictor, Profile, Role, ServerConfig, SessionConfig,
-    capture, exact_states,
+    NetServer, PROTOCOL_VERSION, Pose, Predictor, Profile, Role, SeatState, ServerConfig,
+    SessionConfig, capture, exact_states,
 };
 use gamecraft_sim::DT;
 use gamecraft_sim::collapse::{FallStage, Fallen};
@@ -1366,4 +1366,85 @@ fn a_fall_s_tick_on_the_window_s_own_clock_is_settled_once_and_kept() {
     // That a body rests on this clock once its swing is done there, though the tick it shows
     // still says settling, is what the window's picture proves (a clock that stands still
     // while nothing changes): `net_pictures`' fall.
+}
+
+/// A client that drops and returns to its seat by its token is told of the bodies that lie
+/// again: the seat forgets what it was told when it forgets the records it sent, so a client
+/// that returns holds the word of a fall and the pose it rests in, and sees the body lie. Until
+/// 2026-12-27 the seat kept `falls` when it cleared `records`, believed the returning client
+/// knew, and the client showed the body standing in its box.
+#[test]
+fn a_client_that_returns_to_its_seat_is_told_again_of_the_bodies_that_lie() {
+    let place = place(0, true, [200.0, 0.0, 200.0]);
+    let (mut host, mut peers) = seated(&place, 1000.0, 1100.0, clean());
+    let bo = place.bo;
+    kill(&mut host, bo);
+    let watched = place.watched();
+    let ticks = host.next(300);
+    run(&mut host, &mut peers, &watched, ticks, |_, _, _, _| None);
+    assert!(
+        peers[0]
+            .client
+            .fall(bo)
+            .is_some_and(|word| word.rest.is_some())
+    );
+    // Ana drops: her connection is lost, and her seat goes absent.
+    let token = peers[0].client.welcome().unwrap().token;
+    let ana = peers.remove(0);
+    host.net.disconnect(ana.conn).unwrap();
+    let ticks = host.next(30);
+    run(&mut host, &mut peers, &watched, ticks, |_, _, _, _| None);
+    assert!(
+        host.net
+            .seats()
+            .iter()
+            .any(|(seat, _, state, _)| *seat == ana.seat() && *state == SeatState::Absent),
+        "her seat is absent: {:?}",
+        host.net.seats()
+    );
+    // She returns by her token, on a new connection.
+    host.net.connect(ClientId(9)).unwrap();
+    let returning = Hello {
+        token,
+        ..hello("ana", Role::Player)
+    };
+    let back = peer(
+        9,
+        NetClient::new(returning, place.world.clone()).unwrap(),
+        clean(),
+        99,
+    );
+    peers.insert(0, back);
+    let mut seen = 0;
+    let ticks = host.next(60);
+    run(
+        &mut host,
+        &mut peers,
+        &watched,
+        ticks,
+        |index, _, client, _| {
+            if index == 0
+                && let Some(shown) = client.fallen_at(bo, client.render_tick())
+                && shown.stage == FallStage::Resting
+            {
+                seen += 1;
+            }
+            None
+        },
+    );
+    let word = peers[0].client.fall(bo).expect("told of the fall again");
+    assert!(word.rest.is_some(), "with the pose it rests in: {word:?}");
+    assert!(seen > 0, "she sees it lie: {seen} ticks");
+    assert_eq!(
+        peers[0]
+            .client
+            .fallen_at(bo, peers[0].client.render_tick())
+            .map(|f| f.stage),
+        Some(FallStage::Resting)
+    );
+    let stats = host.net.seat_stats(peers[0].seat()).unwrap();
+    assert!(
+        stats.falls_sent >= 1,
+        "a word sent to the seat since it returned: {stats:?}"
+    );
 }
