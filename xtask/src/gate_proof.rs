@@ -1072,6 +1072,15 @@ fn signal_of(status: &std::process::ExitStatus) -> i32 {
     status.signal().unwrap_or(0)
 }
 
+/// On a system without signals (Windows) a process ends with a code always, so there is no
+/// signal to add: 0. Until 2026-12-27 the function existed under unix only while its caller
+/// was compiled everywhere, and xtask did not build for Windows (a release's job was red on
+/// `cargo xtask export --list`).
+#[cfg(not(unix))]
+fn signal_of(_status: &std::process::ExitStatus) -> i32 {
+    0
+}
+
 /// Runs `command` in `checkout` with `env` ([`step_env`]), its output kept in `log`; the exit
 /// code (a signal is 128 and its number), the tests that ran and the adapter it named.
 fn run_step(

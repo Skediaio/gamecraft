@@ -59,10 +59,22 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
         host_spec(
             "input.bind",
             "Bind Input",
-            "Binds a device input to an action in the user's own overrides: added to the \
-             action's bindings, or with `replace` as its only one. The list starts as a copy of \
-             what the layers below give the first time the action is touched, so one binding \
-             moves nothing else; a binding that is already there changes nothing. A key does \
+            "Binds a device input to an action in the user's own overrides, as it is written: \
+             added to the action's bindings, or with `replace` true the action's only binding, \
+             on every device (a binding that names no trigger is a plain press, as in a file). \
+             `replace` \"device\" is a pick, what the controls list sends for a chosen key: the \
+             binding is the action's only one of its kind on its own device (the keyboard and \
+             the mouse together, or the pad), the other devices' bindings stand, and a binding \
+             that names no trigger keeps the way the action had there (the trigger of its \
+             binding on the same device, else of its first one; on the wheel, where a hold or a \
+             long press can never act, a press, or a toggle where the action has a way that \
+             stays on); one that names no scale takes the axis's \"on\" side (+1). On an axis a \
+             key replaces the keys of its side and a stick the stick of its device; a key of the \
+             other side picked swaps with them. The list starts \
+             as a copy of what the layers below give the first time the action is touched, so \
+             one binding moves nothing else; a binding that is already there changes nothing. \
+             One that names a trigger, a \
+             `press` included, gets it. A key does \
              what the user chose: a pack's or the engine's binding of the same input and \
              modifiers to another action gives way (`took_from` names the actions, \
              input.actions lists it under `gave_way`) and comes back when this one is reset; \
@@ -80,13 +92,26 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                      trigger: press | release | hold | click | toggle | double_tap | \
                      long_press, scale, shared}: a trigger is for a button (click: a short press flips \
                      the action on its release, a longer one is a hold's), a scale (1, -1, 0.5) \
-                     for an axis.",
+                     for an axis. One that names no trigger is a plain press, as in a file, \
+                     unless `replace` is \"device\": a pick.",
                 )
                 .required(),
                 gamecraft_engine::param(
                     "replace",
-                    T::Boolean,
-                    "Make it the action's only binding.",
+                    T::Any,
+                    "Left out or false: added beside the action's bindings. True: the action's \
+                     only binding, on every device, as written. \"device\": a pick, what the \
+                     controls list sends: the only one of the picked key's kind on its device \
+                     (the keyboard and the mouse together, or the pad), the other devices' \
+                     bindings standing; a binding that names no trigger keeps the way the action \
+                     had there (the trigger of its binding on the same device, else of its first \
+                     one, else a press; on the wheel a hold or a long press becomes a press, or \
+                     a toggle where the action has a way that stays on) and one that names no \
+                     scale takes the axis's \"on\" side; a trigger or a scale the binding names \
+                     wins. On an axis a key replaces the keys of its own side (W picked away \
+                     leaves S) and a key of the other side picked swaps with them (S picked \
+                     walks forward, W backward); a stick or the mouse's motion, which give both \
+                     sides, stand beside a picked key, and a stick picked replaces the stick.",
                 )
                 .default(json!(false)),
             ],
@@ -176,11 +201,20 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
         })),
         "input.bind" => {
             let action = action_param(host, p)?;
-            let replace = p.bool("replace").map_err(strip_owner)?.unwrap_or(false);
+            let replace = replace_param(p).map_err(strip_owner)?;
             let binding = binding_param(&action, p, true)?.ok_or_else(|| p.missing("binding"))?;
-            host.controls_mut()
-                .bind(&action.id, binding, replace)
-                .map(|change| change.to_json())
+            // What `replace` says is what is done. `true` is `bind`'s own: the action's only
+            // binding on every device, as written. `"device"` is the list's pick
+            // (`ActionMap::pick`): the only one of its device; a trigger or a scale the
+            // binding names wins, one it does not name is kept from the action.
+            let written = p.get("binding").cloned().unwrap_or(Value::Null);
+            let map = host.controls_mut();
+            let change = match replace {
+                Replace::Device => map.pick(&action.id, binding, &written),
+                Replace::All => map.bind(&action.id, binding, true),
+                Replace::Add => map.bind(&action.id, binding, false),
+            };
+            change.map(|change| change.to_json())
         }
         "input.unbind" => {
             let action = action_param(host, p)?;
@@ -219,6 +253,30 @@ fn action_param(_host: &Host, _p: &Fields) -> Result<Action, String> {
     // The browser has no control lines and no menu yet: nothing reaches this; the map is read
     // through input.actions when something does.
     Err("no action was named".to_string())
+}
+
+/// What `input.bind`'s `replace` asks: added beside the action's bindings; the action's only
+/// binding, on every device (`true`); or the only one of the picked key's device, the other
+/// devices' bindings standing (`"device"`, what the controls list sends for a picked key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replace {
+    /// Added.
+    Add,
+    /// The only binding, on every device.
+    All,
+    /// The only binding of its own device.
+    Device,
+}
+
+/// Reads `replace`: `true`, `false`, `"device"`, or left out; any other value is an error that
+/// names the parameter and what it takes.
+fn replace_param(p: &Fields) -> Result<Replace, String> {
+    match p.get("replace") {
+        None | Some(Value::Bool(false)) => Ok(Replace::Add),
+        Some(Value::Bool(true)) => Ok(Replace::All),
+        Some(Value::String(text)) if text == "device" => Ok(Replace::Device),
+        Some(other) => Err(p.wrong("replace", "true, false or \"device\"", other)),
+    }
 }
 
 /// The `binding` parameter for `action`: the short form or the object, checked against the

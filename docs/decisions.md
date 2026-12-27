@@ -8,6 +8,127 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A key picked for one device leaves the others alone
+
+- **A pick replaces the bindings of its own device and leaves the others.** Before, a key
+  picked in the controls list made the picked key the action's only binding on every device:
+  over the engine's defaults and a pack's layer, 180 picks on the list's road (179 by command)
+  threw another device's key away, 97 different picks of 37 actions (who picked V for a crouch
+  on C and on the pad's north button lost the north button; a key picked for `aim` lost the
+  mouse's click or the pad's press), and a forward key picked took backward away.
+- **Keyboard and mouse are one device for this**, the pad the other (`Input::same_hands`): a
+  player has both hands on them, and `fire` on MouseLeft picked to a key must not stay on the
+  mouse. The wheel belongs to the keyboard and the mouse.
+- **On an axis a pick replaces what is of its own shape, and a key takes the "on" side.** A
+  pick names an action, never a key (`Target` is an element and a row), so a binding that names
+  no scale takes +1 (forward, right, up), whatever the row's first key is, so that it means the
+  same before and after a swap. A key replaces the keys of that side on its own hands (W picked
+  away leaves S), a stick or the mouse's motion, which give both sides, are never replaced by a
+  key (a pad button picked for walking is added beside the left stick: backward on the pad
+  stays; a key picked for the look leaves the mouse's motion: the player can still turn), and a
+  stick picked replaces the stick of its hands. *Why not the other way round*: taking backward
+  or the turn away is the worst of it, as the brief said. The first cut let a key take the
+  stick (its scale is +1, "of that side"), and the review caught it.
+- **A key of the axis's other side, picked, swaps the two.** S picked for walking forward (it
+  was -1) becomes +1 and W becomes -1, each in its place: the character walks, forward with S
+  and backward with W. *Why*: my first cut gave S +1 and left S -1 standing too, one key on
+  both sides, which cancel: the character did not walk at all, and no clash is asked, for it is
+  the same action. The same for the wheel's two notches of the pace.
+- **A trigger or a scale the picked binding names wins.** `{"input": "KeyV", "trigger": "press"}`
+  picked on a toggle gives a press; `{"input": "KeyG", "scale": -1}` picked for walking is the
+  backward key. The pick keeps what the action had only where the binding names nothing. My
+  first cut overwrote both, and had removed the function that told the two apart; it is back as
+  `Binding::names(value, field)`.
+- **The invariant**: after any pick, every side an axis had still has an input on the same
+  hands. A test walks it over every action and keys that include the action's own, on the
+  list's road and the command's, and the same in the engine over the resolver.
+- **Two keys on one device are both replaced** (`interact` on E and F): they are that device's,
+  and a player who gives Interact a key means one key. Nothing in the code or the tests spoke
+  against the rule.
+- **The picked key takes the place of the first binding it replaced**, so a row keeps its
+  order, and picking the key an action has already leaves it as it was (no choice of the
+  player's remains, so the map says nothing changed).
+- **The command keeps its words.** `input.bind {replace: true}` is still the action's *only*
+  binding, on every device, as written: a test said "Interact moves to F alone, as the user's
+  choice", and a pack or an agent that says "the only binding" is entitled to it. The list sends
+  `replace: "device"` for a pick, and both roads end in `ActionMap::pick`, so a command and the
+  list cannot drift apart. My first cut let a plain `replace: true` keep the way and leave the
+  pad alone, and broke that test: the words of a command are a promise, and were kept.
+- **A file is never re-read**: what the old list wrote, one key where there were two, reads as
+  it was written. A player who wants the other device's key back resets the action.
+- **Not changed**: a pick names no modifier (`mute` loses its Ctrl).
+
+### 2026-12-27: A key picked in the controls list keeps the way the action had
+
+- **The pick changes the key, never the trigger.** A key picked in the controls list is
+  `input.bind {action, binding: key, replace: true}`, a binding that names no trigger, made
+  the action's only one; such a binding keeps the trigger the action had. Before, the pick made
+  every binding a plain press: over the engine's defaults 108 picks of 36 actions all gave a
+  press, so `aim` lost its click, `focus` and `free_look` their hold, and Courier's crouch, a
+  toggle on C and on the pad's north button, was a hold on the key picked for it. The row shows
+  a toggle as a bare key, so nothing on the screen said so (`design/controls.md`, *A pick keeps
+  the way*).
+- **Which way, when the action had several**: the trigger of its binding on the device of the
+  picked key, else that of its first binding, else a press. So a pad's button picked for `aim`
+  stays a press and a mouse button stays a click, as each device had it, and a key picked for a
+  device the action had none on keeps the first way it had. **On the wheel** a kept `hold` or
+  `long_press` would be a key that does nothing (a notch is a press and a release at one
+  instant), so it becomes what a notch can do: a `toggle` where the action has a way that
+  stays on (`free_look`), else a `press` (`focus`: a notch fires it once). The repair sits where a pick
+  becomes a binding, in `input.bind` with `replace` (`ActionMap::pick`), not in the list's
+  screen: a command and the list give the same, and the clash the list asks about is asked
+  about the binding that will really be made.
+- **What is written out in full still wins**: a binding that names a trigger, a `press`
+  included, gets it, with `replace` or added; one added that names none is a plain press, as
+  the documentation always said. Of the two readings of "a binding without a trigger" only the
+  one with `replace` moved.
+- **A file is never re-read**: a controls file saved before this day reads as it was written,
+  so the plain binding the old list wrote for a toggle is a press still. That is what the
+  player saved, and a player who wants the toggle back resets the action or picks again.
+- **Not changed**: the pick makes the picked key the action's only one, on every device, so
+  the pad's key it had goes, and a pick names no modifier (`mute` loses its Ctrl): both are
+  the list's, not the command's, and are left for their own card.
+
+### 2026-12-27: A join's screen says how to leave it in its own document, and the pad's Back button leaves it
+
+- **The hint is a widget of the loading screen's file**, not a line the window draws beside
+  it: a text bound to the new `loading.leave` binding, whose value is the names of the key and
+  of the pad's Back button (`Escape`, `Escape / Pad B`). So a game that restyles its screen
+  keeps, rewords or leaves out the hint as it pleases, in the HUD's vocabulary, and a HUD
+  widget bound to it is never drawn (the binding reads `null` outside a loading).
+- **The pad's east button is Back on the screen**, as it is in a menu, and only a new press of
+  it: `Game::pad` reads nothing else behind a screen, and tells the window through
+  `Game::pad_back`. The window answers it as Escape (`GameView::loading_back`), once the
+  frame is stepped, to where the player came from. Where that is, is remembered in one place
+  every join that is a command passes (`Game::net_command_ran`, with whether the world
+  waited): a menu's row, a control line and `Game::join` alike (AGENTS.md, rule 1); only a
+  return to a held seat does not pass there and keeps what the join before it remembered.
+- **The engine's own screen shows no tip while it says how to leave**: its tips speak of the
+  game ("Escape opens the pause menu."), which is not true behind a join's screen, and under
+  "Escape / Pad B leaves this screen." two lines of one key read wrong. A pack's own tips stay.
+- **Why not a line of the window's own, under the screen**: it would be the only text on a
+  loading screen that a pack cannot restyle or translate, and the pack's own screen would have
+  to leave room for it. A binding costs one widget in the default file. The other way, a
+  press of any pad button leaving the screen, was refused: Start held when the screen came
+  would leave it.
+
+### 2026-12-27: A pad's press counts for the layer that was on top when it went down
+
+- **The rule** (`apps/gamecraft/src/pad.rs`, `PadMapper`): a button still held when a screen
+  comes, when the window loses the focus, or when a screen it went down under closes, is owed
+  its release: it is read as up until it was seen up once, then a new press counts. This is the
+  rule the keys already had (2026-12-26); the pad broke it because it is read every frame and
+  says "held" again, so after every key was let go a button physically down came back as a
+  fresh press (Pad Start held through an alt-tab paused the game twice).
+- **One place**: `Game::release_keys` lets the pad go beside the controls
+  (`PadMapper::release`), and `Game::pad` tells the mapper whether a screen is over the game
+  (`PadMapper::layer`). Nothing else knows of it. Every one of the pad's seventeen buttons is
+  owed the same way, thumbs and bumpers included (a test walks them in a table), and a trigger
+  is owed as the button it is, never by its raw value: rest noise (0.02) is not a pull.
+- **Sticks are not owed**: a held axis is a value, read as ever, for rest noise would keep it
+  owed for ever. **A trigger is a button made of an axis**: held over, it is owed until it is
+  below the threshold once.
+
 ### 2026-12-27: A shape test against a mesh stops at the first triangle that overlaps
 
 A box test of a fall against a mesh of 65,536 triangles cost 1.4 ms, and a death beside such a
@@ -448,7 +569,8 @@ is an answer), rule 11 (an oracle that is not argued).
   (`crates/gamecraft-net/src/socket.rs`, `read_connection`), and nothing clocks the hello or the
   server's first state (`apps/gamecraft/src/game/net.rs`, `Net::joining`). With every key nobody's
   behind the screen, the window could never leave such a session. An opening and a start keep no
-  Back.
+  Back. (A limit on both waits was added on 2026-12-27: `design/networking.md`, *As built: a
+  client stops waiting*.)
 
 Why: the repair above that held the keys behind a start's screen covered a start only. A game that
 opened, a world a menu's row loaded behind the same screen, let a click through to the menu under

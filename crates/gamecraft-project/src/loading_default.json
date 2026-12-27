@@ -19,6 +19,9 @@
     {"kind": "text", "anchor": "center", "offset": [0, 0.085], "size": 0.018, "bind": "loading.count",
      "color": [0.62, 0.62, 0.6, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}},
     {"kind": "text", "anchor": "bottom", "offset": [0, -0.06], "size": 0.018, "bind": "loading.tip",
-     "color": [0.7, 0.7, 0.66, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}}
+     "color": [0.7, 0.7, 0.66, 1], "when": {"bind": "loading.failed", "op": "==", "value": false}},
+    {"kind": "text", "anchor": "bottom", "offset": [0, -0.025], "size": 0.018, "bind": "loading.leave",
+     "color": [0.7, 0.7, 0.66, 1], "when": {"bind": "loading.failed", "op": "==", "value": false},
+     "format": {"key": "loading.leave"}}
   ]
 }

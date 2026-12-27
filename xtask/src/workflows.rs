@@ -8,6 +8,7 @@
 use crate::gate_proof::{InCi, Step};
 use crate::gpu_tests::SHARD_COUNT;
 use crate::workflow_expr::{Run, job_runs};
+use crate::{WINDOWS_STEP, WINDOWS_STEP_APP, WINDOWS_TARGET};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CI: &str = include_str!("../../.github/workflows/ci.yml");
@@ -1436,5 +1437,68 @@ fn what_a_proof_says_never_stands_in_a_shell_line() {
     assert!(
         proof.contains("STOOD_IN: ${{ steps.proof.outputs.stood_in }}"),
         "the sentence is passed through `env:`:\\n{proof}"
+    );
+}
+
+/// The Windows check runs on both sides (2026-12-27): xtask did not compile for
+/// `x86_64-pc-windows-msvc` while a release's Windows job ran it there, and every release stood
+/// still on `cargo xtask export --list`. So the job `quick` of ci.yml installs the target and
+/// runs [`WINDOWS_STEP`], and `cargo xtask ci` runs the Windows check as its last step
+/// ([`crate::run_ci`]). **They are not the same command since 2026-12-27**: the gate's adds
+/// `--app`, which checks the window too, all its targets, warnings denied, because the first
+/// that compiled the window for Windows was the release's own runner, after the tag. The job
+/// `quick` keeps to xtask alone: it runs on every pull request, GitHub's minutes are scarce,
+/// and the window's check is minutes against seconds. A target the job lacks fails the check
+/// instead of skipping it.
+#[test]
+fn the_windows_check_runs_in_the_quick_job_and_in_ci_with_the_window() {
+    let quick = block(CI, 2, "quick");
+    let targets = quick
+        .lines()
+        .find(|line| line.trim_start().starts_with("targets:"))
+        .unwrap_or_else(|| panic!("ci.yml: the job `quick` names no targets:\n{quick}"));
+    let targets: Vec<&str> = targets
+        .split_once(':')
+        .map(|(_, list)| list)
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    assert!(
+        targets.contains(&WINDOWS_TARGET),
+        "ci.yml: the job `quick` does not install `{WINDOWS_TARGET}` ({targets:?}); \
+         the Windows check cannot run there"
+    );
+    let runs = |step: &str| {
+        quick
+            .lines()
+            .any(|line| line.trim() == format!("- run: {step}"))
+    };
+    assert!(
+        runs(WINDOWS_STEP),
+        "ci.yml: the job `quick` does not run `{WINDOWS_STEP}`:\n{quick}"
+    );
+    assert!(
+        !runs(WINDOWS_STEP_APP),
+        "ci.yml: the job `quick` runs `{WINDOWS_STEP_APP}`: GitHub's minutes are scarce and it \
+         runs on every pull request; the window's check belongs to `cargo xtask ci`:\n{quick}"
+    );
+    // The last step of `cargo xtask ci` is the one with the window, so the gate that a proof
+    // stands for (the proof runs `ci` as its `check`) sees the window for Windows.
+    let steps = crate::ci_steps(crate::CiFlags {
+        with_gpu: false,
+        nextest: false,
+    });
+    assert_eq!(
+        steps.last().map(|(name, _)| *name),
+        Some(WINDOWS_STEP_APP),
+        "`cargo xtask ci` does not end with the Windows check of xtask and the window: {:?}",
+        steps.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
+    // The two texts differ on the flag alone, and nothing else: one command, two widths.
+    assert_eq!(
+        WINDOWS_STEP_APP.strip_suffix(" --app"),
+        Some(WINDOWS_STEP),
+        "`{WINDOWS_STEP_APP}` is not `{WINDOWS_STEP}` with `--app`"
     );
 }

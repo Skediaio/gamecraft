@@ -544,6 +544,12 @@ pub struct Game {
     host: Host,
     controls: Controls,
     pad: PadMapper,
+    /// Whether the pad's Back button was pressed behind a screen, not yet read
+    /// ([`Game::pad_back`]).
+    pad_back_pressed: bool,
+    /// Whether the platform dated an event of a pad since the game began: one is in use
+    /// ([`Game::pad_in_use`]).
+    pad_seen: bool,
     step: FixedStep,
     poses: Poses,
     view: ViewMode,
@@ -699,6 +705,11 @@ pub struct Game {
     own: Option<EntityId>,
     /// The window's own tick while it is joined: one a step, from where it joined.
     joined_at: u64,
+    /// Whether the world waited, nothing playing, when the window joined its session by a
+    /// command ([`Game::net_command_ran`]): then leaving it brings the window back there, the
+    /// world waiting again under its start menu, as a join the server refused does; else the
+    /// world plays here again as after any `net.leave`.
+    joined_from_the_start_menu: bool,
     /// The server's answers to the requests the window sent, for the control channel
     /// ([`Game::take_net_lines`]).
     net_lines: Vec<String>,
@@ -981,6 +992,9 @@ impl Game {
             host,
             controls: Controls::default(),
             pad: PadMapper::default(),
+            pad_back_pressed: false,
+            pad_seen: false,
+            joined_from_the_start_menu: false,
             step: FixedStep::new(DT),
             poses: Poses::default(),
             view: ViewMode::default(),
@@ -2259,15 +2273,38 @@ impl Game {
 
     /// A gamepad snapshot for a frame of `dt_s` seconds: every stick and button goes into the
     /// same controls as the keys, and the map says what each does (by default start pauses
-    /// and select switches the view).
+    /// and select switches the view). Behind a screen that hides a world the player has not
+    /// seen yet the pad is nobody's ([`Game::behind_the_screen`]) but for its Back button,
+    /// which leaves a join's screen as Escape does ([`Game::pad_back`]).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
         if self.behind_the_screen() {
+            // The pad's Back button is the screen's, as Escape is: told once a frame, read
+            // by the window.
+            self.pad_back_pressed |= self.pad.behind_screen(state);
             return;
         }
         self.sync_look();
+        // A button that goes down under a menu, the map or the inventory is that layer's:
+        // once the screen is gone it is owed its release to the game (`PadMapper::layer`).
+        let over = self.screen_over();
+        self.pad.layer(state, over);
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
         }
+    }
+
+    /// Whether the pad's Back button was pressed anew since the last call while the input was
+    /// nobody's behind a screen ([`Game::pad`]): the window leaves a join's screen with it
+    /// as with Escape (`GameView::loading_has_back`, `loading_back`). Read once a frame.
+    pub fn pad_back(&mut self) -> bool {
+        std::mem::take(&mut self.pad_back_pressed)
+    }
+
+    /// Whether a pad is in use: the platform dated an event of one since the game began
+    /// ([`Game::pad_steps`]). A screen that says how to leave it names the pad's button
+    /// only then.
+    pub fn pad_in_use(&self) -> bool {
+        self.pad_seen
     }
 
     /// What a pad did since the last frame, `dt_s` seconds ago: a snapshot for each button
@@ -2277,6 +2314,9 @@ impl Game {
         let Some((last, before)) = steps.split_last() else {
             return;
         };
+        // A snapshot the platform dated is an event of a pad that is there; the one a frame
+        // ends with is the pad as it is now, dated by nobody.
+        self.pad_seen |= steps.iter().any(|step| step.age_ms.is_some());
         let elapsed_ms = frame_s_to_ms(dt_s);
         for step in before {
             self.happened(Seen::handed_over(elapsed_ms, step.age_ms));
@@ -3027,6 +3067,9 @@ impl Game {
     /// ([`Game::hold_input`]): every key, button and drag is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
+        // The pad too: what is held is owed its release, and counts as a new press only once
+        // it was let go (`crate::pad::PadMapper::release`).
+        self.pad.release();
         self.gm_release_mouse();
         self.map_release();
         self.inventory_release();
@@ -3596,8 +3639,9 @@ impl Game {
                 self.serve_host_command();
             }
         }
-        // What the network commands did to the window itself (`game/net.rs`).
-        self.net_command_ran(was_serving, was_joined, was_peering);
+        // What the network commands did to the window itself (`game/net.rs`): a join made
+        // while the start menu waited is remembered, wherever it was asked from.
+        self.net_command_ran(was_serving, was_joined, was_peering, waited);
         reply
     }
 

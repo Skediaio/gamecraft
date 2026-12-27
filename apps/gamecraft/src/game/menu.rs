@@ -715,8 +715,9 @@ impl Game {
             self.started();
         }
         // What the network commands did to the window itself (`game/net.rs`), as a control
-        // line's do: a peer steps for the others, whatever menu was open.
-        self.net_command_ran(was_serving, was_joined, was_peering);
+        // line's do: a peer steps for the others, whatever menu was open; and a join made
+        // while the world waited is remembered, so leaving it brings the window back there.
+        self.net_command_ran(was_serving, was_joined, was_peering, waited);
         // The session's button was refused (a name left empty, a relay nobody runs): the world
         // waits again as before the press, the start menu on its screen with the refusal.
         // So it does when the row's change was refused.

@@ -18,12 +18,16 @@ use gamecraft::game::{Game, Start};
 use gamecraft::input::Key;
 use gamecraft::keys;
 use gamecraft::loading::{Joining, LoadStep, SLICE_MS, START_NEAR_M};
+use gamecraft::pad::{PadState, PadStep};
 use gamecraft::view::GameView;
 use gamecraft_engine::controls::Input;
+use gamecraft_project::hud::BindKind;
+use gamecraft_project::loading::Progress;
+use gamecraft_project::locale::Translate;
 use gamecraft_project::menu::Target;
 use gamecraft_render::{Quality, headless_gpu};
 use gamecraft_world::{Component, EntityDraft, Plant, Terrain, TerrainLayer, TerrainSource, World};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -494,10 +498,11 @@ fn a_button_let_go_behind_the_loading_screen_does_not_stay_down() {
 }
 
 /// A join has a way out whatever the other side does. A server that took the connection and
-/// its handshake, and then said nothing, is never found out: the link's reader waits for ever
-/// and nothing clocks the hello. So the screen of a join would stand for ever, and since keys
-/// do nothing behind it, Escape is Back there, as it is on a loading that failed: the window
-/// leaves the session and the screen goes.
+/// its handshake, and then said nothing, used to be never found out: the link's reader
+/// waited for ever and nothing clocked the hello (since 2026-12-27 the client gives up at
+/// its patience, `gamecraft_net::Patience`, and the screen says why). Until then the screen
+/// of a join stood for ever, and since keys do nothing behind it, Escape is Back there, as
+/// it is on a loading that failed: the window leaves the session and the screen goes.
 #[test]
 fn a_join_nobody_answers_has_a_way_out() {
     let Some((_guard, device, queue)) = gpu() else {
@@ -628,4 +633,512 @@ fn a_join_that_fails_says_why_and_has_a_back_button() {
     assert!(view.loading_back(&mut game));
     assert!(!view.loading());
     assert!(!view.loading_failed());
+}
+
+/// The pad as it is when only `button` is down.
+fn pad_with(button: fn(&mut PadState)) -> PadState {
+    let mut state = PadState::default();
+    button(&mut state);
+    state
+}
+
+fn east(state: &mut PadState) {
+    state.east = true;
+}
+
+fn start_held(state: &mut PadState) {
+    state.start = true;
+}
+
+/// A snapshot of the pad `age_ms` before now.
+fn pad_at(state: PadState, age_ms: f64) -> PadStep {
+    PadStep {
+        state,
+        age_ms: Some(age_ms),
+    }
+}
+
+/// What the screen's widgets show for `value` under the binding `name` of the loading screen
+/// `game` shows: the text of the widget bound to it, `None` when that widget is not drawn
+/// (the binding reads `null`, or its `when` fails).
+fn widget_text(game: &Game, progress: &Progress, name: &str) -> Option<String> {
+    let screen = game.session().loading_screen(None);
+    let shown = screen.shown(progress, &game.game_name(), &game.session().catalog_texts());
+    screen
+        .widgets
+        .widgets
+        .iter()
+        .zip(shown)
+        .find(|(widget, _)| widget.bind.as_deref() == Some(name))
+        .and_then(|(_, shown)| shown.text.clone())
+}
+
+/// A join's screen says how to leave it, through the loading screen's own document: a widget
+/// bound to `loading.leave`, in the engine's default screen and so in every pack's that keeps
+/// it, with the words of the language in use (`loading.leave`, `loading.leave.pad`). The
+/// binding reads how to leave only while a session is joined, and `null` otherwise: the same
+/// widget in a HUD is never drawn, and on an opening's or a start's screen it is not drawn
+/// either, for those have no way out.
+#[test]
+fn a_joins_screen_says_how_to_leave_it_through_its_own_document() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    let progress = Progress::default();
+    // The engine's default screen has the widget, below the tip's place.
+    let screen = game.session().loading_screen(None);
+    let widget = screen
+        .widgets
+        .widgets
+        .iter()
+        .find(|w| w.bind.as_deref() == Some("loading.leave"))
+        .expect("the default loading screen has a widget bound to loading.leave");
+    assert!(
+        matches!(widget.kind, gamecraft_project::hud::Kind::Text { .. }),
+        "{:?}",
+        widget.kind
+    );
+    let texts = game.session().catalog_texts();
+    // The words by key, with the names as `{value}`; the key names come from the same files.
+    assert_eq!(
+        texts.text("loading.leave", &[]),
+        "{value} leaves this screen."
+    );
+    assert_eq!(texts.text("key.Escape", &[]), "Escape");
+    assert_eq!(texts.text("key.PadEast", &[]), "Pad B");
+    // The binding is known to the HUD too: there it reads null, so the widget is never drawn.
+    assert_eq!(
+        gamecraft_project::loading::binding_kind("loading.leave"),
+        Some(BindKind::Text)
+    );
+    let hud = game
+        .host_mut()
+        .execute("hud.state", &json!({}))
+        .unwrap_or_else(|e| panic!("hud.state: {e}"));
+    assert_eq!(hud["bindings"]["loading.leave"], Value::Null, "{hud}");
+    let values = |game: &Game, progress: &Progress| {
+        gamecraft_project::loading::values(&screen, progress, &game.game_name(), &texts)
+            .get("loading.leave")
+            .cloned()
+    };
+    // Not joining: a loading's progress says no way out, and the widget is not drawn.
+    assert_eq!(values(&game, &progress), Some(Value::Null));
+    assert_eq!(widget_text(&game, &progress, "loading.leave"), None);
+
+    // What the window draws while it joins, from the start menu, without a pad: the screen
+    // says how to leave by keyboard.
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Low,
+        None,
+        (320, 180),
+    );
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    view.advance(&mut game).unwrap();
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(game.joining(), Some(Joining::Connecting));
+    assert_eq!(
+        view.load_step(&game, game.joining(), (0, 0)),
+        LoadStep::Screen
+    );
+    let frame = view.loading_frame(&game).unwrap();
+    let hint = frame
+        .hud
+        .shown
+        .iter()
+        .find(|s| s.bind.as_deref() == Some("loading.leave"))
+        .expect("the hint's widget is evaluated");
+    assert!(hint.drawn, "{hint:?}");
+    assert_eq!(hint.text.as_deref(), Some("Escape leaves this screen."));
+    // The engine's own tip speaks of the game ("Escape opens the pause menu."), which is not
+    // true here, and under a line of the same key it read wrong (review of 2026-12-27): while
+    // the screen says how to leave, the engine's rotation shows none.
+    let tip = frame
+        .hud
+        .shown
+        .iter()
+        .find(|s| s.bind.as_deref() == Some("loading.tip"))
+        .expect("the tip's widget is evaluated");
+    assert!(!tip.drawn, "no engine tip over the hint: {tip:?}");
+    // A pad in use: the pad's button is named too, in the language in use.
+    game.pad_steps(
+        &[PadStep {
+            state: PadState::default(),
+            age_ms: Some(5.0),
+        }],
+        1.0 / 60.0,
+    );
+    let frame = view.loading_frame(&game).unwrap();
+    let text = frame
+        .hud
+        .shown
+        .iter()
+        .find(|s| s.bind.as_deref() == Some("loading.leave"))
+        .and_then(|s| s.text.clone());
+    assert_eq!(text.as_deref(), Some("Escape / Pad B leaves this screen."));
+    // Once the join is left the hint is gone: nothing loads.
+    assert!(view.loading_back(&mut game));
+    assert_eq!(game.joining(), None);
+    assert!(view.loading_frame(&game).is_none(), "nothing loads");
+    host.leave().expect("net.leave");
+}
+
+/// The pad's Back button leaves a join at every stage of it, to where the player came from:
+/// from the start menu back to it, from a world that plays back to it. A join stands behind
+/// the screen that hides the world nobody saw, and behind it the pad was nobody's: only
+/// Escape got out (2026-12-26). The pad's east button (B) is Back on it, as it is in a menu.
+#[test]
+fn the_pads_back_button_leaves_a_join_at_every_stage() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    // A host that serves and is never framed: it takes the connection and its handshake, and
+    // nobody reads the hello, so the join stands on its connecting stage.
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    let new_view = |device, queue| GameView::new(device, queue, Quality::Low, None, (320, 180));
+    let east_down = pad_at(pad_with(east), 10.0);
+    let up = pad_at(PadState::default(), 0.0);
+    // One frame of the window as `App` runs it: the pad first, then the game's frame, and the
+    // pad's Back on the screen as Escape is.
+    // One frame as `App::frame` runs it: the view says whether its screen hides a world
+    // nobody saw, the pad is read, and the pad's Back leaves the screen as Escape does.
+    let frame = |game: &mut Game, view: &mut GameView, steps: &[PadStep]| {
+        let _ = view.load_step(game, game.joining(), (0, 0));
+        game.hold_input(view.loading_unseen());
+        game.pad_steps(steps, 1.0 / 60.0);
+        let back = game.pad_back() && view.loading_has_back();
+        view.advance(game).unwrap();
+        if back {
+            assert!(view.loading_back(game));
+        }
+    };
+
+    // From the start menu: the join leaves the window at its start menu, as it stood.
+    let mut game = Game::open(
+        World::new("Menu", 1),
+        &Start {
+            menu: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(game.at_start_menu(), "the start menu is shown first");
+    let mut view = new_view(device.clone(), queue.clone());
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(game.joining(), Some(Joining::Connecting));
+    frame(&mut game, &mut view, &[east_down]);
+    assert_eq!(
+        game.net_role(),
+        None,
+        "Pad B left the join at once: {:?}",
+        game.net_brief()
+    );
+    assert!(!view.loading());
+    // The window's own world starts again as after any `net.leave`, in slices: the start menu
+    // is back over it, where the player came from.
+    for _ in 0..200 {
+        let step = view.load_step(&game, None, (0, 0));
+        view.advance(&mut game).unwrap();
+        if game.at_start_menu() && step == LoadStep::Idle {
+            break;
+        }
+    }
+    assert!(
+        game.at_start_menu(),
+        "back where the player came from: the start menu"
+    );
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    // The button is still down: its release is nothing, and no menu is navigated by it.
+    frame(&mut game, &mut view, &[up]);
+    assert!(game.at_start_menu(), "the release of Pad B does nothing");
+
+    // From a world that plays: back to that world, playing.
+    let mut game = Game::new(World::new("Playing", 1));
+    let mut view = new_view(device.clone(), queue.clone());
+    assert_eq!(view.load_step(&game, None, (0, 0)), LoadStep::Idle);
+    view.advance(&mut game).unwrap();
+    game.frame(0.5);
+    assert!(game.session().is_playing());
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(game.joining(), Some(Joining::Connecting));
+    frame(&mut game, &mut view, &[east_down]);
+    assert_eq!(game.net_role(), None, "Pad B left the join");
+    assert!(!view.loading());
+    assert!(
+        game.session().is_playing(),
+        "its own world plays here again"
+    );
+    frame(&mut game, &mut view, &[up]);
+    // The stage of receiving: seated, and the world not come yet. A screen drawn for a join
+    // at that stage is left the same.
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Receiving), (0, 0)),
+        LoadStep::Screen
+    );
+    assert!(view.loading_has_back());
+    // A frame of that stage: the screen stays as drawn, the pad is read behind it.
+    game.hold_input(view.loading_unseen());
+    game.pad_steps(&[east_down], 1.0 / 60.0);
+    assert!(game.pad_back(), "Pad B is Back on the receiving stage");
+    assert!(view.loading_back(&mut game));
+    assert_eq!(game.net_role(), None, "Pad B left the join that received");
+    assert!(!view.loading());
+    // The stage after a failure: its Back button leaves too.
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Connecting), (0, 0)),
+        LoadStep::Screen
+    );
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Failed("Nobody there.".into())), (0, 0)),
+        LoadStep::Screen
+    );
+    assert!(view.loading_failed());
+    game.hold_input(view.loading_unseen());
+    game.pad_steps(&[pad_at(PadState::default(), 10.0)], 1.0 / 60.0);
+    game.pad_steps(&[east_down], 1.0 / 60.0);
+    assert!(game.pad_back(), "Pad B is Back on a failed join");
+    assert!(view.loading_back(&mut game));
+    assert_eq!(game.net_role(), None, "Pad B left the failed join");
+    host.leave().expect("net.leave");
+}
+
+/// A pad's button that is not Back leaves nothing: the join's screen takes the east button
+/// alone, as a menu does.
+#[test]
+fn another_pad_button_leaves_no_join() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    let mut game = Game::new(World::new("Empty", 1));
+    let mut view = GameView::new(device, queue, Quality::Low, None, (320, 180));
+    game.join_returning(&url).expect("the window joins");
+    assert_eq!(
+        view.load_step(&game, Some(Joining::Connecting), (0, 0)),
+        LoadStep::Screen
+    );
+    game.pad_steps(&[pad_at(pad_with(start_held), 10.0)], 1.0 / 60.0);
+    assert!(!game.pad_back(), "Start is not Back");
+    assert!(view.loading(), "the join's screen stands");
+    assert_eq!(game.net_role(), Some("client"));
+    host.leave().expect("net.leave");
+    game.leave().expect("net.leave");
+}
+
+/// Draws a loading screen of `size` to `out/join-hint-<name>.png` and answers its pixels.
+struct Picture {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    size: (u32, u32),
+}
+
+impl Picture {
+    fn new(device: wgpu::Device, queue: wgpu::Queue, size: (u32, u32)) -> Picture {
+        Picture {
+            device,
+            queue,
+            size,
+        }
+    }
+
+    fn draw(&self, view: &mut GameView, game: &mut Game, name: &str) {
+        let (width, height) = self.size;
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = texture.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        view.provide_assets(game.poll_assets());
+        view.draw_loading(game, &target, &mut encoder).unwrap();
+        let row = width * 4;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let rgba = buffer.slice(..).get_mapped_range().unwrap().to_vec();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = gamecraft_render::image::encode_png(&rgba, width, height).unwrap();
+        std::fs::write(dir.join(format!("join-hint-{name}.png")), png).unwrap();
+    }
+}
+
+/// The screen of a join before and after it says how to leave (2026-12-27): the engine's
+/// default screen while a join connects, without the hint (the screen as it was: its widget
+/// taken out) and with it, a pad in use; at 1280 by 720 and at 640 by 360. The pictures are
+/// `out/join-hint-before-1280x720.png`, `out/join-hint-after-1280x720.png`,
+/// `out/join-hint-before-640x360.png` and `out/join-hint-after-640x360.png`.
+#[test]
+fn pictures_of_a_joins_screen_before_and_after_it_says_how_to_leave() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut host = Game::new(World::new("Host", 1));
+    let url = host.serve(0).expect("the window serves its world");
+    for (width, height) in [(1280, 720), (640, 360)] {
+        let name = format!("{width}x{height}");
+        // Before: the default screen without the hint's widget.
+        let mut game = Game::new(World::new("Empty", 1));
+        // The default file with the hint's widget taken out, read as a pack's file is.
+        let mut file: serde_json::Value =
+            serde_json::from_str(gamecraft_project::loading::builtin_text()).unwrap();
+        file["widgets"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|w| w["bind"] != "loading.leave");
+        let screen = gamecraft_project::loading::LoadingScreen::parse(
+            &file.to_string(),
+            "loading/default.json",
+        )
+        .unwrap();
+        assert_eq!(
+            screen.widgets.widgets.len(),
+            5,
+            "title, bar, stage, count and tip"
+        );
+        // The only screen of the catalog, in the engine's own place: the one a window asks
+        // for when it names none.
+        let mut catalog = gamecraft_project::loading::Catalog::engine();
+        catalog.screens.clear();
+        catalog.screens.push((std::sync::Arc::new(screen), None));
+        game.session_mut().set_loading_screens(catalog);
+        let mut view = GameView::new(
+            device.clone(),
+            queue.clone(),
+            Quality::Low,
+            None,
+            (width, height),
+        );
+        game.join_returning(&url).expect("the window joins");
+        assert_eq!(
+            view.load_step(&game, Some(Joining::Connecting), (0, 0)),
+            LoadStep::Screen
+        );
+        let frame = view.loading_frame(&game).unwrap();
+        let drawn: Vec<&str> = frame
+            .hud
+            .shown
+            .iter()
+            .filter(|s| s.drawn)
+            .filter_map(|s| s.bind.as_deref())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                "loading.title",
+                "loading.fraction",
+                "loading.stage",
+                "loading.tip"
+            ],
+            "no hint before"
+        );
+        Picture::new(device.clone(), queue.clone(), (width, height)).draw(
+            &mut view,
+            &mut game,
+            &format!("before-{name}"),
+        );
+        assert!(view.loading_back(&mut game));
+        assert_eq!(game.net_role(), None);
+
+        // After: the default screen, a pad in use, the hint in the language in use.
+        let mut game = Game::new(World::new("Empty", 1));
+        game.pad_steps(
+            &[PadStep {
+                state: PadState::default(),
+                age_ms: Some(5.0),
+            }],
+            1.0 / 60.0,
+        );
+        assert!(game.pad_in_use());
+        let mut view = GameView::new(
+            device.clone(),
+            queue.clone(),
+            Quality::Low,
+            None,
+            (width, height),
+        );
+        game.join_returning(&url).expect("the window joins");
+        assert_eq!(
+            view.load_step(&game, Some(Joining::Connecting), (0, 0)),
+            LoadStep::Screen
+        );
+        let frame = view.loading_frame(&game).unwrap();
+        // The connecting stage counts nothing, so its count is not drawn, and the engine's
+        // tip steps aside for the hint: title, bar, stage, and the hint.
+        let drawn: Vec<&str> = frame
+            .hud
+            .shown
+            .iter()
+            .filter(|s| s.drawn)
+            .filter_map(|s| s.bind.as_deref())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                "loading.title",
+                "loading.fraction",
+                "loading.stage",
+                "loading.leave"
+            ],
+            "the three and the hint"
+        );
+        let hint = frame
+            .hud
+            .shown
+            .iter()
+            .find(|s| s.bind.as_deref() == Some("loading.leave"))
+            .expect("the hint is shown");
+        assert!(hint.drawn, "{hint:?}");
+        assert_eq!(
+            hint.text.as_deref(),
+            Some("Escape / Pad B leaves this screen.")
+        );
+        Picture::new(device.clone(), queue.clone(), (width, height)).draw(
+            &mut view,
+            &mut game,
+            &format!("after-{name}"),
+        );
+        assert!(view.loading_back(&mut game));
+        assert_eq!(game.net_role(), None);
+    }
+    host.leave().expect("net.leave");
 }

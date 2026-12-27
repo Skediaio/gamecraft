@@ -50,7 +50,10 @@ impl Host {
     }
 
     /// The key `key` (`KeyG`, `MouseLeft`) pressed while the menu waits for one: `input.bind`
-    /// of it to the action, replace on, and the wait is over; `None` when no rebind waits. For a
+    /// of it to the action with `replace: "device"`, a pick, which keeps the way and the side
+    /// the action had and leaves the other devices alone
+    /// (`gamecraft_engine::controls::ActionMap::pick`), and the wait is over; `None` when no
+    /// rebind waits. For a
     /// key that another action has too the menu asks what to do ([`Host::rebind`]), and the
     /// answer is that question, `{asked: {action, key, name, with}}`; else it is the entry
     /// `ui.act` gives.
@@ -160,8 +163,10 @@ impl Host {
         self.frame.is_some()
     }
 
-    /// Rebinds `action` to `key` through `input.bind` (replace on): what was sent and, on the
-    /// menu, the refusal or its end. A key other actions have too, a press of which would act
+    /// Rebinds `action` to `key` through `input.bind` with `replace: "device"` (a pick: the
+    /// binding names no trigger, so the action keeps the way and the side it had, and the other
+    /// devices' bindings stand): what was sent and, on the menu, the
+    /// refusal or its end. A key other actions have too, a press of which would act
     /// on both, is a pair a person may mean or not: `take` says whether it goes off the others
     /// (`input.unbind`, sent after the bind) or stays with both (the binding is `shared`), and
     /// `None` binds nothing yet and asks ([`gamecraft_project::menu::ConfirmView::clash`]).
@@ -176,7 +181,7 @@ impl Host {
             (Some(_), Some(false)) => json!({"input": key, "shared": true}),
             _ => json!(key),
         };
-        let params = json!({"action": action, "binding": binding, "replace": true});
+        let params = json!({"action": action, "binding": binding, "replace": "device"});
         let (entry, mut error) = sent(self, "input.bind", params);
         let mut out = vec![entry];
         if error.is_none() && take == Some(true) {
@@ -227,10 +232,12 @@ impl Host {
     fn clash_of(&self, action: &str, key: &str) -> Option<gamecraft_project::menu::ClashAsk> {
         let map = self.controls();
         let own = map.action(action)?;
-        let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
+        let written = Value::String(key.to_string());
+        let binding = Binding::parse(&own.id, own.kind, &written).ok()?;
         let mut after = map.clone();
-        // As it would be with both: a binding that would give way is asked about too.
-        after.bind(action, binding.sharing(), true).ok()?;
+        // As the pick would bind it, with both: a binding that would give way is asked about
+        // too, and the way the action keeps decides whether a press acts on both.
+        after.pick(action, binding.sharing(), &written).ok()?;
         let at = (own.id.to_string(), binding.input, binding.modifiers);
         Some(gamecraft_project::menu::ClashAsk {
             action: own.id.to_string(),

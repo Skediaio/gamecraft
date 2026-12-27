@@ -16,6 +16,7 @@
     "loading.stage.scene": "Building the scene",
     "loading.stage.pipelines": "Preparing the graphics",
     "loading.stage.done": "Ready",
+    "loading.leave": "{value} leaves this screen.",
     "loading.tip.escape": "Escape opens the pause menu.",
     "loading.tip.f3": "F3 shows what each frame costs in the title bar.",
     "loading.tip.own_screen": "A game draws its own loading screen from loading/default.json in its pack.",

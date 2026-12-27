@@ -625,7 +625,7 @@ controls are the host's (`gamecraft-automation/src/menu.rs`):
 |---|---|
 | A profile's row | `hud.set {profile}` |
 | A language's row, the text size, the colours, reduced motion | `ui.setting {lang \| ui_scale \| palette \| reduce_motion}` |
-| A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: true}` |
+| A control's row, then a key or button pressed; or `key` given | `input.bind {action, binding: key, replace: "device"}` |
 | A slider of the volumes | `audio.player.set {bus, volume}` |
 | A `command` button | `command` with `params` |
 
@@ -633,6 +633,16 @@ Each is run through the host's own `execute`, as an agent would send it, and ans
 `sent` with its result or error; a refused one is the menu's `refusal`. `resume` is `ui.close`,
 `back` the menu it came from; `open` and `scroll` send nothing; `quit` sets `ui.state`'s
 `quit`, which the window takes once and closes.
+
+**A picked key keeps the way the action had** (2026-12-27). The row says `Crouch` and `C`, and
+in a pack that binds it so (Courier) C toggles the crouch; V picked for it toggles too, on the
+keyboard and on the pad alike, and the row shows `V` just as bare. Before, the pick made the
+action a plain press, a hold, where it was a toggle (`design/controls.md`, *A pick keeps the
+way*). **A key picked for one device leaves the other alone** (2026-12-27): the list sends
+`replace: "device"`, so the other device's key stands where it was on the row, and on a walking
+axis the other side keeps its key (W picked away leaves S), the stick stands beside a picked
+button, and S picked for forward swaps with W (`design/controls.md`, *A pick keeps the other
+device's keys*). Before, each pick threw them away.
 
 **A key another action has is asked about** (2026-12-24; before, it was refused). A pair can be
 meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would

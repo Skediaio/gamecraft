@@ -16,6 +16,7 @@
     "loading.stage.scene": "De scène opbouwen",
     "loading.stage.pipelines": "De grafische weergave voorbereiden",
     "loading.stage.done": "Klaar",
+    "loading.leave": "{value} verlaat dit scherm.",
     "loading.tip.escape": "Escape opent het pauzemenu.",
     "loading.tip.f3": "F3 toont in de titelbalk wat elk beeld kost.",
     "loading.tip.own_screen": "Een spel tekent zijn eigen laadscherm uit loading/default.json in zijn pakket.",

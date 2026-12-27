@@ -862,14 +862,18 @@ mod tests {
                 r#"["yard"]"#,
             ),
         );
-        put(root, "outside/secret.txt", "no");
-        std::os::unix::fs::symlink(
-            root.join("outside/secret.txt"),
-            root.join("examples/game/project/assets/leak.txt"),
-        )
-        .unwrap();
-        let e = check(&entries[0], root, None, &root.join("scratch")).unwrap_err();
-        assert!(e.contains("assets/leak.txt"), "{e}");
-        assert!(e.contains("leads out of its pack"), "{e}");
+        // A link out of a pack: a symbolic link is made with no privilege on unix only.
+        #[cfg(unix)]
+        {
+            put(root, "outside/secret.txt", "no");
+            std::os::unix::fs::symlink(
+                root.join("outside/secret.txt"),
+                root.join("examples/game/project/assets/leak.txt"),
+            )
+            .unwrap();
+            let e = check(&entries[0], root, None, &root.join("scratch")).unwrap_err();
+            assert!(e.contains("assets/leak.txt"), "{e}");
+            assert!(e.contains("leads out of its pack"), "{e}");
+        }
     }
 }

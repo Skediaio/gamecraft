@@ -1526,6 +1526,70 @@ sent again the frame after stands at the edge of the window of eight ticks, and 
 back beyond it is not stepped again (a desync is final, by design). `rollback_sculpt` runs that
 profile without loss, and the loss at 60 ms; `tests/rollback.rs` runs it for 120 ticks.
 
+## As built: a client stops waiting (2026-12-27)
+
+A client's hello was said again every 30 ticks until the server answered, and a client the
+server seated waited for the first state of the world as long as its host stepped it. Nobody
+ended either wait: a server that was not there, or one that stalled after its welcome, held a
+window on its join's loading screen for ever, with every key nobody's behind it but Escape
+(`decisions.md`, 2026-12-26). Now both waits have a limit, in `gamecraft-net`'s `patience`
+module and `NetClient::wait`.
+
+- **[`Patience`]** is two limits in ticks, `hello_ticks` (default 600: ten seconds, twenty
+  repeats of the hello) and `first_state_ticks` (default 1800: thirty seconds, the time a host
+  takes to build a large world on a slow machine), each 1 to 2 160 000 (`MAX_PATIENCE_TICKS`,
+  a server's `timeout_ticks` range). The crate has no clock: a limit is counted in the ticks
+  the client's host steps it (`NetClient::send`), as the server's own `timeout_ticks` is.
+  `NetClient::set_patience` refuses a limit outside its range with an error that names the
+  field. A window does not set one: it takes the defaults.
+- **Only the document is progress.** The wait for the hello begins at the client's first
+  step. The wait for the first state begins at the step after the welcome, and anew at the
+  first step after a part of the document was taken (a session packet with units): a state
+  packet with the server's clock ends it (the client shows the world from then on), and a
+  document that comes in parts slower than the limit altogether is waited for as long as a
+  part comes within it. An echo is not progress, nor a session packet that carries nothing:
+  a seated client asks for echoes every `ECHO_EVERY_TICKS` and a living server answers them,
+  and a server that seats, answers and never sends a state held a client for ever until
+  2026-12-27, when every packet read counted (`join_wait`,
+  `a_host_that_answers_echoes_only_ends_at_the_limit`).
+- **At the limit the client ends**, `ClientState::TimedOut`, and nothing goes out from it any
+  more; whatever comes after is not its (a welcome that comes late changes nothing). Its
+  sentence (`NetClient::timeout`) names what was waited for, the address it joined
+  (`NetClient::at`, set by whoever made the client; `the server` when none was given), how
+  long it waited in ticks and in seconds, and what to try:
+  - the hello: *nobody answered the hello to ws://HOST:PORT/ within 600 ticks (10 s): no server
+    of this engine and this game listens there, or its answer is lost on the way; check the
+    address and that a server serves there (net.host on a window that opened the game, or
+    `gamecraft-cli serve --net`), then join again (net.leave, then net.join)*;
+  - the first state: *the server at ws://HOST:PORT/ gave this client seat 2 but no state of the
+    world came within 1800 ticks (30 s) after its last answer: the server stalls, or its packets
+    are lost on the way; leave and join again (net.leave, then net.join); if it stays so, the
+    server's own net.state says what became of the seat*. The welcome is kept: a window that
+    returns to the seat still has its token.
+- **`net.state`** on a client says `state: "timed_out"`, `timeout` (the sentence), `waited_ticks`
+  (how long it waited at its last step while a wait was on; `null` once the server's clock came)
+  and `patience: {hello_ticks, first_state_ticks}`; `refusal` stays `null`, for the server said
+  nothing (`control-protocol.md`).
+- **A window** maps the state to its join screen's failure (`Net::joining`), as a refusal: the
+  screen says the sentence with its Back button, and the window stays in the session until the
+  player leaves it (`net.leave`, or Back), for the sentence may still be read. It is told once.
+- **A peer at a relay** had its limits before (`rollback.rs`): `HELLO_WAIT_TICKS` (300) ends
+  `connecting` and `helloed` with a sentence naming the relay, and `LOG_WAIT_TICKS` (3600) a
+  late join's wait for the records. Its wait for the start is the relay's own and bounded
+  (`START_WAIT_TICKS`, 600 after the first hello): the relay starts the session whether every
+  seat is there or not, so a peer is never left waiting for it. Nothing changed there.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `join_wait` `a_hello_nobody_answers_ends_at_its_limit_with_a_sentence` | a client of 120 and 50 ticks: a hello at ticks 0, 30, 60 and 90, `timed_out` at 120, nothing sent after; `net.state` says `timed_out`, the sentence, `waited_ticks` 120 and both limits; a welcome that comes late is ignored; at 119 it was still connecting, with 119 waited |
+| `a_client_seated_by_a_host_that_then_falls_silent_ends_at_its_limit_with_a_sentence` | welcomed, and of the answer only the welcome arrives: a hundred ticks after the welcome, not one sooner, `timed_out` with `seat 1`, `no state` and `net.leave` in the sentence and no `hello`; it acknowledged meanwhile; its welcome is kept for the token |
+| `a_part_of_the_document_that_comes_starts_the_wait_for_the_first_state_afresh` | five session packets without a clock, one every sixty ticks, each a part of the document: seated through three limits (300 ticks), then a hundred ticks after the last part `timed_out` with `no state` |
+| `a_server_that_sends_its_document_slowly_for_longer_than_the_limit_is_joined` | a server that writes one tick in ten and sends three hundred records a unit at a time: the first state comes early, the document whole after far longer than the limit of a hundred ticks, and the client never timed out |
+| `over_a_link_that_loses_three_frames_in_ten_clients_are_seated_within_their_patience` | 30 % loss each way: two clients (one from tick 200) seated within their patience, never `timed_out` |
+| `a_patience_outside_its_range_is_an_error_naming_its_field` | 0 and 2 160 001 are refused naming `hello_ticks` and `first_state_ticks`, and the patience it had stands |
+
+[`Patience`]: ../../crates/gamecraft-net/src/patience.rs
+
 ## The step plan
 
 Each step is for one worker, test first, the tree releasable after it. A world that uses

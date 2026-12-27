@@ -86,6 +86,9 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     // Whether loading failed, and why (`null` while it has not).
     ("loading.failed", BindKind::Bool),
     ("loading.error", BindKind::Text),
+    // How this screen can be left, as the names of the key and of the pad's button that do it
+    // (`Escape`, `Escape / Pad B`); `null` while it cannot be (an opening, a start).
+    ("loading.leave", BindKind::Text),
 ];
 
 /// The kind of the loading binding `name`, `None` for another name.
@@ -215,6 +218,10 @@ pub struct Progress {
     pub elapsed_ms: f64,
     /// Why loading failed, a sentence; `None` while it has not.
     pub error: Option<String>,
+    /// How this screen can be left: the names of the key and of the pad's button that are
+    /// Back on it (`Escape`, `Escape / Pad B`), in the language in use; `None` while the
+    /// screen cannot be left (an opening, a start), and on a failure, whose button says so.
+    pub leaving: Option<String>,
 }
 
 impl Default for Progress {
@@ -226,6 +233,7 @@ impl Default for Progress {
             fraction: 1.0,
             elapsed_ms: 0.0,
             error: None,
+            leaving: None,
         }
     }
 }
@@ -241,6 +249,7 @@ impl Progress {
             "fraction": self.fraction,
             "elapsed_ms": self.elapsed_ms,
             "error": self.error,
+            "leave": self.leaving,
         })
     }
 
@@ -284,6 +293,7 @@ impl Tracker {
                 fraction: 0.0,
                 elapsed_ms: 0.0,
                 error: None,
+                leaving: None,
             },
         }
     }
@@ -554,10 +564,19 @@ impl LoadingScreen {
         out
     }
 
+    /// Whether this is the engine's own screen, as it ships it: read from the same file,
+    /// tips and all. A pack's screen with the engine's id is another.
+    pub fn is_builtin(&self) -> bool {
+        *self == *builtin()
+    }
+
     /// The tip showing `elapsed_ms` after loading began, in the language `texts` gives:
-    /// each in turn for `tip_s` seconds; `None` without tips.
-    pub fn tip_at(&self, elapsed_ms: f64, texts: &dyn Translate) -> Option<String> {
-        if self.tips.is_empty() {
+    /// each in turn for `tip_s` seconds; `None` without tips, and `None` while the screen
+    /// says how it can be left ([`Progress::leaving`]) when it is the engine's own: its
+    /// tips speak of the game ("Escape opens the pause menu."), which is not true behind a
+    /// join's screen, and two lines of one key read wrong. A pack's own tips stay.
+    pub fn tip_at(&self, elapsed_ms: f64, texts: &dyn Translate, leaving: bool) -> Option<String> {
+        if self.tips.is_empty() || (leaving && self.is_builtin()) {
             return None;
         }
         let elapsed_s = if elapsed_ms.is_finite() {
@@ -634,13 +653,17 @@ pub fn values(
     out.insert(
         "loading.tip".into(),
         screen
-            .tip_at(progress.elapsed_ms, texts)
+            .tip_at(progress.elapsed_ms, texts, progress.leaving.is_some())
             .map_or(Value::Null, Value::from),
     );
     out.insert("loading.failed".into(), json!(failed));
     out.insert(
         "loading.error".into(),
         progress.error.clone().map_or(Value::Null, Value::from),
+    );
+    out.insert(
+        "loading.leave".into(),
+        progress.leaving.clone().map_or(Value::Null, Value::from),
     );
     out
 }
@@ -668,10 +691,15 @@ fn background(at: &Where<'_>, map: &Map<String, Value>) -> Result<Background, Pr
 
 /// The engine's own loading screen, `default`, read from the file it ships.
 pub fn builtin() -> Arc<LoadingScreen> {
+    static BUILTIN: std::sync::OnceLock<Arc<LoadingScreen>> = std::sync::OnceLock::new();
+    BUILTIN.get_or_init(builtin_from_file).clone()
+}
+
+/// [`builtin`], read once: the file is the engine's and a test reads it.
+fn builtin_from_file() -> Arc<LoadingScreen> {
     match LoadingScreen::parse(BUILTIN_TEXT, "the engine's default loading screen") {
         Ok(screen) => Arc::new(screen),
-        // The file is the engine's and a test reads it; were it ever broken, a plain screen
-        // with no widgets is shown rather than none.
+        // Were it ever broken, a plain screen with no widgets is shown rather than none.
         Err(_) => Arc::new(LoadingScreen {
             id: DEFAULT_ID.to_string(),
             background: Background {
@@ -1044,9 +1072,42 @@ mod tests {
         };
         let langs = texts("en");
         let t = tr(&langs);
-        assert_eq!(screen.tip_at(0.0, &t).as_deref(), Some("one"));
-        assert_eq!(screen.tip_at(2500.0, &t).as_deref(), Some("two"));
-        assert_eq!(screen.tip_at(4100.0, &t).as_deref(), Some("one"));
-        assert_eq!(screen.tip_at(f64::NAN, &t).as_deref(), Some("one"));
+        assert_eq!(screen.tip_at(0.0, &t, false).as_deref(), Some("one"));
+        assert_eq!(screen.tip_at(2500.0, &t, false).as_deref(), Some("two"));
+        assert_eq!(screen.tip_at(4100.0, &t, false).as_deref(), Some("one"));
+        assert_eq!(screen.tip_at(f64::NAN, &t, false).as_deref(), Some("one"));
+        // A pack's own tips stay while its screen says how to leave.
+        assert_eq!(screen.tip_at(0.0, &t, true).as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn the_engines_own_screen_shows_no_tip_while_it_says_how_to_leave_it() {
+        // The engine's tips speak of the game ("Escape opens the pause menu."), which is not
+        // true behind a join's screen, and under the line "Escape / Pad B leaves this
+        // screen." two lines of one key read wrong (review of 2026-12-27).
+        let langs = texts("en");
+        let t = tr(&langs);
+        let screen = builtin();
+        assert!(screen.is_builtin());
+        assert!(!screen.tips.is_empty(), "the engine's screen has tips");
+        assert!(
+            screen.tip_at(0.0, &t, false).is_some(),
+            "as ever while loading"
+        );
+        assert_eq!(
+            screen.tip_at(0.0, &t, true),
+            None,
+            "none while the screen says how to leave"
+        );
+        // A screen with the engine's id and its own tips is a pack's: its tips stay.
+        let mut file: Value = serde_json::from_str(BUILTIN_TEXT).unwrap();
+        file["tips"] = json!(["A pack's own tip."]);
+        let pack = LoadingScreen::parse(&file.to_string(), "loading/default.json").unwrap();
+        assert_eq!(pack.id, DEFAULT_ID);
+        assert!(!pack.is_builtin());
+        assert_eq!(
+            pack.tip_at(0.0, &t, true).as_deref(),
+            Some("A pack's own tip.")
+        );
     }
 }

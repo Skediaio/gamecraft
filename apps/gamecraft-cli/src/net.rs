@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use gamecraft_automation::{Host, NetBackend, Remote, mcp, rpc};
@@ -613,8 +613,9 @@ pub fn join(raw: &[String]) -> Res {
         role,
         token: 0,
     };
-    let mut client =
-        NetClient::new(hello, document).map_err(|e| CliError::Failed(e.to_string()))?;
+    let mut client = NetClient::new(hello, document)
+        .map_err(|e| CliError::Failed(e.to_string()))?
+        .at(url);
     let mut link = SocketLink::connect(url, u64::from(std::process::id()))
         .map_err(|e| CliError::Failed(e.to_string()))?;
     let started = Instant::now();
@@ -1118,7 +1119,7 @@ impl Seat {
             role,
             token,
         };
-        let client = NetClient::new(hello, document.clone())?;
+        let client = NetClient::new(hello, document.clone())?.at(url);
         let link = SocketLink::connect(url, u64::from(std::process::id()))?;
         Ok(Seat {
             linked: Some(Linked { client, link }),
@@ -1148,8 +1149,8 @@ impl Seat {
     }
 
     /// One tick `now`: what came is read and what is due goes out. `false` when the session
-    /// is over, the server having refused the seat or the connection having ended
-    /// ([`Seat::ended`]).
+    /// is over: the server refused the seat, the client stopped waiting for it
+    /// ([`NetClient::timeout`]), or the connection ended ([`Seat::ended`]).
     pub fn pump(&mut self, now: u64) -> bool {
         let Some(linked) = &mut self.linked else {
             return false;
@@ -1174,22 +1175,30 @@ impl Seat {
                 }
             }
         }
-        !(linked.link.closed() || linked.client.state() == ClientState::Refused)
+        !matches!(
+            linked.client.state(),
+            ClientState::Refused | ClientState::TimedOut
+        ) && !linked.link.closed()
     }
 
-    /// Why the session is over, when the server ended it.
+    /// Why the session is over, when the server ended it or the client stopped waiting for
+    /// it.
     pub fn ended(&self) -> Option<String> {
         let linked = self.linked.as_ref()?;
-        if linked.client.state() == ClientState::Refused {
-            return Some(format!(
+        match linked.client.state() {
+            ClientState::Refused => Some(format!(
                 "the server refused this seat: {}",
                 linked.client.refusal().unwrap_or("no reason given")
-            ));
+            )),
+            ClientState::TimedOut => Some(format!(
+                "this seat stopped waiting: {}",
+                linked.client.timeout().unwrap_or("no reason given")
+            )),
+            ClientState::Connecting | ClientState::Seated => linked
+                .link
+                .closed()
+                .then(|| "the connection to the server was lost".to_string()),
         }
-        linked
-            .link
-            .closed()
-            .then(|| "the connection to the server was lost".to_string())
     }
 
     /// Leaves: the connection is closed and the seat's token kept for a return.
@@ -1352,6 +1361,9 @@ impl Remote for SeatHandle {
                     ClientState::Connecting => "connecting",
                     ClientState::Seated => "seated",
                     ClientState::Refused => "refused",
+                    ClientState::TimedOut =>
+                        "timed out: the session is over (net.state says \
+                                              after how long, and what to try)",
                 }
             ));
         }
@@ -1411,6 +1423,11 @@ pub fn seated(mut host: Host, url: &str, name: &str, role: Role, ticks: Option<u
     let first = seat.borrow().now();
     let mut now = first;
     let (mut ended, mut hear_on) = (None, None);
+    // The tick of the loop is time, not turns: a tick is pumped when its sixtieth of a
+    // second is due, whatever came in the meantime. Until 2026-12-27 the loop counted a tick
+    // a turn: with standard input closed it spun (a processor burnt, and six hundred ticks
+    // in under a second, which ended a join whose server was still answering), and a line an
+    // agent sent took its tick early.
     while ended.is_none() {
         now += 1;
         // Sixty ticks a second of wall time, from the start.
@@ -1418,18 +1435,38 @@ pub fn seated(mut host: Host, url: &str, name: &str, role: Role, ticks: Option<u
         if ticks.is_some_and(|ticks| now - first > ticks) {
             break;
         }
-        let wait = due.saturating_duration_since(Instant::now());
-        match inbox.recv_timeout(wait) {
-            Ok(Note::Line(line)) => {
-                if let Some(reply) = mcp::handle_line_on(&mut host, &line) {
-                    let _ = writeln!(out, "{reply}");
-                    let _ = out.flush();
+        loop {
+            let wait = due.saturating_duration_since(Instant::now());
+            match if wait.is_zero() {
+                // The tick is due: a line that is here already is answered before it.
+                match inbox.try_recv() {
+                    Ok(note) => Ok(note),
+                    Err(TryRecvError::Empty) => Err(RecvTimeoutError::Timeout),
+                    Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
                 }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                if hear_on.is_none() {
-                    hear_on = Some(Instant::now() + Duration::from_secs(SEATED_WITHIN_S));
+            } else {
+                inbox.recv_timeout(wait)
+            } {
+                Ok(Note::Line(line)) => {
+                    if let Some(reply) = mcp::handle_line_on(&mut host, &line) {
+                        let _ = writeln!(out, "{reply}");
+                        let _ = out.flush();
+                    }
+                    // The same tick is waited for still: a line takes no tick early.
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    if hear_on.is_none() {
+                        hear_on = Some(Instant::now() + Duration::from_secs(SEATED_WITHIN_S));
+                    }
+                    // Standard input is closed: no line will come, so the tick is waited for
+                    // by sleeping, not by spinning.
+                    let left = due.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(20)));
                 }
             }
         }

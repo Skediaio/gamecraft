@@ -18,11 +18,16 @@ mod workflows;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|gate-proof|appimage|export>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|windows|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|gate-proof|appimage|export>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
+  windows [--app]
+                cargo check --locked -p xtask --all-targets --target x86_64-pc-windows-msvc:
+                xtask, its tests too, builds where a release's Windows job runs it (a check
+                needs no linker); with --app the window app too, all its targets, warnings
+                denied (what `ci` runs: the first that would compile the window for Windows)
   wasm-hash [--time]
                 the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN);
@@ -33,7 +38,8 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 T1g: picture tests when render, window or CLI pictures change
   ci [--no-gpu-tests] [--nextest]
                 T2: full gate, once per integration batch, not per task
-                lockfile, fmt, clippy, tests, layers and wasm, stopping at the first failure; with
+                lockfile, fmt, clippy, tests, layers, wasm and the Windows check, stopping at the
+                first failure; with
                 --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
                 cargo-nextest and runs doc tests separately
   gpu-build <empty-dir>
@@ -77,6 +83,8 @@ fn main() -> ExitCode {
     let result = match (command.as_deref(), extra) {
         (Some("layers"), None) => run_layers(),
         (Some("wasm"), None) => run_wasm(),
+        (Some("windows"), None) => run_windows(false),
+        (Some("windows"), Some((first, rest))) => windows_flag(first, rest),
         (Some("wasm-hash"), None) => wasm_hash::run(&cargo(), false),
         (Some("wasm-hash"), Some((first, mut rest))) => {
             no_extra((first != "--time").then_some(first.as_str()))
@@ -259,10 +267,104 @@ fn run_wasm() -> Result<(), String> {
     Ok(())
 }
 
+/// The target a release builds its programs for besides Linux: the Windows job of
+/// `release.yml` runs xtask there.
+pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
+
+/// The command of the Windows check as ci.yml's job `quick` runs it: xtask alone. GitHub's
+/// minutes are scarce, and that job runs on every pull request: there the step keeps doing
+/// what it did (2026-12-27: xtask must build where a release's Windows job runs it).
+#[cfg(test)]
+pub(crate) const WINDOWS_STEP: &str = "cargo xtask windows";
+
+/// The command of the Windows check as [`run_ci`] runs it, our own gate: with `--app`, the
+/// window is checked too, all its targets. A different text, so the test that holds ci.yml and
+/// `xtask ci` side by side knows the two apart ([`workflows::the_windows_check…`]).
+pub(crate) const WINDOWS_STEP_APP: &str = "cargo xtask windows --app";
+
+/// The cargo arguments of [`run_windows`] for xtask: a check with all its targets, its tests
+/// among them, for [`WINDOWS_TARGET`]. One list, so a test keeps `--all-targets` in it: with
+/// the program alone checked (until 2026-12-27) the tests did not compile for Windows, and
+/// no job saw it, for none runs them there.
+pub(crate) const WINDOWS_CHECK_ARGS: [&str; 7] = [
+    "check",
+    "--locked",
+    "-p",
+    "xtask",
+    "--all-targets",
+    "--target",
+    WINDOWS_TARGET,
+];
+
+/// The cargo arguments of the window's check ([`run_windows`] with `--app`): the window, all
+/// its targets (its tests included: `relay_page` and the rest share `peers.rs` with the
+/// command line's), for [`WINDOWS_TARGET`], with the workspace's warnings denied as the gate
+/// denies them for every crate. A check needs no linker and runs nothing.
+pub(crate) const WINDOWS_APP_ARGS: [&str; 7] = [
+    "check",
+    "--locked",
+    "-p",
+    "gamecraft",
+    "--all-targets",
+    "--target",
+    WINDOWS_TARGET,
+];
+
+/// What the window's check ([`WINDOWS_APP_ARGS`]) runs with: `RUSTFLAGS=-D warnings`, as the
+/// gate's clippy denies the workspace's warnings for every crate. `cargo check` takes no `-D`
+/// of its own (that is a flag of rustc, which `clippy -- …` passes through and `check` does
+/// not); the variable reaches rustc, and the two unused imports of a file shared with the
+/// command line's tests, under unix only, were the first it denied (2026-12-27).
+pub(crate) const WINDOWS_APP_ENV: (&str, &str) = ("RUSTFLAGS", "-D warnings");
+
+/// Why the command line (`gamecraft-cli`) is not checked for [`WINDOWS_TARGET`]: its
+/// dependency `turso_sdk_kit` has a build script that wants a Windows resource compiler
+/// (`rc.exe`), which a Linux or macOS machine has not. Said by the step itself, so that the
+/// one who reads a green gate knows what it did not see.
+pub(crate) const WINDOWS_CLI_STAYS_OUT: &str = "the command line (gamecraft-cli) is not checked for \
+     x86_64-pc-windows-msvc: turso_sdk_kit's build script wants a resource compiler (rc.exe), \
+     which only Windows has; a release's Windows runner builds it there";
+
+/// `cargo xtask windows [--app]`: [`WINDOWS_CHECK_ARGS`], the check a release's Windows job
+/// makes of xtask, its tests included (a check needs no linker and runs none); with `--app`,
+/// [`WINDOWS_APP_ARGS`] too, the window. Until 2026-12-27 xtask did not compile there: a
+/// function existed under unix only while its caller was compiled everywhere, and every
+/// release stood still on `cargo xtask export --list`. The first that compiled the window for
+/// Windows was the release's own runner, after the tag: a fault there cost a whole release. If
+/// the target is not installed the step says the line that adds it and fails; it never skips.
+pub(crate) fn run_windows(app: bool) -> Result<(), String> {
+    let help = format!(
+        "xtask must build for {WINDOWS_TARGET} (a release's Windows job runs it there); is the \
+         target installed (`rustup target add {WINDOWS_TARGET}`)?"
+    );
+    run_cargo(&WINDOWS_CHECK_ARGS).map_err(|e| format!("{e} {help}"))?;
+    if !app {
+        return Ok(());
+    }
+    println!("{WINDOWS_CLI_STAYS_OUT}");
+    let help = format!(
+        "the window must build for {WINDOWS_TARGET} (a release builds it there); is the target \
+         installed (`rustup target add {WINDOWS_TARGET}`)?"
+    );
+    let mut command = Command::new(cargo());
+    command
+        .args(WINDOWS_APP_ARGS)
+        .env(WINDOWS_APP_ENV.0, WINDOWS_APP_ENV.1);
+    run_command(command, &WINDOWS_APP_ARGS).map_err(|e| format!("{e} {help}"))
+}
+
+/// Reads `windows --app` from the command line: the flag alone, or an error that names it.
+fn windows_flag(first: String, mut rest: impl Iterator<Item = String>) -> Result<(), String> {
+    match (first.as_str(), rest.next()) {
+        ("--app", None) => run_windows(true),
+        _ => Err(format!("Unknown argument to `windows`.\n{USAGE}")),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
-struct CiFlags {
-    with_gpu: bool,
-    nextest: bool,
+pub(crate) struct CiFlags {
+    pub(crate) with_gpu: bool,
+    pub(crate) nextest: bool,
 }
 
 fn no_extra(arg: Option<&str>) -> Result<(), String> {
@@ -343,8 +445,34 @@ fn check_lockfile() -> Result<(), String> {
 /// `cargo xtask ci`; without `with_gpu` the test step leaves out the binaries of
 /// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
 fn run_ci(flags: CiFlags) -> Result<(), String> {
-    type Step = (&'static str, fn() -> Result<(), String>);
-    let tests: Step = if flags.nextest && flags.with_gpu {
+    let steps = ci_steps(flags);
+    println!(
+        "== ci step 1/{}: cargo metadata --locked --format-version 1",
+        steps.len() + 1
+    );
+    check_lockfile()?;
+    for (index, (name, step)) in steps.iter().enumerate() {
+        println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
+        step().map_err(|e| {
+            format!(
+                "{e}\nci: step {} ({name}) failed; fix it and run `cargo xtask ci` again.",
+                index + 2
+            )
+        })?;
+    }
+
+    println!("ci: all steps passed");
+    Ok(())
+}
+
+/// One step of [`ci_steps`]: its name and what it runs.
+type CiStep = (&'static str, fn() -> Result<(), String>);
+
+/// The steps of [`run_ci`], in order: their names are what the gate proof's log says. Its
+/// last step is the Windows check with the window ([`WINDOWS_STEP_APP`]); ci.yml's job `quick`
+/// runs it without, and [`workflows`] keeps the two apart on purpose.
+fn ci_steps(flags: CiFlags) -> Vec<CiStep> {
+    let tests: CiStep = if flags.nextest && flags.with_gpu {
         (
             "cargo nextest run --workspace --profile gate and doc tests",
             || run_nextest(true),
@@ -364,7 +492,7 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
             gpu_tests::run_without_gpu,
         )
     };
-    let steps: [Step; 5] = [
+    let steps: [CiStep; 6] = [
         ("cargo fmt --all --check", || {
             run_cargo(&["fmt", "--all", "--check"])
         }),
@@ -375,24 +503,9 @@ fn run_ci(flags: CiFlags) -> Result<(), String> {
         tests,
         ("cargo xtask layers", run_layers),
         ("cargo xtask wasm", run_wasm),
+        (WINDOWS_STEP_APP, || run_windows(true)),
     ];
-    println!(
-        "== ci step 1/{}: cargo metadata --locked --format-version 1",
-        steps.len() + 1
-    );
-    check_lockfile()?;
-    for (index, (name, step)) in steps.iter().enumerate() {
-        println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
-        step().map_err(|e| {
-            format!(
-                "{e}\nci: step {} ({name}) failed; fix it and run `cargo xtask ci` again.",
-                index + 2
-            )
-        })?;
-    }
-
-    println!("ci: all steps passed");
-    Ok(())
+    steps.to_vec()
 }
 
 #[cfg(test)]
@@ -413,6 +526,24 @@ mod tests {
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["metadata", "--locked", "--format-version", "1"]
+        );
+    }
+
+    #[test]
+    fn the_windows_check_compiles_the_tests_of_xtask_too() {
+        // The program alone was checked until 2026-12-27, and the tests did not compile for
+        // Windows: nothing runs them there, so only this check can see it.
+        assert_eq!(
+            WINDOWS_CHECK_ARGS,
+            [
+                "check",
+                "--locked",
+                "-p",
+                "xtask",
+                "--all-targets",
+                "--target",
+                "x86_64-pc-windows-msvc",
+            ]
         );
     }
 

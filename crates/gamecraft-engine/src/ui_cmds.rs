@@ -1484,7 +1484,9 @@ fn act_spec() -> CommandSpec {
          `language` with `lang` (a language tag such as `nl-BE`, or null for the system's), \
          `text_size` with `ui_scale`, `palette` with `palette` and `reduce_motion` with `on` \
          are ui.setting; `rebind` with `action` makes the menu wait for the key pressed, and \
-         with `key` too (`KeyG`, `MouseLeft`) is input.bind, replace on; `cancel_rebind`; \
+         with `key` too (`KeyG`, `MouseLeft`) is input.bind with replace \"device\", a pick: the \
+         binding keeps the way and the side the action had and the other devices' bindings \
+         stand; `cancel_rebind`; \
          `setting` with `setting` (fov, mouse_sensitivity, vsync, ...) and `value` (null for the \
          default) is ui.setting too, a number put on its slider's steps; \
          `scroll` moves the controls list `by` rows; `volume` sets the player's own volume of a \

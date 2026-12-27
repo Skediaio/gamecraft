@@ -230,8 +230,9 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
   nothing of it. A binding's modifiers must all be held; extra ones held do it no harm (Shift+W
   still walks). The release of a key goes to the binding that won its press,
   whatever is held by then.
-- **Triggers** (buttons only): `press` (the default: on while held, fires when pressed),
-  `release` (fires when let go), `hold` (on from 200 ms after the press until it is let go; a
+- **Triggers** (buttons only): `press` (the default, in a file and for a binding a command adds:
+  on while held, fires when pressed), `release` (fires when let go), `hold` (on from 200 ms after
+  the press until it is let go; a
   shorter tap does nothing), `click` (a press let go within those 200 ms flips it on or off,
   on its release; a longer press is no click: it is a `hold`'s), `toggle` (each press flips it
   on or off), `double_tap` (two presses within 300 ms flip it on or off), `long_press` (fires
@@ -414,6 +415,56 @@ browser the page keeps the map it is given: rebinding there through the menu is 
 yet. The window's menu changes the map only through `input.bind` and `input.unbind`. It names the
 other actions of a key it is given and asks whether both keep it, and its list marks every pair
 `input.conflicts` lists but those a mode makes with the engine's own keys (`design/ui.md`, *A key another action has is asked about*).
+
+**A pick keeps the way** (2026-12-27). A key picked for an action in the controls list is
+`input.bind {action, binding: key, replace: "device"}`, a pick: a binding that names no trigger
+and the action's only one on its own device. Such a binding keeps the trigger the action had:
+that of its binding on the same device as the picked key (the way it acts there), else that of
+its first binding, else a press, for an action that was bound to nothing. **The pick changes the
+key, never the trigger.**
+A crouch that toggles on C and on the pad's north button, as Courier's does, toggles still on V
+and on the pad's button picked for it; `aim`, a click on the mouse and a press on the pad,
+stays a click under the mouse button picked for it and a press under the pad's. What a person
+or a pack writes out in full still wins: a binding that names a trigger, `press` included, gets
+it, with `replace` true or added, and one added, or made the only one with `replace: true`, that
+names none is a plain press. A file is read as it was written, always: the plain binding the
+list wrote for a toggle action before this day is a press still, for that is what the player
+saved.
+
+**A pick keeps the other device's keys** (2026-12-27). **A key picked for one device leaves the
+others alone.** The keyboard and the mouse are one pair of hands (a player has both on the desk:
+`fire` on MouseLeft picked to a key must not stay on the mouse too), the pad is the other. A pick
+replaces the bindings of the picked key's own hands, and every binding of the other hands stands,
+to the letter and in its place: who picks V for a crouch that was on C and on the pad's north
+button has V and the north button; who then picks the pad's Mode button has V and Mode. The
+picked key takes the place of the first binding it replaced, so the row keeps its order, and
+picking the key an action has already leaves the row as it was. Two keys on one device
+(`interact` on E and F) are both replaced, as a player who gives Interact one key means. A
+trigger or a scale the binding names wins; one it does not name is kept from the action.
+
+**On an axis a pick replaces what is of its own shape** (held or relative). An input that gives
+one side (a key, a button, a wheel notch) and one that gives both (a stick, the mouse's motion)
+do not replace each other: a pad button picked for walking is added beside the left stick, and
+the stick stands, so backward on the pad stays; a key picked for the look is added beside the
+mouse's motion, and the player can still turn. A stick picked replaces the stick of its hands
+and leaves the keys. A key takes the axis's "on" side (+1) when the binding names no scale, and
+replaces the keys of that side on its own hands: W picked away leaves S. **A key of the other
+side, picked, swaps the two**: S picked for walking forward becomes +1 and W becomes -1, each
+in its place, so no side is ever left without a key and the character walks. So after any pick
+every side an axis had still has an input on the same hands. **The command keeps its words**:
+`replace: true` is still the action's *only* binding, on every device, as written; the list sends
+`replace: "device"` for a pick, and both end in the same place (`ActionMap::pick`), so a command
+and the list cannot drift apart.
+
+**The wheel has no length** (2026-12-27). A notch is a press and a release at one instant
+(`Resolver::wheel`). Through the resolver a `press` is on for a tick, a `release` and a `tap`
+fire once, a `click` and a `toggle` flip on every notch and a `double_tap` on the second notch
+within its time; a `hold` and a `long_press` need the key to stay down and never act. So a way
+of a hold or a long press, kept on the wheel, would be a key that does nothing: picked on the
+wheel it becomes what a notch can do, a `toggle` where the action has a way that stays on (a
+`click`, a `toggle` or a `double_tap` among its bindings, as `free_look` has), else a `press`.
+`focus` (a hold) is fired once by a notch; `free_look` (a hold and a double tap) is toggled by
+one. A way that acts on a notch stays as it is: `aim` keeps its click on the wheel too.
 
 ### A pack's own actions
 

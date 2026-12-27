@@ -451,13 +451,34 @@ The widgets bind to the loading's values by name:
 | `loading.elapsed_s` | seconds since loading began |
 | `loading.tip` | the tip showing now; `null` without tips |
 | `loading.failed`, `loading.error` | whether loading failed, and the sentence |
+| `loading.leave` | how this screen can be left, as the names of the key and of the pad's button that are Back on it (`Escape`, or `Escape / Pad B` when a pad is in use; since 2026-12-27); `null` while it cannot be left (an opening, a start) and on a failure, whose button says so |
 
 On the HUD they read `null`, so a HUD widget bound to one is never drawn. The failure's sentence
 and the Back button are the engine's own panel, drawn over the screen's widgets whatever the
 file says (in the lower middle, from 46 to about 72 percent of the height, so a title above it
 stays readable), so a failure can always be read and left; a widget can show `loading.error`
 too, and one with `when` `loading.failed == false` (the default's bar, stage, count and tip)
-steps aside.
+steps aside. While the screen says how it can be left (`loading.leave` set) the engine's own
+screen shows no tip (`loading.tip` is `null`): its tips speak of the game ("Escape opens the
+pause menu."), which is not true behind a join's screen, and under a line of the same key the
+two read wrong (2026-12-27). A pack's own tips stay, whatever the screen says.
+
+**A join's screen says how to leave it** (2026-12-27). The screen of a session being joined can
+be left at every stage of the join (connecting, receiving the world, and after it failed), by
+Escape and by the pad's Back button (the east button, B on most pads), to where the player came
+from: the start menu they joined from, or the world that played. Before, only Escape got out,
+and nothing on the screen said so; a player on a pad was stuck. The hint is not drawn beside the
+screen but in its own document: the engine's `default` screen has a text widget bound to
+`loading.leave`, at the bottom under the tip's place (which it has to itself while it is
+shown, see the tip rule above), with the words by key `loading.leave` (*{value} leaves
+this screen.*, `{value}` the binding's names); a pack that keeps the default's widgets keeps the
+hint, and one that restyles its screen says it its own way or leaves the widget out. The pad's
+button is named only once the platform dated an event of a pad, so a keyboard-only player never
+reads of a pad. The window answers the press in `App::frame`: a new press of the pad's Back button
+while the screen has a Back (`GameView::loading_has_back`) leaves it as Escape does
+(`GameView::loading_back`); behind the screen the pad is nobody's otherwise
+(`Game::behind_the_screen`). `view.render` shows the hint with `"leave": "Escape / Pad B"` in
+its `loading` parameters.
 
 The engine's own screen, `default`, is a file of this format
 (`crates/gamecraft-project/src/loading_default.json`), read as a pack's is: a pack's

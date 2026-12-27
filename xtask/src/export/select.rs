@@ -515,6 +515,30 @@ mod tests {
             .to_string()
     }
 
+    /// A pack with a file in each folder an export copies or leaves out: `README.md` and
+    /// `prefabs/` beside the world `village` (a layer and a terrain cache under it), another
+    /// world's, a model with its licence and a profile; where it is.
+    fn pack_of_files(temp: &Temp) -> PathBuf {
+        let pack = temp.path().join("game");
+        put(
+            &pack,
+            "pack.json",
+            &manifest_text("game", json!([]), json!(["village"])),
+        );
+        put(&pack, "README.md", "notes");
+        put(&pack, "prefabs/b.json", "{}");
+        put(&pack, "prefabs/a.json", "{}");
+        put(&pack, "worlds/village/world.json", "{}");
+        put(&pack, "worlds/village/layers/z.json", "{}");
+        put(&pack, "worlds/village/layers/a.json", "{}");
+        put(&pack, "worlds/village/terrain/cache/tile_0_0.bin", "x");
+        put(&pack, "worlds/other/world.json", "{}");
+        put(&pack, "assets/models/crate.glb", "glb");
+        put(&pack, "assets/models/crate.glb.license.json", "{}");
+        put(&pack, "hud/sparse.json", "{}");
+        pack
+    }
+
     /// A mod names the game it changes beside it (`../skirmish/project`). The folder it is
     /// looked up in holds no `..` then: the pack's own folder is what `canonicalize` answered,
     /// which on Windows is a verbatim path (`\\?\D:\...`), and the file system refuses `..`
@@ -609,44 +633,14 @@ mod tests {
     }
 
     #[test]
-    fn the_files_of_a_pack_are_listed_sorted_and_a_link_out_is_an_error() {
+    fn the_files_of_a_pack_are_listed_sorted_and_so_are_the_files_its_manifest_names() {
         let temp = Temp::new("files");
-        let pack = temp.path().join("game");
-        put(
-            &pack,
-            "pack.json",
-            &manifest_text("game", json!([]), json!(["village"])),
-        );
-        put(&pack, "README.md", "notes");
-        put(&pack, "prefabs/b.json", "{}");
-        put(&pack, "prefabs/a.json", "{}");
-        put(&pack, "worlds/village/world.json", "{}");
-        put(&pack, "worlds/village/layers/z.json", "{}");
-        put(&pack, "worlds/village/layers/a.json", "{}");
-        put(&pack, "worlds/village/terrain/cache/tile_0_0.bin", "x");
-        put(&pack, "worlds/other/world.json", "{}");
-        put(&pack, "assets/models/crate.glb", "glb");
-        put(&pack, "assets/models/crate.glb.license.json", "{}");
-        put(&pack, "hud/sparse.json", "{}");
-        fs::create_dir_all(temp.path().join("outside")).unwrap();
-        fs::write(temp.path().join("outside/secret.txt"), "no").unwrap();
-        std::os::unix::fs::symlink(
-            temp.path().join("outside/secret.txt"),
-            pack.join("assets/leak.txt"),
-        )
-        .unwrap();
+        let pack = pack_of_files(&temp);
         let value = manifest(&pack).unwrap();
-        let e = files(&pack, Some("village"), &value).unwrap_err();
-        assert!(e.contains("assets/leak.txt"), "{e}");
-        assert!(e.contains("leads out of its pack"), "{e}");
-        fs::remove_file(pack.join("assets/leak.txt")).unwrap();
-        // A link inside the pack is followed.
-        std::os::unix::fs::symlink("models/crate.glb", pack.join("assets/crate-link.glb")).unwrap();
-        let listed = files(&pack, Some("village"), &value).unwrap();
+        // The exported world's files, the pack's own and its assets, each folder's own rules.
         assert_eq!(
-            listed,
+            files(&pack, Some("village"), &value).unwrap(),
             [
-                "assets/crate-link.glb",
                 "assets/models/crate.glb",
                 "assets/models/crate.glb.license.json",
                 "pack.json",
@@ -683,6 +677,44 @@ mod tests {
             named_files(&with_hud, "pack.json")
                 .unwrap()
                 .contains("maps/roads.json")
+        );
+    }
+
+    // A symbolic link is made with no privilege on unix only: the link out of the pack, and the
+    // one inside it, are made there.
+    #[test]
+    #[cfg(unix)]
+    fn the_files_of_a_pack_are_listed_sorted_and_a_link_out_is_an_error() {
+        let temp = Temp::new("links");
+        let pack = pack_of_files(&temp);
+        fs::create_dir_all(temp.path().join("outside")).unwrap();
+        fs::write(temp.path().join("outside/secret.txt"), "no").unwrap();
+        std::os::unix::fs::symlink(
+            temp.path().join("outside/secret.txt"),
+            pack.join("assets/leak.txt"),
+        )
+        .unwrap();
+        let value = manifest(&pack).unwrap();
+        let e = files(&pack, Some("village"), &value).unwrap_err();
+        assert!(e.contains("assets/leak.txt"), "{e}");
+        assert!(e.contains("leads out of its pack"), "{e}");
+        fs::remove_file(pack.join("assets/leak.txt")).unwrap();
+        // A link inside the pack is followed.
+        std::os::unix::fs::symlink("models/crate.glb", pack.join("assets/crate-link.glb")).unwrap();
+        let listed = files(&pack, Some("village"), &value).unwrap();
+        assert_eq!(
+            listed,
+            [
+                "assets/crate-link.glb",
+                "assets/models/crate.glb",
+                "assets/models/crate.glb.license.json",
+                "pack.json",
+                "prefabs/a.json",
+                "prefabs/b.json",
+                "worlds/village/layers/a.json",
+                "worlds/village/layers/z.json",
+                "worlds/village/world.json",
+            ]
         );
     }
 

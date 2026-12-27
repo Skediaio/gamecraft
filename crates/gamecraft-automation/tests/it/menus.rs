@@ -340,7 +340,9 @@ fn a_rebinding_through_the_menu_reaches_input_actions_and_the_rows_are_named_by_
         .find(|r| r["id"] == "jump")
         .cloned()
         .unwrap();
-    assert_eq!(jump["keys"], json!(["J"]));
+    // A pick leaves the pad's button (2026-12-27, *A pick keeps the other device's keys*);
+    // before, the picked key was the action's only one on every device.
+    assert_eq!(jump["keys"], json!(["J", "PadSouth"]));
     // In Dutch the engine's action is its key's word; a language the keys lack shows the label.
     act(&mut h, json!({"op": "language", "lang": "nl-BE"}));
     let shown = state(&mut h);
@@ -373,7 +375,8 @@ fn a_rebinding_through_the_menu_reaches_input_actions_and_the_rows_are_named_by_
         json!("Springen"),
         "the row is named in the language in use"
     );
-    assert_eq!(row["keys"], json!(["J"]));
+    // The pad's button stands beside the picked key, in either language.
+    assert_eq!(row["keys"], json!(["J", "Pad A"]));
     assert_eq!(row["act"], json!({"op": "rebind", "action": "jump"}));
     assert_eq!(pause["title"], json!("Gepauzeerd"));
 }
@@ -988,7 +991,8 @@ fn a_key_another_action_has_is_asked_about_in_the_menu() {
     );
     let shown = state(&mut h);
     let jump = listed_row(&shown, "jump");
-    assert_eq!(jump["keys"], json!(["W (also: Walk forward)"]));
+    // The pick kept the pad's button too (2026-12-27).
+    assert_eq!(jump["keys"], json!(["W (also: Walk forward)", "Pad A"]));
     assert_eq!(jump["clash"], json!(true));
     let forward = listed_row(&shown, "move_forward");
     assert_eq!(forward["keys"][0], json!("W (also: Jump)"));
