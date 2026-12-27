@@ -1789,8 +1789,9 @@ fn a_stick_held_over_a_change_of_layer_keeps_its_value_and_a_trigger_is_owed_its
     };
     mapper.update(&stick, 0.016, &mut controls);
     assert!(controls.axis("move_forward") > 0.7);
-    // The screen comes: the pad is let go, its sticks at rest and its buttons owed.
-    controls.release_pad();
+    // The screen comes: the pad is let go, its sticks at rest and its buttons owed, as
+    // `Game::release_keys` does it (the controls first, then the mapper).
+    controls.release_all();
     mapper.release();
     assert_eq!(
         controls.axis("move_forward"),
@@ -1813,8 +1814,8 @@ fn a_stick_held_over_a_change_of_layer_keeps_its_value_and_a_trigger_is_owed_its
         controls.is_held(Input::PadRightTrigger2),
         "a new pull counts"
     );
-    // The screen comes while it is pulled.
-    controls.release_pad();
+    // The screen comes while it is pulled: let go as `Game::release_keys` does.
+    controls.release_all();
     mapper.release();
     assert!(!controls.is_held(Input::PadRightTrigger2), "let go");
     // Still pulled: owed, not a press.

@@ -35,7 +35,9 @@ developer as a recommendation.
   fresh press (Pad Start held through an alt-tab paused the game twice).
 - **One place**: `Game::release_keys` lets the pad go beside the controls
   (`PadMapper::release`), and `Game::pad` tells the mapper whether a screen is over the game
-  (`PadMapper::layer`). Nothing else knows of it.
+  (`PadMapper::layer`). Nothing else knows of it. Every one of the pad's seventeen buttons is
+  owed the same way, thumbs and bumpers included (a test walks them in a table), and a trigger
+  is owed as the button it is, never by its raw value: rest noise (0.02) is not a pull.
 - **Sticks are not owed**: a held axis is a value, read as ever, for rest noise would keep it
   owed for ever. **A trigger is a button made of an axis**: held over, it is owed until it is
   below the threshold once.

@@ -193,12 +193,37 @@ impl PadMapper {
     /// for rest noise would keep it owed for ever. The triggers are buttons made of an axis,
     /// and are owed until they are below the threshold once.
     pub fn release(&mut self) {
+        let before = self.before;
+        self.merge_owed(self.owed_buttons(&before));
+    }
+
+    /// The buttons of `state` that are down, a trigger as the button it is (1 when pulled, 0
+    /// when not): what [`PadMapper::release`] and a screen's closing owe. The rest of the
+    /// snapshot's fields are not owed, so rest noise of a trigger never owes its pull.
+    fn owed_buttons(&self, state: &PadState) -> PadState {
         let threshold = self.config.trigger_threshold;
         let pulled = |value: f64| value.is_finite() && value >= threshold;
-        self.owed = self.before;
-        // A trigger is owed as a button: 1 when it was pulled, 0 when it was not.
-        self.owed.left_trigger = f64::from(u8::from(pulled(self.before.left_trigger)));
-        self.owed.right_trigger = f64::from(u8::from(pulled(self.before.right_trigger)));
+        PadState {
+            left_thumb: state.left_thumb,
+            right_thumb: state.right_thumb,
+            left_bumper: state.left_bumper,
+            right_bumper: state.right_bumper,
+            south: state.south,
+            east: state.east,
+            north: state.north,
+            west: state.west,
+            start: state.start,
+            select: state.select,
+            mode: state.mode,
+            dpad_up: state.dpad_up,
+            dpad_down: state.dpad_down,
+            dpad_left: state.dpad_left,
+            dpad_right: state.dpad_right,
+            // A trigger is owed as a button: 1 when it was pulled, 0 when it was not.
+            left_trigger: f64::from(u8::from(pulled(state.left_trigger))),
+            right_trigger: f64::from(u8::from(pulled(state.right_trigger))),
+            ..PadState::default()
+        }
     }
 
     /// Whether `button` went down between the last snapshot and `state`: a new press, not a
@@ -310,10 +335,16 @@ impl PadMapper {
         let owed = self.owed;
         let trigger = |owed: bool, value: f64| !owed && pulled(value);
         [
-            (Input::PadLeftThumb, state.left_thumb),
-            (Input::PadRightThumb, state.right_thumb),
-            (Input::PadLeftTrigger, state.left_bumper),
-            (Input::PadRightTrigger, state.right_bumper),
+            (Input::PadLeftThumb, !owed.left_thumb && state.left_thumb),
+            (Input::PadRightThumb, !owed.right_thumb && state.right_thumb),
+            (
+                Input::PadLeftTrigger,
+                !owed.left_bumper && state.left_bumper,
+            ),
+            (
+                Input::PadRightTrigger,
+                !owed.right_bumper && state.right_bumper,
+            ),
             (
                 Input::PadLeftTrigger2,
                 trigger(owed.left_trigger > 0.0, state.left_trigger),
@@ -338,15 +369,18 @@ impl PadMapper {
 
     /// A button that went down under a screen is owed, from now on.
     fn owed_at(&mut self, state: &PadState) {
-        let mut kept = self.before;
+        let mut kept = PadState::default();
         self.owed_release(state, &mut kept, true);
         self.merge_owed(kept);
     }
 
     /// The screen is gone: every button still down is owed, as if the pad had been let go
-    /// (for its press was the screen's, not the game's).
+    /// (for its press was the screen's, not the game's), a trigger as the button it is
+    /// ([`PadMapper::owed_buttons`]). Until 2026-12-27 the last snapshot was merged raw, and a
+    /// trigger's rest noise (0.02) owed it: its pull in the very next snapshot was swallowed.
     fn owed_now(&mut self) {
-        let kept = self.before;
+        let before = self.before;
+        let kept = self.owed_buttons(&before);
         self.merge_owed(kept);
     }
 
@@ -630,5 +664,158 @@ mod tests {
         // Letting the stick rest does not cancel a held key.
         mapper.update(&PadState::default(), 0.016, &mut controls);
         assert_eq!(controls.record().forward, 1.0);
+    }
+
+    /// Every button of the pad, as a snapshot with it alone down, and its input. The table is
+    /// walked by the tests below, so that no button is forgotten (found in review,
+    /// 2026-12-27: the thumbs and the bumpers were not masked by what is owed, and only
+    /// south and the triggers were tested).
+    fn every_button() -> Vec<(&'static str, PadState, Input)> {
+        let down = |press: fn(&mut PadState)| {
+            let mut state = PadState::default();
+            press(&mut state);
+            state
+        };
+        vec![
+            (
+                "left thumb",
+                down(|s| s.left_thumb = true),
+                Input::PadLeftThumb,
+            ),
+            (
+                "right thumb",
+                down(|s| s.right_thumb = true),
+                Input::PadRightThumb,
+            ),
+            (
+                "left bumper",
+                down(|s| s.left_bumper = true),
+                Input::PadLeftTrigger,
+            ),
+            (
+                "right bumper",
+                down(|s| s.right_bumper = true),
+                Input::PadRightTrigger,
+            ),
+            (
+                "left trigger",
+                down(|s| s.left_trigger = 1.0),
+                Input::PadLeftTrigger2,
+            ),
+            (
+                "right trigger",
+                down(|s| s.right_trigger = 1.0),
+                Input::PadRightTrigger2,
+            ),
+            ("south", down(|s| s.south = true), Input::PadSouth),
+            ("east", down(|s| s.east = true), Input::PadEast),
+            ("north", down(|s| s.north = true), Input::PadNorth),
+            ("west", down(|s| s.west = true), Input::PadWest),
+            ("start", down(|s| s.start = true), Input::PadStart),
+            ("select", down(|s| s.select = true), Input::PadSelect),
+            ("mode", down(|s| s.mode = true), Input::PadMode),
+            ("d-pad up", down(|s| s.dpad_up = true), Input::PadDpadUp),
+            (
+                "d-pad down",
+                down(|s| s.dpad_down = true),
+                Input::PadDpadDown,
+            ),
+            (
+                "d-pad left",
+                down(|s| s.dpad_left = true),
+                Input::PadDpadLeft,
+            ),
+            (
+                "d-pad right",
+                down(|s| s.dpad_right = true),
+                Input::PadDpadRight,
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_button_held_over_a_lost_focus_is_owed_its_release() {
+        for (name, held, input) in every_button() {
+            let mut mapper = PadMapper::default();
+            let mut controls = Controls::new(0.0);
+            mapper.update(&held, 0.016, &mut controls);
+            assert!(controls.is_held(input), "{name}: down is held");
+            // The window loses the focus and the pad is let go, the button still down.
+            // As `Game::release_keys` does: the controls let go, and the pad is owed.
+            controls.release_all();
+            mapper.release();
+            assert!(!controls.is_held(input), "{name}: let go");
+            for _ in 0..3 {
+                mapper.update(&held, 0.016, &mut controls);
+                assert!(
+                    !controls.is_held(input),
+                    "{name}: held over a lost focus is not a new press"
+                );
+            }
+            // Seen up once: a new press counts.
+            mapper.update(&PadState::default(), 0.016, &mut controls);
+            mapper.update(&held, 0.016, &mut controls);
+            assert!(
+                controls.is_held(input),
+                "{name}: a new press after it was let go"
+            );
+        }
+    }
+
+    #[test]
+    fn every_button_held_over_a_closed_screen_is_owed_its_release() {
+        for (name, held, input) in every_button() {
+            let mut mapper = PadMapper::default();
+            let mut controls = Controls::new(0.0);
+            // The button goes down under a screen, which closes with it still down.
+            mapper.layer(&PadState::default(), true);
+            mapper.update(&held, 0.016, &mut controls);
+            assert!(
+                !controls.is_held(input),
+                "{name}: under a screen the game gets none"
+            );
+            mapper.layer(&held, false);
+            for _ in 0..3 {
+                mapper.update(&held, 0.016, &mut controls);
+                assert!(
+                    !controls.is_held(input),
+                    "{name}: held over a closed screen is not a new press"
+                );
+            }
+            mapper.update(&PadState::default(), 0.016, &mut controls);
+            mapper.update(&held, 0.016, &mut controls);
+            assert!(
+                controls.is_held(input),
+                "{name}: a new press after it was let go"
+            );
+        }
+    }
+
+    #[test]
+    fn a_trigger_s_rest_noise_under_a_screen_does_not_swallow_its_pull() {
+        // The trigger rests with noise while a screen is over the game, and is pulled in the
+        // very snapshot after the screen is gone: the pull counts (found in review,
+        // 2026-12-27: the noise was taken as owed, and the pull was swallowed).
+        let mut mapper = PadMapper::default();
+        let mut controls = Controls::new(0.0);
+        let noise = PadState {
+            left_trigger: 0.02,
+            ..PadState::default()
+        };
+        mapper.layer(&PadState::default(), true);
+        mapper.update(&noise, 0.016, &mut controls);
+        mapper.layer(&noise, false);
+        mapper.update(
+            &PadState {
+                left_trigger: 1.0,
+                ..PadState::default()
+            },
+            0.016,
+            &mut controls,
+        );
+        assert!(
+            controls.is_held(Input::PadLeftTrigger2),
+            "a pull right after the screen is gone is a press"
+        );
     }
 }

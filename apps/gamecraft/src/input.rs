@@ -42,7 +42,7 @@
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{
-    ACTIONS, ActionMap, Device, Input, Kind, Output, Resolver, Rule, RuleState, Seen, action_of,
+    ACTIONS, ActionMap, Input, Kind, Output, Resolver, Rule, RuleState, Seen, action_of,
 };
 use gamecraft_math::wrap_deg;
 use gamecraft_world::{CameraLook, EntityId};
@@ -1358,13 +1358,5 @@ impl Controls {
         self.shot_owed = false;
         self.actions.clear();
         self.mode_fired.clear();
-    }
-
-    /// Lets go of the pad's buttons and puts its sticks at rest: the window lost the focus or
-    /// a screen came over the world. The pad's mapper keeps what is owed
-    /// ([`crate::pad::PadMapper::release`]), so that a button still held is not read as a new
-    /// press; said beside it, from one place (`crate::game::Game::release_keys`).
-    pub fn release_pad(&mut self) {
-        self.resolver.release_device(Device::Pad);
     }
 }
