@@ -230,8 +230,9 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
   nothing of it. A binding's modifiers must all be held; extra ones held do it no harm (Shift+W
   still walks). The release of a key goes to the binding that won its press,
   whatever is held by then.
-- **Triggers** (buttons only): `press` (the default: on while held, fires when pressed),
-  `release` (fires when let go), `hold` (on from 200 ms after the press until it is let go; a
+- **Triggers** (buttons only): `press` (the default, in a file and for a binding a command adds:
+  on while held, fires when pressed), `release` (fires when let go), `hold` (on from 200 ms after
+  the press until it is let go; a
   shorter tap does nothing), `click` (a press let go within those 200 ms flips it on or off,
   on its release; a longer press is no click: it is a `hold`'s), `toggle` (each press flips it
   on or off), `double_tap` (two presses within 300 ms flip it on or off), `long_press` (fires
@@ -414,6 +415,20 @@ browser the page keeps the map it is given: rebinding there through the menu is 
 yet. The window's menu changes the map only through `input.bind` and `input.unbind`. It names the
 other actions of a key it is given and asks whether both keep it, and its list marks every pair
 `input.conflicts` lists but those a mode makes with the engine's own keys (`design/ui.md`, *A key another action has is asked about*).
+
+**A pick keeps the way** (2026-12-27). A key picked for an action in the controls list is
+`input.bind {action, binding: key, replace: true}`: a binding that names no trigger, made the
+action's only one. Such a binding keeps the trigger the action had: that of its binding on the
+same device as the picked key (the way it acts there), else that of its first binding, else a
+press, for an action that was bound to nothing. **The pick changes the key, never the trigger.**
+A crouch that toggles on C and on the pad's north button, as Courier's does, toggles still on V
+and on the pad's button picked for it; `aim`, a click on the mouse and a press on the pad,
+stays a click under the mouse button picked for it and a press under the pad's. What a person
+or a pack writes out in full still wins: a binding that names a trigger, `press` included, gets
+it, with `replace` or added, and one added that names none is a plain press. A file is read as
+it was written, always: the plain binding the list wrote for a toggle action before this day is
+a press still, for that is what the player saved. The pick makes the picked key the action's
+only one, on every device: the other keys it had go, as before.
 
 ### A pack's own actions
 

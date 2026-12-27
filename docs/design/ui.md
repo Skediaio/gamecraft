@@ -634,6 +634,13 @@ Each is run through the host's own `execute`, as an agent would send it, and ans
 `back` the menu it came from; `open` and `scroll` send nothing; `quit` sets `ui.state`'s
 `quit`, which the window takes once and closes.
 
+**A picked key keeps the way the action had** (2026-12-27). The row says `Crouch` and `C`, and
+in a pack that binds it so (Courier) C toggles the crouch; V picked for it toggles too, on the
+keyboard and on the pad alike, and the row shows `V` just as bare. Before, the pick made the
+action a plain press, a hold, where it was a toggle (`design/controls.md`, *A pick keeps the
+way*). The pick makes the picked key the action's only one, on every device: the other key it
+had goes, as before.
+
 **A key another action has is asked about** (2026-12-24; before, it was refused). A pair can be
 meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would
 act on another action too (`design/controls.md`: a tap beside a hold is no such pair), nothing is

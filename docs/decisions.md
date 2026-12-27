@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A key picked in the controls list keeps the way the action had
+
+- **The pick changes the key, never the trigger.** A key picked in the controls list is
+  `input.bind {action, binding: key, replace: true}`, a binding that names no trigger, made
+  the action's only one; such a binding keeps the trigger the action had. Before, the pick made
+  every binding a plain press: over the engine's defaults 108 picks of 36 actions all gave a
+  press, so `aim` lost its click, `focus` and `free_look` their hold, and Courier's crouch, a
+  toggle on C and on the pad's north button, was a hold on the key picked for it. The row shows
+  a toggle as a bare key, so nothing on the screen said so (`design/controls.md`, *A pick keeps
+  the way*).
+- **Which way, when the action had several**: the trigger of its binding on the device of the
+  picked key, else that of its first binding, else a press. So a pad's button picked for `aim`
+  stays a press and a mouse button stays a click, as each device had it, and a key picked for a
+  device the action had none on keeps the first way it had. The repair sits where a pick
+  becomes a binding, in `input.bind` with `replace` (`ActionMap::pick`), not in the list's
+  screen: a command and the list give the same, and the clash the list asks about is asked
+  about the binding that will really be made.
+- **What is written out in full still wins**: a binding that names a trigger, a `press`
+  included, gets it, with `replace` or added; one added that names none is a plain press, as
+  the documentation always said. Of the two readings of "a binding without a trigger" only the
+  one with `replace` moved.
+- **A file is never re-read**: a controls file saved before this day reads as it was written,
+  so the plain binding the old list wrote for a toggle is a press still. That is what the
+  player saved, and a player who wants the toggle back resets the action or picks again.
+- **Not changed**: the pick makes the picked key the action's only one, on every device, so
+  the pad's key it had goes, and a pick names no modifier (`mute` loses its Ctrl): both are
+  the list's, not the command's, and are left for their own card.
+
 ### 2026-12-27: A join's screen says how to leave it in its own document, and the pad's Back button leaves it
 
 - **The hint is a widget of the loading screen's file**, not a line the window draws beside
