@@ -1,0 +1,15 @@
+gamecraft-gate-proof 1
+tree: 0039376daa51931d1b372beb8204d2511378d2d7
+commit: b4129a5bebe877e43da8fee59f6e677318d9ab83
+date: 2026-12-27T08:16:37Z
+toolchain: rustc 1.100.0 (0ef1bc386 2026-11-09)
+adapter: llvmpipe (LLVM 22.1.8, 256 bits)
+list: 64ebe559571b70010ec7e04157eea677b80d3291
+step: check 0 6863 0 30
+step: gpu-build 0 0 0 0
+step: gpu-tests-1 0 133 0 13
+step: gpu-tests-2 0 169 0 4
+step: gpu-tests-3 0 107 0 1
+step: gpu-tests-4 0 195 0 0
+step: wasm-hash 0 0 0 0
+step: deny 0 0 0 0
