@@ -1542,12 +1542,16 @@ module and `NetClient::wait`.
   the client's host steps it (`NetClient::send`), as the server's own `timeout_ticks` is.
   `NetClient::set_patience` refuses a limit outside its range with an error that names the
   field. A window does not set one: it takes the defaults.
-- **Progress starts the wait afresh.** The wait for the hello begins at the client's first
+- **Only the document is progress.** The wait for the hello begins at the client's first
   step. The wait for the first state begins at the step after the welcome, and anew at the
-  first step after anything came of the server and was read: a state packet with the server's
-  clock ends it (the client shows the world from then on), and a packet without one is the
-  server living, so a document that comes in parts slower than the limit altogether is waited
-  for as long as a part comes within it.
+  first step after a part of the document was taken (a session packet with units): a state
+  packet with the server's clock ends it (the client shows the world from then on), and a
+  document that comes in parts slower than the limit altogether is waited for as long as a
+  part comes within it. An echo is not progress, nor a session packet that carries nothing:
+  a seated client asks for echoes every `ECHO_EVERY_TICKS` and a living server answers them,
+  and a server that seats, answers and never sends a state held a client for ever until
+  2026-12-27, when every packet read counted (`join_wait`,
+  `a_host_that_answers_echoes_only_ends_at_the_limit`).
 - **At the limit the client ends**, `ClientState::TimedOut`, and nothing goes out from it any
   more; whatever comes after is not its (a welcome that comes late changes nothing). Its
   sentence (`NetClient::timeout`) names what was waited for, the address it joined

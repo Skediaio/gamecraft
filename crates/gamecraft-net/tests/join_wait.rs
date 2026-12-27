@@ -622,3 +622,92 @@ fn a_patience_outside_its_range_is_an_error_naming_its_field() {
         json!({"hello_ticks": 1, "first_state_ticks": 2160000})
     );
 }
+
+/// An echo is not progress. A seated client asks for echoes and a living server answers
+/// them; a server that seats, answers echoes and never sends a state kept the client waiting
+/// for ever, for every packet read started the wait afresh (found in review, 2026-12-27).
+/// Only the document (units taken) or a state arriving counts.
+#[test]
+fn a_host_that_answers_echoes_only_ends_at_the_limit() {
+    let (world, _) = world(0);
+    let mut side = Side::new(
+        1,
+        NetClient::new(hello("ana", 0), world).unwrap(),
+        clean(),
+        1,
+    );
+    side.client.set_patience(patience(600, 100)).unwrap();
+    let welcome = Welcome {
+        seat: 1,
+        token: 7,
+        tick: 4,
+        send_every_ticks: 3,
+        role: Role::Player,
+        owned: vec![EntityId(1)],
+    };
+    side.client.receive(&welcome.encode().unwrap()).unwrap();
+    assert_eq!(side.client.state(), ClientState::Seated);
+    // The server answers every echo the client sends, and sends nothing else: no state, no
+    // document. An echo every ten ticks is far within the limit of a hundred.
+    let mut echoed = 0;
+    let mut gave_up = None;
+    for now in 0..=400u64 {
+        side.step(now);
+        if side.client.state() == ClientState::TimedOut {
+            gave_up = Some(now);
+            break;
+        }
+        if now % 10 == 0 {
+            side.client
+                .receive(&gamecraft_net::echo::encode(now, Some(now)))
+                .unwrap();
+            echoed += 1;
+        }
+    }
+    assert!(
+        echoed >= 10,
+        "the server was heard from within the limit, {echoed} times"
+    );
+    assert_eq!(
+        gave_up,
+        Some(100),
+        "it gives up a hundred ticks after the welcome: echoes are not progress"
+    );
+    let why = side.client.timeout().unwrap().to_string();
+    assert!(why.contains("no state"), "{why}");
+    // A session packet that carries no unit and no clock is not progress either.
+    let mut side = Side::new(
+        1,
+        NetClient::new(hello("ben", 0), World::new("unused", 1)).unwrap(),
+        clean(),
+        2,
+    );
+    side.client.set_patience(patience(600, 100)).unwrap();
+    side.client.receive(&welcome.encode().unwrap()).unwrap();
+    let empty = SessionPacket {
+        ack: 0,
+        clock: None,
+        owners: Vec::new(),
+        check: None,
+        events: Vec::new(),
+        units: Vec::new(),
+    }
+    .encode()
+    .unwrap();
+    let mut gave_up = None;
+    for now in 0..=400u64 {
+        side.step(now);
+        if side.client.state() == ClientState::TimedOut {
+            gave_up = Some(now);
+            break;
+        }
+        if now % 10 == 0 {
+            side.client.receive(&empty).unwrap();
+        }
+    }
+    assert_eq!(
+        gave_up,
+        Some(100),
+        "an empty session packet is not progress"
+    );
+}

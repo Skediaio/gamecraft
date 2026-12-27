@@ -3429,14 +3429,15 @@ impl NetClient {
 
     /// Takes a packet of the server. Any bytes whatever give `Ok` or an error, and an error
     /// changes nothing but the counts of bad packets. While the first state of the world is
-    /// waited for, a packet that is read is the server living: the wait starts afresh at the
-    /// client's next step ([`NetClient::wait`]).
+    /// waited for, only the document coming is progress ([`Self::session_packet`]): it starts
+    /// the wait afresh at the client's next step ([`NetClient::wait`]). An echo is not
+    /// progress, nor a session packet that carries nothing: until 2026-12-27 every packet
+    /// read was, and a server that seats, answers echoes and never sends a state kept a
+    /// client waiting for ever, the very bug of the wait.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), NetError> {
         let result = self.receive_inner(bytes);
-        match result {
-            Ok(()) if self.waiting_for_state() => self.progress = true,
-            Err(_) => count(&mut self.stats.bad_packets, 1),
-            Ok(()) => {}
+        if result.is_err() {
+            count(&mut self.stats.bad_packets, 1);
         }
         result
     }
@@ -3592,8 +3593,11 @@ impl NetClient {
             }
             self.check_answer = Some(answer);
         }
+        // A part of the document: the first state is waited for and the server is sending it,
+        // so the wait starts afresh at the next step ([`NetClient::wait`]).
         if !packet.units.is_empty() {
             self.ack_due = true;
+            self.progress = true;
         }
         let mut first_error = None;
         for unit in packet.units {
