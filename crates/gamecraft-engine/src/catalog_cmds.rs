@@ -2231,7 +2231,7 @@ Written only when given.",
     ),
     field(
         "zones",
-        "[{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+        "[{name, wheel | box: {at, size} | node, on?, opens?, part?, armour_mm?, faces_mm?, ricochet_deg?, \
 health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, \
 fuel_l?, tyre_pressure_kpa?}]",
         None,
@@ -2243,7 +2243,16 @@ size}: a box in the entity's own frame, `at` its centre and `size` its extent, m
 `node`: a named node of the entity's model (`engine`, or `engine_collider` where the model \
 follows the convention of its collision nodes), the box around its triangles as the host \
 measured the asset, placed as the model is (a node the asset does not have gives no shape to \
-meet). Exactly one of the three. `on` hangs a box or a node zone under the node of a seat's \
+meet). Exactly one of the three. `opens` (a box or a node; since 2026-12-27) makes the zone \
+an opening in the wall of the zone it names, one other zone of the vehicle: a windscreen in \
+a cab's wall, a port in a gun shield. Where a round crosses a face of that wall at a point that \
+lies in the opening (which must stand within 5 cm of the face, flush, a hair proud or sunk in \
+it), the wall's armour is not paid and the opening's own is, once, whichever way the round goes, \
+in or out; a round that goes through it goes on into the zone whatever its `part`, and an \
+opening shot out is a hole a round goes through for nothing. Outside the opening the wall is \
+what it was, right up to its edge. Never with `wheel`, never the zone itself, never a zone that \
+is an opening itself (a pane in a pane), and never a name more than one zone has; a change \
+that renames the wall or takes it away is refused. `on` hangs a box or a node zone under the node of a seat's \
 mount it names, its `ring` or its `cradle`: the zone's shape is as the model rests and turns as \
 that node does while the mount is served (with the ring's bearing, and with the cradle's \
 elevation under `cradle`), so a gunner's shield turns with the mount when it points back; one \
@@ -2921,6 +2930,8 @@ const KINDS: &[Kind] = &[
                 {"name": "cabin", "box": {"at": [0.0, 1.2, -0.5], "size": [1.8, 0.9, 1.8]},
                  "part": "crew", "armour_mm": 10.0, "faces_mm": {"front": 12.0},
                  "ricochet_deg": 25.0},
+                {"name": "windscreen", "box": {"at": [0.0, 1.35, -1.3915], "size": [1.4, 0.5, 0.017]},
+                 "opens": "cabin", "armour_mm": 6.0},
                 {"name": "shield", "box": {"at": [0.0, 2.45, -0.25], "size": [1.0, 0.5, 0.04]},
                  "faces_mm": {"front": 6.0}, "on": "ring"}
             ],
