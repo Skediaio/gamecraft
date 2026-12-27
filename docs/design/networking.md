@@ -1607,10 +1607,30 @@ caused it was stepped, and a record stepped on a prediction is taken back with t
 | `gamecraft-net` unit `fall` | a word says the record again within the quantisation; every field missing, wrong or out of range is an error naming it; 20 000 random and near-word JSONs are words or errors, never a panic |
 | `gamecraft-net` unit `knowledge` `a_body_that_fell_out_of_the_seat_s_sight_tells_it_nothing` | over a running world: the row and the reading of a fallen body the seat does not hold are gone or refused |
 | `gamecraft-net` `rollback_fall` `a_hit_stepped_on_a_prediction_and_taken_back_takes_the_fall_with_it` | the peer mode: a shot's record stepped on a prediction (the walker standing) is taken back and stepped again; the fall begins in the record's tick (42 with a delay of two; alone 40); one hash, a late joiner's the same |
-| `gamecraft` `net_pictures` `a_body_that_falls_is_drawn_by_the_server_and_the_client_alike_at_three_moments` | a serving and a joined window over a socket, two down in one tick, one the guest's own: three stills side by side (`out/fall-midway.png`, `fall-rested.png`, `fall-after.png`); the client's box at rest is the server's, its record carries the shift of its clock and keeps it, the guest's eye goes down with its head in the swing (1.18 m from 1.65) and lies at 0.125 m at rest, and nothing moves again |
+| `gamecraft` `net_pictures` `a_body_that_falls_is_drawn_by_the_server_and_the_client_alike_at_three_moments` | a serving window and two joined ones over a socket, two down in one tick, one a guest's own; the second client plays the character beside the host, facing its way, so its third-person camera stands half a metre from the server's on the same two bodies: four stills in a row (`out/fall-midway.png`, `fall-settling.png`, `fall-rested.png`, `fall-after.png`: late in the swing, between two states while settling, at rest, long after), the server's picture, the second client's and the guest's own eyes; at every moment the orange of the two bodies lies at the same place in the server's and the client's (within the half metre's parallax, 31 px) in the same amount (390 pixels at rest on both); the client's box at rest is the server's, its record carries the shift of its clock and keeps it, the guest's eye goes down with its head in the swing (1.18 m from 1.65) and lies at 0.125 m at rest, and nothing moves again |
 | `gamecraft-render` unit `collapse_pose` `a_fall_begun_at_another_tick_plays_there_as_it_did_on_its_own_clock` | the own fall and a clip retimed by 37 ticks pose at `t + 37` as the original at `t`, and stand before the shift |
 
-A limit found: a body whose head goes over the edge of the world has no ground to lie on and
+**Repaired after the review of 2026-12-27** (each red first):
+
+- A lying box is at the gimbal's lock: on its back or its face the pitch is 90 and the same turn
+  is written with any yaw and roll. The client's pose between two states mixes the **turns**
+  (`Pose::lerp_turn`: the shorter arc, normalised), never the angles, for every pose a host
+  builds beside the states; mixed angle by angle a body still standing was drawn on its head
+  before its fall, and a box on its face moved its axes by a third of a turn between two states
+  where the server's moved a tenth. Over the loopback no axis of the client's box moves more in a
+  tick than the server's did (`AXIS_SLACK` 1.25 for the rounding: 0.0544 against 0.0555).
+- A client that returns to its seat is told again of the bodies that lie: a seat's words go with
+  its records when it goes absent and when it is taken again.
+- The word of the rest keeps the clock: a word of the same fall (`since_tick` the same) keeps
+  the shift settled when the word of the fall came. With the rest's word 40 ticks late the fall
+  began again at 126 on the window's clock where it began at 94.
+- A clip's name too long for the wire (31 bytes; nothing bounds one in a pack) travels as the
+  engine's own fall, named by where the head goes (`FallWord::of`, `engine_own_name`): the
+  server never sends what a client refuses. One bad word in a message is left out and named
+  (`Message::Falls` carries it; `net.state`'s `falls_unread`), and never loses the others.
+- `Sim::give_falls` writes the bodies once (`Sim::fallen_writes` counts): 64 bodies given their
+  records were written 2080 times, now 64.
+
 goes on falling in its settling. Not of the network (a session alone does the same): the
 settling has no floor under the world.
 
