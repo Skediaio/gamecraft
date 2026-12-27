@@ -1418,3 +1418,94 @@ fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
         "the file provided again: the picture is a fresh host's, to the pixel"
     );
 }
+
+/// A body dead at rest: downed by a round and dead of it at once (health 0 on the running
+/// world, so the record stays with the run and the body does not breathe), its fall ended. The
+/// run, who it is, and the ground's field.
+fn dead_at_rest() -> (Sim, EntityId, gamecraft_world::HeightField) {
+    let (world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let mut sim = downed(world, &[who], &[0.0]);
+    {
+        let mut world = sim.world().clone();
+        world
+            .entity_mut(who)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(world).unwrap();
+    }
+    assert!(sim.is_dead(who), "dead at rest");
+    (sim, who, hf)
+}
+
+/// A model that was read ahead of the frames, as a host's thread reads it
+/// (`read_model_ahead`), and is taken by the build that uploads it while a body lies there: the
+/// pose is made anew **once**, at the upload, and then stands still, picture after picture. The
+/// key of a kept pose holds the revision of the hand-over, which rises once per file handed over
+/// (`WorldRenderer::provide_asset`) and at no picture; a read handed over ahead builds and
+/// uploads nothing and leaves it alone. The count is what sees it: over the pictures after the
+/// file came `fallen_posed` rises by exactly one and not at all over the five after that, and
+/// the build took the thread's read and made none of its own.
+#[test]
+fn a_model_read_ahead_and_taken_while_a_body_lies_there_poses_it_anew_once() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let camera = camera([-2.2, 1.6, -2.0], [0.0, 0.25, 0.5]);
+    let (sim, who, hf) = dead_at_rest();
+    assert!(sim.fallen(who).is_some(), "it lies there");
+    let bytes = body();
+    let files: BTreeMap<String, Vec<u8>> = BTreeMap::from([(BODY.to_string(), bytes.clone())]);
+    // The body lies there. Without the file there is no rig, so nothing of it is posed.
+    let world = sim.world().clone();
+    let said = r.sync(&world, Some(&hf));
+    r.set_bodies(motions(&sim));
+    let time = clock(&sim);
+    for _ in 0..3 {
+        let _ = still(&mut r, camera, time, "");
+    }
+    println!(
+        "COUNT without the file: poses made {}, reads {:?}",
+        r.fallen_posed(),
+        r.model_reads()
+    );
+    assert_eq!(r.fallen_posed(), 0, "no file, no rig, no pose");
+    assert_eq!(r.model_reads(), (0, 0), "nothing was read");
+    // A host's thread reads the model ahead of the frame that uploads it, and the host hands
+    // the read and its file over together, as its hand-over does: the build takes the thread's
+    // read in the place of its own (a build that tried and could not, for want of the file,
+    // lets the read go). The file comes once.
+    r.provide_model_ahead(gamecraft_render::read_model_ahead(BODY, &files));
+    r.provide_asset(BODY, bytes);
+    let said_after = r.sync(&world, Some(&hf));
+    let mut poses = Vec::new();
+    for _ in 0..6 {
+        let _ = still(&mut r, camera, time, "");
+        poses.push(r.fallen_posed());
+    }
+    let (taken, made) = r.model_reads();
+    println!(
+        "COUNT a model read ahead and taken while a body lies there: poses made after each \
+         picture {poses:?}; reads taken from the thread's {taken}, made on the frame {made}; the \
+         syncs said {said:?} and {said_after:?}"
+    );
+    assert!(taken > 0, "the build took the read made ahead");
+    assert_eq!(made, 0, "and made none itself");
+    assert_eq!(
+        poses.iter().copied().max(),
+        Some(1),
+        "the pose was made once, not again at every picture: {poses:?}"
+    );
+    assert_eq!(poses.last(), Some(&1), "and then it stood still: {poses:?}");
+}
