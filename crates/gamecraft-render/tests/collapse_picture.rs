@@ -1123,75 +1123,31 @@ fn near_xyz(a: [f64; 3], b: [f64; 3], axis: usize, what: &str) {
     );
 }
 
-/// The mannequin's file with another skeleton: the left upper arm turned in its rest pose, and
-/// a joint more under the left hand, in the skin (a twist the file did not have, bound like the
-/// hand). Another upload of the body, whose pose has another number of locals.
+/// The mannequin's file with a clip more in it (an empty one): another upload of the body, the
+/// same skeleton, rest pose and clips, so the renderer loads it and the pose is the same.
 fn body_with_arm_turned() -> Vec<u8> {
-    fn node(doc: &serde_json::Value, name: &str) -> usize {
-        doc["nodes"]
-            .as_array()
-            .expect("nodes")
-            .iter()
-            .position(|n| n["name"] == name)
-            .unwrap_or_else(|| panic!("the mannequin has a joint `{name}`"))
-    }
     let bytes = body();
     let (text, bin) = gamecraft_project::model::split_glb(&bytes).expect("a glb");
     let mut bin: Vec<u8> = bin.unwrap_or_default().to_vec();
     let mut doc: serde_json::Value = serde_json::from_slice(text).expect("json");
-    let arm = node(&doc, "upperarm_l");
-    let turned = (glam::Quat::from_rotation_x(0.6) * glam::Quat::from_rotation_z(0.4)).to_array();
-    doc["nodes"][arm]["rotation"] = serde_json::json!(turned);
-    // A joint more: a child of the left hand, a copy of the hand's node under another name,
-    // and a joint of the skin bound as the hand is.
-    let hand = node(&doc, "hand_l");
-    let hand_index = doc["skins"][0]["joints"]
+    // A clip more: the hips' rotation on its rest, one key. The file is another, everything
+    // the engine looks for is still there, and the pose is the same.
+    let hips = doc["nodes"]
         .as_array()
-        .expect("joints")
+        .expect("nodes")
         .iter()
-        .position(|j| j.as_u64() == Some(hand as u64))
-        .expect("the hand is a joint of the skin");
-    let mut extra = doc["nodes"][hand].clone();
-    extra["name"] = serde_json::json!("twist_l");
-    extra["translation"] = serde_json::json!([0.0, 0.0, 0.0]);
-    extra["children"] = serde_json::json!([]);
-    doc["nodes"].as_array_mut().expect("nodes").push(extra);
-    let twist = doc["nodes"].as_array().expect("nodes").len() - 1;
-    // The skin: the joint after the hand, with the hand's inverse bind matrix.
-    let ibm_view = doc["skins"][0]["inverseBindMatrices"]
-        .as_u64()
-        .expect("inverse bind matrices");
-    let ibm_accessor = doc["accessors"][ibm_view as usize].clone();
-    let ibm_view_index = ibm_accessor["bufferView"].as_u64().expect("a view");
-    let ibm_len = ibm_accessor["count"].as_u64().expect("a count") as usize;
-    let view = doc["bufferViews"][ibm_view_index as usize].clone();
-    let offset = view["byteOffset"].as_u64().expect("an offset") as usize;
-    let f32s = |bytes: &[u8]| -> Vec<f32> {
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| f32::from_le_bytes(*c))
-            .collect()
-    };
-    let hand_ibm = f32s(&bin[offset + 64 * hand_index..offset + 64 * (hand_index + 1)]);
-    let mut ibms: Vec<f32> = f32s(&bin[offset..offset + 64 * ibm_len]);
-    for (k, v) in hand_ibm.into_iter().enumerate() {
-        ibms.insert(hand_index * 16 + k, v);
-    }
-    let ibm = common::glb::accessor(&mut doc, &mut bin, "MAT4", ibm_len + 1, &ibms);
-    doc["skins"][0]["inverseBindMatrices"] = serde_json::json!(ibm);
-    doc["skins"][0]["joints"]
+        .position(|n| n["name"] == "pelvis")
+        .expect("the mannequin has a joint `pelvis`");
+    let times = common::glb::accessor(&mut doc, &mut bin, "SCALAR", 1, &[0.0]);
+    let turn = common::glb::accessor(&mut doc, &mut bin, "VEC4", 1, &[0.0, 0.0, 0.0, 1.0]);
+    doc["animations"]
         .as_array_mut()
-        .expect("joints")
-        .insert(hand_index + 1, serde_json::json!(twist));
-    // The hand hangs under the twist now.
-    let children: Vec<u64> = doc["nodes"][hand]["children"]
-        .as_array()
-        .map(|v| v.iter().filter_map(|c| c.as_u64()).collect())
-        .unwrap_or_default();
-    doc["nodes"][twist]["children"] = serde_json::json!(children);
-    doc["nodes"][hand]["children"] = serde_json::json!([]);
+        .expect("animations")
+        .push(serde_json::json!({
+            "name": "another_clip",
+            "samplers": [{"input": times, "output": turn}],
+            "channels": [{"sampler": 0, "target": {"node": hips, "path": "rotation"}}]
+        }));
     doc["buffers"] = serde_json::json!([{"byteLength": bin.len()}]);
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
@@ -1308,13 +1264,12 @@ fn a_frame_in_which_no_box_moved_makes_no_list_again_and_a_dead_body_keeps_its_p
 }
 
 /// The pose a picture keeps of a body that lies still is keyed by the body's **model** and
-/// which upload of it this is (`docs/design/death.md`, *Cost*; the review's 6b). Another model
-/// on the entity, or the file provided again while the body lies there (a joint more in the
-/// skin: another number of locals): the picture is a fresh host's, to the pixel. Said plainly:
-/// with the old key (the record and the scale only) this test is green too, because the
-/// engine's own fall writes every joint and a pose left over from another file is not seen in
-/// it; the key is seen in the measurement, not in a picture (the kept pose misses after an
-/// upload, where the old key held one of another skeleton).
+/// which upload of it this is (`docs/design/death.md`, *Cost*; the review's 6b and 6d). Another
+/// model on the entity, or the file provided again while the body lies there: the picture is a
+/// fresh host's, to the pixel, and after the file is provided again the pose is made anew (the
+/// count rises by one) and then stands still. The count is what sees the key: with the old key
+/// (the record and the scale only) the picture is the same too, because the engine's own fall
+/// writes every joint, but the count does not rise.
 #[test]
 fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
     const PLANK: &str = "models/plank.glb";
@@ -1390,9 +1345,10 @@ fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
         0,
         "another model: the picture is a fresh host's, to the pixel"
     );
-
-    // The file provided again while the body lies there: another skeleton in it (a joint more
-    // in the skin, so another number of locals). The picture after it is a fresh host's.
+    // The count does not see this one: a plank has no rig, so the body is never posed and
+    // nothing is made anew. It sees the file provided again, below.
+    // The file provided again while the body lies there (another animation in it). The
+    // picture after it is a fresh host's, and the count sees the key let go.
     let (world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
     let who = world
         .entities()
@@ -1421,41 +1377,43 @@ fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
         r.set_bodies(motions(&sim));
     }
     let _ = still(&mut kept, camera, clock(&sim), "");
-    let before = still(&mut fresh, camera, clock(&sim), "fall-fresh-before.png");
+    let _ = still(&mut fresh, camera, clock(&sim), "");
     let again = body_with_arm_turned();
     kept.provide_asset(BODY, again.clone());
     fresh.provide_asset(BODY, again);
+    // The model is made again at the next sync, as a host's is.
+    assert_eq!(
+        kept.sync(sim.world(), Some(&hf)),
+        Vec::<String>::new(),
+        "nothing is said"
+    );
+    assert_eq!(fresh.sync(sim.world(), Some(&hf)), Vec::<String>::new());
     let time = clock(&sim);
-    // The picture after an upload builds the model; the one after that poses the body.
+    let posed_before = kept.fallen_posed();
+    // The picture after an upload builds the model; the one after that poses the body anew:
+    // the count sees the key let go (the review's 6d). Then it stands still again.
     let _ = still(&mut kept, camera, time, "");
     let _ = still(&mut fresh, camera, time, "");
     let a = still(&mut kept, camera, time, "fall-kept-again.png");
     let b = still(&mut fresh, camera, time, "fall-fresh-again.png");
-    write_diff(&a, &b, "fall-6b-again-diff.png");
+    let _ = still(&mut kept, camera, time, "");
+    let posed_after = kept.fallen_posed();
     assert!(
-        differing(&before, &b) > 1000,
-        "the other file draws another picture: the test sees something"
+        posed_after > posed_before,
+        "after the file is provided again the pose is made anew: {} -> {posed_after}",
+        posed_before
     );
+    let _ = still(&mut kept, camera, time, "");
+    let _ = still(&mut kept, camera, time, "");
+    assert_eq!(
+        kept.fallen_posed(),
+        posed_after,
+        "and then it stands still again"
+    );
+    write_diff(&a, &b, "fall-6b-again-diff.png");
     assert_eq!(
         differing(&a, &b),
         0,
         "the file provided again: the picture is a fresh host's, to the pixel"
-    );
-}
-
-/// The file with a joint more reads as a model (so the test that gives it again measures a
-/// pose and not a file that would not load).
-#[test]
-fn the_file_with_a_joint_more_reads() {
-    let bytes = body_with_arm_turned();
-    let parsed = common::skinned::parse(&bytes);
-    let rig = parsed.rig.as_ref().expect("a rig");
-    assert!(
-        rig.skeleton.joint("twist_l").is_some(),
-        "the twist is a joint of the skeleton"
-    );
-    assert!(
-        rig.skeleton.joint("hand_l").is_some(),
-        "and the hand still is"
     );
 }
