@@ -159,14 +159,45 @@ fn angles_of(fallen: &Fallen) -> [f64; 3] {
     ]
 }
 
+/// The engine's own name of a fall whose head goes `to_deg`, for a body that faced `yaw_deg`
+/// when it went down: `fall_back`, `fall_front`, `fall_left` or `fall_right`, by the way
+/// the head goes round the body. For a clip whose name the wire cannot carry.
+pub fn engine_own_name(to_deg: f64, yaw_deg: f64) -> String {
+    // The side the head goes to, by the simulation's rule (`gamecraft_sim::collapse::side_of`):
+    // how far ahead of the body the way goes against how far to its right; the greater wins.
+    // A way that is not a number, or none, is backwards.
+    let f = gamecraft_math::yaw_forward(yaw_deg);
+    let way = gamecraft_math::yaw_forward(to_deg);
+    let ahead = way.x * f.x + way.z * f.z;
+    let right = way.z * f.x - way.x * f.z;
+    let side = if !(ahead.is_finite() && right.is_finite()) || (ahead == 0.0 && right == 0.0) {
+        "back"
+    } else if ahead.abs() >= right.abs() {
+        if ahead > 0.0 { "front" } else { "back" }
+    } else if right > 0.0 {
+        "right"
+    } else {
+        "left"
+    };
+    format!("fall_{side}")
+}
+
 impl FallWord {
-    /// Of the simulation's record, quantised.
+    /// Of the simulation's record, quantised. A clip's name that does not fit the wire
+    /// ([`FALL_NAME_MAX_BYTES`]) travels as the engine's own fall, named by where the head
+    /// goes ([`engine_own_name`]): the server never sends what a client refuses, and a pack
+    /// may name a fall as long as it likes.
     pub fn of(fallen: &Fallen) -> FallWord {
         let said = FallSaid::of(fallen);
+        let (fall, own) = if said.own || said.fall.len() <= FALL_NAME_MAX_BYTES {
+            (said.fall, said.own)
+        } else {
+            (engine_own_name(said.to_deg, said.yaw_deg), true)
+        };
         FallWord {
             since_tick: said.since_tick,
-            fall: said.fall,
-            own: said.own,
+            fall,
+            own,
             head: quantise_turn(said.to_deg),
             yaw: quantise_turn(said.yaw_deg),
             lies: said.lies,
@@ -449,50 +480,73 @@ pub fn read_word(id: EntityId, value: Value) -> Result<FallWord, NetError> {
     })
 }
 
-/// Reads `[[id, word | null], ...]` ([`falls_json`]). A list of at most [`MAX_FALLS`] pairs.
+/// Reads `[[id, word | null], ...]` ([`falls_json`]). A list of at most [`MAX_FALLS`] pairs;
+/// a word that is not read is an error naming it.
 pub fn read_falls(value: Value) -> Result<Vec<(EntityId, Option<FallWord>)>, NetError> {
+    let (falls, error) = read_falls_lenient(value);
+    match error {
+        Some(error) => Err(error),
+        None => Ok(falls),
+    }
+}
+
+/// Reads `[[id, word | null], ...]` ([`falls_json`]): the words it could read, in their
+/// order, and the first it could not, named. A list of at most [`MAX_FALLS`] pairs; a list
+/// that is not a list of pairs, or over that many, is no message at all (nothing read). A word
+/// that is not read is left out, and never loses the others of its message.
+pub fn read_falls_lenient(value: Value) -> (Vec<(EntityId, Option<FallWord>)>, Option<NetError>) {
+    let unread = |error: NetError| (Vec::new(), Some(error));
     let Value::Array(items) = value else {
-        return Err(NetError::Malformed {
+        return unread(NetError::Malformed {
             what: "reliable message",
             detail: "the falls are not a list of [id, fall] pairs".to_string(),
         });
     };
     if items.len() > MAX_FALLS {
-        return Err(NetError::TooLarge {
+        return unread(NetError::TooLarge {
             what: "falls in a message,",
             size: items.len(),
             max: MAX_FALLS,
         });
     }
     let mut out = Vec::with_capacity(items.len());
+    let mut first_error = None;
     for item in items {
         let Value::Array(pair) = item else {
-            return Err(NetError::Malformed {
+            return unread(NetError::Malformed {
                 what: "reliable message",
                 detail: "a fall is not a pair [id, fall]".to_string(),
             });
         };
         let mut pair = pair.into_iter();
         let (Some(id), Some(body), None) = (pair.next(), pair.next(), pair.next()) else {
-            return Err(NetError::Malformed {
+            return unread(NetError::Malformed {
                 what: "reliable message",
                 detail: "a fall is not a pair [id, fall]".to_string(),
             });
         };
-        let id = id
-            .as_u64()
-            .map(EntityId)
-            .ok_or_else(|| NetError::Malformed {
-                what: "reliable message",
-                detail: "a fall's id is not a whole number".to_string(),
-            })?;
+        let not_a_number = || NetError::Malformed {
+            what: "reliable message",
+            detail: "a fall's id is not a whole number".to_string(),
+        };
+        let Some(id) = id.as_u64().map(EntityId) else {
+            return unread(not_a_number());
+        };
         let word = match body {
             Value::Null => None,
-            body => Some(read_word(id, body)?),
+            body => match read_word(id, body) {
+                Ok(word) => Some(word),
+                Err(error) => {
+                    // Left out and named; the others of the message are kept: one bad word
+                    // must not lose every fall the message told of.
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            },
         };
         out.push((id, word));
     }
-    Ok(out)
+    (out, first_error)
 }
 
 /// The most falls one message carries: as many as a message carries records.
@@ -501,12 +555,14 @@ pub const MAX_FALLS: usize = 4096;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Message;
     use gamecraft_math::Rng;
     use gamecraft_sim::Sim;
     use gamecraft_sim::physics::Velocity;
     use gamecraft_world::{
         Character, Component, EntityDraft, Health, Terrain, TerrainSource, World,
     };
+    use serde_json::json;
 
     /// A flat world with one character that has `collapse`, standing at the origin, one tick
     /// in.
@@ -861,5 +917,95 @@ mod tests {
         assert!(word.said().own, "said to be the engine's own");
         assert_eq!(word.said().fall, record.fall);
         assert_ne!(word.said().fall, gamecraft_sim::collapse::SLUMP);
+    }
+
+    /// A pack may name a fall as long as it likes (`ModelClip::is_valid` bounds nothing): the
+    /// server never sends what a client refuses. A clip's name of more bytes than the wire
+    /// keeps travels as the engine's own fall, named by where the head goes, as the picture
+    /// draws one that does not fit (`ClipName::new`): the client reads the word and the body
+    /// lies as the server has it. Until 2026-12-27 the server sent the whole name and the
+    /// client refused the message, so the body stood where its replica had it, in its box.
+    #[test]
+    fn a_fall_whose_clip_s_name_is_too_long_for_the_wire_travels_as_the_engine_s_own() {
+        let (mut sim, id) = live_man();
+        dead(&mut sim, id);
+        sim.step(60);
+        let mut record = sim.fallen(id).expect("it fell").clone();
+        // A clip of a pack: named as long as a file names an animation, and not the engine's
+        // own.
+        record.own = false;
+        record.fall = "fall_over_the_balcony_and_down_the_stairs_x".to_owned();
+        assert!(
+            record.fall.len() > FALL_NAME_MAX_BYTES,
+            "{} bytes",
+            record.fall.len()
+        );
+        let word = FallWord::of(&record);
+        assert!(word.own, "the engine's own on the wire: {:?}", word.fall);
+        assert!(word.fall.len() <= FALL_NAME_MAX_BYTES);
+        assert!(word.fall.starts_with("fall_") || word.fall == gamecraft_sim::collapse::SLUMP);
+        // The client reads it, and it says a record of the same fall and the same rest.
+        let read = read_word(id, word.to_json()).expect("read");
+        assert!(read.own);
+        assert_eq!(read.since_tick, word.since_tick);
+        assert_eq!(read.rest.is_some(), word.rest.is_some());
+    }
+
+    /// A name of exactly the most bytes the wire keeps, ending in a letter of several bytes,
+    /// travels whole: the bound is on bytes, and a letter is never cut.
+    #[test]
+    fn a_fall_s_name_of_the_most_bytes_ending_in_a_long_letter_travels_whole() {
+        // 29 one-byte letters and one of two bytes: 31.
+        let name = format!("{}é", "a".repeat(29));
+        assert_eq!(name.len(), FALL_NAME_MAX_BYTES);
+        let (mut sim, id) = live_man();
+        dead(&mut sim, id);
+        sim.step(60);
+        let mut record = sim.fallen(id).expect("it fell").clone();
+        record.own = false;
+        record.fall = name.clone();
+        let word = FallWord::of(&record);
+        assert!(!word.own, "a clip's name still");
+        let read = read_word(id, word.to_json()).expect("read");
+        assert_eq!(read.fall, name);
+    }
+
+    /// One bad word in a message never loses the others in it: a word that is not read is left
+    /// out and named in the error, and the good ones beside it are kept. Until 2026-12-27 the
+    /// first bad word made the whole message an error, and every fall it told of was lost.
+    #[test]
+    fn one_bad_word_in_a_message_loses_no_other_fall_of_it() {
+        let (_falling, at_fall, _resting, at_rest) = words();
+        let id = EntityId(7);
+        let (other_id, other) = (EntityId(41), at_rest);
+        let bad = json!([9, {"since": "yesterday", "fall": 7}]);
+        let list = json!([
+            [other_id.0, other.to_json()],
+            bad,
+            [id.0, at_fall.to_json()],
+        ]);
+        let (read, error) = read_falls_lenient(list);
+        let error = error.expect("the bad one is named");
+        assert!(error.to_string().contains("since"), "{error}");
+        let kept: Vec<EntityId> = read.iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            kept,
+            vec![other_id, id],
+            "in their order, the bad one left out"
+        );
+        assert!(read.iter().all(|(_, word)| word.is_some()), "whole words");
+        // The message carries the good words and the name of the bad one.
+        let packed = json!({"falls": [
+            [other_id.0, other.to_json()],
+            [9, {"since": "yesterday", "fall": 7}],
+            [id.0, at_fall.to_json()],
+        ]});
+        let bytes = serde_json::to_vec(&packed).unwrap();
+        let Message::Falls { falls, unread } = Message::decode(&bytes).expect("a message") else {
+            panic!("a falls message");
+        };
+        assert_eq!(falls.len(), 2, "the good words kept");
+        assert_eq!(unread.len(), 1, "the bad one named: {unread:?}");
+        assert!(unread[0].contains("since"));
     }
 }

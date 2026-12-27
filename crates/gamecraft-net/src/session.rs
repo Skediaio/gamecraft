@@ -2898,7 +2898,12 @@ impl NetServer {
                 if pushed.is_err() {
                     break;
                 }
-                pushed = Message::Falls(chunk.to_vec()).encode().and_then(|bytes| {
+                pushed = Message::Falls {
+                    falls: chunk.to_vec(),
+                    unread: Vec::new(),
+                }
+                .encode()
+                .and_then(|bytes| {
                     count(&mut seat.stats.fall_bytes, bytes.len() as u64);
                     seat.outbox.push(&bytes)
                 });
@@ -3223,6 +3228,9 @@ pub struct NetClient {
     /// What the server said of the fall of each character it was told of ([`crate::fall`]):
     /// the fall, and the pose the body rests in once it was said to.
     falls: BTreeMap<EntityId, FallWord>,
+    /// The words of falls this client could not read, the last [`MAX_EDIT_LOG`]: said in its
+    /// state, for a pack or a server that sends what the wire does not carry.
+    unread_falls: VecDeque<String>,
     /// Where the host that runs this client shows its own character, ahead of the server's
     /// states: a window's prediction ([`NetClient::show_position`]).
     shown: Option<(EntityId, [f64; 3])>,
@@ -3330,6 +3338,7 @@ impl NetClient {
             echo_answers: Vec::new(),
             resident: None,
             falls: BTreeMap::new(),
+            unread_falls: VecDeque::new(),
             shown: None,
             stats: NetClientStats::default(),
         })
@@ -3841,7 +3850,16 @@ impl NetClient {
                 }
                 Ok(())
             }
-            Message::Falls(falls) => self.apply_falls(falls),
+            Message::Falls { falls, unread } => {
+                for sentence in &unread {
+                    count(&mut self.stats.bad_messages, 1);
+                    self.unread_falls.push_back(sentence.clone());
+                }
+                while self.unread_falls.len() > MAX_EDIT_LOG {
+                    self.unread_falls.pop_front();
+                }
+                self.apply_falls(falls)
+            }
             Message::Request { .. } => Err(NetError::Malformed {
                 what: "reliable message",
                 detail: "a server sends no requests".to_string(),
@@ -4227,6 +4245,7 @@ impl NetClient {
                 "falls_held": self.falls.len(),
                 "falls_received": self.stats.falls_received,
                 "falls_released": self.stats.falls_released,
+                "falls_unread": self.unread_falls.iter().cloned().collect::<Vec<String>>(),
             },
             "channel": {
                 "pending_units": self.outbox.pending(),

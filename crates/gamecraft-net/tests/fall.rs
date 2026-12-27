@@ -32,6 +32,7 @@ use std::ops::RangeInclusive;
 
 use gamecraft_engine::Session;
 use gamecraft_math::{DQuat, DVec3};
+use gamecraft_net::fall::FALL_NAME_MAX_BYTES;
 use gamecraft_net::packet::packet_type;
 use gamecraft_net::{
     ClientId, ClientState, Event, Exact, Hello, INTERP_TICKS, Link, Loopback, NetClient, NetError,
@@ -41,7 +42,8 @@ use gamecraft_net::{
 use gamecraft_sim::DT;
 use gamecraft_sim::collapse::{FallStage, Fallen};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Terrain, TerrainSource, World,
+    BodySide, Character, ClipFall, Component, EntityDraft, EntityId, FallStance, Health, LiesOn,
+    Model, ModelClip, Terrain, TerrainSource, World,
 };
 use serde_json::{Map, Value, json};
 
@@ -1567,4 +1569,81 @@ fn the_word_of_the_rest_coming_late_keeps_the_tick_the_fall_began_at_on_the_wind
     // The body did not rise: at every tick after the rest, the box lay where it rests.
     let rest_y = client.fallen_at(bo, render).map(|f| f.pose.position[1]);
     assert!(rest_y.is_some_and(|y| y < 0.3), "lying: {rest_y:?}");
+}
+
+/// A pack may name a fall as long as it likes. The server never sends what a client refuses: a
+/// clip's name too long for the wire travels as the engine's own fall, named by where the head
+/// goes, and the client holds the word and shows the body where the server has it, with nothing
+/// unread. Until 2026-12-27 the server sent the whole name and the client refused the message.
+#[test]
+fn a_fall_of_a_pack_with_a_name_too_long_for_the_wire_reaches_the_clients_as_the_engine_s_own() {
+    let asset = "models/soldier.glb";
+    let long = "die_down_the_stairs_and_over_the_railing";
+    assert!(long.len() > FALL_NAME_MAX_BYTES);
+    let mut place = place(0, false, [200.0, 0.0, 200.0]);
+    place
+        .world
+        .entity_mut(place.bo)
+        .unwrap()
+        .set_component(Component::Model(Model::of(asset)));
+    place
+        .world
+        .entity_mut(place.bo)
+        .unwrap()
+        .set_component(Component::Character(Character::falling()));
+    place.world.set_model_clips(BTreeMap::from([(
+        asset.to_string(),
+        vec![ModelClip {
+            name: long.to_string(),
+            duration_s: 1.0,
+            loops: false,
+            fall: Some(Box::new(ClipFall {
+                stance: vec![FallStance::Stand],
+                hit_from: vec![BodySide::Back],
+                moving: None,
+                head: BodySide::Front,
+                lies: LiesOn::Prone,
+                down_s: 0.8,
+                size: Some([0.7, 1.75, 0.3]),
+            })),
+        }],
+    )]));
+    let (mut host, mut peers) = seated(&place, 1000.0, 1100.0, clean());
+    let bo = place.bo;
+    // Ana predicts, as the player at a window does: her clock runs on while the tick she shows
+    // may stand still.
+    peers[0].predict = true;
+    kill(&mut host, bo);
+    let watched = place.watched();
+    let ticks = host.next(300);
+    run(&mut host, &mut peers, &watched, ticks, |_, _, _, _| None);
+    // The server chose the pack's clip.
+    let ours = host
+        .fallen_at(bo, host.tick())
+        .expect("at rest on the server");
+    assert_eq!(ours.fall, long, "the pack's clip on the server");
+    assert!(!ours.own);
+    // The client holds it as the engine's own, named by where the head goes.
+    for peer in &peers {
+        let word = peer.client.fall(bo).expect("told of the fall");
+        assert!(word.own, "the engine's own on the wire: {}", word.fall);
+        assert_eq!(word.fall, "fall_front", "the head went forward");
+        assert!(word.rest.is_some(), "with the pose it rests in");
+        let state = peer.client.state_json();
+        assert_eq!(state["document"]["falls_unread"], json!([]), "{state}");
+    }
+    // The body lies where the server has it: on the window's clock, a tick past the swing,
+    // it rests (the tick it shows may stand still a few ticks before the rest).
+    let render = peers[0].client.render_tick();
+    let own_tick = peers[0].predictor.as_ref().unwrap().tick();
+    let theirs = peers[0]
+        .client
+        .falls_shown_from(render, own_tick)
+        .remove(&bo)
+        .expect("shown at rest");
+    assert_eq!(theirs.stage, FallStage::Resting);
+    assert!(close(theirs.pose.position, ours.pose.position, REST_M));
+    assert_eq!(theirs.lies, ours.lies);
+    assert_eq!(theirs.fall, "fall_front", "the engine's own on the client");
+    assert!(theirs.own);
 }
