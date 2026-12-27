@@ -200,6 +200,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "helmet_look", 170),
     gpu("gamecraft-render", "reticle", 106),
     gpu("gamecraft-render", "rig_check", 17),
+    // Counted until its first gate reports: one renderer made for stills (20 s), one sync
+    // without models (0.1 s), eleven pictures of 640x480 (11 s), and 30 s for the rest.
+    gpu("gamecraft-render", "road_bend", 62),
     gpu("gamecraft-render", "ruts", 55),
     // Three renderers of live frames through 1800 ticks each without a frame drawn, two
     // of stills with 14 pictures, eight live frames: 295 s on the build server's software

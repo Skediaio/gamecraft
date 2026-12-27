@@ -8,7 +8,8 @@ back from the road's edge 2026-12-08. Decisions in `decisions.md`: *Roads are a 
 draped on the terrain, overlaps ordered by a tier*, *A road can level the ground under it*,
 *A road's material is images of the pack in tiles*, *Road markings are data of the road*,
 *A terrain layer's material ... and a road's ruts are data the drape sinks*, and *Junction
-patches are found from the roads ...* (2026-12-07).
+patches are found from the roads ...* (2026-12-07), *A road's image runs on through a bend and
+straight over a round end* (2026-12-26).
 
 ## The shape of it
 
@@ -19,6 +20,15 @@ against the terrain's own triangles and lifted a little: exactly the ground plus
 no ridge of the terrain pokes through it. Where two roads overlap the higher tier lies a
 tier's step higher, so no two surfaces share a plane and the order is data. `road.add` picks
 the lowest free tier, `road.retier` redoes every road.
+
+With a `material` or `wear` the surface has texture coordinates in tiles of the image
+(`Road::drape_textured`). Over a straight segment `u` is the distance along and `v` the place
+across. Over a round join `u` goes on with the angle, true at two thirds of the half width, and
+the road after the bend goes on from there, while `v` stays the distance to the node: the image
+runs on through the bend and its bands go round it. A round end takes the plane of its segment,
+as if the road went on and were cut round. For that every join of a textured road is cut into
+wedges of at most 22.5 degrees (2.5 percent more triangles on a road with four bends); a road
+without an image is the mesh it always was.
 
 ## The ground is made ready: `road.flatten`
 

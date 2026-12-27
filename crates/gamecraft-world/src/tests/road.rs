@@ -1144,11 +1144,14 @@ fn the_texture_coordinates_scale_with_the_tile() {
     let [u, v] = uv_at(&tiled, [30.0, -3.0 + 0.01]).unwrap();
     assert!((u - 5.0).abs() < 1e-9 && v.abs() < 0.01, "{u} {v}");
     assert!((uv_at(&tiled, [30.0, 3.0 - 0.01]).unwrap()[1] - 3.0).abs() < 0.01);
-    // The geometry is the same mesh: positions, normals, indices and what it took.
-    assert_eq!(once.positions, plain.positions);
-    assert_eq!(once.normals, plain.normals);
-    assert_eq!(once.indices, plain.indices);
-    assert_eq!(tiled.stats, plain.stats);
+    // The tile changes the coordinates only: both tiles give the same mesh. (Against the plain
+    // mesh the segments and the ends are the same; the round joins are cut into their wedges
+    // for an image, so a textured mesh has more pieces: the oracle test below counts them.)
+    assert_eq!(once.positions, tiled.positions);
+    assert_eq!(once.normals, tiled.normals);
+    assert_eq!(once.indices, tiled.indices);
+    assert_eq!(tiled.stats, once.stats);
+    assert_ne!(once.uvs, tiled.uvs);
     // A road with a material or wear scales by it: `repeat_m`, else 4 m along and the road's
     // own width across; without either there is nothing to scale.
     let scale = |m: Option<RoadMaterial>, w: Option<RoadWear>| -> Option<RoadUv> {
@@ -1184,6 +1187,286 @@ fn the_texture_coordinates_scale_with_the_tile() {
         ),
         Some(RoadUv::new(2.5, Some(5.0)))
     );
+}
+
+// ------------------------------------------- a textured road in its bends and ends
+
+/// The centre line of a road with bends of 20, 60, 90 and 150 degrees: five legs of 40 m from
+/// (-70, 0) at the headings 0, 20, 80, 170 and 20 degrees; the bends are the points 1 to 4.
+/// The same road the renderer draws in `gamecraft-render/tests/road_bend.rs`.
+fn bendy() -> Vec<[f64; 2]> {
+    let mut points = vec![[-70.0, 0.0]];
+    for deg in [0.0, 20.0, 80.0, 170.0, 20.0] {
+        let last = points[points.len() - 1];
+        let (s, c) = deg_to_rad(deg).psin_cos();
+        points.push([last[0] + 40.0 * c, last[1] + 40.0 * s]);
+    }
+    points
+}
+
+/// The singular values of the map from ground metres to tiles over one triangle of `mesh`
+/// (`tri`'s three indices), the larger first: the texture's scale along and across there, in
+/// whatever directions it is largest and smallest. `None` for a triangle without area in the
+/// ground plane.
+fn scales(mesh: &crate::RoadMesh, tri: [u32; 3]) -> Option<(f64, f64)> {
+    let p = |i: u32| -> Option<[f64; 2]> {
+        mesh.positions
+            .get(i as usize)
+            .map(|v| [v[0], v[2]])
+            .filter(|v| v.iter().all(|c| c.is_finite()))
+    };
+    let t = |i: u32| -> Option<[f64; 2]> {
+        mesh.uvs
+            .get(i as usize)
+            .copied()
+            .filter(|v| v.iter().all(|c| c.is_finite()))
+    };
+    let (p0, p1, p2) = (p(tri[0])?, p(tri[1])?, p(tri[2])?);
+    let (t0, t1, t2) = (t(tri[0])?, t(tri[1])?, t(tri[2])?);
+    // The map M with M (p1 - p0) = t1 - t0 and M (p2 - p0) = t2 - t0: M = T P^-1, P the
+    // ground edges as columns, T the tile edges as columns.
+    let (e1, e2) = (
+        [p1[0] - p0[0], p1[1] - p0[1]],
+        [p2[0] - p0[0], p2[1] - p0[1]],
+    );
+    let det = e1[0] * e2[1] - e1[1] * e2[0];
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let (f1, f2) = (
+        [t1[0] - t0[0], t1[1] - t0[1]],
+        [t2[0] - t0[0], t2[1] - t0[1]],
+    );
+    // P^-1 = (1 / det) [[e2[1], -e2[0]], [-e1[1], e1[0]]]: M = T P^-1.
+    let (a, b) = (f1[0], f2[0]);
+    let (c, d) = (f1[1], f2[1]);
+    let m = [
+        [(a * e2[1] - b * e1[1]) / det, (b * e1[0] - a * e2[0]) / det],
+        [(c * e2[1] - d * e1[1]) / det, (d * e1[0] - c * e2[0]) / det],
+    ];
+    // The eigenvalues of M^T M: their sum is the sum of the squares of the entries, their
+    // product the square of the determinant.
+    let sum = m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1];
+    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    let disc = (sum * sum - 4.0 * det * det).max(0.0).sqrt();
+    let (hi, lo) = ((sum + disc) / 2.0, ((sum - disc) / 2.0).max(0.0));
+    Some((hi.sqrt(), lo.sqrt()))
+}
+
+#[test]
+fn the_texture_of_a_textured_road_is_within_a_factor_of_its_tile_on_every_triangle() {
+    let points = bendy();
+    let terrain = flat();
+    let field = terrain.build().unwrap();
+    let (world, _, ids) = world_with(terrain, vec![Road::new(points.clone())]);
+    let (e, road) = road_of(&world, ids[0]);
+    let half = road.width_m / 2.0;
+    let nodes: Vec<[f64; 2]> = points[1..5].to_vec();
+    let plain = road.mesh(e, &field).unwrap();
+    let mut textured = None;
+    // Both tiles: the road's own width across, and 4 m.
+    for across in [None, Some(4.0)] {
+        let uv = RoadUv::new(4.0, across);
+        let mesh = road.mesh_textured(e, &field, uv).unwrap();
+        let across_m = across.unwrap_or(road.width_m);
+        let ideal = [1.0 / uv.along_m, 1.0 / across_m];
+        let (least, most) = (ideal[0].min(ideal[1]), ideal[0].max(ideal[1]));
+        let (mut checked, mut skipped) = (0usize, 0usize);
+        let (mut smallest, mut largest) = (f64::INFINITY, 0.0f64);
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let Some((large, small)) = scales(&mesh, *tri) else {
+                continue;
+            };
+            // The smallest bit about a bend's node, where the map is singular by nature: a
+            // third of the half width round it, where the image is twice compressed along.
+            let near = tri.iter().any(|i| {
+                let p = mesh.positions[*i as usize];
+                nodes.iter().any(|n| {
+                    let d = [p[0] - n[0], p[2] - n[1]];
+                    (d[0] * d[0] + d[1] * d[1]).sqrt() < half / 3.0
+                })
+            });
+            if near {
+                skipped += 1;
+                continue;
+            }
+            checked += 1;
+            smallest = smallest.min(small / least);
+            largest = largest.max(large / most);
+            // Within a factor of two, to the ten percent a flat triangle's interpolation of
+            // the curved map costs: at a third of the half width from the node the image is
+            // exactly twice compressed along, at the rim 1.5 times stretched.
+            assert!(
+                small >= least / 2.2 && large <= most * 2.2,
+                "tile {uv:?}, triangle {tri:?}: the texture's scales are {small} and {large} \
+                 against the tile's {ideal:?}, more than a factor of two off"
+            );
+        }
+        println!(
+            "tile {uv:?}: {checked} triangles, the smallest scale {smallest:.3} times the \
+             tile's, the largest {largest:.3}; {skipped} about the nodes"
+        );
+        assert!(checked > 500, "{checked} triangles checked");
+        textured = Some(mesh.stats);
+    }
+    // The cost: the round joins of a textured road are cut into their wedges, so its mesh has
+    // more pieces than the plain one's; the segments and the ends are the same mesh.
+    let textured = textured.unwrap();
+    println!(
+        "the bendy road: plain {} pieces, {} polygons, {} triangles; textured {} pieces, {} \
+         polygons, {} triangles",
+        plain.stats.pieces,
+        plain.stats.polygons,
+        plain.stats.triangles,
+        textured.pieces,
+        textured.polygons,
+        textured.triangles
+    );
+    assert!(textured.pieces > plain.stats.pieces);
+    // Measured on this road (2026-12-26): 8438 triangles against 8236, 2.5 percent more, all
+    // of it in the four joins' wedges.
+    assert!(
+        textured.triangles <= plain.stats.triangles * 103 / 100,
+        "{} triangles against the plain mesh's {}",
+        textured.triangles,
+        plain.stats.triangles
+    );
+}
+
+#[test]
+fn texture_coordinates_run_on_through_a_bend_and_straight_over_a_round_end() {
+    // The road of `texture_coordinates_are_continuous_over_a_bend_and_the_round_ends`, its
+    // coordinates in metres along (a tile of 1 m along) and 0 to 1 across: a 45-degree bend
+    // toward +z at (40, 0) on a road 6 m wide with round ends.
+    let road = Road::new(vec![[0.0, 0.0], [40.0, 0.0], [70.0, 30.0]]);
+    let terrain = flat();
+    let field = terrain.build().unwrap();
+    let (world, _, ids) = world_with(terrain, vec![road]);
+    let (e, road) = road_of(&world, ids[0]);
+    let mesh = road
+        .mesh_textured(e, &field, RoadUv::new(1.0, None))
+        .unwrap();
+    let bend = 2f64.sqrt();
+    let len1 = 30.0 * bend;
+    let u1 = [1.0 / bend, 1.0 / bend];
+    let n1 = [-u1[1], u1[0]];
+    // Over the bend, u goes on with the angle at two thirds of the half width (2 m): 45
+    // degrees of arc are 1.571 m, and the second leg starts there.
+    let arc = 2.0 * deg_to_rad(45.0);
+    let length = 40.0 + len1;
+    let check = |p: [f64; 2], u: f64, v: f64, tol: f64, what: &str| {
+        let uv = uv_at(&mesh, p).unwrap_or_else(|| panic!("{what}: {p:?} is not on the road"));
+        assert!(
+            (uv[0] - u).abs() <= tol,
+            "{what} {:?}: u {} not {u}",
+            p,
+            uv[0]
+        );
+        assert!(
+            (uv[1] - v).abs() <= 1e-6,
+            "{what} {:?}: v {} not {v}",
+            p,
+            uv[1]
+        );
+    };
+    // The first leg as it was: u the distance walked.
+    for i in 0..=800 {
+        let s = i as f64 * 0.05;
+        check([s, 0.0], s, 0.5, 1e-6, "centre, first leg");
+    }
+    // The second leg starts at the bend's arc: u is the arc and the distance walked on.
+    for i in 2..=840 {
+        let d = i as f64 * 0.05;
+        check(
+            [40.0 + d * u1[0], d * u1[1]],
+            40.0 + arc + d,
+            0.5,
+            1e-6,
+            "centre, second leg",
+        );
+    }
+    // The outer side (-z), 2.4 m from the centre line: v is 0.1 everywhere, and u runs on
+    // through the round join with the angle, no step anywhere. (In the join a triangle of
+    // the mesh interpolates between its corners: a chord of the arc, and the node's own u
+    // at its wedge's middle.)
+    let r = 0.8 * 3.0;
+    let mut outer: Vec<([f64; 2], f64, f64)> = (0..=800)
+        .map(|i| {
+            let s = i as f64 * 0.05;
+            ([s, -r], s, 1e-6)
+        })
+        .collect();
+    let mut phi = -90.0f64;
+    while phi < -45.0 {
+        let (a, b) = (deg_to_rad(phi).pcos(), deg_to_rad(phi).psin());
+        outer.push((
+            [40.0 + r * a, r * b],
+            40.0 + 2.0 * deg_to_rad(phi + 90.0),
+            0.08,
+        ));
+        phi += 0.25;
+    }
+    for i in 1..=840 {
+        let d = i as f64 * 0.05;
+        outer.push((
+            [40.0 + d * u1[0] - r * n1[0], d * u1[1] - r * n1[1]],
+            40.0 + arc + d,
+            1e-6,
+        ));
+    }
+    let mut last = 0.0;
+    for (i, (p, u, tol)) in outer.iter().enumerate() {
+        let uv =
+            uv_at(&mesh, *p).unwrap_or_else(|| panic!("outer path {i}: {p:?} is not on the road"));
+        let in_join = p[0] > 40.0 && (p[0] - 40.0) * u1[0] + p[1] * u1[1] < 0.0;
+        assert!(
+            (uv[1] - 0.1).abs() <= if in_join { 0.012 } else { 1e-6 },
+            "outer {:?}: v {}",
+            p,
+            uv[1]
+        );
+        assert!(
+            (uv[0] - u).abs() <= *tol,
+            "outer {:?}: u {} not {u}",
+            p,
+            uv[0]
+        );
+        // At most two thirds of a metre of u a metre of arc at this radius (2 / 2.4): 0.031 a
+        // sample, and the step from the arc's last sample to the leg's first.
+        assert!(
+            uv[0] >= last - 1e-6 && uv[0] - last <= 0.08,
+            "outer {:?}: u {} after {last}",
+            p,
+            uv[0]
+        );
+        last = uv[0];
+    }
+    // The round ends go straight on, as if the road were cut round: before the start u is
+    // negative, past the end it runs on from the end's station, v by the lateral offset.
+    check([-2.0, 0.0], -2.0, 0.5, 1e-9, "start cap");
+    check([-1.0, 2.0], -1.0, 0.5 + 2.0 / 6.0, 1e-9, "start cap");
+    let end = [70.0, 30.0];
+    check(
+        [end[0] + 2.0 * u1[0], end[1] + 2.0 * u1[1]],
+        length + arc + 2.0,
+        0.5,
+        1e-9,
+        "end cap",
+    );
+    check(
+        [end[0] + u1[0] - 2.0 * n1[0], end[1] + u1[1] - 2.0 * n1[1]],
+        length + arc + 1.0,
+        0.5 - 2.0 / 6.0,
+        1e-9,
+        "end cap",
+    );
+    // The same bits every time, coordinates included.
+    let again = road
+        .mesh_textured(e, &field, RoadUv::new(1.0, None))
+        .unwrap();
+    let bits =
+        |m: &crate::RoadMesh| -> Vec<u64> { m.uvs.iter().flatten().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&mesh), bits(&again));
 }
 
 // ------------------------------------------------------------- ruts

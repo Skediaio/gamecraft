@@ -43,11 +43,15 @@
 //!
 //! **Texture coordinates** come with every polygon [`Road::drape`] gives: `u` the distance along
 //! the centre line in metres, `v` from 0 to 1 across, both taken at the foot of the
-//! perpendicular onto the centre line. So they run on from one segment to the next, over a
-//! bend's round join and at the round ends (where `u` is the node's distance and the image fans
-//! out). The one step is on the inside of a bend, where two segments' trapezoids overlap: at
-//! most the half width times the sine of the turn. [`Road::drape_textured`] gives the same in
-//! tiles of the image ([`Road::uv_scale`]).
+//! perpendicular onto the centre line. So they run on from one segment to the next; the one
+//! step is on the inside of a bend, where two segments' trapezoids overlap: at most the half
+//! width times the sine of the turn. A road with an image ([`Road::drape_textured`], in tiles:
+//! [`Road::uv_scale`]) maps its round joins and ends differently, so that the image is not
+//! smeared out of a node: over a round join `u` goes on with the angle, true at two thirds of
+//! the half width, and the road after the bend goes on from there; `v` stays the distance to
+//! the node, so the image's bands go round the bend. A round end takes the plane of its segment,
+//! as if the road went on and were cut round. For that every join of a textured road is cut
+//! into wedges (`cut_joins`; `docs/decisions.md`, 2026-12-26).
 //!
 //! **Markings** ([`Road::markings`], `marking`). A road carries lines of paint, each a kind of
 //! marking by id. They are derived like the surface: strips along the centre line at their
@@ -92,6 +96,15 @@ const ARC_MAX_DEPTH: u32 = 6;
 const MIN_CELL_AREA: f64 = 1e-12;
 /// Two directions whose cross product is within this are parallel.
 const PARALLEL: f64 = 1e-12;
+/// The share of the half width at which the image over a round join is true: two thirds, the
+/// mean radius of the sector by area. Over a bend `u` goes on with the angle at this radius
+/// ([`unroll`]), so the image's squares are half again as long along the arc at the rim, a
+/// quarter shorter at the wheel tracks and at most half as long a third of the half width from
+/// the node (`docs/decisions.md`, 2026-12-26).
+const JOIN_UV_RADIUS_FRAC: f64 = 2.0 / 3.0;
+/// A point of a round join nearer than this to its node is the node, where its angle is not
+/// defined: it takes the middle of its piece ([`Map::Join::apex`]).
+const JOIN_APEX_HAIR_M: f64 = 1e-6;
 
 /// How a road ends at its first and last point.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -375,7 +388,7 @@ fn across_dir(map: &Map, segments: &[Segment], p: [f64; 2]) -> [f64; 2] {
     match *map {
         Map::Segment(k) => segments.get(k).map_or([0.0, 0.0], |s| perp(s.u)),
         Map::Join { at, sign, .. } => unit(sub(p, at)).map_or([0.0; 2], |d| scale(d, sign)),
-        Map::Lateral { u, .. } => perp(u),
+        Map::Lateral { dir, .. } => perp(dir),
         Map::Marking { .. } | Map::Planar { .. } => [0.0, 0.0],
     }
 }
@@ -985,6 +998,7 @@ impl Road {
                     at: [px + lx * c + lz * s, pz - lx * s + lz * c],
                     half: self.width_at(i) * e.scale.middle() / 2.0,
                     s: 0.0,
+                    u: 0.0,
                 }
             })
             .collect()
@@ -1140,7 +1154,8 @@ impl Road {
     /// The centre line on `e` and its pieces: [`Self::footprint`] with how each piece maps
     /// to the road's coordinates, segments kept apart from the round pieces.
     fn layout(&self, e: &Entity) -> Layout {
-        let segments = self.segments(e);
+        let mut segments = self.segments(e);
+        unroll(&mut segments);
         let mut pieces = Vec::with_capacity(segments.len() * 2 + 2);
         for (k, s) in segments.iter().enumerate() {
             let n = perp(s.u);
@@ -1170,18 +1185,25 @@ impl Road {
                 continue;
             };
             let at = s1.a;
+            // The image's station where the join begins: the end of the segment before it
+            // (`s1.a.u` already holds the join's arc).
+            let u = s0.b.u;
             let map = match through {
                 None => Map::Join {
                     at: at.at,
                     s: at.s,
+                    u,
                     half: at.half,
                     sign: if turn > PARALLEL { -1.0 } else { 1.0 },
+                    d0: from,
+                    apex: 0.5 * angle(from, to),
                 },
                 Some(_) => Map::Lateral {
                     at: at.at,
                     s: at.s,
+                    u,
                     half: at.half,
-                    u: u0,
+                    dir: u0,
                 },
             };
             pieces.push(Piece::Round(sector(at, from, to, through), map));
@@ -1195,8 +1217,9 @@ impl Road {
                 Map::Lateral {
                     at: first.a.at,
                     s: first.a.s,
+                    u: first.a.u,
                     half: first.a.half,
-                    u: first.u,
+                    dir: first.u,
                 },
             ));
             let n = perp(last.u);
@@ -1205,8 +1228,9 @@ impl Road {
                 Map::Lateral {
                     at: last.b.at,
                     s: last.b.s,
+                    u: last.b.u,
                     half: last.b.half,
-                    u: last.u,
+                    dir: last.u,
                 },
             ));
         }
@@ -1267,6 +1291,11 @@ impl Road {
     /// [`Self::drape`] with the texture coordinates in tiles of the image: `u` the distance
     /// along divided by [`RoadUv::along_m`], `v` the place across from 0 to 1 times the width
     /// there over [`RoadUv::across_m`] (left out: 0 to 1, one tile across whatever the width).
+    /// The distance along is the road's station as an image needs it, not [`Self::drape`]'s:
+    /// over a round join it goes on with the angle, true at two thirds of the half width,
+    /// and the road after the bend goes on from there; over a round end it goes straight on.
+    /// For that
+    /// every join is cut into its wedges, so the mesh has more pieces than [`Self::drape`]'s.
     pub fn drape_textured(
         &self,
         e: &Entity,
@@ -1293,6 +1322,13 @@ impl Road {
         // A rutted road is cut across into bands at its tracks' edges and centres, so its
         // surface can sink between them; any other is the pieces it always was.
         let bands = rut_bands(sliced, self.ruts.as_ref());
+        // An image needs every round join in wedges ([`cut_joins`]); a road without one is
+        // the mesh it always was.
+        let bands = if uv.is_some() {
+            cut_joins(bands)
+        } else {
+            bands
+        };
         drape_pieces(
             field,
             &segments,
@@ -1689,7 +1725,7 @@ fn rut_bands(pieces: Vec<GroundPiece>, ruts: Option<&RoadRuts>) -> Vec<GroundPie
                     });
                 }
             }
-            Map::Lateral { at, half, u, .. } => {
+            Map::Lateral { at, half, dir, .. } => {
                 if !(half.is_finite() && half > 0.0) {
                     out.push(GroundPiece {
                         ring,
@@ -1699,7 +1735,7 @@ fn rut_bands(pieces: Vec<GroundPiece>, ruts: Option<&RoadRuts>) -> Vec<GroundPie
                     continue;
                 }
                 let r = share(2.0 * half);
-                let n = perp(u);
+                let n = perp(dir);
                 let edges = rut_edges(r);
                 for (va, vb) in bands_of(edges) {
                     if va == vb {
@@ -1803,6 +1839,73 @@ fn rut_bands(pieces: Vec<GroundPiece>, ruts: Option<&RoadRuts>) -> Vec<GroundPie
     out
 }
 
+/// For a road with an image ([`Road::drape_textured`]) every round join is cut into its
+/// wedges, one per straight edge of its rim (at most 22.5 degrees each), and every piece of a
+/// join takes the angle of its node at the middle of its own span ([`Map::Join::apex`]): a
+/// fan has one `u` for its tip, and the tip's `u` stands for the whole piece it is the tip of,
+/// so the smaller the piece the straighter the image's columns run from the node. A piece of
+/// a rutted road is one rim edge already ([`rut_bands`]): a triangle from the node, or a band
+/// with no node in it. Every other piece is a linear map already and is given back as it came.
+fn cut_joins(pieces: Vec<GroundPiece>) -> Vec<GroundPiece> {
+    let mut out = Vec::with_capacity(pieces.len() * 2);
+    for GroundPiece { ring, map, wall } in pieces {
+        let Map::Join {
+            at,
+            s,
+            u,
+            half,
+            sign,
+            d0,
+            apex: whole,
+        } = map
+        else {
+            out.push(GroundPiece { ring, map, wall });
+            continue;
+        };
+        let theta = |p: [f64; 2]| -> Option<f64> {
+            let d = sub(p, at);
+            (length(d) > JOIN_APEX_HAIR_M).then(|| angle(d0, d))
+        };
+        // The whole join, its node first: a wedge per rim edge.
+        let wedges: Vec<Vec<[f64; 2]>> = match ring.first() {
+            Some(&node) if ring.len() > 3 && length(sub(node, at)) <= JOIN_APEX_HAIR_M => {
+                (1..ring.len() - 1)
+                    .filter_map(|i| Some(vec![node, *ring.get(i)?, *ring.get(i + 1)?]))
+                    .collect()
+            }
+            _ => vec![ring],
+        };
+        for ring in wedges {
+            // The piece's span of angle about the node, over the points of it that are not
+            // the node.
+            let mut span: Option<(f64, f64)> = None;
+            for &p in &ring {
+                if let Some(t) = theta(p) {
+                    span = Some(match span {
+                        Some((lo, hi)) => (lo.min(t), hi.max(t)),
+                        None => (t, t),
+                    });
+                }
+            }
+            let apex = span.map_or(whole, |(lo, hi)| 0.5 * (lo + hi));
+            out.push(GroundPiece {
+                ring,
+                map: Map::Join {
+                    at,
+                    s,
+                    u,
+                    half,
+                    sign,
+                    d0,
+                    apex,
+                },
+                wall,
+            });
+        }
+    }
+    out
+}
+
 impl Map {
     /// The marking a piece of paint belongs to; `None` for a piece of the road's surface.
     fn paint(&self) -> Option<usize> {
@@ -1813,9 +1916,12 @@ impl Map {
     }
 
     /// The texture coordinates of the ground point `p`: for the road's surface `u` the distance
-    /// along the centre line in metres (in tiles of `tile` when it is textured) and `v` the
-    /// place across from 0 to 1; for a marking's paint `u` the place across the line (0 at its
-    /// left edge, 1 at its right) and `v` the distance along it over what the image spans.
+    /// along the centre line in metres and `v` the place across from 0 to 1; for a road with
+    /// an image (`tile`) `u` is its station in tiles of the tile's length instead, which runs
+    /// on through a round join and straight over a round end ([`Self::at`]), and `v` the
+    /// place across in tiles of the tile's width ([`safe_width`]); for a marking's paint `u`
+    /// the place across the line (0 at its left edge, 1 at its right) and `v` the distance
+    /// along it over what the image spans.
     fn uv(&self, segments: &[Segment], p: [f64; 2], tile: Option<[f64; 2]>) -> [f64; 2] {
         if let Map::Marking {
             at,
@@ -1852,21 +1958,23 @@ impl Map {
             };
             return [(p[0] - at[0]) / tile[0], (p[1] - at[1]) / tile[1]];
         }
-        let [s, across, width] = self.at(segments, p);
+        let [s, u, across, width] = self.at(segments, p);
         match tile {
             None => [s, across],
-            Some([along, across_m]) => [s / along, across * safe_width(width, across_m)],
+            Some([along, across_m]) => [u / along, across * safe_width(width, across_m)],
         }
     }
 
     /// The road's coordinates of the ground point `p`: the distance along the centre line in
-    /// metres, the place across from 0 to 1 and the width there, at the foot of the
-    /// perpendicular onto the centre line.
-    fn at(&self, segments: &[Segment], p: [f64; 2]) -> [f64; 3] {
+    /// metres at the foot of the perpendicular onto the centre line, the texture's station
+    /// in metres (the same on a segment; over a round join it goes on with the angle at the
+    /// radius [`JOIN_UV_RADIUS_FRAC`] of the half width, over a round end straight on), the
+    /// place across from 0 to 1 and the width there.
+    fn at(&self, segments: &[Segment], p: [f64; 2]) -> [f64; 4] {
         match self {
-            Map::Marking { .. } | Map::Planar { .. } => [0.0, 0.5, 1.0],
+            Map::Marking { .. } | Map::Planar { .. } => [0.0, 0.0, 0.5, 1.0],
             Map::Segment(k) => {
-                let zero = [0.0, 0.5, 2.0];
+                let zero = [0.0, 0.0, 0.5, 2.0];
                 let Some(seg) = segments.get(*k) else {
                     return zero;
                 };
@@ -1878,15 +1986,50 @@ impl Map {
                 };
                 let a = dot(d, perp(seg.u));
                 let width = 2.0 * (seg.a.half + t * (seg.b.half - seg.a.half));
-                [seg.a.s + t * seg.len, 0.5 + a / width, width]
+                [
+                    seg.a.s + t * seg.len,
+                    seg.a.u + t * seg.len,
+                    0.5 + a / width,
+                    width,
+                ]
             }
-            Map::Join { at, s, half, sign } => {
-                let r = length(sub(p, *at));
-                [*s, 0.5 + sign * r / (2.0 * half), 2.0 * half]
+            Map::Join {
+                at,
+                s,
+                u,
+                half,
+                sign,
+                d0,
+                apex,
+            } => {
+                let d = sub(p, *at);
+                let r = length(d);
+                let theta = if r > JOIN_APEX_HAIR_M {
+                    angle(*d0, d)
+                } else {
+                    *apex
+                };
+                [
+                    *s,
+                    u + half * JOIN_UV_RADIUS_FRAC * theta,
+                    0.5 + sign * r / (2.0 * half),
+                    2.0 * half,
+                ]
             }
-            Map::Lateral { at, s, half, u } => {
-                let a = dot(sub(p, *at), perp(*u));
-                [*s, 0.5 + a / (2.0 * half), 2.0 * half]
+            Map::Lateral {
+                at,
+                s,
+                u,
+                half,
+                dir,
+            } => {
+                let d = sub(p, *at);
+                [
+                    *s,
+                    *u + dot(d, *dir),
+                    0.5 + dot(d, perp(*dir)) / (2.0 * half),
+                    2.0 * half,
+                ]
             }
         }
     }
@@ -1919,7 +2062,8 @@ pub struct DrapedPolygon<'a> {
     /// Unit upward normals, one per position.
     pub normals: &'a [[f64; 3]],
     /// Texture coordinates, one per position: `u` the distance along the centre line in
-    /// metres, `v` the place across from 0 to 1 ([`Road::drape_textured`]: in tiles).
+    /// metres, `v` the place across from 0 to 1 ([`Road::drape_textured`]: the station that
+    /// runs on through the bends and over the ends, and the place across, in tiles).
     pub uvs: &'a [[f64; 2]],
     /// The wall of one of the road's ruts the polygon lies on ([`RoadRuts`]): the surface is
     /// sunk there; `None` for the rest of the road.
@@ -2011,7 +2155,7 @@ impl Road {
             };
             if convex_contains(ring, p) {
                 inside = true;
-                let [_, across, width] = map.at(&segments, p);
+                let [_, _, across, width] = map.at(&segments, p);
                 sunk = sunk.min(ruts.depth_at(across, width));
             }
         }
@@ -2193,8 +2337,9 @@ enum Piece {
     Round(Vec<[f64; 2]>, Map),
 }
 
-/// How a piece maps a point of it to the road's coordinates: the distance along the centre
-/// line and the place across, both at the foot of the perpendicular onto the centre line.
+/// How a piece maps a point of it to the road's coordinates ([`Map::at`]): the distance along
+/// the centre line at the foot of the perpendicular, the texture's station, and the place
+/// across.
 #[derive(Clone, Copy, Debug)]
 enum Map {
     /// A segment's trapezoid: its index among the segments.
@@ -2209,22 +2354,32 @@ enum Map {
         along: f64,
         across: f64,
     },
-    /// The round join on the outer side of a bend, around the node `at`: `u` is the node's
-    /// distance `s`, `v` the distance to the node over the half width `half`, on the `sign`
-    /// side of the road (+1: the left of the segment before it, -1: its right).
+    /// The round join on the outer side of a bend, around the node `at`: the distance along
+    /// is the node's `s`; the texture's station is the node's `u` and goes on with the angle
+    /// from the direction `d0` (the end of the segment before it) at the radius
+    /// [`JOIN_UV_RADIUS_FRAC`] of `half`; `v` is the distance to the node over the
+    /// half width `half`, on the `sign` side of the road (+1: the left of the segment before
+    /// it, -1: its right). The node has no angle: it takes `apex`, the middle of the piece
+    /// it is the tip of ([`cut_joins`]).
     Join {
         at: [f64; 2],
         s: f64,
+        u: f64,
         half: f64,
         sign: f64,
+        d0: [f64; 2],
+        apex: f64,
     },
-    /// A round end or a turn-back, around the node `at`: `u` is the node's distance `s`, `v`
-    /// the lateral offset in the frame of a segment of direction `u`.
+    /// A round end or a turn-back, around the node `at`: the plane of a segment of direction
+    /// `dir` going on, as if the road went on and were cut round. The distance along is the
+    /// node's `s`; the texture's station the node's `u` plus the distance along `dir`; `v`
+    /// the lateral offset in that frame over the half width `half`.
     Lateral {
         at: [f64; 2],
         s: f64,
+        u: f64,
         half: f64,
-        u: [f64; 2],
+        dir: [f64; 2],
     },
     /// A junction patch ([`drape_patch`]): an image laid on the ground plane with its corner
     /// at `at`; `u` the metres along x over `tile[0]`, `v` the metres along z over `tile[1]`.
@@ -2244,6 +2399,9 @@ pub(crate) struct Node {
     pub(crate) at: [f64; 2],
     pub(crate) half: f64,
     pub(crate) s: f64,
+    /// The texture's station: `s` and what every bend before it unrolls ([`unroll`]), so that
+    /// the image runs on through a round join.
+    pub(crate) u: f64,
 }
 
 /// A segment of the centre line with its unit direction and length.
@@ -2253,6 +2411,34 @@ pub(crate) struct Segment {
     pub(crate) b: Node,
     pub(crate) u: [f64; 2],
     pub(crate) len: f64,
+}
+
+/// Gives every node of `segments` the texture's station ([`Node::u`]): the distance walked as
+/// `s`, and over every bend the arc of its round join at the radius of the wheel tracks
+/// ([`JOIN_UV_RADIUS_FRAC`] of the half width), so that the image runs on through the join and
+/// the road after the bend goes on from where the join ends. A turn-back's half disc goes
+/// straight on like a round end, so it adds nothing.
+fn unroll(segments: &mut [Segment]) {
+    let mut u = 0.0;
+    for k in 0..segments.len() {
+        let Some(seg) = segments.get_mut(k) else {
+            continue;
+        };
+        seg.a.u = u;
+        seg.b.u = u + seg.len;
+        u = seg.b.u;
+        let Some((a, b)) = segments.get(k).zip(segments.get(k + 1)) else {
+            continue;
+        };
+        if cross(a.u, b.u).abs() > PARALLEL {
+            u += b.a.half * JOIN_UV_RADIUS_FRAC * angle(a.u, b.u);
+        }
+    }
+}
+
+/// The angle between the unit vectors `a` and `b`, radians, 0 to pi: the short way round.
+fn angle(a: [f64; 2], b: [f64; 2]) -> f64 {
+    cross(a, b).abs().patan2(dot(a, b))
 }
 
 /// A world `[x, z]` box: `(min, max)`.
@@ -2603,7 +2789,7 @@ fn drape_pieces(
                         let (h, n) = corners.at(lower, u, v);
                         let x = x0 + (fc + u) * cell;
                         let z = z0 + (fr + v) * cell;
-                        let [_, across, width] = piece.map.at(segments, [x, z]);
+                        let [_, _, across, width] = piece.map.at(segments, [x, z]);
                         // In a rut the surface sinks along the place across (on a round
                         // join, along the distance to its node), and its normal tilts with
                         // the wall: flat along the wall, as the mesh is.
