@@ -11,7 +11,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Stage marks in the tick that a test can time (`src/profile.rs`): off, a mark is nothing.
+# Stage marks in the tick that a test can time (`src/profile.rs`): off, a mark is nothing; and
+# `physics::ask_every_triangle`, with which a test asks a mesh the way every test did before
+# 2026-12-27, to compare the two ways. Never built into a release.
 profile = []
 
 [dependencies]

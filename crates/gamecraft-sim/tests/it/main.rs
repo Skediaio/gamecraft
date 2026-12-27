@@ -49,6 +49,7 @@ mod drivetrain;
 mod dump_body;
 mod events;
 mod face;
+mod fall_mesh;
 mod falls;
 mod falls_water;
 mod falls_zones;

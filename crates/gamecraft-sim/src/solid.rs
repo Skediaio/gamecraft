@@ -1851,9 +1851,18 @@ impl Mesh {
     }
 
     /// The touch of the triangle `n` and the circle of `radius` at `p`, when the circle comes
-    /// within the triangle's shadow.
+    /// within the triangle's shadow. A circle that does not reach the box around the shadow
+    /// touches nothing: its centre is outside the shadow and its outline is farther than the
+    /// radius, so the triangle is asked nothing more. The cells of a dense mesh hold many
+    /// triangles, and beside a wall of 65,000 that was the whole cost of a question.
     fn touch(&self, n: u32, p: [f64; 2], radius: f64) -> Option<Touch> {
         let triangle = self.triangles.get(n as usize)?;
+        let [[ax, _, az], [bx, _, bz], [cx, _, cz]] = *triangle;
+        let (x0, x1) = (ax.min(bx).min(cx), ax.max(bx).max(cx));
+        let (z0, z1) = (az.min(bz).min(cz), az.max(bz).max(cz));
+        if p[0] + radius < x0 || p[0] - radius > x1 || p[1] + radius < z0 || p[1] - radius > z1 {
+            return None;
+        }
         let touch = Touch::of(triangle, p, radius)?;
         let near = touch.inside || distance(touch.point, p) < radius * radius;
         near.then_some(touch)
