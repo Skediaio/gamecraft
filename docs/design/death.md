@@ -264,15 +264,70 @@ medians, so a guide and not a promise.
 | the pile | | 65 bodies over 15 s: 158 ms natively against 144 for the same dead without the block (0.23 µs a body a tick); in wasm 206 ms against 185 ms (0.35 µs): about one and a half times as much |
 
 What a box test costs: 2.8 µs against a box wall it meets and 0.6 µs when it misses; 25 µs against
-the ground it meets; **1,421 µs against a mesh of 65,536 triangles it meets**, 0.3 µs when it
-misses. Such a mesh is built in 172 ms, once, where a body first falls near it in a world whose
-physics holds none (a world that holds it is copied in 13.3 µs); a patch of 16 by 16 cells of
-ground is built in 661 µs.
+the ground it meets; **3.7 µs against a mesh of 65,536 triangles it meets** (1,421 µs until
+2026-12-27), 0.2 µs when it misses. Such a mesh is built in 172 ms, once, where a body first falls
+near it in a world whose physics holds none (a world that holds it is copied in 13.3 µs); a patch
+of 16 by 16 cells of ground is built in 661 µs.
+
+**Why a mesh cost a millisecond and a half.** The library's contact test of a composite shape
+walks every leaf of the mesh's tree whose bounds meet the probe's, asks its triangle test of each,
+and keeps the *deepest* contact: right for a contact, wrong for a yes or a no, which is all a
+box test of a fall asks. Measured by counting (`tests/it/collapse_cost.rs`,
+`a_box_test_against_meshes_by_count`, 2026-12-27), a box 2 cm into a wall of 65,000 triangles:
+every triangle whose bounds met the box's was asked. Now `Physics::overlapping` walks the tree
+itself (`physics::mesh_overlaps`): a triangle the probe lies clear of, by its bounds or by the
+separating axes of the box and the triangle, is not asked, and the walk stops at the first that
+overlaps. The same box test: 1 triangle looked at, 1 asked, 23 nodes. Half way through a fall
+(the box turned, its bounds a fat box that reaches far into the wall): 217 looked at, 1 asked.
+What the choice of one death looks at beside two great walls: 3,319 triangles, 5 asked of the
+library (bound: `FALL_MESH_ASKS_A_DEATH_MAX`, 8; `tests/it/fall_mesh.rs`).
+
+The answer is the library's, to the bit: over 96,000 box tests at seeded places beside a floor,
+a wall, a house, stairs and a statue of 65,000 triangles, the old way and the new agree on every
+one (36,092 met the mesh), and over 160 deaths the chosen fall, the record and the state hash
+after resting are the same (`the_box_test_answers_the_same_the_old_way`,
+`the_fall_chosen_is_the_same_the_old_way`; the old way is kept for them under the `profile`
+feature, `physics::ask_every_triangle`). Early exit changes nothing because the deepest contact
+mattered only when two triangles are both within rounding of the probe, and then both answers are
+the same yes.
+
+Two more asks that were not needed, found by the same counting: the fall's own world took a
+solid's mass from its mesh each time it stood a body there (the library computes a collider's
+mass from its shape when a body takes it on; 4.5 ms a wall of 65,000): the mirrored body is
+fixed, so it has no mass now (`Physics::mirror`). And a circle's question to a mesh footprint
+asked every triangle of its cell ([`crate::solid`]`::Mesh::touch`), where the cells of a thin
+great wall hold 1,800: a circle that does not reach the triangle's box is answered at once.
+
+A death beside great meshes, then (the tick the round lands in, less a standing tick; one build
+server of 32 cores under other work, load 20 to 45, medians of five):
+
+| | 2026-12-26 | 2026-12-27 |
+|---|---|---|
+| one death between two walls of 65,522 triangles | 17,886 µs | 4,869 µs |
+| sixty-five at once between them | 770,033 µs | 212,341 µs |
+| one beside a house of 65,000 | | 3,805 µs |
+| one on stairs of 65,000 | | 3,612 µs |
+| one beside a dense statue of 65,000 | | 5,220 µs |
+
+Of the 4.9 ms, the choice is about 0.7 ms (31 probes, 14,545 nodes of the trees at about 50 ns a
+node) and the settling the rest of the fall's 1.6 ms. **The other 2.2 ms is the flight of the
+round that kills**, which is not the fall's: on each of its eight substeps the round's ray goes
+through `ray::cut_mesh` for every great mesh near it, which places the mesh's triangles again
+from the document and tests every one (1.5 ms a ray through a wall of 65,522). The shot alone,
+into a man it cannot down, costs 2.3 ms between the walls and 0.14 ms without them
+(`the_tick_of_the_shot_alone`). For sixty-five at once that is about 150 of the 212 ms. Open, and
+another cause than this page's: let the flight cut through the triangles the simulation keeps
+placed once for each fixed mesh ([`crate::solid`]`::Footprint::Mesh`), with a grid to visit only
+the cells the ray leads through. It changes no answer (the same placed triangles, the same
+crossing test, the same order), but it is a seam through `combat::Field` into the ray, so it is
+proposed in the report of 2026-12-27 and not built here.
 
 `FALL_PROBES_A_TICK` bounds the count of box tests, not their time. A death near a great mesh
 meets it at most once a heading (the first tilt that meets ends the heading), so at most 40 such
-tests: 56 ms for one death, 3.6 s if sixty-five die at once beside great meshes. Open: count a
-mesh that is met as its triangles, or ask a mesh by its bounds first.
+tests, and each costs what one triangle costs. No bound on the triangles is needed: the count
+is the tree's, and `collapse.inspect` says the probes (`probes`); the counters
+`physics::mesh_triangles_looked`, `mesh_triangles_asked` and `mesh_nodes_visited` say the rest to
+a test.
 
 ### Changes
 
@@ -426,8 +481,10 @@ rig) and the network (the replica and its flag) are not begun. It divides into t
   for.
 - During the swing an arm may enter a wall the box does not reach. Only the rest pose is promised.
 - A clip whose feet travel gets a large box. `model.check` says so; packs should author in place.
-- Mesh walls near many deaths: measured (*Cost*): 1.4 ms a box test that meets 65,536 triangles,
-  and 172 ms to build the shape once. Rare, and open.
+- Mesh walls near many deaths: a box test that meets 65,536 triangles costs 3.7 µs since
+  2026-12-27 (*Cost*), and 172 ms to build the shape once. What still costs beside great meshes
+  is the round that kills: its ray tests every triangle of every great mesh near it on each
+  substep (2.2 ms a death, 150 ms for sixty-five at once). Open: *Cost*.
 - The engine ships no captured fall. The default character uses the engine's own until a licensed
   capture is found (open in `decisions.md`).
 
