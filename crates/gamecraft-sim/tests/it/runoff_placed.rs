@@ -230,7 +230,7 @@ fn a_pour_and_a_spring_stand_as_a_pond_that_spreads_while_films_hold_the_layer()
     // spreads slower than the oracle's, and comes to rest on fewer cells, is the rule's
     // second condition at work (a cell is made only while it would hold more than the film
     // it displaces): without it the films of the card's own world are destroyed under the
-    // rain, 256 a step. Measured, and put to the developer (`REPORT-thinfilms.md`).
+    // rain, 256 a step. Decided: `decisions.md`, 2026-12-27, with the three variants' figures.
     assert!(
         deepest < oracle_deepest * 2.0 + 0.02,
         "no column stands where the oracle's pond is flat: {deepest} m against {oracle_deepest} m"
@@ -258,9 +258,13 @@ fn the_layer_as_a_joiner_gets_it_the_same_way() {
     // tick, on ticks that are a multiple of three, so a replay steps it where the running
     // world did. Nothing that decides which cell gives way may live in the running layer
     // between calls, or a joiner would choose another cell. So: the same commands on two
-    // layers, and after every step of the layer one of them is made anew from the other's
-    // kept world, a joiner arriving then, with pours between the steps and springs on a
-    // full layer of films. After every step of the layer the two are the same to the bit.
+    // layers, with pours between the steps and springs on a full layer of films, and a
+    // joiner made anew from the other's kept world twice over: right after a step of the
+    // layer, and after the pours but before the step (two ticks of every three are that:
+    // a joiner that arrives then has no memory of the pours, and must choose as the
+    // running layer does). Small pours are among them: under 0.08 m3 on 16 m2 is a film,
+    // the kind a first build protected by a list of its own. After every step of the layer
+    // the two are the same to the bit.
     let mut straight = full_of_films();
     rain(&mut straight, 0.0);
     let mut again = Sim::new(straight.clone().into_world()).unwrap();
@@ -268,11 +272,22 @@ fn the_layer_as_a_joiner_gets_it_the_same_way() {
     let mut rng = Rng::new(11);
     let (mut pours, mut gave) = (0usize, 0usize);
     for step in 0..60 {
-        // Three pours between two steps of the layer, here and there on the map: each is a
-        // call of its own that looks for a cell to give way over the cells as they stand.
+        let mut poured: Vec<([f64; 2], f64)> = Vec::new();
         for _ in 0..3 {
             let at = [rng.range(-4000.0, 4000.0), rng.range(-4000.0, 4000.0)];
-            let v = rng.range(0.5, 30.0);
+            // One pour in two is small: a film, under the drawn depth on this cell.
+            let v = if rng.below(2) == 0 {
+                rng.range(0.01, 0.08)
+            } else {
+                rng.range(0.5, 30.0)
+            };
+            poured.push((at, v));
+        }
+        // Half the steps: the joiner arrives right after the step, before the pours.
+        if step % 2 == 0 {
+            again = Sim::new(straight.clone().into_world()).unwrap();
+        }
+        for &(at, v) in &poured {
             let ra = straight.pour_water(at, v);
             let rb = again.pour_water(at, v);
             assert_eq!(ra, rb, "both pour, or both refuse, before step {step}");
@@ -283,6 +298,11 @@ fn the_layer_as_a_joiner_gets_it_the_same_way() {
             for sim in [&mut straight, &mut again] {
                 spring(sim, at, 0.5);
             }
+        }
+        // The other half: the joiner arrives after the pours, before the step, and pours
+        // nothing itself: the running layer's pours are the document's cells now.
+        if step % 2 == 1 {
+            again = Sim::new(straight.clone().into_world()).unwrap();
         }
         straight.step(RUNOFF_STEP_TICKS as u32);
         again.step(RUNOFF_STEP_TICKS as u32);
@@ -301,15 +321,146 @@ fn the_layer_as_a_joiner_gets_it_the_same_way() {
                 again.runoff().work().gave_way
             );
         }
+        assert!(
+            a.len() <= RUNOFF_CELLS_MAX && b.len() <= RUNOFF_CELLS_MAX,
+            "the layer stays under its cap after step {step}: {} and {}",
+            a.len(),
+            b.len()
+        );
         gave = gave.max(straight.runoff().work().gave_way);
-        // The joiner arrives after the step: a kept world, with the layer as it stands.
-        again = Sim::new(straight.clone().into_world()).unwrap();
     }
     println!(
-        "PLACED the layer as a joiner, made anew after every step of the layer: {pours} \
-         pours took, the most films that gave way in a step {gave}"
+        "PLACED the layer as a joiner, made anew before and after the pours: {pours} pours \
+         took, the most films that gave way in a step {gave}"
     );
     assert!(gave > 0, "the test reaches the rule");
+}
+
+#[test]
+fn a_cell_the_layer_has_room_for_is_made_whatever_it_would_hold() {
+    // (a) Near the cap but not at it, a cell the flow makes out of drawn-deep water is
+    // made whatever it would receive: the layer has room for it, and no film gives way.
+    // A first build refused it when it would receive less than the shallowest film, and
+    // stopped every cell after it.
+    // The layer is filled through the document to the cap less three: films, with a block
+    // of 2 cm beside dry ground, whose east faces would make cells that receive little.
+    let cell_m = 4.0;
+    let mut world = wide(0.0);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 8192.0,
+        cell_m: 8.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        material: Some("asphalt".to_owned()),
+        ..gamecraft_world::Terrain::default()
+    });
+    let mut cells: Vec<gamecraft_world::RunoffCell> = Vec::new();
+    // Films from [-128, -128) west to east, north to south, up to the cap less three; the
+    // deep block at (0..4, -2..2), with dry ground east of it.
+    for ix in -128..128 {
+        for iz in -128..128 {
+            if cells.len() >= RUNOFF_CELLS_MAX - 3 {
+                break;
+            }
+            // Dry ground in a notch east of the block, which lies at (-6..-2, -2..2): the
+            // first columns come first, so the block is in before the cap is reached.
+            if (-2..2).contains(&ix) && (-2..2).contains(&iz) {
+                continue;
+            }
+            let deep = (-6..-2).contains(&ix) && (-2..2).contains(&iz);
+            cells.push(gamecraft_world::RunoffCell {
+                cell: [ix, iz],
+                depth_m: if deep { 0.02 } else { 0.001 },
+                wetness: 0.0,
+            });
+        }
+    }
+    let held = cells.len();
+    world.runoff = Some(gamecraft_world::Runoff {
+        cells,
+        cell_m: Some(cell_m),
+        ..gamecraft_world::Runoff::default()
+    });
+    let mut sim = Sim::new(world).unwrap();
+    assert_eq!(
+        sim.runoff().len(),
+        held,
+        "the layer holds what the document gave"
+    );
+    let deep = sim
+        .runoff()
+        .read()
+        .filter(|read| read.depth_m >= RUNOFF_DRAWN_M)
+        .count();
+    println!("PLACED room for three: {held} cells, {deep} of them drawn-deep");
+    assert!(deep > 0, "the block is in");
+    sim.step(RUNOFF_STEP_TICKS as u32);
+    let len = sim.runoff().len();
+    let made = len - held;
+    println!(
+        "PLACED room for three: after a step the layer holds {len} cells ({made} made); gave \
+         way {}",
+        sim.runoff().work().gave_way
+    );
+    assert_eq!(
+        sim.runoff().work().gave_way,
+        0,
+        "no film gives way while there is room"
+    );
+    assert!(made >= 1, "the block's cells are made: {made}");
+}
+
+#[test]
+fn no_cell_over_the_cap_is_made_when_no_film_is_left() {
+    // (b) Two cells under the cap, and every cell drawn-deep: the flow out of the block
+    // beside dry ground wants to make more cells than there is room for, and no film is
+    // left to give way. Two are made, and not one more: a first build made one cell more
+    // than there was room for, and the layer went over its cap.
+    let mut world = wide(0.0);
+    // Every cell at 2 cm (drawn-deep), so none is a film: two under the cap.
+    let mut cells: Vec<gamecraft_world::RunoffCell> = Vec::with_capacity(RUNOFF_CELLS_MAX);
+    for ix in -128..128 {
+        for iz in -128..128 {
+            if cells.len() >= RUNOFF_CELLS_MAX - 2 {
+                break;
+            }
+            // Dry ground in a notch at the square's east edge, so the block's east side
+            // has faces to ground the layer holds no cell of.
+            if ix >= 124 && (-4..4).contains(&iz) {
+                continue;
+            }
+            cells.push(gamecraft_world::RunoffCell {
+                cell: [ix, iz],
+                depth_m: 0.02,
+                wetness: 0.0,
+            });
+        }
+    }
+    let held = cells.len();
+    cells.sort_by_key(|c| c.cell);
+    world.runoff = Some(gamecraft_world::Runoff {
+        cells,
+        cell_m: Some(4.0),
+        ..gamecraft_world::Runoff::default()
+    });
+    let mut sim = Sim::new(world).unwrap();
+    assert_eq!(sim.runoff().len(), held, "two under the cap");
+    assert_eq!(held, RUNOFF_CELLS_MAX - 2);
+    let mut most = 0usize;
+    for _ in 0..6 {
+        sim.step(RUNOFF_STEP_TICKS as u32);
+        assert!(
+            sim.runoff().len() <= RUNOFF_CELLS_MAX,
+            "the layer never goes over its cap: {}",
+            sim.runoff().len()
+        );
+        most = most.max(sim.runoff().len());
+    }
+    println!(
+        "PLACED two under the cap, all drawn: the layer grew to {most} (the cap is \
+         {RUNOFF_CELLS_MAX}); gave way {}",
+        sim.runoff().work().gave_way
+    );
+    assert_eq!(most, RUNOFF_CELLS_MAX, "the room is taken, and no more");
 }
 
 #[test]

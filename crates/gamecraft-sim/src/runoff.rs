@@ -194,8 +194,6 @@ struct Offered<'a> {
     need: Need,
     /// The room made for placed water in this call: `None` for the rain, which makes none.
     room: Option<&'a mut Room>,
-    /// Whether this is a pour between two steps: its cell is protected in the next step.
-    between_steps: bool,
 }
 
 /// The room made for placed water, for as long as the call that makes it lasts
@@ -356,9 +354,6 @@ struct Arrays {
     /// The cells the sources, the rain, a pour or the document gave to since the arrays
     /// were last taken, whose water is read again.
     touched: Vec<[i64; 2]>,
-    /// The cells a pour between two steps gave to since the last step: the step protects
-    /// them from giving way for the flow, as it protects the cells it gives to itself.
-    poured: Vec<[i64; 2]>,
     /// The cells the last step left with neither water nor soak: they left the layer.
     gone: Vec<[i64; 2]>,
     /// The cells the flow of the step makes, as the layer will hold them, without water: a
@@ -720,7 +715,6 @@ impl Runoff {
                     wetness: cell.wetness,
                     need: Need::Placed,
                     room: Some(&mut room),
-                    between_steps: false,
                 },
             ) {
                 Given::Cell | Given::Spilled => self.ledger.given_m3 += volume,
@@ -995,7 +989,6 @@ impl Runoff {
             wetness,
             need,
             mut room,
-            between_steps,
         } = water;
         let [x, z] = at;
         if let Some(cell) = Kept::cell_of(self.cell_m, x, z)
@@ -1007,9 +1000,6 @@ impl Runoff {
             self.arrays.touched.push(cell);
             if let Some(room) = room {
                 room.given(cell);
-            }
-            if between_steps {
-                self.arrays.poured.push(cell);
             }
             return Given::Cell;
         }
@@ -1058,9 +1048,6 @@ impl Runoff {
         );
         if let Some(room) = room {
             room.given(cell);
-        }
-        if between_steps {
-            self.arrays.poured.push(cell);
         }
         self.arrays.kept = false;
         self.revision = self.revision.wrapping_add(1);
@@ -1173,7 +1160,6 @@ impl Runoff {
                 wetness: 0.0,
                 need: Need::Placed,
                 room: Some(&mut room),
-                between_steps: true,
             },
         );
         Ok(())
@@ -1205,8 +1191,9 @@ impl Runoff {
             .collect();
         // The sources' water is placed water: in a full layer it makes room, in one room
         // for the sources of this step. What this step gives to is kept apart
-        // (`step_given`): the flow protects those cells and the cells a pour between the
-        // steps gave to, and nothing else.
+        // (`step_given`): the flow protects those cells, and nothing else. A film a pour
+        // between the steps left is a film: it may give way like any other, and a joiner
+        // that arrives between a pour and the step chooses as the running layer does.
         let mut room = Room::for_the_call(&self.sources, self.cell_m, world);
         let mut step_given: Vec<[i64; 2]> = Vec::new();
         for ([x, z], volume) in gives {
@@ -1220,7 +1207,6 @@ impl Runoff {
                     wetness: 0.0,
                     need: Need::Placed,
                     room: Some(&mut room),
-                    between_steps: false,
                 },
             );
             step_given = room.given.clone();
@@ -1291,7 +1277,6 @@ impl Runoff {
                         wetness: 0.0,
                         need: Need::Rain,
                         room: None,
-                        between_steps: false,
                     },
                 );
             }
@@ -1565,13 +1550,14 @@ impl Runoff {
         // The cells the flow makes over what the layer has room for take the place of
         // films ([`Arrays::yielding`]). Which cells are made is decided here, after the
         // share-out, by what each would receive: the most water first, ties to the lower
-        // index, up to the room the layer has and `RUNOFF_GIVE_WAY_MAX` films that give
-        // way. A cell that would receive less than the drawn depth is not made: a puddle
-        // spreading shows where it goes, and a film smearing into its neighbours by
-        // micrometres does not push a film out for nothing. The films that give way are
-        // chosen here, over the cells as they stand, and leave where the empty cells leave,
-        // at the end of the step, with their water as it stands then: the map is not
-        // changed in the middle of the flow, where the arrays still hold every cell.
+        // index. Those the layer has room for are made whatever they would hold; the next
+        // take the place of the least films, up to `RUNOFF_GIVE_WAY_MAX` a step, and only
+        // while the cell would hold more than the film it displaces: a puddle spreading
+        // shows where it goes, and a film smearing into its neighbours by micrometres does
+        // not push a film out for nothing. The films that give way are chosen here, over the
+        // cells as they stand, and leave where the empty cells leave, at the end of the
+        // step, with their water as it stands then: the map is not changed in the middle of
+        // the flow, where the arrays still hold every cell.
         let room = RUNOFF_CELLS_MAX.saturating_sub(held);
         step_given.sort_unstable();
         step_given.dedup();
@@ -1599,7 +1585,6 @@ impl Runoff {
             // first, ties to the lower index: never a cell the step gave to nor one a source
             // stands on.
             let mut fed_and_given: Vec<[i64; 2]> = step_given.clone();
-            fed_and_given.extend(arrays.poured.iter().copied());
             let room_here = Room::for_the_call(&self.sources, cell_m, world);
             fed_and_given.extend(room_here.fed.iter().copied());
             fed_and_given.sort_unstable();
@@ -1613,26 +1598,31 @@ impl Runoff {
                 .map(|(cell, live)| (live.volume_m3, *cell))
                 .collect();
             films.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            // The cells that are made, the most water first, ties to the lower index: the
-            // first take the room the layer has, the next up to what the step has left of
-            // `RUNOFF_GIVE_WAY_MAX` take the place of the least films, and only while the
-            // cell would hold more than the film it displaces: a puddle spreading shows
-            // where it goes, and a film smearing into its neighbours by micrometres does
-            // not push a film out for nothing.
+            // The cells that are made, the most water first, ties to the lower index. The
+            // first, as many as the layer has room for, are made whatever they would hold.
+            // The next, up to what the step has left of `RUNOFF_GIVE_WAY_MAX`, take the
+            // place of the films in their order (the `k`-th of them takes the place of the
+            // `k`-th least film), and only while the cell would hold more than the film it
+            // displaces: a puddle spreading shows where it goes, and a film smearing into
+            // its neighbours by micrometres does not push a film out for nothing. Where the
+            // films run out, or the step's count does, no more cells are made.
+            let left_of_max = RUNOFF_GIVE_WAY_MAX.saturating_sub(self.work.gave_way);
             let mut wanted: Vec<(f64, [i64; 2])> =
                 receives.iter().map(|(cell, gets)| (*gets, *cell)).collect();
             wanted.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            let left_of_max = RUNOFF_GIVE_WAY_MAX.saturating_sub(self.work.gave_way);
             let mut kept: Vec<(f64, [i64; 2])> = Vec::with_capacity(wanted.len());
             for (index, candidate) in wanted.into_iter().enumerate() {
-                let over_room = index.saturating_sub(room);
-                match films.get(over_room) {
-                    Some(film) if over_room < left_of_max && candidate.0 > film.0 => {
-                        kept.push(candidate)
-                    }
-                    Some(_) => break,
-                    None if over_room == 0 => kept.push(candidate),
-                    None => break,
+                if index < room {
+                    kept.push(candidate);
+                    continue;
+                }
+                let k = index - room;
+                if k >= left_of_max {
+                    break;
+                }
+                match films.get(k) {
+                    Some(film) if candidate.0 > film.0 => kept.push(candidate),
+                    _ => break,
                 }
             }
             let wanted = kept;
@@ -1667,10 +1657,13 @@ impl Runoff {
                 }
             }
             // The cells that are not made carry nothing: their faces give their water back
-            // to the cells that would have given it, before any transfer is made.
+            // to the cells that would have given it, before any transfer is made. The cells
+            // that are made are kept sorted by their index, to be found at once.
+            let mut made_list: Vec<[i64; 2]> = wanted.iter().map(|(_, cell)| *cell).collect();
+            made_list.sort_unstable();
             let unmade: Vec<[i64; 2]> = receives
                 .iter()
-                .filter(|(cell, _)| !wanted.iter().any(|(_, w)| *w == *cell))
+                .filter(|(cell, _)| made_list.binary_search(cell).is_err())
                 .map(|(cell, _)| *cell)
                 .collect();
             if !unmade.is_empty() {
@@ -1799,10 +1792,7 @@ impl Runoff {
             arrays.kept = false;
             changed = true;
         }
-        // The pour between the steps is protected no longer: the next step protects what
-        // it gives to itself and what a pour gives to from now on.
         self.arrays = arrays;
-        self.arrays.poured.clear();
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }

@@ -169,6 +169,13 @@ impl Twin {
             "the revision at tick {}",
             self.kept.tick()
         );
+        for sim in [&self.kept, &self.afresh] {
+            assert!(
+                sim.runoff().len() <= RUNOFF_CELLS_MAX,
+                "the layer stays under its cap at tick {}",
+                sim.tick()
+            );
+        }
         // Every held cell's ground is the terrain's height at its middle: a cell that was
         // written back into another's place would carry another's ground.
         for sim in [&self.kept, &self.afresh] {

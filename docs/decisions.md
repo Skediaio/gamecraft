@@ -23,18 +23,28 @@ its soil held count as `evaporated_m3`, and the ledger closes. At most 256 cells
 step; never the cell a source stands on, nor one the step gave to; the candidates are found in
 one pass over the cells a step (a first build passed over the cells once per cell and made
 the worst step 5.5 s; the one pass makes it 28 ms). The flow makes room the same way for a cell
-it makes out of water that holds the drawn depth or more, and only while that cell would hold
-more than the film it displaces: which cells are made is decided after the share-out, by what
-each would receive, the most water first. Built as first read, without that second condition,
-the drawn cells of the case push out 256 films a step under the rain, the rain itself pushing
-films out, and the layer of 2 to 5 mm becomes one of 0.01 to 10 mm; and the pond a spring
-makes leaks into the films round it, which then give way with its water (70 m3 became 27). With
-the condition the case's world does not change at all (0 cells give way a step), and the pond
-stays whole, 72 m3, but spreads slower than it would in a layer that is not full, and comes to
-rest on fewer cells (57 against 145 at 20 s; 87 against 145 at 100 s, at 12 cm against 7 cm).
-The rain's visits and the flow out of films are refused as before. Nothing that decides which
-cell gives way outlives the call that decides (a pour looks for itself, over the cells as they
-stand; a joiner, a kept run and a replay get the same layer to the bit). The drawn depth is a
+it makes out of water that holds the drawn depth or more. Which cells are made is decided
+after the share-out, by what each would receive, the most water first, ties to the lower index:
+the first, as many as the layer has room for, whatever they would hold; the next up to the 256
+take the place of the least films, and only while the cell would hold more than the film it
+displaces. That second condition is a decision of the developer's (2026-12-27), on three
+variants measured against the oracle (the same pour of 50 m3 and spring of 1 m3/s on the same
+flat ground, the rain off: 145 cells over the drawn depth, 67 m3, 7 cm deep at 20 s):
+
+| the criterion for a cell the flow makes in a full layer | the case's world (8 km, rain) | the pond at 20 s |
+|---|---|---|
+| A. the giver holds the drawn depth; no more | 256 films a step go under the rain; the layer becomes 0.01 to 10 mm | 33 cells, 7.6 cm, but 26.8 of 70 m3 left: the pond leaks into the films round it, which give way with its water |
+| B. A, and the new cell receives the drawn depth or more | unchanged | one column, 18 cm over 33 cells |
+| **C. A, and the new cell would hold more than the film it displaces** (taken) | unchanged, bit for bit: 0 give way | 54 cells, 9.8 cm, 71 m3 whole; 87 cells at 100 s |
+
+C is taken: the pond is flat and whole, and the case's world does not change. Its cost is that
+the pond spreads slower than in a layer that is not full, and comes to rest on fewer cells,
+until the rain's own films stop filling the cap (card `rainlumps`). The rain's visits and the
+flow out of films are refused as before. Nothing that decides which cell gives way outlives the
+call that decides (a pour looks for itself, over the cells as they stand; a joiner, a kept run
+and a replay get the same layer to the bit, whether they arrive right after a step or between
+a pour and the step). A cell the layer has room for is always made; no cell is made over the
+cap when the films run out. The drawn depth is a
 constant of `gamecraft-world` (`RUNOFF_DRAWN_M`), since the simulation may not depend on the
 renderer; the renderer's `DRAW_AT_M` is that constant.
 
