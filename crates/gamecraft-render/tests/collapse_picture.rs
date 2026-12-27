@@ -1085,12 +1085,115 @@ fn the_eye_of_a_body_by_a_wall_is_on_the_free_side_with_the_solid_ray() {
     }
 }
 
+/// Where `a` and `b` differ, as a picture: red where they do. Written when a folder is named.
+fn write_diff(a: &Picture, b: &Picture, name: &str) {
+    let Some(dir) = std::env::var_os("GAMECRAFT_OUT_DIR") else {
+        return;
+    };
+    let mut diff = a.clone();
+    for (d, (x, y)) in diff.rgba.as_chunks_mut::<4>().0.iter_mut().zip(
+        a.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.rgba.as_chunks::<4>().0.iter()),
+    ) {
+        let apart = x.iter().zip(y).any(|(p, q)| p.abs_diff(*q) > 2);
+        d.fill(if apart { 255 } else { 0 });
+        if apart {
+            d[1] = 0;
+            d[2] = 0;
+            d[3] = 255;
+        }
+    }
+    let dir = PathBuf::from(dir).join("fall-picture");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(name),
+        gamecraft_render::encode_png(&diff.rgba, diff.width, diff.height).unwrap(),
+    )
+    .unwrap();
+}
+
 /// Two places are the same along the axis `axis` (0 is x), to a centimetre.
 fn near_xyz(a: [f64; 3], b: [f64; 3], axis: usize, what: &str) {
     assert!(
         (a[axis] - b[axis]).abs() < 0.01,
         "{what}: {a:?} against {b:?}"
     );
+}
+
+/// The mannequin's file with another skeleton: the left upper arm turned in its rest pose, and
+/// a joint more under the left hand, in the skin (a twist the file did not have, bound like the
+/// hand). Another upload of the body, whose pose has another number of locals.
+fn body_with_arm_turned() -> Vec<u8> {
+    fn node(doc: &serde_json::Value, name: &str) -> usize {
+        doc["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .position(|n| n["name"] == name)
+            .unwrap_or_else(|| panic!("the mannequin has a joint `{name}`"))
+    }
+    let bytes = body();
+    let (text, bin) = gamecraft_project::model::split_glb(&bytes).expect("a glb");
+    let mut bin: Vec<u8> = bin.unwrap_or_default().to_vec();
+    let mut doc: serde_json::Value = serde_json::from_slice(text).expect("json");
+    let arm = node(&doc, "upperarm_l");
+    let turned = (glam::Quat::from_rotation_x(0.6) * glam::Quat::from_rotation_z(0.4)).to_array();
+    doc["nodes"][arm]["rotation"] = serde_json::json!(turned);
+    // A joint more: a child of the left hand, a copy of the hand's node under another name,
+    // and a joint of the skin bound as the hand is.
+    let hand = node(&doc, "hand_l");
+    let hand_index = doc["skins"][0]["joints"]
+        .as_array()
+        .expect("joints")
+        .iter()
+        .position(|j| j.as_u64() == Some(hand as u64))
+        .expect("the hand is a joint of the skin");
+    let mut extra = doc["nodes"][hand].clone();
+    extra["name"] = serde_json::json!("twist_l");
+    extra["translation"] = serde_json::json!([0.0, 0.0, 0.0]);
+    extra["children"] = serde_json::json!([]);
+    doc["nodes"].as_array_mut().expect("nodes").push(extra);
+    let twist = doc["nodes"].as_array().expect("nodes").len() - 1;
+    // The skin: the joint after the hand, with the hand's inverse bind matrix.
+    let ibm_view = doc["skins"][0]["inverseBindMatrices"]
+        .as_u64()
+        .expect("inverse bind matrices");
+    let ibm_accessor = doc["accessors"][ibm_view as usize].clone();
+    let ibm_view_index = ibm_accessor["bufferView"].as_u64().expect("a view");
+    let ibm_len = ibm_accessor["count"].as_u64().expect("a count") as usize;
+    let view = doc["bufferViews"][ibm_view_index as usize].clone();
+    let offset = view["byteOffset"].as_u64().expect("an offset") as usize;
+    let f32s = |bytes: &[u8]| -> Vec<f32> {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect()
+    };
+    let hand_ibm = f32s(&bin[offset + 64 * hand_index..offset + 64 * (hand_index + 1)]);
+    let mut ibms: Vec<f32> = f32s(&bin[offset..offset + 64 * ibm_len]);
+    for (k, v) in hand_ibm.into_iter().enumerate() {
+        ibms.insert(hand_index * 16 + k, v);
+    }
+    let ibm = common::glb::accessor(&mut doc, &mut bin, "MAT4", ibm_len + 1, &ibms);
+    doc["skins"][0]["inverseBindMatrices"] = serde_json::json!(ibm);
+    doc["skins"][0]["joints"]
+        .as_array_mut()
+        .expect("joints")
+        .insert(hand_index + 1, serde_json::json!(twist));
+    // The hand hangs under the twist now.
+    let children: Vec<u64> = doc["nodes"][hand]["children"]
+        .as_array()
+        .map(|v| v.iter().filter_map(|c| c.as_u64()).collect())
+        .unwrap_or_default();
+    doc["nodes"][twist]["children"] = serde_json::json!(children);
+    doc["nodes"][hand]["children"] = serde_json::json!([]);
+    doc["buffers"] = serde_json::json!([{"byteLength": bin.len()}]);
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
 /// The record of `who` as the renderer takes it.
@@ -1202,4 +1305,157 @@ fn a_frame_in_which_no_box_moved_makes_no_list_again_and_a_dead_body_keeps_its_p
         "a dead body at rest keeps the pose it lies in"
     );
     assert_eq!(writes1 - writes0, 0, "and writes no instance");
+}
+
+/// The pose a picture keeps of a body that lies still is keyed by the body's **model** and
+/// which upload of it this is (`docs/design/death.md`, *Cost*; the review's 6b). Another model
+/// on the entity, or the file provided again while the body lies there (a joint more in the
+/// skin: another number of locals): the picture is a fresh host's, to the pixel. Said plainly:
+/// with the old key (the record and the scale only) this test is green too, because the
+/// engine's own fall writes every joint and a pose left over from another file is not seen in
+/// it; the key is seen in the measurement, not in a picture (the kept pose misses after an
+/// upload, where the old key held one of another skeleton).
+#[test]
+fn a_kept_pose_is_forgotten_when_the_model_of_the_body_changes() {
+    const PLANK: &str = "models/plank.glb";
+    let Some((_guard, mut kept, mut fresh)) = gpu_pair() else {
+        return;
+    };
+    let camera = camera([-2.2, 1.6, -2.0], [0.0, 0.25, 0.5]);
+    // A body dead at rest.
+    let (world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let mut sim = downed(world, &[who], &[0.0]);
+    {
+        let mut world = sim.world().clone();
+        world
+            .entity_mut(who)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(world).unwrap();
+    }
+    until_rest(&mut sim);
+    assert!(sim.is_dead(who), "dead at rest");
+    for r in [&mut kept, &mut fresh] {
+        r.provide_asset(BODY, body());
+        r.provide_asset(PLANK, common::skinned::rigid_plank());
+    }
+    // The picture that warms the keeping, then the one that would use it.
+    let world = sim.world().clone();
+    kept.sync(&world, Some(&hf));
+    kept.set_bodies(motions(&sim));
+    let _ = still(&mut kept, camera, clock(&sim), "");
+    let poses_before = kept.fallen_posed();
+    let _ = still(&mut kept, camera, clock(&sim), "");
+    assert_eq!(
+        kept.fallen_posed(),
+        poses_before,
+        "kept: nothing made again"
+    );
+
+    // Another model on the entity, on the running world so the record stays: a plank, no
+    // joints of the engine's.
+    {
+        let mut other = sim.world().clone();
+        let e = other.entity(who).expect("it");
+        let mut model = e.model().cloned().expect("a model");
+        model.asset = PLANK.to_string();
+        other
+            .entity_mut(who)
+            .unwrap()
+            .set_component(Component::Model(model));
+        sim.replace_world(other).unwrap();
+    }
+    assert!(sim.fallen(who).is_some(), "the record stays with the run");
+    kept.sync(sim.world(), Some(&hf));
+    kept.set_bodies(motions(&sim));
+    fresh.sync(sim.world(), Some(&hf));
+    fresh.set_bodies(motions(&sim));
+    let time = clock(&sim);
+    let a = still(&mut kept, camera, time, "fall-kept-other-model.png");
+    let b = still(&mut fresh, camera, time, "fall-fresh-other-model.png");
+    assert_eq!(
+        differing(&a, &b),
+        0,
+        "another model: the picture is a fresh host's, to the pixel"
+    );
+
+    // The file provided again while the body lies there: another skeleton in it (a joint more
+    // in the skin, so another number of locals). The picture after it is a fresh host's.
+    let (world, hf) = falling([([0.0, 0.0, 0.0], 0.0)]);
+    let who = world
+        .entities()
+        .map(|e| e.id)
+        .next()
+        .expect("the character");
+    let mut sim = downed(world, &[who], &[0.0]);
+    {
+        let mut world = sim.world().clone();
+        world
+            .entity_mut(who)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(world).unwrap();
+    }
+    until_rest(&mut sim);
+    for r in [&mut kept, &mut fresh] {
+        r.sync(sim.world(), Some(&hf));
+        r.set_bodies(motions(&sim));
+    }
+    let _ = still(&mut kept, camera, clock(&sim), "");
+    let before = still(&mut fresh, camera, clock(&sim), "fall-fresh-before.png");
+    let again = body_with_arm_turned();
+    kept.provide_asset(BODY, again.clone());
+    fresh.provide_asset(BODY, again);
+    let time = clock(&sim);
+    // The picture after an upload builds the model; the one after that poses the body.
+    let _ = still(&mut kept, camera, time, "");
+    let _ = still(&mut fresh, camera, time, "");
+    let a = still(&mut kept, camera, time, "fall-kept-again.png");
+    let b = still(&mut fresh, camera, time, "fall-fresh-again.png");
+    write_diff(&a, &b, "fall-6b-again-diff.png");
+    assert!(
+        differing(&before, &b) > 1000,
+        "the other file draws another picture: the test sees something"
+    );
+    assert_eq!(
+        differing(&a, &b),
+        0,
+        "the file provided again: the picture is a fresh host's, to the pixel"
+    );
+}
+
+/// The file with a joint more reads as a model (so the test that gives it again measures a
+/// pose and not a file that would not load).
+#[test]
+fn the_file_with_a_joint_more_reads() {
+    let bytes = body_with_arm_turned();
+    let parsed = common::skinned::parse(&bytes);
+    let rig = parsed.rig.as_ref().expect("a rig");
+    assert!(
+        rig.skeleton.joint("twist_l").is_some(),
+        "the twist is a joint of the skeleton"
+    );
+    assert!(
+        rig.skeleton.joint("hand_l").is_some(),
+        "and the hand still is"
+    );
 }

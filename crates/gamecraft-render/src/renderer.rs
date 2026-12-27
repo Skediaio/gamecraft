@@ -3495,6 +3495,13 @@ pub struct WorldRenderer {
     /// [`WorldRenderer::rebuild_count`].
     ground_rebuilds: u64,
     /// How many instance lists were given to the renderer whole since it was made
+    /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
+    /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
+    /// methods that borrow the renderer and the scene apart.
+    /// With it, how many instances that follow the simulation were written in their place,
+    /// where a whole list would have been given ([`move_models::place_list`],
+    /// [`WorldRenderer::instance_writes`]).
+    instance_lists: Arc<ListCounts>,
     /// How many times the pose of a body that has fallen was made again for a picture
     /// ([`collapse_pose::of_own`], [`collapse_pose::of_clip`]): a count for tests and
     /// measurements, no clock. A body that lies still needs it made once, not per picture.
@@ -3506,13 +3513,6 @@ pub struct WorldRenderer {
     /// a picture in which none of their boxes moved places them again for nothing, and is
     /// skipped. `None` after a sync, which places every character itself.
     placed_for: Option<BTreeMap<EntityId, collapse_pose::Fall>>,
-    /// ([`give_instances`], [`WorldRenderer::instance_lists`]): each is a scene change
-    /// to it, so a count for tests and measurements (AGENTS.md rule 18). Shared with the
-    /// methods that borrow the renderer and the scene apart.
-    /// With it, how many instances that follow the simulation were written in their place,
-    /// where a whole list would have been given ([`move_models::place_list`],
-    /// [`WorldRenderer::instance_writes`]).
-    instance_lists: Arc<ListCounts>,
     /// The entities of the mounted world that are vehicles, kept level with it by every sync
     /// from the entities that changed, as the lights are ([`update_vehicles`]): what a frame
     /// places the wheels and the mounts of ([`WorldRenderer::place_wheels`]) without walking
@@ -8078,6 +8078,7 @@ impl WorldRenderer {
         let own_out = self.scope.as_ref().is_some_and(|scope| scope.magnified);
         let out_of_view = own_out.then(|| crate::scope::left_out(view_eye.as_vec3()));
         let count = self.instance_lists.clone();
+        let assets_revision = self.assets_revision;
         let Self {
             renderer,
             built,
@@ -8749,7 +8750,12 @@ impl WorldRenderer {
                     let kept = if still {
                         fallen_poses
                             .get(id)
-                            .filter(|kept| kept.fall == fall && kept.scale == scale)
+                            .filter(|kept| {
+                                kept.fall == fall
+                                    && kept.scale == scale
+                                    && kept.asset == row.asset
+                                    && kept.upload == assets_revision
+                            })
                             .map(|kept| kept.placed.clone())
                     } else {
                         None
@@ -8788,6 +8794,8 @@ impl WorldRenderer {
                                     FallenPose {
                                         fall,
                                         scale,
+                                        asset: row.asset.clone(),
+                                        upload: assets_revision,
                                         placed: placed.clone(),
                                     },
                                 );
@@ -13532,17 +13540,21 @@ const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
 /// orange of the image.
 const FLASH_SPRITE_EMISSIVE_STRENGTH: f32 = 1_000_000.0;
 
-/// The counts of how the renderer was given instances since the host's renderer was made:
-/// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
-/// their place ([`WorldRenderer::instance_writes`]).
 /// What a picture made of a body that lies still, to make no more of it
 /// ([`WorldRenderer::fallen_poses`]).
 struct FallenPose {
     fall: collapse_pose::Fall,
     scale: f32,
+    /// The model the pose was made for, and which upload of it: another model on the entity,
+    /// or the file provided again while the body lies there, makes the pose anew.
+    asset: String,
+    upload: u64,
     placed: collapse_pose::Placed,
 }
 
+/// The counts of how the renderer was given instances since the host's renderer was made:
+/// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
+/// their place ([`WorldRenderer::instance_writes`]).
 #[derive(Default)]
 struct ListCounts {
     lists: AtomicU64,
