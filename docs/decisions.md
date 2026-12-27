@@ -18,7 +18,13 @@ developer as a recommendation.
 - **The pad's east button is Back on the screen**, as it is in a menu, and only a new press of
   it: `Game::pad` reads nothing else behind a screen, and tells the window through
   `Game::pad_back`. The window answers it as Escape (`GameView::loading_back`), once the
-  frame is stepped, to where the player came from.
+  frame is stepped, to where the player came from. Where that is, is remembered in one place
+  every join that is a command passes (`Game::net_command_ran`, with whether the world
+  waited): a menu's row, a control line and `Game::join` alike (AGENTS.md, rule 1); only a
+  return to a held seat does not pass there and keeps what the join before it remembered.
+- **The engine's own screen shows no tip while it says how to leave**: its tips speak of the
+  game ("Escape opens the pause menu."), which is not true behind a join's screen, and under
+  "Escape / Pad B leaves this screen." two lines of one key read wrong. A pack's own tips stay.
 - **Why not a line of the window's own, under the screen**: it would be the only text on a
   loading screen that a pack cannot restyle or translate, and the pack's own screen would have
   to leave room for it. A binding costs one widget in the default file. The other way, a

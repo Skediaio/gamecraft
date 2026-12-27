@@ -289,7 +289,7 @@ impl Net {
                     joined.client.refusal().unwrap_or("it gave no reason")
                 ))),
                 ClientState::TimedOut => Some(crate::loading::Joining::Failed(format!(
-                    "The join did not end: {}.",
+                    "The join failed: {}.",
                     joined
                         .client
                         .timeout()
@@ -1749,7 +1749,7 @@ impl Game {
         };
         if let Some(why) = why {
             self.told.push(format!(
-                "The join did not end: {why}; the screen stays until Back leaves the session"
+                "The join failed: {why}; the screen stays until Back leaves the session"
             ));
         }
     }
@@ -1944,12 +1944,22 @@ impl Game {
     /// What a control line did to the window's network session: a server starts playing for
     /// its seats, a client that joined plays at once, and one that left plays its own world
     /// again.
+    /// `waited`: the world waited, nothing playing, before the command ran (`menu_act`,
+    /// `Game::control`). Every way a join begins that is a command passes here, a menu's row,
+    /// a control line, `Game::join`; only a return to a held seat does not ([`Self::return_to_seat`]
+    /// joins straight), so it keeps what the join before it remembered.
     pub(super) fn net_command_ran(
         &mut self,
         was_serving: bool,
         was_joined: bool,
         was_peering: bool,
+        waited: bool,
     ) {
+        // A join made while the world waited: leaving it brings the window back to where the
+        // player was, the start menu over a world that waits ([`Self::left_session`]).
+        if !was_joined && self.net.joined() {
+            self.joined_from_the_start_menu = waited;
+        }
         if was_joined && !self.net.joined() {
             self.left_session();
             self.told.push(

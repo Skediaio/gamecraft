@@ -754,6 +754,16 @@ fn a_joins_screen_says_how_to_leave_it_through_its_own_document() {
         .expect("the hint's widget is evaluated");
     assert!(hint.drawn, "{hint:?}");
     assert_eq!(hint.text.as_deref(), Some("Escape leaves this screen."));
+    // The engine's own tip speaks of the game ("Escape opens the pause menu."), which is not
+    // true here, and under a line of the same key it read wrong (review of 2026-12-27): while
+    // the screen says how to leave, the engine's rotation shows none.
+    let tip = frame
+        .hud
+        .shown
+        .iter()
+        .find(|s| s.bind.as_deref() == Some("loading.tip"))
+        .expect("the tip's widget is evaluated");
+    assert!(!tip.drawn, "no engine tip over the hint: {tip:?}");
     // A pad in use: the pad's button is named too, in the language in use.
     game.pad_steps(
         &[PadStep {
@@ -1092,8 +1102,8 @@ fn pictures_of_a_joins_screen_before_and_after_it_says_how_to_leave() {
             LoadStep::Screen
         );
         let frame = view.loading_frame(&game).unwrap();
-        // The connecting stage counts nothing, so its count is not drawn: title, bar, stage,
-        // tip, and the hint.
+        // The connecting stage counts nothing, so its count is not drawn, and the engine's
+        // tip steps aside for the hint: title, bar, stage, and the hint.
         let drawn: Vec<&str> = frame
             .hud
             .shown
@@ -1107,10 +1117,9 @@ fn pictures_of_a_joins_screen_before_and_after_it_says_how_to_leave() {
                 "loading.title",
                 "loading.fraction",
                 "loading.stage",
-                "loading.tip",
                 "loading.leave"
             ],
-            "the four and the hint"
+            "the three and the hint"
         );
         let hint = frame
             .hud

@@ -1125,15 +1125,17 @@ fn a_join_whose_hello_nobody_answers_ends_at_its_limit_and_says_why() {
     );
     let told = guest.take_notices().join("\n");
     assert!(
-        told.contains("nobody answered the hello") && told.contains(&url),
-        "the window told it once: {told}"
+        told.contains("The join failed: nobody answered the hello") && told.contains(&url),
+        "the window told it once, as a join that failed: {told}"
     );
-    assert_eq!(
-        guest
-            .joining()
-            .map(|j| matches!(j, gamecraft::loading::Joining::Failed(_))),
-        Some(true)
-    );
+    // The screen says the same: "The join failed: ..." (until 2026-12-27 it said "The join
+    // did not end", which reads wrong for a join that is over).
+    match guest.joining() {
+        Some(gamecraft::loading::Joining::Failed(why)) => {
+            assert!(why.starts_with("The join failed: nobody answered"), "{why}");
+        }
+        other => panic!("the join is failed, not {other:?}"),
+    }
     let state = state(&mut guest);
     assert_eq!(state["state"], json!("timed_out"), "{state}");
     let why = state["timeout"].as_str().expect("a sentence");
@@ -1161,5 +1163,53 @@ fn a_join_whose_hello_nobody_answers_ends_at_its_limit_and_says_why() {
     assert_eq!(guest.net_role(), None);
     assert_eq!(guest.joining(), None);
     assert!(guest.session().is_playing());
+    host.leave().expect("net.leave");
+}
+
+/// `net.join` over the control channel from the start menu, then `net.leave`: the window is
+/// back at its start menu over a world that waits, as a player's join and leave is. An
+/// agent's join is the same command (AGENTS.md rule 1): before, only `Game::join` and a menu's
+/// row remembered where the player came from, and a join asked by a control line ended with
+/// the world playing behind the menu (found in review, 2026-12-27).
+#[test]
+fn a_join_asked_by_a_control_line_from_the_start_menu_leaves_back_there() {
+    let mut host = Game::new(world());
+    let url = host.serve(0).expect("the window serves its world");
+    let line = |command: &str, params: Value| {
+        json!({"id": 0, "method": "engine.execute", "params": {"command": command, "params": params}})
+            .to_string()
+    };
+    let mut guest = Game::open(
+        world(),
+        &gamecraft::game::Start {
+            menu: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(guest.at_start_menu(), "the start menu is shown first");
+    assert!(!guest.session().is_playing(), "the world waits");
+    let joined = guest
+        .control(&line("net.join", json!({"url": url})))
+        .expect("a reply");
+    assert!(joined.contains("\"role\":\"client\""), "{joined}");
+    assert_eq!(guest.net_role(), Some("client"));
+    // Leave it: back at the start menu, the world waiting again, whatever frame runs.
+    let left = guest
+        .control(&line("net.leave", json!({})))
+        .expect("a reply");
+    assert!(left.contains("\"left\":\"client\""), "{left}");
+    assert_eq!(guest.net_role(), None);
+    for _ in 0..50 {
+        guest.frame(DT);
+    }
+    assert!(
+        guest.at_start_menu(),
+        "back where the player came from: the start menu, after a control line's join"
+    );
+    assert!(
+        !guest.session().is_playing(),
+        "the world waits again, as before the join"
+    );
     host.leave().expect("net.leave");
 }

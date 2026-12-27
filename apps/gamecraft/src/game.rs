@@ -705,10 +705,10 @@ pub struct Game {
     own: Option<EntityId>,
     /// The window's own tick while it is joined: one a step, from where it joined.
     joined_at: u64,
-    /// Whether the world waited (its start menu shown, nothing playing) when the window
-    /// joined its session: then leaving it brings the window back there, the world waiting
-    /// again under its start menu ([`Game::left_session`]), as a join the server refused
-    /// does; else the world plays here again as after any `net.leave`.
+    /// Whether the world waited, nothing playing, when the window joined its session by a
+    /// command ([`Game::net_command_ran`]): then leaving it brings the window back there, the
+    /// world waiting again under its start menu, as a join the server refused does; else the
+    /// world plays here again as after any `net.leave`.
     joined_from_the_start_menu: bool,
     /// The server's answers to the requests the window sent, for the control channel
     /// ([`Game::take_net_lines`]).
@@ -3639,8 +3639,9 @@ impl Game {
                 self.serve_host_command();
             }
         }
-        // What the network commands did to the window itself (`game/net.rs`).
-        self.net_command_ran(was_serving, was_joined, was_peering);
+        // What the network commands did to the window itself (`game/net.rs`): a join made
+        // while the start menu waited is remembered, wherever it was asked from.
+        self.net_command_ran(was_serving, was_joined, was_peering, waited);
         reply
     }
 
@@ -4517,18 +4518,12 @@ impl Game {
     /// (`net.join`): the page's `?net=`, the native `--net`. Once the server gives the window
     /// a seat it plays that seat's character, in the server's world.
     pub fn join(&mut self, url: &str) -> Result<(), String> {
-        let waited = !self.session().is_playing();
-        let answer = self
-            .run_line(&json!({
-                "id": 0,
-                "method": "engine.execute",
-                "params": {"command": "net.join", "params": {"url": url}}
-            }))
-            .map(|_| ());
-        if answer.is_ok() {
-            self.joined_from_the_start_menu = waited;
-        }
-        answer
+        self.run_line(&json!({
+            "id": 0,
+            "method": "engine.execute",
+            "params": {"command": "net.join", "params": {"url": url}}
+        }))
+        .map(|_| ())
     }
 
     /// Joins as [`Game::join`] does, and names the session as the one to return to when the
