@@ -179,8 +179,64 @@ then the body was left out and the weapon floated on its own.
   with the look down the eye stays there, so nothing jumps. The weapon stays where the view drew
   it and the hands on it; the feet are out of the picture for as long as they move; the own
   shadow goes with the body; the simulation and everybody else's picture do not change. Not
-  seated, in the water or down. Open: prone, the forearm that supports the weapon crosses the
-  view.
+  seated, in the water or down. Down, the body is brought under the view another way: *Prone
+  in the first person* below.
+- **Prone in the first person** (2026-12-27). A lying body behind its weapon has its shoulders
+  about under its head; the mannequin's prone clip has them 0.29 m behind its eye (its spine
+  lies 5 degrees off the ground with the head cocked up), and the held view puts the handguard
+  0.5 m ahead of the eye. The support hand was 0.09–0.24 m short of the handguard, its arm
+  straight across the lower view: 11 % of an aimed picture, 15 % at the hip, 2 % over the
+  middle when the body leaned. The cause was the shoulders' place. A body brought forward
+  under the camera level does not mend it: the clip's eye sits a centimetre over the base of
+  its neck, and the chest then stands round the lens (its skin 0 mm from the eye). What is
+  moved, only for the viewer's own body and by the share it lies:
+  - **The head lifts on its neck** (`hold::LYING_HEAD_LIFT_DEG`, 42 degrees) before the move
+    for the eye (*The body's eye is the camera*): lifted, the eye rises over the chest, 13 cm
+    over the neck's base, and the move for the eye sets the body that much lower, the chest
+    under the head, as a shooter's is behind a rifle. Nothing of the head or the neck is drawn
+    in the first person; in the third person the head is the clip's. The eye is the camera
+    again, 0.0000 m off, in every look. (Tried and left: the body forward under the view,
+    a chin tuck, a bound on the eye's move by the chest's clearance, a head held upright against
+    a lean: each moved the eye off the camera or the chest under it.)
+  - **A shoulder that comes near the eye drops** (`LYING_SHOULDER_OFF_EYE_M`: the skin's 7 cm
+    that `weapon_hold.rs` keeps standing, and a forearm's radius), by its clavicle about the
+    body's long axis (`LYING_SHOULDER_SAG_MAX_DEG`, 45 degrees at most): the stock's shoulder
+    when a lean rolls it under the head, the support one when a stance has it over the view
+    (3–16 degrees). Lying, the eye hangs over the shoulders' breadth, not before it.
+  - **The weapon gives way** towards the eye along its bore by what the support hand is short
+    of its handguard (`LYING_PULL_MAX_M`, 0.12 m at most), the sight keeping its least relief
+    (`RELIEF_MIN_M`). With the head lifted it asks 0–1.5 cm.
+  - **The elbows rest on the ground** where there is ground. The host hands the ground under
+    where the support elbow stood in the picture before over, a plane: a point and the ground's
+    normal, in the entity's axes (`foot_ik::ElbowGround`, `under_elbow`;
+    `WorldRenderer::set_elbow_ground`, `WorldRenderer::support_elbow`; the window's
+    `Game::elbow_ground` casts one ray for a lying first person viewer a frame, the CLI's
+    pictures one per picture, nobody else). The elbow lies on a circle about the line from the
+    shoulder to the hand; it takes the point of that circle at the ground's height under it,
+    on the arm's outer side, its lowest point when the circle does not reach the ground, the
+    highest ground under the circle's four places, and never through it. The two bones keep
+    their length (`two_bone`). No ground (air, water): the lowest point.
+  - **What it comes to** (CPU table `tests/prone_forearm.rs`, 33 moments, ray grid 96 × 54;
+    id pictures `tests/prone_forearm_picture.rs`, 20 moments, and the stills): both hands on
+    the weapon in every moment (0.000 m off); the support arm 4 % of an aimed picture (from
+    11 %), 5 % at the hip (from 15 %), 0.2–3 % looking up and level, no row of it over the
+    middle of the picture from 15 degrees up to 20 degrees down, level, half up and on the
+    elbows, leaning either way, crawling, a long and a short weapon, a reload; the elbow
+    `ELBOW_CLEARANCE_M` 5.5 cm over the ground (before 12–25 cm in the air), 0–18 cm under the
+    line from the shoulder to the hand; the own skin 7.5 cm from the eye; bones 1.0000. Views
+    the rule does not hold, and why: **a slope that rises ahead of the body** (the simulation
+    lays a lying body level and does not turn it with the ground: `foot_ik` does nothing for a
+    prone body), so the elbow rests on higher ground, 2–4 cm under the ground of its own place
+    on a 20-degree slope (the plane stands a picture behind it), and the forearm rises with it
+    over the middle; **a look 40 degrees down**, where the view is turned to the ground at the
+    shooter's own side and a shoulder at the eye's height is over the middle of the picture,
+    as a person's is who looks at their feet; and **leaning on the support arm's side**, where
+    the lean rolls the stock's shoulder under the head and the own skin comes 4 cm from the
+    eye (*Open*). In the first two the sight and the window round it stay free. The third
+    person sees the clip's body, as before: its shoulders stay where the clip puts them, since
+    only a view through the eyes has an eye to set them under (`side-prone-*.png`). Standing,
+    crouched, in the third person and for a camera that is not through the eyes nothing
+    changes.
 - **Wherever the character stands** (2026-12-06, the sandbox game's request 85: a
   `view.render` through a character beside a bridge drew the weapon back across the view or
   left of it, the eye inside the receiver). The weapon is handed to the pose in the body's own
@@ -1070,12 +1126,24 @@ takes the launcher and model of the slot in the hands.
   point (152 body and 925 gear pixels within 64 px of it, none within 32). The hand takes the
   socket's rotation, which is the weapon file's to place (the wrist straight along the
   forearm there, the fingers over the handguard).
-- **Prone at the hip in the first person**: a lying body's pose is the shoulder's (it is
-  always at the shoulder, `report.aim` 1) and its weapon is the view's lying hip's: the
-  support hand is 13.5 cm short of the handguard (0.73 m from the support shoulder, on the
-  mannequin), the fist on the grip. Older than the reload and the lowered poses; it shows
-  now that the body follows the weapon through every state. Either the view puts a lying
-  body's weapon where the third person does, or the pose reaches for the lying hip's.
+- **Prone on a slope ahead of the body**: the simulation lays a lying body level and does
+  not turn it with the ground under it (`foot_ik` does nothing for a prone body), so on ground
+  that rises ahead the support elbow rests on ground higher than the line from the shoulder
+  to the hand, 2–4 cm under the ground of its own place on a 20-degree slope (the plane the
+  host hands over stands a picture behind the elbow), and the forearm rises with it over the
+  middle of the picture (at the hip over the sight too; the window round the sight stays
+  free). Not the arm's to mend (*Prone in the first person*, 2026-12-27): a lying body that
+  turned with its ground would.
+- **Prone, leaning on the support arm's side**: the lean rolls the stock's shoulder under the
+  head, and the own skin comes 4 cm from the eye where `weapon_hold.rs` keeps 7 cm standing,
+  through every change of stance that passes prone too. A clavicle's turn brings that
+  shoulder round the eye, not from under it (measured: 41 degrees, the shoulder 7 cm from the
+  eye before and after). What would: the upper body rolled back about an axis through the
+  eye, parallel to the body's, so that the eye stays the camera and the shoulders turn from
+  under it; not built (2026-12-27).
+- **A look 40 degrees down, lying**: the view is turned to the ground at the shooter's own
+  side, and a shoulder at the eye's height is over the middle of the picture, as a person's
+  is who looks at their feet (the sight and the window round it stay free). Said, not mended.
 - **A look down at the hip** (`fp-look-down.png`, 2026-12-04): the still after the merge of the
   weapon states differs from the one before by a few pixels of the body and the gear (63 % of
   the pixels, by their edges), while the hip and the aimed stills at level are byte-identical
