@@ -691,8 +691,8 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
     let p = sim.projectiles().first().cloned().unwrap();
     assert_eq!(p.round, None);
     assert_eq!(p.muzzle, [0.0, 1.5, 0.0]);
-    // A streak that says no length is what the round flies in `TRACER_STREAK_S` (three
-    // ticks): from the muzzle to the head while the round is younger than that.
+    // A streak that says no length lasts `TRACER_STREAK_S` (four ticks): from the muzzle to
+    // the head while the round is younger than that.
     let s = p.streak(0.0).unwrap();
     assert_eq!(s.color, None);
     assert_eq!(
@@ -709,17 +709,24 @@ fn a_tracer_shows_between_its_ignition_and_its_burnout() {
         s.from
     );
     assert!((s.to[2] - p.position[2]).abs() < 1e-9, "to the head");
-    // Seen from the side the streaks of two ticks overlap, so there is no gap between them,
-    // and a round older than a streak leaves one the length of `TRACER_STREAK_S` of flight.
-    let [vx, vy, vz] = p.velocity;
-    let flown = (vx * vx + vy * vy + vz * vz).sqrt() * gamecraft_world::TRACER_STREAK_S;
     for _ in 0..4 {
         sim.step(1);
     }
     let prev = sim.projectiles().first().unwrap().streak(0.0).unwrap();
+    // Older than a streak: it reaches back `TRACER_STREAK_S` along the way the round goes
+    // now, straight, so it is as long as the round is fast now times that (the round has
+    // slowed a little since the muzzle, and the streak says so, not the distance flown).
+    let [vx, vy, vz] = sim.projectiles().first().unwrap().velocity;
+    let now = (vx * vx + vy * vy + vz * vz).sqrt() * gamecraft_world::TRACER_STREAK_S;
+    let [dx, dy, dz] = [
+        prev.from[0] - prev.to[0],
+        prev.from[1] - prev.to[1],
+        prev.from[2] - prev.to[2],
+    ];
+    let long = (dx * dx + dy * dy + dz * dz).sqrt();
     assert!(
-        ((prev.from[2] - prev.to[2]) - flown).abs() < 0.05,
-        "{prev:?}"
+        (long - now).abs() < 1e-9,
+        "{prev:?}, {long} long, {now} by the speed now ({vx}, {vy}, {vz} m/s)"
     );
     sim.step(1);
     let next = sim.projectiles().first().unwrap().streak(0.0).unwrap();
