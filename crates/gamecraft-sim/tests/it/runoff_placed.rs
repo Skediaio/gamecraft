@@ -1,0 +1,352 @@
+//! Water that is placed is never kept out by a film (`docs/decisions.md`, 2026-12-27: *Placed
+//! water takes the place of a film*): when the layer is full, a cell needed by a pour, a
+//! source or the flow out of water deep enough to be drawn takes the place of the shallowest
+//! cell under that depth; the rain's visits and the flow out of films are refused as before.
+//!
+//! The case is the one of `runoff_cost.rs`: full rain on a flat world 8 km wide whose ground
+//! takes none of it. The rain fills the layer to its cap within seconds, all over the map
+//! with films of 2 to 5 mm. Then, on dry ground 2 km from the origin, a pond is poured and a
+//! spring is set: before the rule the pour was refused as `Full` and the spring's water was
+//! counted as refused, and nothing stood there.
+
+// Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
+// test allowances do not reach its helper functions.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use gamecraft_math::Rng;
+use gamecraft_sim::{RAIN_VISITS_PER_STEP, RUNOFF_STEP_TICKS, RunoffError, Sim, TICK_HZ, Work};
+use gamecraft_world::{
+    Component, EntityDraft, Material, RunoffSource, Terrain, TerrainSource, World,
+    limits::{RUNOFF_CELLS_MAX, RUNOFF_DRAWN_M, RUNOFF_GIVE_WAY_MAX},
+};
+
+/// Where the pond is poured and the spring stands: dry ground, far from the origin.
+const AT: [f64; 2] = [2000.0, 2000.0];
+
+/// A flat world 8 km wide of asphalt, which takes no water, at `rain`.
+fn wide(rain: f64) -> World {
+    let mut world = World::new("wide", 1);
+    world.terrain = Some(Terrain {
+        size_m: 8192.0,
+        cell_m: 8.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("asphalt".to_owned()),
+        ..Terrain::default()
+    });
+    world.materials.insert(
+        "asphalt".to_owned(),
+        Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(1600.0),
+            wear: None,
+        },
+    );
+    world.environment.rain = rain;
+    world
+}
+
+/// A simulation of the case with the layer full of films, the rain still falling.
+fn full_of_films() -> Sim {
+    let mut sim = Sim::new(wide(1.0)).unwrap();
+    sim.step(15 * TICK_HZ);
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "the layer is full");
+    assert!(
+        sim.runoff().read_at(AT[0], AT[1]).is_none(),
+        "no cell is held where the pond will be"
+    );
+    sim
+}
+
+/// Places a spring of `rate` m³/s at `at`.
+fn spring(sim: &mut Sim, at: [f64; 2], rate: f64) {
+    let mut world = sim.world().clone();
+    world
+        .add_entity(EntityDraft {
+            name: "Spring".into(),
+            position: [at[0], 0.0, at[1]],
+            components: vec![Component::RunoffSource(RunoffSource {
+                rate_m3_per_s: rate,
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    sim.replace_world(world).unwrap();
+}
+
+/// The water standing within `reach` metres of `at`, cubic metres, and the most any cell
+/// there holds, metres.
+fn pond_around(sim: &Sim, at: [f64; 2], reach: f64) -> (f64, f64) {
+    let area = sim.runoff().cell_m() * sim.runoff().cell_m();
+    let (mut volume, mut deepest) = (0.0_f64, 0.0_f64);
+    for read in sim.runoff().read() {
+        let x = (read.cell[0] as f64 + 0.5) * sim.runoff().cell_m();
+        let z = (read.cell[1] as f64 + 0.5) * sim.runoff().cell_m();
+        if (x - at[0]).abs() <= reach && (z - at[1]).abs() <= reach {
+            volume += read.depth_m * area;
+            deepest = deepest.max(read.depth_m);
+        }
+    }
+    (volume, deepest)
+}
+
+/// The most of every count over the steps in `ticks` ticks.
+fn most(sim: &mut Sim, ticks: u32) -> Work {
+    let mut most = Work::default();
+    for _ in 0..ticks {
+        sim.step(1);
+        let tick = sim.tick_work();
+        if tick.runoff_visits > 0 || tick.runoff_cells > 0 {
+            let work = sim.runoff().work();
+            most.gave_way = most.gave_way.max(work.gave_way);
+            most.cells = most.cells.max(work.cells);
+        }
+    }
+    most
+}
+
+#[test]
+fn a_pour_and_a_spring_stand_as_a_pond_while_films_hold_the_layer() {
+    let mut sim = full_of_films();
+    let films = sim.runoff().on_grid_m3();
+    let ledger = sim.runoff().ledger();
+
+    // A pond of 50 m3 on dry ground: taken, and it stands.
+    sim.pour_water(AT, 50.0)
+        .expect("a pour takes the place of a film");
+    let (volume, deepest) = pond_around(&sim, AT, 8.0);
+    assert!(
+        volume >= 50.0 - 1e-6 && deepest > 0.5,
+        "the pour stands where it was poured: {volume} m3, {deepest} m deep"
+    );
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "a film gave way");
+    let after = sim.runoff().ledger();
+    // The film's water went to the air: the identity of the ledger holds.
+    assert!(
+        (after.given_m3 - ledger.given_m3 - 50.0).abs() < 1e-9,
+        "the pour counts as given: {:?}",
+        after
+    );
+    assert!(
+        after.evaporated_m3 > ledger.evaporated_m3,
+        "the film that gave way counts as evaporated"
+    );
+    let identity = |sim: &Sim| {
+        let l = sim.runoff().ledger();
+        l.given_m3
+            - (sim.runoff().on_grid_m3()
+                + l.soaked_m3
+                + l.percolated_m3
+                + l.evaporated_m3
+                + l.spilled_m3)
+    };
+    assert!(
+        identity(&sim).abs() < 1e-6 * films.max(1.0),
+        "the ledger closes after the pour: {:?}",
+        identity(&sim)
+    );
+
+    // A spring of a cubic metre a second, the rain still falling: its water is taken too,
+    // and spreads as a pond.
+    spring(&mut sim, AT, 1.0);
+    let before = sim.runoff().ledger();
+    let gave_way = most(&mut sim, 20 * TICK_HZ).gave_way;
+    let after = sim.runoff().ledger();
+    let taken = after.given_m3 - before.given_m3;
+    assert!(
+        taken > 19.0,
+        "the spring's water is taken while films hold the layer: {taken} m3 of 20"
+    );
+    let (volume, deepest) = pond_around(&sim, AT, 40.0);
+    println!(
+        "PLACED after 20 s: the spring gave {taken} m3; within 80 m of it stand {volume} m3, \
+         the deepest cell {deepest} m; the most films that gave way in a step: {gave_way}"
+    );
+    assert!(
+        volume > 60.0 && deepest > 0.3,
+        "a pond stands and spreads: {volume} m3, {deepest} m"
+    );
+    assert!(
+        (identity(&sim)).abs() < 1e-3,
+        "the ledger closes: {:?}",
+        identity(&sim)
+    );
+}
+
+#[test]
+fn the_rain_and_the_films_push_no_cell_out() {
+    // The rain alone, on the full layer: no cell gives way at any step, and the visits
+    // are refused as before.
+    let mut sim = full_of_films();
+    let refused = sim.runoff().ledger().refused_m3;
+    let most = most(&mut sim, 30 * RUNOFF_STEP_TICKS as u32);
+    assert_eq!(most.gave_way, 0, "the rain pushes no film out");
+    assert!(
+        sim.runoff().ledger().refused_m3 > refused,
+        "the visits are refused as before"
+    );
+    // A film's own flow makes no cell either: on flat ground every film is level with its
+    // neighbours and nothing runs out of one that holds less than the drawn depth.
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX);
+}
+
+#[test]
+fn at_most_the_named_number_of_cells_give_way_a_step() {
+    // The layer full of films under the rain, then a thousand springs come at once, on
+    // dry ground spread over the map: each needs a cell in the same step, and no step
+    // makes more cells give way than the named number.
+    let mut sim = full_of_films();
+    let cell_m = sim.runoff().cell_m();
+    let held = sim
+        .runoff()
+        .read()
+        .map(|read| read.cell)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut rng = Rng::new(7);
+    let mut placed = 0;
+    while placed < 1000 {
+        let at = [rng.range(-4000.0, 4000.0), rng.range(-4000.0, 4000.0)];
+        let cell = [
+            (at[0] / cell_m).floor() as i64,
+            (at[1] / cell_m).floor() as i64,
+        ];
+        if held.contains(&cell) {
+            continue;
+        }
+        spring(&mut sim, at, 0.5);
+        placed += 1;
+    }
+    let mut most = 0usize;
+    let mut gave = 0usize;
+    let mut worst_step = 0.0_f64;
+    for _ in 0..60 {
+        let from = std::time::Instant::now();
+        sim.step(1);
+        let ms = from.elapsed().as_secs_f64() * 1000.0;
+        let work = sim.runoff().work();
+        most = most.max(work.gave_way);
+        gave += work.gave_way;
+        if work.gave_way == RUNOFF_GIVE_WAY_MAX {
+            worst_step = worst_step.max(ms);
+        }
+    }
+    println!(
+        "PLACED {placed} springs on dry ground while the layer is full: the most cells that \
+         gave way in a step {most} (the named number is {RUNOFF_GIVE_WAY_MAX}), {gave} in 2 s; \
+         the worst of those steps {worst_step:.1} ms"
+    );
+    assert!(most > 0, "springs make films give way");
+    assert!(most <= RUNOFF_GIVE_WAY_MAX, "{most} gave way in a step");
+}
+
+#[test]
+fn nothing_under_the_drawn_depth_left_is_full() {
+    // A layer full of cells that each hold the drawn depth or more: a pour on ground it
+    // holds no cell of is refused, and says why.
+    let mut world = wide(0.0);
+    world.runoff = Some(gamecraft_world::Runoff {
+        // In the order of their index (`[ix, iz]`: west to east, then north to south): 181
+        // columns of 181 and the rest, from [-128, -128].
+        cells: (0..RUNOFF_CELLS_MAX)
+            .map(|i| gamecraft_world::RunoffCell {
+                cell: [i as i64 / 181 - 128, i as i64 % 181 - 128],
+                depth_m: RUNOFF_DRAWN_M,
+                wetness: 0.0,
+            })
+            .collect(),
+        ..gamecraft_world::Runoff::default()
+    });
+    let mut sim = Sim::new(world).unwrap();
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "the films stand");
+    let error = sim
+        .pour_water(AT, 1.0)
+        .expect_err("nothing under the drawn depth is left to give way");
+    println!("PLACED a pour where every cell holds the drawn depth: {error}");
+    assert!(
+        matches!(error, RunoffError::Full(_, true)),
+        "it says that every cell holds drawn water: {error}"
+    );
+    assert!(
+        error.to_string().contains("drawn"),
+        "the error says that every cell holds water deep enough to be drawn: {error}"
+    );
+}
+
+#[test]
+fn the_pond_goes_the_same_way_from_a_snapshot() {
+    // Determinism: the case played twice from a snapshot taken after the pour, with the
+    // spring and the rain on, gives one hash; and the rain's sweep visits as many cells as
+    // before.
+    let mut sim = full_of_films();
+    sim.pour_water(AT, 50.0).unwrap();
+    spring(&mut sim, AT, 1.0);
+    sim.step(5 * TICK_HZ);
+    let kept = sim.clone();
+    let way = |mut sim: Sim| {
+        let mut fold = 0u64;
+        for _ in 0..600 {
+            sim.step(1);
+            fold = (fold.rotate_left(5) ^ sim.state_hash()).wrapping_mul(0x1000_0000_01b3);
+            assert!(sim.tick_work().runoff_visits <= RAIN_VISITS_PER_STEP as u64);
+        }
+        (fold, sim.runoff().ledger().evaporated_m3.to_bits())
+    };
+    let (first, again) = (way(sim), way(kept));
+    println!("PLACED two runs from a snapshot: {first:#x?} and {again:#x?}");
+    assert_eq!(first, again, "the copy goes the same way");
+}
+
+#[test]
+fn a_source_is_never_made_to_give_way() {
+    // The layer full of films under the drawn depth, the rain on, so that it stays full. A
+    // spring comes on a film, then a second on dry ground beside it: the second needs a
+    // cell, and the cell the first feeds never gives way for it.
+    let mut sim = full_of_films();
+    let cell_m = sim.runoff().cell_m();
+    let centre = |cell: [i64; 2]| {
+        [
+            (cell[0] as f64 + 0.5) * cell_m,
+            (cell[1] as f64 + 0.5) * cell_m,
+        ]
+    };
+    let a = sim
+        .runoff()
+        .read()
+        .filter(|read| read.depth_m < RUNOFF_DRAWN_M)
+        .map(|read| read.cell)
+        .find(|cell| {
+            let east = centre([cell[0] + 1, cell[1]]);
+            sim.runoff().read_at(east[0], east[1]).is_none() && (cell[0] + 1) * 4 < 4096
+        })
+        .expect("a film beside dry ground");
+    let (a, b) = (centre(a), centre([a[0] + 1, a[1]]));
+    assert!(
+        sim.runoff().read_at(b[0], b[1]).is_none(),
+        "dry ground beside it"
+    );
+    spring(&mut sim, a, 0.5);
+    sim.step(2 * TICK_HZ);
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "the layer is full");
+    spring(&mut sim, b, 0.5);
+    sim.step(20 * TICK_HZ);
+    let (near_a, deep_a) = pond_around(&sim, a, 0.0);
+    let (near_b, deep_b) = pond_around(&sim, b, 0.0);
+    println!(
+        "PLACED a spring on a film and one on dry ground beside it: the first's cell holds \
+         {near_a} m3 ({deep_a} m), the second's {near_b} m3 ({deep_b} m); the layer holds {} \
+         cells",
+        sim.runoff().len()
+    );
+    assert!(deep_a > RUNOFF_DRAWN_M, "the first spring keeps its cell");
+    assert!(deep_b > RUNOFF_DRAWN_M, "the second spring got a cell");
+    assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "the layer stays full");
+}

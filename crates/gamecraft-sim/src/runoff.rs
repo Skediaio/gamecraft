@@ -25,7 +25,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use gamecraft_math::StateHasher;
-use gamecraft_world::limits::RUNOFF_CELLS_MAX;
+use gamecraft_world::limits::{RUNOFF_CELLS_MAX, RUNOFF_DRAWN_M, RUNOFF_GIVE_WAY_MAX};
 use gamecraft_world::{
     CHEZY_PER_MANNING, EntityId, HeightField, MovedRect, Runoff as Kept, RunoffCell, WaterArea,
     World, surface_at,
@@ -96,8 +96,9 @@ pub enum RunoffError {
     OffTerrain([f64; 2]),
     /// The point lies under the water of an entity: the water component is the truth there.
     UnderWater(EntityId),
-    /// The layer holds its cap of cells.
-    Full(usize),
+    /// The layer holds its cap of cells. `true` when no cell holds less than the drawn
+    /// depth, so that nothing could give way for water that is placed.
+    Full(usize, bool),
     /// The volume is not a positive finite number of cubic metres.
     Volume(f64),
 }
@@ -112,7 +113,13 @@ impl fmt::Display for RunoffError {
             RunoffError::UnderWater(entity) => {
                 write!(f, "the point lies under the water of entity {}", entity.0)
             }
-            RunoffError::Full(cap) => {
+            RunoffError::Full(cap, true) => write!(
+                f,
+                "the layer is full: it keeps at most {cap} cells, and every one holds \
+                 water {RUNOFF_DRAWN_M} m deep or more, which is drawn, so none can give \
+                 way for water that is placed"
+            ),
+            RunoffError::Full(cap, false) => {
                 write!(f, "the layer is full: it keeps at most {cap} cells")
             }
             RunoffError::Volume(v) => write!(f, "the volume {v} is not above 0"),
@@ -132,6 +139,26 @@ enum Given {
     Refused,
 }
 
+/// Why a cell the layer does not hold is needed ([`Runoff::give`]): what may make a cell
+/// give way when the layer is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Need {
+    /// A visit of the rain's sweep. Films do not push out films: at the cap it is refused.
+    Rain,
+    /// Water that was placed: a pour, a source, the document's cells at a take-over. It
+    /// takes the place of the shallowest cell under the drawn depth. (The flow makes its
+    /// cells by itself in the step, and makes room there, without coming through
+    /// [`Runoff::give`].)
+    Placed,
+}
+
+impl Need {
+    /// Whether water of this kind makes a cell give way when the layer is full.
+    fn makes_room(self) -> bool {
+        self == Need::Placed
+    }
+}
+
 /// How far the ground lies under a cell, and what its material does to water, read when the
 /// cell entered the layer and again when a take-over changes the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,6 +176,20 @@ struct Live {
     /// What the step found beside the cell where the layer holds no cell ([`Beside`]):
     /// derived, no part of the state.
     beside: Beside,
+}
+
+/// Water on its way to a cell ([`Runoff::give`]): where, how much, how soaked the ground
+/// under it is, and what needs the cell.
+#[derive(Clone, Copy, Debug)]
+struct Offered {
+    /// The point on the ground plane.
+    at: [f64; 2],
+    /// Cubic metres.
+    volume: f64,
+    /// How soaked the ground under the water is, 0 to 1.
+    wetness: f64,
+    /// Why the cell is needed.
+    need: Need,
 }
 
 /// What lies over one face of a cell, where the layer holds no cell there.
@@ -214,6 +255,10 @@ struct Arrays {
     touched: Vec<[i64; 2]>,
     /// The cells the last step left with neither water nor soak: they left the layer.
     gone: Vec<[i64; 2]>,
+    /// The cells the step gave to, that nothing makes give way in it
+    /// ([`Runoff::make_room`]): in the order of their index. Emptied at the start of every
+    /// step.
+    given: Vec<[i64; 2]>,
     /// The cells the flow of the step makes, as the layer will hold them, without water: a
     /// flux that makes one names its place here ([`FlowTo::Made`]), so that a flux is small.
     fresh: Vec<([i64; 2], Live)>,
@@ -280,6 +325,9 @@ pub struct Work {
     /// or empties one, is gone through once; the cells given to since are looked up one by
     /// one ([`Work::lookups`]) and are no pass.
     pub passes: usize,
+    /// How many cells gave way in the step for water that was placed ([`Runoff::make_room`]):
+    /// a layer that is not full, or one the rain alone fills, makes none.
+    pub gave_way: usize,
 }
 
 /// A cell of the layer as it stands, for a reader.
@@ -379,6 +427,13 @@ pub struct Runoff {
     arrays: Arrays,
     /// The water the layer was given and where it went.
     ledger: Ledger,
+    /// The cells the sources stand on, in the order of their index, as the step last asked
+    /// ([`Runoff::make_room`]); `None` until a step asks. No part of the state.
+    fed: Option<Vec<[i64; 2]>>,
+    /// The cells that can give way in the step, the shallowest first, as far as that is
+    /// not found yet ([`Runoff::find_room`]); `None` until a step asks. No part of the
+    /// state.
+    room: Option<Vec<(f64, [i64; 2])>>,
     /// How many steps it stepped.
     steps: u64,
     /// How many times the ground under a held cell was read again since the layer was made:
@@ -433,6 +488,8 @@ impl Runoff {
             left: Vec::new(),
             arrays: Arrays::default(),
             ledger: Ledger::default(),
+            fed: None,
+            room: None,
             steps: 0,
             rereads: 0,
             revision: 0,
@@ -456,6 +513,8 @@ impl Runoff {
     /// The entities with a `runoff_source`, in id order, with their rates.
     fn sources_of(&mut self, world: &World) {
         self.sources.clear();
+        self.fed = None;
+        self.room = None;
         self.sources.extend(world.entities().filter_map(|entity| {
             entity
                 .runoff_source()
@@ -482,7 +541,10 @@ impl Runoff {
         moved: &[MovedRect],
         since: Option<&[EntityId]>,
     ) {
-        // Another world: its ground, its square and its waters may be others.
+        // Another world: its ground, its square and its waters may be others, and a source
+        // may stand elsewhere or be gone.
+        self.fed = None;
+        self.room = None;
         self.forget_faces();
         let settings = world.runoff.clone().unwrap_or_default();
         if settings.cell_size() != self.cell_m {
@@ -551,7 +613,17 @@ impl Runoff {
         for cell in kept {
             let [x, z] = Kept::centre_of(cell.cell, self.cell_m);
             let volume = cell.depth_m * self.area;
-            match self.give(world, heights, areas, [x, z], volume, cell.wetness) {
+            match self.give(
+                world,
+                heights,
+                areas,
+                Offered {
+                    at: [x, z],
+                    volume,
+                    wetness: cell.wetness,
+                    need: Need::Placed,
+                },
+            ) {
                 Given::Cell | Given::Spilled => self.ledger.given_m3 += volume,
                 Given::Refused => self.ledger.refused_m3 += volume,
             }
@@ -806,18 +878,23 @@ impl Runoff {
     }
 
     /// Gives `volume` of water, with the ground under it `wetness` soaked, to the cell at the
-    /// point `at`: to the cell the layer holds there, else to a new one where the ground is
-    /// and no water stands; off the terrain, under a water or without ground it is spilled;
-    /// at the cap it is refused.
+    /// point `at`, which is needed for `need`: to the cell the layer holds there, else to a
+    /// new one where the ground is and no water stands; off the terrain, under a water or
+    /// without ground it is spilled. At the cap the rain is refused; water that was placed
+    /// makes room ([`Self::make_room`]) or is refused when no cell can give way.
     fn give(
         &mut self,
         world: &World,
         heights: Option<&HeightField>,
         areas: &[WaterArea],
-        at: [f64; 2],
-        volume: f64,
-        wetness: f64,
+        water: Offered,
     ) -> Given {
+        let Offered {
+            at,
+            volume,
+            wetness,
+            need,
+        } = water;
         let [x, z] = at;
         if let Some(cell) = Kept::cell_of(self.cell_m, x, z)
             && let Some(live) = self.cells.get_mut(&cell)
@@ -826,6 +903,7 @@ impl Runoff {
             live.wetness = live.wetness.max(wetness.clamp(0.0, 1.0));
             // The step's arrays hear of it when they are taken again ([`Arrays::touched`]).
             self.arrays.touched.push(cell);
+            self.note_given(cell);
             return Given::Cell;
         }
         // A new cell: the ground must be there, above no water, and there must be room.
@@ -845,7 +923,9 @@ impl Runoff {
             self.ledger.spilled_m3 += volume;
             return Given::Spilled;
         }
-        if self.cells.len() >= RUNOFF_CELLS_MAX {
+        // At the cap the rain is refused; water that was placed makes room, or is refused
+        // where no cell can give way.
+        if self.cells.len() >= RUNOFF_CELLS_MAX && !(need.makes_room() && self.make_room(world)) {
             return Given::Refused;
         }
         let (soak_mps, manning_n) = ground_of(world, heights, cx, cz);
@@ -864,9 +944,127 @@ impl Runoff {
                 beside: Beside::default(),
             },
         );
+        self.note_given(cell);
         self.arrays.kept = false;
         self.revision = self.revision.wrapping_add(1);
         Given::Cell
+    }
+
+    /// Names a cell the step gave to: nothing makes it give way in the step
+    /// ([`Self::make_room`]). Kept in the order of the index, to be found at once.
+    fn note_given(&mut self, cell: [i64; 2]) {
+        if let Err(at) = self.arrays.given.binary_search(&cell) {
+            self.arrays.given.insert(at, cell);
+        }
+    }
+
+    /// Whether a cell could give way for one at `for_cell` now ([`Self::make_room`]):
+    /// a film under the drawn depth that no source stands on and the step did not give to,
+    /// and not that cell itself.
+    fn can_give_way(&mut self, world: &World, for_cell: &[i64; 2]) -> bool {
+        if self.work.gave_way >= RUNOFF_GIVE_WAY_MAX {
+            return false;
+        }
+        self.find_fed_cells(world);
+        let drawn = RUNOFF_DRAWN_M * self.area;
+        let fed = self.fed.as_deref().unwrap_or(&[]);
+        self.cells.iter().any(|(cell, live)| {
+            cell != for_cell
+                && live.volume_m3 < drawn
+                && self.arrays.given.binary_search(cell).is_err()
+                && fed.binary_search(cell).is_err()
+        })
+    }
+
+    /// The cells the sources stand on, in the order of their index, as far as that is not
+    /// known yet ([`Self::fed`]).
+    fn find_fed_cells(&mut self, world: &World) {
+        if self.fed.is_some() {
+            return;
+        }
+        let mut fed: Vec<[i64; 2]> = self
+            .sources
+            .iter()
+            .filter_map(|(id, _)| world.entity(*id))
+            .filter_map(|entity| Kept::cell_of(self.cell_m, entity.position[0], entity.position[2]))
+            .collect();
+        fed.sort_unstable();
+        fed.dedup();
+        self.fed = Some(fed);
+    }
+
+    /// The cells that can give way in the step, the shallowest first ([`Self::make_room`]):
+    /// found in one pass over the cells the first time a step asks, at most
+    /// [`RUNOFF_GIVE_WAY_MAX`] of them, each with what it holds.
+    fn find_room(&mut self, world: &World) {
+        if self.room.is_some() {
+            return;
+        }
+        self.find_fed_cells(world);
+        let fed = self.fed.as_deref().unwrap_or(&[]);
+        let drawn = RUNOFF_DRAWN_M * self.area;
+        // The shallowest so far, the least first; a cell is kept while it is among the
+        // `RUNOFF_GIVE_WAY_MAX` least.
+        let mut room: Vec<(f64, [i64; 2])> = Vec::with_capacity(RUNOFF_GIVE_WAY_MAX + 1);
+        for (cell, live) in &self.cells {
+            let holds = live.volume_m3;
+            if holds >= drawn
+                || self.arrays.given.binary_search(cell).is_ok()
+                || fed.binary_search(cell).is_ok()
+            {
+                continue;
+            }
+            // A full list keeps its last, the shallowest it has, only when this cell
+            // holds more: then it is no candidate.
+            if room.len() == RUNOFF_GIVE_WAY_MAX
+                && room
+                    .last()
+                    .is_some_and(|(most, cell_most)| (*most, *cell_most) <= (holds, *cell))
+            {
+                continue;
+            }
+            let at = room.partition_point(|kept| *kept < (holds, *cell));
+            room.insert(at, (holds, *cell));
+            if room.len() > RUNOFF_GIVE_WAY_MAX {
+                room.pop();
+            }
+        }
+        self.room = Some(room);
+    }
+
+    /// Makes room for a cell in a layer that is full: the cell that holds the least water
+    /// under the drawn depth gives way, ties to the lower index, and its water goes to the
+    /// air in the ledger: what stood on it and what its soil held (the ground dries with
+    /// it), both counted as evaporated, so the ledger closes. Never the cell that a source
+    /// stands on, nor one the step gave to. The candidates are found in one pass over the
+    /// cells a step ([`Self::find_room`]); at most [`RUNOFF_GIVE_WAY_MAX`] give way in a
+    /// step. Whether a cell gave way.
+    fn make_room(&mut self, world: &World) -> bool {
+        if self.work.gave_way >= RUNOFF_GIVE_WAY_MAX {
+            return false;
+        }
+        self.find_room(world);
+        let Some(room) = self.room.as_mut() else {
+            return false;
+        };
+        while let Some((_, cell)) = room.first().copied() {
+            // A cell the step gave to since the candidates were found keeps its place.
+            if self.arrays.given.binary_search(&cell).is_ok() || !self.cells.contains_key(&cell) {
+                room.remove(0);
+                continue;
+            }
+            let Some(live) = self.cells.remove(&cell) else {
+                room.remove(0);
+                continue;
+            };
+            self.ledger.evaporated_m3 += live.volume_m3 + live.wetness * self.store_m * self.area;
+            self.work.gave_way += 1;
+            self.arrays.kept = false;
+            self.revision = self.revision.wrapping_add(1);
+            room.remove(0);
+            return true;
+        }
+        false
     }
 
     /// Puts `volume_m3` of water on the ground at the point `at` at once ([`water.pour`]).
@@ -903,10 +1101,15 @@ impl Runoff {
         {
             return Err(RunoffError::UnderWater(surface.area.entity));
         }
-        if !self.cells.contains_key(&cell) && self.cells.len() >= RUNOFF_CELLS_MAX {
-            return Err(RunoffError::Full(RUNOFF_CELLS_MAX));
+        // Water that is placed makes room in a full layer ([`Self::make_room`]); where no
+        // cell can give way the pour is refused, and the error says why.
+        let full = !self.cells.contains_key(&cell) && self.cells.len() >= RUNOFF_CELLS_MAX;
+        if full && !self.can_give_way(world, &cell) {
+            let drawn = RUNOFF_DRAWN_M * self.area;
+            let all_drawn = self.cells.values().all(|live| live.volume_m3 >= drawn);
+            return Err(RunoffError::Full(RUNOFF_CELLS_MAX, all_drawn));
         }
-        self.offer(world, Some(heights), areas, at, volume_m3);
+        self.offer(world, Some(heights), areas, at, volume_m3, Need::Placed);
         Ok(())
     }
 
@@ -915,6 +1118,9 @@ impl Runoff {
     pub fn step(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
         self.steps = self.steps.saturating_add(1);
         self.work = Work::default();
+        self.arrays.given.clear();
+        self.fed = None;
+        self.room = None;
         let dt = RUNOFF_STEP_DT;
         let (area, cell_m, half_m) = (self.area, self.cell_m, self.half_m);
         let env = &world.environment;
@@ -935,7 +1141,7 @@ impl Runoff {
             })
             .collect();
         for ([x, z], volume) in gives {
-            changed |= self.offer(world, heights, areas, [x, z], volume);
+            changed |= self.offer(world, heights, areas, [x, z], volume, Need::Placed);
         }
 
         // 2. The rain: on at most `RAIN_VISITS_PER_STEP` cells a step, in the order of the
@@ -992,7 +1198,7 @@ impl Runoff {
                     changed = true;
                     continue;
                 }
-                changed |= self.offer(world, heights, areas, [cx, cz], per_visit);
+                changed |= self.offer(world, heights, areas, [cx, cz], per_visit, Need::Rain);
             }
         }
         profile::mark("runoff: sources and rain");
@@ -1145,7 +1351,14 @@ impl Runoff {
                 // is looked at once, to know whether it is a drop, and a drop spills as ever.
                 let other = [cell[0].saturating_add(dx), cell[1].saturating_add(dz)];
                 let known = faces_a.0.get(face).copied().unwrap_or_default();
-                let full = held.saturating_add(new_cells) >= RUNOFF_CELLS_MAX;
+                // The layer being full, water deep enough to be drawn still spreads: its
+                // new cell takes the place of a film, when there is one to give way
+                // ([`Work::gave_way`]); the flow out of a thinner cell is refused, as the
+                // rain is ([`Need::Flow`]).
+                let room = RUNOFF_CELLS_MAX.saturating_sub(held);
+                let full = new_cells >= room
+                    && !(depth_a >= RUNOFF_DRAWN_M
+                        && new_cells < room.saturating_add(RUNOFF_GIVE_WAY_MAX));
                 if full && matches!(known, Face::Ground(_)) {
                     continue;
                 }
@@ -1251,6 +1464,58 @@ impl Runoff {
         for (live, still) in arrays.lives.iter_mut().zip(&left) {
             live.volume_m3 = *still;
         }
+        // The cells the flow makes over what the layer has room for take the place of
+        // films ([`Runoff::make_room`]): the shallowest under the drawn depth give way,
+        // one for each cell, in the order the cells are made. Only a cell that receives
+        // the drawn depth or more in the step may: a puddle spreading shows where it goes,
+        // and a film smearing into its neighbours by micrometres does not push a puddle's
+        // film out for nothing. Where no film is left to give way, or the cell would hold
+        // too little, the cell is not made: its face carries nothing after all, and what it
+        // would have taken goes back to the cell that would have given it, before any
+        // transfer is made.
+        let room = RUNOFF_CELLS_MAX.saturating_sub(held);
+        if arrays.fresh.len() > room {
+            let drawn = RUNOFF_DRAWN_M * area;
+            // What each cell the flow would make receives, in one pass over the fluxes.
+            let mut receives: Vec<([i64; 2], f64)> =
+                arrays.fresh.iter().map(|(cell, _)| (*cell, 0.0)).collect();
+            receives.sort_unstable_by_key(|(cell, _)| *cell);
+            receives.dedup_by(|a, b| a.0 == b.0);
+            for flux in &fluxes {
+                if let FlowTo::Made(at) = flux.to
+                    && let Some((to, _)) = arrays.fresh.get(at)
+                    && let Ok(index) = receives.binary_search_by(|(c, _)| c.cmp(to))
+                    && let Some((_, gets)) = receives.get_mut(index)
+                {
+                    *gets += flux.volume_m3;
+                }
+            }
+            let mut unmade: Vec<[i64; 2]> = Vec::new();
+            for (cell, gets) in &receives {
+                if *gets >= drawn && self.make_room(world) {
+                    continue;
+                }
+                unmade.push(*cell);
+            }
+            // The fluxes that would have made a cell that is not made carry nothing.
+            if !unmade.is_empty() {
+                for flux in &mut fluxes {
+                    if let FlowTo::Made(at) = flux.to
+                        && let Some((to, _)) = arrays.fresh.get(at)
+                        && unmade.binary_search(to).is_ok()
+                        && flux.volume_m3 > 0.0
+                        && let Some(giver) = left.get_mut(flux.from)
+                    {
+                        *giver += flux.volume_m3;
+                        flux.volume_m3 = 0.0;
+                        self.work.fluxes = self.work.fluxes.saturating_sub(1);
+                    }
+                }
+                for (live, still) in arrays.lives.iter_mut().zip(&left) {
+                    live.volume_m3 = *still;
+                }
+            }
+        }
         // Then every transfer is made, in the order it was found: what was taken is given,
         // or spilt. The cells the step makes are few, and are found by their index.
         let mut spilled = 0.0;
@@ -1351,6 +1616,9 @@ impl Runoff {
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
+        // What was given in the step protects its cells no longer: a pour between steps
+        // makes room among all the films.
+        self.arrays.given.clear();
         profile::mark("runoff: the empty cells leave");
     }
 
@@ -1364,8 +1632,19 @@ impl Runoff {
         areas: &[WaterArea],
         at: [f64; 2],
         volume: f64,
+        need: Need,
     ) -> bool {
-        match self.give(world, heights, areas, at, volume, 0.0) {
+        match self.give(
+            world,
+            heights,
+            areas,
+            Offered {
+                at,
+                volume,
+                wetness: 0.0,
+                need,
+            },
+        ) {
             Given::Cell | Given::Spilled => {
                 self.ledger.given_m3 += volume;
                 true
@@ -2228,6 +2507,7 @@ mod tests {
                 probes: 0,
                 flowed: 0,
                 passes: 0,
+                gave_way: 0,
             }
         );
         assert_eq!(

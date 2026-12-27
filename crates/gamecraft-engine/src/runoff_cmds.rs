@@ -64,8 +64,10 @@ fn pour_spec() -> CommandSpec {
          water layer there and runs from where it stands. Where nobody plays it is written \
          into the document's `runoff.cells`, as water standing there; while the world plays \
          the running world's layer takes it at once and the document keeps no cell (the game \
-         master's move). Off the terrain, or where a `water` component's water stands, nothing \
-         is given: an error names what is wrong.",
+         master's move). While the world plays and the layer is full, the pour takes the \
+         place of the cell that holds the least water under the drawn depth: the film's water \
+         goes to the air. Off the terrain, or where a `water` component's water stands, \
+         nothing is given: an error names what is wrong.",
         vec![
             param(
                 "at",
@@ -154,7 +156,8 @@ fn pour(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         if runoff.cells.len() >= RUNOFF_CELLS_MAX {
             return Err(bad(format!(
                 "the document holds {} cells of water, the most it keeps ({RUNOFF_CELLS_MAX}): \
-                 pour where a cell is, or set a greater `cell_m` with runoff.set",
+                 pour where a cell is, set a greater `cell_m` with runoff.set, or play the \
+                 world, where the layer makes room for a pour",
                 runoff.cells.len()
             )));
         }

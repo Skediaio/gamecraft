@@ -407,6 +407,16 @@ pub const RUNOFF_DEPTH_MAX_M: f64 = 50.0;
 /// Most cells the runoff layer keeps (`docs/design/run-water.md`, *The grid and its caps*): a
 /// square of 724 m at 4 m. Past it a new cell is refused.
 pub const RUNOFF_CELLS_MAX: usize = 32_768;
+/// From what depth a cell of the water layer is water to the eye and not a wet ground,
+/// metres: the renderer draws a cell from here (`gamecraft-render`, `runoff::DRAW_AT_M`),
+/// and the layer, when it is full, lets water that is placed take the place of a cell that
+/// holds less (`docs/design/run-water.md`, *The grid and its caps*). The simulation may not
+/// depend on the renderer, so the number is the world's.
+pub const RUNOFF_DRAWN_M: f64 = 0.005;
+/// Most cells of the water layer that give way for placed water in one step, when the
+/// layer is full ([`crate::Runoff`], `docs/design/run-water.md`, *The grid and its caps*):
+/// the bound on the work of making room.
+pub const RUNOFF_GIVE_WAY_MAX: usize = 256;
 /// Deepest the rain may fall per second at `rain` 1, metres: 3.6 m an hour, past any cloudburst.
 pub const RUNOFF_RAIN_MAX_M_PER_S: f64 = 1.0e-3;
 /// Fastest standing water may dry, metres a second: a millimetre a second empties a puddle in

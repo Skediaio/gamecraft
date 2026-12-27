@@ -189,6 +189,11 @@ fn a_full_layer_of_films_is_counted_and_timed() {
     stages::say(&stages, stepping.len());
     let ms: Vec<f64> = stepping.iter().map(|step| step.ms).collect();
     println!(
+        "COUNT under rain the most cells that gave way in a step for water that was placed or \
+         spread: {}",
+        utmost(&stepping).gave_way
+    );
+    println!(
         "TIME under rain, {} steps of the layer: {}; the ticks between them, {}; {}",
         stepping.len(),
         spread(&ms),
