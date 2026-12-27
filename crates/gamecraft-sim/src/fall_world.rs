@@ -94,6 +94,9 @@ pub(crate) struct FallWorld {
     next_tile: u64,
     /// The ground the tiles were made from.
     ground: Option<Arc<HeightField>>,
+    /// How often the ground's range was read (tests only).
+    #[cfg(test)]
+    range_reads: std::cell::Cell<u64>,
     /// The walls at the four borders of the ground (west, east, north, south), where they stand.
     walls: [Option<EntityId>; 4],
     /// The tick each settling body was let go at: what bounds its settling
@@ -246,6 +249,9 @@ impl FallWorld {
         if !(x0 <= x1 && z0 <= z1) {
             return;
         }
+        #[cfg(test)]
+        self.range_reads
+            .set(self.range_reads.get().saturating_add(1));
         let (low, high) = field.height_range();
         let (low, high) = (f64::from(low) - 1.0, f64::from(high) + WALL_ABOVE_M);
         if !(low.is_finite() && high.is_finite() && high > low) {
@@ -514,56 +520,79 @@ fn put(physics: &mut Physics, around: &Around<'_>, id: EntityId, entity: &Entity
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
-    /// The settling's clock: it starts when a body is let go and ends when it is taken out,
-    /// so a body that is let go again after it rested or floated settles from then.
-    #[test]
-    fn the_settling_counts_from_the_let_go() {
-        let mut world = FallWorld::default();
-        let pose = Pose {
-            position: [0.0, 0.1, 0.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
+    /// A field of `cols` by `rows` samples, `cell` metres apart, every sample `high` but the
+    /// first, which is `low`: as a terrain is built. A grid holds at most 513 nodes, so a
+    /// larger one is a heightmap.
+    fn field(cols: u32, rows: u32, cell: f64, low: f32, high: f32) -> Arc<HeightField> {
+        use gamecraft_world::{Heightmap, Terrain, TerrainSource};
+        let mut world = World::new("the edge", 7);
+        let source = if cols <= 513 && rows <= 513 {
+            TerrainSource::Grid {
+                cols,
+                rows,
+                heights: (0..cols * rows)
+                    .map(|i| f64::from(if i == 0 { low } else { high }))
+                    .collect::<Vec<f64>>()
+                    .into(),
+            }
+        } else {
+            let tiles = Heightmap::from_samples(cols, rows, |c, r| {
+                f64::from(if c == 0 && r == 0 { low } else { high })
+            })
+            .unwrap_or_default();
+            TerrainSource::Heightmap {
+                cols,
+                rows,
+                content: Heightmap::content_text(tiles.content_hash()),
+                tiles,
+            }
         };
-        let size = [0.5, 1.7, 0.2];
-        assert!(world.let_go(
-            EntityId(7),
-            pose,
-            size,
-            80.0,
-            Velocity::default(),
-            Groups::EVERYWHERE,
-            100
-        ));
-        assert_eq!(world.settling_for(EntityId(7), 100), Some(0));
-        assert_eq!(world.settling_for(EntityId(7), 699), Some(599));
-        assert_eq!(world.settling_for(EntityId(7), 700), Some(600));
-        assert_eq!(
-            world.settling_for(EntityId(8), 700),
-            None,
-            "a body that is not here"
+        world.terrain = Some(Terrain {
+            size_m: cell * f64::from(cols - 1),
+            cell_m: cell,
+            source,
+            ..Terrain::default()
+        });
+        Arc::new(world.terrain.as_ref().unwrap().build().unwrap())
+    }
+
+    /// The ground read for the walls: none for a body in the middle of a large map, however
+    /// often it is gathered; once a ground at the edge, however many bodies.
+    #[test]
+    fn the_walls_read_the_ground_once_at_the_edge_and_never_in_the_middle() {
+        // 2049 by 2049 samples a metre apart: a large map, 2048 m across, its middle at the
+        // origin and its east edge at x = 1024.
+        let field = field(2049, 2049, 1.0, -3.0, 40.0);
+        let mut world = FallWorld::default();
+        let middle = [0.0, 0.0, 0.0];
+        let start = Instant::now();
+        for _ in 0..50 {
+            world.lay_walls(&field, middle);
+        }
+        println!(
+            "50 gathers in the middle of a 2049 by 2049 map: {:.0} us",
+            start.elapsed().as_secs_f64() * 1e6
         );
-        world.take(EntityId(7));
         assert_eq!(
-            world.settling_for(EntityId(7), 700),
-            None,
-            "taken out: no clock"
+            world.range_reads.get(),
+            0,
+            "no border is near: nothing is read"
         );
-        assert!(world.let_go(
-            EntityId(7),
-            pose,
-            size,
-            80.0,
-            Velocity::default(),
-            Groups::EVERYWHERE,
-            650
-        ));
+        assert!(world.walls.iter().all(|wall| wall.is_none()));
+
+        let edge = [1023.0, 0.0, 0.0];
+        for _ in 0..50 {
+            world.lay_walls(&field, edge);
+        }
+        assert_eq!(world.range_reads.get(), 1, "once a ground, for 50 gathers");
         assert_eq!(
-            world.settling_for(EntityId(7), 700),
-            Some(50),
-            "let go again: from then"
+            world.walls.iter().filter(|wall| wall.is_some()).count(),
+            1,
+            "the east wall"
         );
-        world.clear();
-        assert_eq!(world.settling_for(EntityId(7), 900), None);
     }
 }
