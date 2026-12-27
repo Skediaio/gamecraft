@@ -5,7 +5,10 @@
 //! nothing cancels a run of the gate the release pipeline calls, and a job that tests the
 //! window on its own builds the command line its relay tests start.
 
+use crate::gate_proof::InCi;
 use crate::gpu_tests::SHARD_COUNT;
+use crate::workflow_expr::{Run, job_runs};
+use std::collections::{BTreeMap, BTreeSet};
 
 const CI: &str = include_str!("../../.github/workflows/ci.yml");
 const RELEASE: &str = include_str!("../../.github/workflows/release.yml");
@@ -43,15 +46,16 @@ fn block_of<'a>(workflow: &'a str, indent: usize, key: &str) -> Option<&'a str> 
     Some(&rest[..end])
 }
 
-/// Every job of ci.yml: the two a pull request runs, then those of the full gate.
-const JOBS: [&str; 8] = [
+/// Every job of ci.yml: the two a pull request runs, then those of the full gate. The window's
+/// sound (`native-audio`) is a job of release.yml since 2026-12-27: a proof of the gate stands
+/// in for this workflow, never for that job.
+const JOBS: [&str; 7] = [
     "quick",
     "quick-tests",
     "check",
     "gpu-build",
     "gpu-tests",
     "wasm-hash",
-    "native-audio",
     "deny",
 ];
 
@@ -74,10 +78,11 @@ fn keys(block: &str, indent: usize) -> Vec<&str> {
         .collect()
 }
 
-/// A job's own `if:`, `None` when it has none: the line indented by four spaces. A step's `if:`
-/// is deeper, and says when the step runs, not the job.
-fn condition(job: &str) -> Option<&str> {
-    job.lines().find_map(|line| line.strip_prefix("    if: "))
+/// A job's own `if:`, `None` when it has none: the line indented by four spaces, as GitHub
+/// reads it (a condition folded over several lines is joined, and its `${{ }}` goes). A
+/// step's `if:` is deeper, and says when the step runs, not the job.
+fn condition(job: &str) -> Option<String> {
+    condition_of(job)
 }
 
 /// The jobs a job's `needs: [a, b]` names.
@@ -137,7 +142,15 @@ fn a_release_publishes_only_after_the_gate_and_the_page_s_check() {
     publish.sort();
     assert_eq!(
         publish,
-        ["build", "build-windows", "export-games", "gate", "page"]
+        [
+            "build",
+            "build-windows",
+            "export-games",
+            "gate",
+            "native-audio",
+            "page",
+            "proof"
+        ]
     );
     // Beside the gate: the binaries need the verified tag only, the Linux ones and the
     // Windows zips both; the games need both, since the sums cover both.
@@ -146,7 +159,10 @@ fn a_release_publishes_only_after_the_gate_and_the_page_s_check() {
     let mut games = needs(block(RELEASE, 2, "export-games"));
     games.sort();
     assert_eq!(games, ["build", "build-windows"]);
-    assert_eq!(needs(block(RELEASE, 2, "gate")), ["verify"]);
+    let mut gate = needs(block(RELEASE, 2, "gate"));
+    gate.sort();
+    assert_eq!(gate, ["proof", "verify"]);
+    assert_eq!(needs(block(RELEASE, 2, "proof")), ["verify"]);
     assert_eq!(needs(block(RELEASE, 2, "page")), ["export-games"]);
     // The gate is the ci workflow, on the tag verify checked, without build caches.
     let gate = block(RELEASE, 2, "gate");
@@ -161,29 +177,43 @@ fn a_release_publishes_only_after_the_gate_and_the_page_s_check() {
         );
     }
     // A job with `needs` runs when they succeeded, unless its `if` says always, also on failure
-    // or on cancellation: publish says none of them.
-    let publish = block(RELEASE, 2, "publish");
-    for condition in ["always()", "!cancelled()", "failure()", "cancelled()"] {
+    // or on cancellation: publish says none of those. `!cancelled()` it does say, and must: a
+    // skipped need (the gate, when a proof stood in) would skip it otherwise (the scenario test
+    // reads its text under every run).
+    let publish = block(RELEASE, 2, "publish").replace("!cancelled()", "");
+    for condition in ["always()", "failure()", "cancelled()"] {
         assert!(
             !publish.contains(condition),
             "publish runs on `{condition}`"
         );
     }
     // A job skipped by its own `if` would let publish wait for nothing.
+    // `gate` and `native-audio` have a condition, and it is never one of these: the proof
+    // decides whether the gate runs, and a cancellation stops both (the scenario test reads
+    // their text).
     for job in [
         "verify",
-        "gate",
+        "proof",
         "build",
         "build-windows",
         "export-games",
         "page",
     ] {
-        assert_eq!(condition(block(RELEASE, 2, job)), None, "{job}");
+        assert!(condition(block(RELEASE, 2, job)).is_none(), "{job}");
+    }
+    for job in ["gate", "native-audio"] {
+        let text = condition(block(RELEASE, 2, job)).unwrap_or_default();
+        assert!(
+            text.starts_with("!cancelled()") && !text.contains("always()"),
+            "{job}: {text}"
+        );
     }
     // Only publish writes to the repository.
     for job in [
         "verify",
+        "proof",
         "gate",
+        "native-audio",
         "build",
         "build-windows",
         "export-games",
@@ -401,7 +431,7 @@ fn only_the_quick_jobs_run_on_a_pull_request() {
             "github.event_name != 'pull_request'"
         };
         assert_eq!(
-            condition(job),
+            condition(job).as_deref(),
             Some(expected),
             "ci.yml: `{name}` does not run on `{expected}` only:\n{job}"
         );
@@ -551,29 +581,29 @@ const CLI_BUILD: &str = "cargo build --locked -p gamecraft-cli";
 fn builds_the_cli_before(job: &str, job_name: &str, after: &str) {
     let Some(build_at) = job.find(CLI_BUILD) else {
         panic!(
-            "ci.yml: {job_name} does not build the command line (`{CLI_BUILD}`) before `{after}`:\n{job}"
+            "{job_name} does not build the command line (`{CLI_BUILD}`) before `{after}`:\n{job}"
         );
     };
     let Some(after_at) = job.find(after) else {
-        panic!("ci.yml: {job_name} does not run `{after}`:\n{job}");
+        panic!("{job_name} does not run `{after}`:\n{job}");
     };
     assert!(
         build_at < after_at,
-        "ci.yml: {job_name} runs `{after}` before it builds the command line:\n{job}"
+        "{job_name} runs `{after}` before it builds the command line:\n{job}"
     );
 }
 
 /// Every job that may test the window on its own builds the command line first (showcase.42's
-/// release gate, 2026-12-20): `native-audio`, always, and `quick-tests` when the window is
-/// among the crates the pull request changes (its list is one `-p <crate>` a changed crate, each
-/// followed by a space, so `-p gamecraft ` names the window and never `gamecraft-cli`). No
-/// other job names the window's tests without the workspace, and the release workflow tests
-/// nothing: a job that would is added here.
+/// release gate, 2026-12-20): `native-audio` of release.yml, always, and `quick-tests` when the
+/// window is among the crates the pull request changes (its list is one `-p <crate>` a changed
+/// crate, each followed by a space, so `-p gamecraft ` names the window and never
+/// `gamecraft-cli`). No other job names the window's tests without the workspace: a job that
+/// would is added here.
 #[test]
 fn a_job_that_tests_the_window_on_its_own_builds_the_command_line_first() {
     builds_the_cli_before(
-        block(CI, 2, "native-audio"),
-        "native-audio",
+        block(RELEASE, 2, "native-audio"),
+        "release.yml: native-audio",
         "cargo test -p gamecraft --features native-audio",
     );
     let quick = block(CI, 2, "quick-tests");
@@ -597,19 +627,574 @@ fn a_job_that_tests_the_window_on_its_own_builds_the_command_line_first() {
         "quick-tests",
         "cargo test --no-fail-fast ${{ steps.crates.outputs.pkgs }}",
     );
-    // The window's tests alone are named once, by `native-audio`; nowhere else.
+    // The window's tests alone are named once, by `native-audio`; nowhere else, in either file.
+    for (name, text) in [("ci.yml", CI), ("release.yml", RELEASE)] {
+        assert_eq!(
+            text.matches("cargo test -p gamecraft ").count(),
+            usize::from(name == "release.yml"),
+            "{name}: another job runs `cargo test -p gamecraft` alone: give it the command \
+             line's build first, and say so in this test"
+        );
+    }
+    // The release workflow tests the window's sound, and nothing else.
     assert_eq!(
-        CI.matches("cargo test -p gamecraft ").count(),
+        RELEASE.matches("cargo test").count(),
         1,
-        "ci.yml: another job runs `cargo test -p gamecraft` alone: give it the command line's \
-         build first, and say so in this test"
-    );
-    assert!(
-        !RELEASE.contains("cargo test"),
-        "release.yml runs tests: {}",
+        "release.yml runs other tests than the window's sound: {}",
         RELEASE
             .lines()
-            .find(|line| line.contains("cargo test"))
-            .unwrap_or("")
+            .filter(|line| line.contains("cargo test"))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
+    // That job always runs: it needs the verified tag, and is skipped by no proof.
+    let sound = block(RELEASE, 2, "native-audio");
+    assert_eq!(
+        condition(sound).as_deref(),
+        Some("!cancelled() && needs.verify.result == 'success'")
+    );
+    assert_eq!(needs(sound), ["verify"]);
+    // And publish needs it.
+    assert!(needs(block(RELEASE, 2, "publish")).contains(&"native-audio"));
+}
+
+/// The `if:` of a job as GitHub reads it: a one-line condition as it stands, and one folded over
+/// several lines (`>-`) with its lines joined by a space, as YAML folds them. The optional
+/// `${{ }}` around it goes.
+fn condition_of(job: &str) -> Option<String> {
+    let mut lines = job.lines();
+    let line = lines.find(|line| line.starts_with("    if: "))?;
+    let rest = line.strip_prefix("    if: ")?.trim();
+    let unfold = |text: &str| {
+        text.trim()
+            .strip_prefix("${{")
+            .and_then(|text| text.strip_suffix("}}"))
+            .unwrap_or(text)
+            .trim()
+            .to_owned()
+    };
+    if !matches!(rest, ">" | ">-" | "|" | "|-") {
+        return Some(unfold(rest));
+    }
+    let mut parts = Vec::new();
+    for line in lines {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim().is_empty() || indent < 6 {
+            break;
+        }
+        parts.push(line.trim());
+    }
+    Some(unfold(&parts.join(" ")))
+}
+
+const OK: &str = "success";
+const FAILED: &str = "failure";
+const SKIPPED: &str = "skipped";
+
+/// A run of the release as its jobs before `publish` ended, and what `gate` and `publish` must
+/// do in it. `good` is what `proof` wrote to its output: `None` when the job ended before it
+/// wrote, as a job that failed on its fetch does.
+struct Scenario<'a> {
+    name: &'a str,
+    cancelled: bool,
+    /// `inputs.dry_run` of a run started by hand; `None` for a pushed tag.
+    dry_run: Option<bool>,
+    results: &'a [(&'a str, &'a str)],
+    good: Option<&'a str>,
+    gate_runs: bool,
+    publish_runs: bool,
+}
+
+fn scenarios() -> Vec<Scenario<'static>> {
+    const BUILT: [(&str, &str); 4] = [
+        ("build", OK),
+        ("build-windows", OK),
+        ("export-games", OK),
+        ("page", OK),
+    ];
+    let mut all = Vec::new();
+    for dry_run in [None, Some(true), Some(false)] {
+        all.push(Scenario {
+            name: "a good proof stands in: the gate is skipped and the release is published",
+            cancelled: false,
+            dry_run,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", SKIPPED),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("true"),
+            gate_runs: false,
+            publish_runs: dry_run != Some(true),
+        });
+    }
+    all.extend([
+        Scenario {
+            name: "no proof on the remote: the gate runs in full and the release is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", OK),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("false"),
+            gate_runs: true,
+            publish_runs: true,
+        },
+        Scenario {
+            name: "the proof job itself failed (a ref it could not read): the gate runs in full",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", FAILED),
+                ("gate", OK),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: None,
+            gate_runs: true,
+            publish_runs: true,
+        },
+        Scenario {
+            name: "the gate ran, for want of a good proof, and failed: nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", FAILED),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("false"),
+            gate_runs: true,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "the gate ran and the run was cancelled: nothing is published",
+            cancelled: true,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", "cancelled"),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("false"),
+            gate_runs: false,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "a good proof but a build failed: nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", SKIPPED),
+                ("build", FAILED),
+                ("build-windows", OK),
+                ("export-games", SKIPPED),
+                ("page", SKIPPED),
+            ],
+            good: Some("true"),
+            gate_runs: false,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "a good proof but the page's check failed: nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", SKIPPED),
+                ("build", OK),
+                ("build-windows", OK),
+                ("export-games", OK),
+                ("page", FAILED),
+            ],
+            good: Some("true"),
+            gate_runs: false,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "the tag was not verified: no proof, no gate, nothing built, nothing published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", FAILED),
+                ("proof", SKIPPED),
+                ("gate", SKIPPED),
+                ("build", SKIPPED),
+                ("build-windows", SKIPPED),
+                ("export-games", SKIPPED),
+                ("page", SKIPPED),
+            ],
+            good: None,
+            gate_runs: false,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "neither a good proof nor a passed gate: nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", FAILED),
+                ("gate", FAILED),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: None,
+            gate_runs: true,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "the gate skipped on a proof that is not good, which cannot happen: still \
+                   nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", SKIPPED),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("false"),
+            // Were it to happen, the gate's own condition would have run it; publish says no
+            // whatever the gate did.
+            gate_runs: true,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "a good proof but the window's sound failed: nothing is published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", SKIPPED),
+                ("native-audio", FAILED),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("true"),
+            gate_runs: false,
+            publish_runs: false,
+        },
+        Scenario {
+            name: "a good proof, and the gate's result a success all the same (a rerun): published",
+            cancelled: false,
+            dry_run: None,
+            results: &[
+                ("verify", OK),
+                ("proof", OK),
+                ("gate", OK),
+                BUILT[0],
+                BUILT[1],
+                BUILT[2],
+                BUILT[3],
+            ],
+            good: Some("true"),
+            gate_runs: false,
+            publish_runs: true,
+        },
+    ]);
+    all
+}
+
+/// release.yml, decided as GitHub decides it, under every run a release can be: `gate` runs
+/// when no good proof stood for the tree, and `publish` demands "the proof is good or the gate
+/// succeeded" and every build, the games and the page's check, and never runs on a gate that
+/// failed or was cancelled (docs/releasing.md, *The gate proof*). GitHub's rules make it
+/// intricate: a job with `needs` runs when they all succeeded and is skipped when one is
+/// skipped, unless its `if` names a status function and asks for the rest itself; so `gate` and
+/// `publish` name `!cancelled()` and every job they need, and this test evaluates exactly the
+/// text of the file.
+#[test]
+fn the_release_publishes_on_a_good_proof_or_a_passed_gate_and_never_otherwise() {
+    let gate = block(RELEASE, 2, "gate");
+    let publish = block(RELEASE, 2, "publish");
+    let gate_if = condition_of(gate);
+    let publish_if = condition_of(publish);
+    assert!(
+        gate_if.is_some(),
+        "release.yml: `gate` has no `if`, so it always runs, a good proof or not:\n{gate}"
+    );
+    assert!(
+        publish_if.is_some(),
+        "release.yml: `publish` has no `if`:\n{publish}"
+    );
+    for scenario in scenarios() {
+        // The window's sound is a job of every release: it passed, unless the scenario says
+        // it failed (`sound`).
+        let mut results: BTreeMap<&str, &str> = scenario.results.iter().copied().collect();
+        results.entry("native-audio").or_insert(OK);
+        let run = Run {
+            event: if scenario.dry_run.is_some() {
+                "workflow_dispatch"
+            } else {
+                "push"
+            },
+            dry_run: scenario.dry_run,
+            cancelled: scenario.cancelled,
+            results,
+            outputs: scenario
+                .good
+                .map(|good| vec![(("proof", "good"), good)])
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        };
+        let gate_runs = job_runs(gate_if.as_deref(), &run);
+        let publish_runs = job_runs(publish_if.as_deref(), &run);
+        assert_eq!(
+            (
+                gate_runs.clone().unwrap_or(false),
+                publish_runs.clone().unwrap_or(false)
+            ),
+            (scenario.gate_runs, scenario.publish_runs),
+            "{}:\n  gate: {:?}\n  publish: {:?}",
+            scenario.name,
+            gate_if,
+            publish_if
+        );
+        assert!(
+            gate_runs.is_ok() && publish_runs.is_ok(),
+            "{}",
+            scenario.name
+        );
+    }
+    // The conditions say so themselves, in so many words.
+    let gate_if = gate_if.unwrap_or_default();
+    let publish_if = publish_if.unwrap_or_default();
+    for part in [
+        "!cancelled()",
+        "needs.verify.result == 'success'",
+        "needs.proof.outputs.good != 'true'",
+    ] {
+        assert!(
+            gate_if.contains(part),
+            "release.yml: `gate` runs on `{gate_if}`, which does not say `{part}`"
+        );
+    }
+    for part in [
+        "!cancelled()",
+        "needs.native-audio.result == 'success'",
+        "needs.build.result == 'success'",
+        "needs.build-windows.result == 'success'",
+        "needs.export-games.result == 'success'",
+        "needs.page.result == 'success'",
+        "needs.gate.result == 'success'",
+        "needs.proof.result == 'success'",
+        "needs.proof.outputs.good == 'true'",
+    ] {
+        assert!(
+            publish_if.contains(part),
+            "release.yml: `publish` runs on `{publish_if}`, which does not demand `{part}`"
+        );
+    }
+    assert!(!publish_if.contains("always()"), "{publish_if}");
+    assert!(!gate_if.contains("always()"), "{gate_if}");
+}
+
+/// The `run:` lines of a job's steps that are commands of the gate: those of cargo and of the
+/// xtask beside the picture binaries (the `- run: cargo ...` and `- run: ./gpu-artifacts/xtask
+/// ...` lines), in their order. A `run:` that is neither (the adapter's packages, the unpacking
+/// of the pictures) is the runner's, and an `env:` block under a line is not a step.
+fn gate_runs(job: &str) -> Vec<&str> {
+    job.lines()
+        .filter_map(|line| line.trim_start().strip_prefix("- run: "))
+        .filter(|run| run.starts_with("cargo ") || run.starts_with("./gpu-artifacts/xtask "))
+        .collect()
+}
+
+/// The `env:` block of the step whose `run:` line is `run`, as `KEY=value`: the step's own
+/// environment, which the proof repeats.
+fn env_of(job: &str, run: &str) -> Vec<String> {
+    let line = format!("- run: {run}\n");
+    let Some(at) = job.find(&line) else {
+        return Vec::new();
+    };
+    let rest = &job[at + line.len()..];
+    let mut env = Vec::new();
+    let mut in_env = false;
+    for line in rest.lines() {
+        let indent = line.len() - line.trim_start().len();
+        if line.trim() == "env:" && indent == 8 {
+            in_env = true;
+            continue;
+        }
+        if !in_env {
+            continue;
+        }
+        // The variables of the block are indented by ten, comments beside them; the first
+        // line of another indentation ends it.
+        if indent != 10 {
+            break;
+        }
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.trim().split_once(": ") {
+            env.push(format!("{key}={value}"));
+        }
+    }
+    env
+}
+
+/// The list of the proof (`gate_proof::steps`) is the gate of ci.yml: the `run:` lines of its
+/// jobs that are not a pull request's, native-audio aside, which stays a job of the release. So
+/// a step added to ci.yml only, or to the list only, fails here, as the shard count does.
+#[test]
+fn the_proof_s_list_is_the_gate_of_ci() {
+    let steps = crate::gate_proof::steps();
+    let proof_jobs: Vec<&str> = steps.iter().map(|step| step.job).collect();
+    for job in ["check", "gpu-build", "gpu-tests", "wasm-hash", "deny"] {
+        assert!(
+            proof_jobs.contains(&job),
+            "`{job}` is a job of the gate and not of the proof's list: {}",
+            proof_jobs.join(", ")
+        );
+    }
+    let mut listed = Vec::new();
+    for step in &steps {
+        let job = block(CI, 2, step.job);
+        match &step.ci {
+            InCi::Run(text) => {
+                assert!(
+                    gate_runs(job).contains(&text.as_str()),
+                    "ci.yml: `{}` does not run `{text}`:\n{}",
+                    step.job,
+                    job
+                );
+                let mut env: Vec<String> = env_of(job, text);
+                env.sort();
+                let mut mine: Vec<String> = step
+                    .env
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect();
+                mine.sort();
+                assert_eq!(
+                    env, mine,
+                    "the environment ci.yml gives `{text}` and the proof's step differ"
+                );
+                listed.push(step.name.to_owned());
+            }
+            InCi::Shards => {
+                let runs = gate_runs(job);
+                let shards: Vec<&str> = runs
+                    .iter()
+                    .copied()
+                    .filter(|run| run.contains("gpu-tests --shard"))
+                    .collect();
+                assert_eq!(
+                    shards.len(),
+                    1,
+                    "ci.yml: the picture shards are one `run:` line with a matrix, not {}:\n{job}",
+                    shards.len()
+                );
+                let line = shards.first().copied().unwrap_or("");
+                assert!(
+                    line.starts_with(
+                        "./gpu-artifacts/xtask gpu-tests --shard ${{ matrix.shard }}/"
+                    ) && line.ends_with("--prebuilt gpu-artifacts"),
+                    "ci.yml: the picture shards run `{line}`"
+                );
+                let mut env: Vec<String> = env_of(job, line)
+                    .into_iter()
+                    .filter(|pair| !pair.starts_with("GAMECRAFT_OUT_DIR="))
+                    .collect();
+                env.sort();
+                let mut mine: Vec<String> = step
+                    .env
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect();
+                mine.sort();
+                assert_eq!(env, mine, "the environment of the picture shards changed");
+                listed.push(step.name.to_owned());
+            }
+            InCi::DenyAction => {
+                assert!(
+                    job.contains("uses: EmbarkStudios/cargo-deny-action@")
+                        && job.contains("command: check"),
+                    "ci.yml: the `deny` job no longer runs cargo-deny with `check`:\n{job}"
+                );
+                listed.push(step.name.to_owned());
+            }
+        }
+    }
+    // Every cargo `run:` of every job that is not a pull request's is in the list: a step added
+    // to ci.yml is added to the list too, or this fails.
+    for job in JOBS
+        .into_iter()
+        .filter(|job| !ON_A_PULL_REQUEST.contains(job) && *job != "native-audio")
+    {
+        let block = block(CI, 2, job);
+        for run in gate_runs(block) {
+            let in_list = steps.iter().any(|step| match &step.ci {
+                InCi::Run(text) => text == run,
+                InCi::Shards => run.contains("gpu-tests --shard"),
+                InCi::DenyAction => false,
+            });
+            assert!(
+                in_list,
+                "ci.yml: `{job}` runs `{run}`, and the proof's list does not have it: a proof \
+                 would stand in for a gate that does less"
+            );
+        }
+    }
+    // The list has no step that ci.yml does not have, and no step twice.
+    let mut names: Vec<&str> = steps.iter().map(|step| step.name).collect();
+    names.sort();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(names.len(), unique.len(), "a step is in the list twice");
+    assert_eq!(listed.len(), steps.len());
+    // The Rust version is one, in both files, and the list's hash is git's over its text.
+    let pin = crate::gate_proof::pinned_toolchain();
+    assert!(pin.as_deref().is_ok_and(|pin| pin == "1.100.0"), "{pin:?}");
+    let hash = crate::gate_proof::list_hash(&steps);
+    // Git's id of the list's text: 40 hex digits.
+    assert!(hash.as_deref().is_ok_and(is_id_text), "{hash:?}");
+    // The text the hash is taken over: a step a line, the shards with one a shard.
+    let text = crate::gate_proof::list_text(&steps);
+    assert_eq!(
+        text.lines().count(),
+        steps.len() - 1 + SHARD_COUNT,
+        "{text}"
+    );
+}
+
+fn is_id_text(text: &str) -> bool {
+    text.len() == 40
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }

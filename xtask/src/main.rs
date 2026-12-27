@@ -1,20 +1,24 @@
-//! `cargo xtask layers | wasm | wasm-hash | ci | gpu-tests | release-check | appimage | export`: the
-//! workspace's own checks, the AppImage of a release and the export of a game.
+//! `cargo xtask layers | wasm | wasm-hash | ci | gpu-tests | release-check | gate-proof | appimage |
+//! export`: the workspace's own checks, the proof of the gate, the AppImage of a release and the
+//! export of a game.
 
 mod appimage;
 mod docs;
 mod export;
+mod gate_proof;
 mod gpu_tests;
 mod layers;
 mod release_check;
 mod wasm_hash;
+#[cfg(test)]
+mod workflow_expr;
 #[cfg(test)]
 mod workflows;
 
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode, Stdio};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|appimage|export>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|gate-proof|appimage|export>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
@@ -37,6 +41,12 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
   gpu-tests --shard N/M [--dry-run] [--prebuilt <dir>] [-- <test harness args>]
                 one of M shards of those GPU-heavy test binaries (CI runs them as parallel
                 jobs); --dry-run lists the shard's binaries and the seconds expected per shard
+  gate-proof list | run --out <file> [--jobs N] [--only <step>]... | check <file> --tree <id> |
+            publish <file> [--force]
+                the proof that the full gate ran on a tree, so that a release need not run it
+                again (docs/releasing.md, The gate proof): `list` is what the gate is, `run`
+                makes the proof of HEAD's tree in a clean checkout, `check` says whether a proof
+                stands for a tree, `publish` prints the commands that put it on its ref
   release-check <tag> [--main-ref <ref>]
                 check a release tag against the manifest of its commit and print the release
                 notes (docs/releasing.md); with --main-ref, a release tag's commit must be on
@@ -58,6 +68,11 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    // `gate-proof` has exit codes of its own: 1 for a proof that does not stand, 2 for a
+    // command line it cannot read.
+    if command.as_deref() == Some("gate-proof") {
+        return gate_proof::main(args);
+    }
     let extra = args.next().map(|arg| (arg, args));
     let result = match (command.as_deref(), extra) {
         (Some("layers"), None) => run_layers(),
