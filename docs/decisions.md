@@ -8,6 +8,75 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A pack's dust, sparks and splash decide what a hit raises; the engine's defaults fill what the pack left
+
+The dust of a hit was `IMPACT_DUST_COUNT` (36) over whatever count a pack's own effect said,
+and the same for its lifetime, speed and size, and for `sparks` and `splash`: `impact_dust`
+built its default over the `dust` preset "as the world has it", which a pack replaces by id,
+and the engine's fields were laid over the pack's whatever the pack wrote. Only a colour the
+engine's default never sets survived. A pack that named a count never got it.
+
+- **Where the preset is the engine's own, the engine's numbers stay** (a hit raises 36 in a
+  low cloud, 24 sparks, a splash of 48): as before.
+- **Where a pack replaced the preset, the pack's numbers win, field by field.** The engine's
+  default is laid over only a field the pack left as the engine's own preset has it (it never
+  spoke of it, or wrote the engine's own number back). So a pack's `dust` of 5 raises 5, in
+  the engine's cloud's lifetime and speed unless the pack wrote those too; a mod's `sparks`
+  that wrote only a colour keeps the engine's 24 and speed in that colour; a pack's `splash`
+  of 7 gives 7. Under a wheel a pack's burst count is its particles a second, as a material's
+  is. A burst asked of a pack's rate is a burst of the engine's count: a rate is no splash
+  nor hit. Falling soil's dust follows the same rule, with the soil's own colour over either.
+- **Told apart by origin.** `World::effect_preset` gives the preset's `pack`: `engine`, or a
+  pack's id (`EFFECT_PRESET_ENGINE`; `effect.presets` says the same). The two are told apart
+  by that and nothing else.
+- **Caps against a hostile count** stay where they were: a pack's emitter is taken only in
+  range when the host hands it over (`Emitter::in_range`, at most `EFFECT_BURST_MAX`), and
+  the run's demand is cut to the room besides. A preset not in range is treated as the
+  engine's own.
+- **The engine's own dust keeps its size.** With the particles facing the camera (2026-12-26)
+  a hit's dust covers 2 687 pixels of a 960 x 540 picture 7 m off, a third of a second after
+  the hit, against the 1 711 its quads stood for from that eye: one and a half times, and
+  as much as from an eye along an axis. A puff's `size_m` is its diameter as seen, which it
+  is now; before, it was a sliver in most views. Shrinking it would hide the fix again.
+  Rejected: scaling by one eye's ratio (1.56 here, 1 along an axis, a sliver edge-on).
+- **What changes for a pack** is written in `design/effects.md`, *A pack's presets*.
+
+### 2026-12-27: A tracer's streak is four ticks long, for the eye that sums the frames
+
+A game reported that a tracer crossing the view from the side showed no line at the engine's
+defaults. The stills said otherwise: at 720p and at 1440p, by day and at night, from a raised
+eye, a standing one's and a lying one's, a streak of one tick's flight stands out of the
+ground behind it along its whole length (131 of 143 pixels crossing 50 m off by day, the most
+by 134 of 255; `tests/tracer_side.rs`). So it was none of too thin, too faint, too short for a
+picture, a gap between two pictures, or hidden by exposure, fog, tone mapping or
+anti-aliasing.
+
+- **The fault was the eye's, not the picture's.** A window draws each frame's streak where
+  the round is; the eye sums what it is shown over about a tenth of a second (Burr, *Motion
+  smear*, Nature 1980), and a point of the picture is lit only while the streak passes over
+  it. One tick of flight passes it for a sixtieth of that tenth: by day the streak was seen at
+  a sixth of its contrast, six faint dashes a frame apart at 60 frames a second (15 of 143
+  pixels by 24 of 255) and nothing at 144 (0 of 146). At night the head's glow stood out all
+  the same. A picture test sums the frames of a tenth of a second in light, as the eye does,
+  and counts on that.
+- **The default length is what the round flies in a fifteenth of a second** (`TRACER_STREAK_S`
+  = 4 ticks: 57 m at 850 m/s), two thirds of the eye's tenth, where the decision of 2026-12-25
+  took one tick so that no gap showed between two pictures. The streaks of four ticks overlap
+  seen from the side, so none does. In the sum the streak now stands out along its whole
+  length by 12 of 255 and over its burning head by 24, at 60 and at 144 frames a second.
+  Three ticks left the head's neck under 24: the fourth was worth its brightness.
+- **`min_width_px` on a card's `tracer`**, 2 to 24 pixels of a picture 720 high over the
+  engine's least of 2: worth having, for a game that wants thicker tracers far off, where a
+  metre of `width_m` is under a pixel. It is no bar near by unless it is over the engine's
+  most (6), and then it is the bar the game asks for. A round that goes straight away stays a
+  point.
+- **Not changed:** the core's bounds (2 to 6), the head's share, the tail's fade, the
+  defaults of 0.03 m and 500 cd. Nothing the simulation hashes reads a tracer, so no pin
+  moved (`wasm-hash`).
+- **A survey's plain picture must be plain.** The first survey found "nothing stands out"
+  against the night sky because its plain picture was drawn with the last group's effects
+  still set: `set_effects` replaces, it does not clear.
+
 ### 2026-12-27: Water that is placed is never kept out by a film, and a rule that lets films sleep is refused
 
 On a large impermeable map under full rain the water layer is at its cap within seconds

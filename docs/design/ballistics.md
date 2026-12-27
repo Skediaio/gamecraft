@@ -225,19 +225,23 @@ action; a launcher's `loadout` or `pattern` says in which order its magazine hol
   round of its own flies by its numbers (a dragless card is the vacuum parabola); a round
   without a card is refused by name, once; the tracer's streak runs from its ignition to its
   burnout. `gamecraft-sim` (`tests/parts.rs`): the case is the round's. `gamecraft-render`
-  (`tests/tracers.rs`, a GPU): a still by day and one at night, with the numbers.
+  (`tests/tracers.rs`, a GPU): a still by day and one at night, with the numbers;
+  (`tests/tracer_side.rs`, a GPU): a tracer crossing the view from the side, at 720p and at
+  1440p, by day and at night, from three eyes, in a still and as the eye sums the frames of a
+  tenth of a second (*How a tracer looks*, below).
 
 ### How a tracer looks
 
-A tracer is a burning point that leaves a tail in the eye, not a beam. Three optional fields of
+A tracer is a burning point that leaves a tail in the eye, not a beam. Four optional fields of
 the `tracer` of a round's card say how it looks; nothing in the simulation reads them, so no
 state hash moves with them.
 
 | Field | Unit | Default | Bounds | What it is |
 |---|---|---|---|---|
-| `length_m` | metres | what the round flies in a tick (14 m at 850 m/s) | 0.1 to 200 | from the burning head to where the tail has faded away |
+| `length_m` | metres | what the round flies in a fifteenth of a second (57 m at 850 m/s) | 0.1 to 200 | from the burning head to where the tail has faded away |
 | `width_m` | metres | 0.03 | 0.001 to 1 | how wide the fire is |
 | `brightness_cd` | candela | 500 | 0.1 to 1 000 000 | how bright it burns |
+| `min_width_px` | pixels of a picture 720 high | 2 | 2 to 24 | the least width of the fire's core |
 
 A value outside its bounds is an error that names the field (`tracer.length_m`).
 
@@ -245,13 +249,34 @@ A value outside its bounds is an error that names the field (`tracer.length_m`).
   tracer's colour; the rest fades to nothing.
 - **Metres, between two bounds of pixels.** The width follows the distance, but the core is
   never thinner than 2 nor thicker than 6 pixels of a picture 720 high (more in a taller one):
-  a tracer a kilometre off is still seen, one that passes the eye is no bar.
+  a tracer a kilometre off is still seen, one that passes the eye is no bar. `min_width_px`
+  raises the least of the two, for a game that wants thicker tracers than `width_m` can make
+  them far off (a metre is less than a pixel at 800 m): a round's core is never thinner than
+  it, and where it is over the most, near by, it is drawn that wide, the bar it asks for.
 - **Brightness against the exposure.** The candela over the area the fire is drawn on give a
   luminance, and how many doublings that is over what the exposure shows as white gives the
   glow round the head (20 pixels at most) and how far the core goes to its lightened colour. So
   the same round is a small point in its colour by day and has a halo at night.
 - **What hides it.** The glow is tested against the scene's depth as the rest is: ground or a
   wall in front of its lower half cuts it there.
+- **Seen from the side, in a window.** A still shows a tracer of one tick's flight as a clear
+  line, at every distance, size and hour (2026-12-27, `tests/tracer_side.rs`: 131 of 143
+  pixels of a streak crossing 50 m off stand out of the ground by day, the most by 134 of
+  255). A window is not a still. Each frame draws the streak where the round is, and the next
+  frame draws it a frame's flight on, and the eye sums what it is shown over about a tenth of
+  a second (Burr, *Motion smear*, Nature 1980): a point of the picture is lit only while the
+  streak passes over it. A streak of one tick passes a point for a sixtieth of that tenth, so
+  by day it was seen at a sixth of its contrast, under the grass it crossed: six faint dashes
+  a frame apart at 60 frames a second (15 of 143 pixels by 24 of 255) and nothing at all at
+  144 (0 of 146). At night the head's glow stood out all the same. So the fault was none of
+  too thin, too faint or hidden: it was the streak's length against the eye's own.
+  The default is now what the round flies in a fifteenth of a second (four ticks: 57 m at
+  850 m/s), two thirds of the eye's tenth: in the sum of the frames the streak stands out
+  along its whole length by 12 of 255 and over its burning head by 24, at 60 and at 144
+  frames a second, from a raised eye and from a standing one (the same test). Seen from the
+  side the streaks of four ticks overlap, so no gap shows between two pictures, as before.
+  A round that goes straight away stays a point: no bar. A game that wants the shorter line
+  says `length_m`.
 - The streak of a launcher that names no round is drawn the same way, in the warm colour of
   before, with the defaults.
 

@@ -56,6 +56,9 @@ pub struct TracerLook {
 pub struct Fire {
     /// How wide it is, metres.
     pub width_m: f64,
+    /// The least width of its core, pixels of a picture [`FIRE_HEIGHT_PX`] high: the engine's
+    /// ([`FIRE_CORE_PX`]'s least) or what the round's tracer says over it.
+    pub min_width_px: f64,
     /// How bright, candela.
     pub brightness_cd: f64,
 }
@@ -71,11 +74,19 @@ impl TracerLook {
     };
 
     /// The look of a round in flight: of its tracer's colour, or the warm one of a shot that
-    /// names none, burning `width_m` metres wide with `brightness_cd` candela.
-    pub fn of_round(color: Option<[f64; 3]>, width_m: f64, brightness_cd: f64) -> TracerLook {
+    /// names none, burning `width_m` metres wide, its core at least `min_width_px` pixels of a
+    /// picture 720 high, with `brightness_cd` candela. A least width that is not a number or
+    /// under the engine's is the engine's.
+    pub fn of_round(
+        color: Option<[f64; 3]>,
+        width_m: f64,
+        brightness_cd: f64,
+        min_width_px: f64,
+    ) -> TracerLook {
         TracerLook {
             fire: Some(Fire {
                 width_m,
+                min_width_px: least_width(min_width_px),
                 brightness_cd,
             }),
             ..color.map_or(TracerLook::DEFAULT, TracerLook::of_color)
@@ -104,6 +115,16 @@ impl TracerLook {
             ],
             fire: None,
         }
+    }
+}
+
+/// The least width of a fire's core from what a round's tracer says: the engine's for what is
+/// not a number or lies under it.
+fn least_width(min_width_px: f64) -> f64 {
+    if min_width_px.is_finite() && min_width_px > FIRE_CORE_PX[0] {
+        min_width_px
+    } else {
+        FIRE_CORE_PX[0]
     }
 }
 
@@ -266,13 +287,16 @@ fn white_cd_m2(ev: f64) -> f64 {
 }
 
 /// How a fire is drawn at `at`: its core's width in pixels, and how many doublings its luminance
-/// is over white (0 for one that is under it).
+/// is over white (0 for one that is under it). The core is no thinner than the engine's least
+/// or the tracer's own, and no thicker than the engine's most or that least: a round that asks
+/// for a wide one is drawn wide, near too.
 fn fire_at(fire: Fire, at: [f64; 3], seen: &Seen) -> (f64, f64) {
     let distance = (DVec3::from_array(at) - seen.eye)
         .length()
         .max(FIRE_NEAREST_M);
     let scale = (f64::from(seen.height_px) / FIRE_HEIGHT_PX).max(1.0);
-    let [thin, thick] = FIRE_CORE_PX;
+    let thin = least_width(fire.min_width_px);
+    let thick = FIRE_CORE_PX[1].max(thin);
     let px_per_m = (seen.px_per_m / distance).max(1e-6);
     let core = (fire.width_m * px_per_m).clamp(thin * scale, thick * scale);
     // The light of the fire over the disc it is drawn as.

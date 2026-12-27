@@ -69,6 +69,7 @@ const RED: gamecraft_world::Tracer = gamecraft_world::Tracer {
     length_m: Some(32.0),
     width_m: None,
     brightness_cd: None,
+    min_width_px: None,
 };
 
 /// Flat land of 400 m and a stand: a post 4 m tall with a launcher's body on top, the muzzle
@@ -295,7 +296,12 @@ fn look_at(
             from: streak.from,
             to: streak.to,
             age_s: streak.age_s,
-            look: TracerLook::of_round(streak.color, streak.width_m, streak.brightness_cd),
+            look: TracerLook::of_round(
+                streak.color,
+                streak.width_m,
+                streak.brightness_cd,
+                streak.min_width_px,
+            ),
         }],
         ..Effects::default()
     });
@@ -443,8 +449,9 @@ fn a_round_s_tracer_burns_in_its_color_by_day_and_at_night() {
 }
 
 /// A shot of a launcher that names no round keeps the warm streak of before: in the default
-/// look (`color: None`), reaching back from the head as far as the round has flown; half a
-/// tick after its last tick it is drawn half a tick ahead.
+/// look (`color: None`), reaching back from the head by what the round flies in
+/// `TRACER_STREAK_S` (the default of a tracer that says none), and only what has flown while
+/// it is younger than that; half a tick after its last tick it is drawn half a tick ahead.
 #[test]
 fn a_launcher_s_own_shot_keeps_its_streak() {
     let Some((_gpu, mut r)) = renderer() else {
@@ -456,11 +463,12 @@ fn a_launcher_s_own_shot_keeps_its_streak() {
         p.round = None;
         p
     };
-    let p = own(40.0);
+    let p = own(60.0);
     let streak = p.streak(0.0).unwrap();
     assert_eq!(streak.color, None);
-    // A tick of flight behind the head, up to the head.
-    assert!((streak.from[2] - (p.position[2] + 800.0 * gamecraft_sim::DT)).abs() < 1e-9);
+    // The default streak behind the head, up to the head.
+    let back = 800.0 * gamecraft_world::TRACER_STREAK_S;
+    assert!((streak.from[2] - (p.position[2] + back)).abs() < 1e-9);
     assert!((streak.to[2] - p.position[2]).abs() < 1e-9);
     let ahead = p.streak(0.5 * gamecraft_sim::DT).unwrap();
     assert!(ahead.to[2] < streak.to[2] && ahead.age_s > streak.age_s);

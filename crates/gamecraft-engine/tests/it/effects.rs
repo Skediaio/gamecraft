@@ -1096,7 +1096,9 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
     assert_eq!(rate.emitter.color, vec![[1.0, 0.1, 0.0, 1.0]]);
 
     // A hit raises what the material says, a pack's preset: tinder's `embers`; and on steel,
-    // where the material names none, the engine's default sparks, in the mod's colour.
+    // where the material names none, the engine's default sparks over the mod's `sparks`:
+    // the mod wrote only the colour, so its colour wins and the engine's count and speed fill
+    // what it left (2026-12-27; before, the engine's were laid over whatever a pack wrote).
     for (name, x, mat) in [("Tinder", -9.0, "tinder"), ("Steel", 9.0, "steel")] {
         run(
             &mut s,
@@ -1157,6 +1159,161 @@ fn a_pack_s_preset_is_named_as_the_engine_s_by_a_component_a_material_and_the_co
     assert!(
         runs.iter().any(|r| r.emitter.size_m == [0.4, 1.6]),
         "the fire over campfire plays again: {runs:?}"
+    );
+}
+
+/// Where a material names no effect, what a hit, a body, a wheel or a splash raises is one of
+/// the engine's defaults over the preset as the world has it (`dust`, `sparks`, `splash`).
+/// Over the engine's own preset the engine's numbers stay (until 2026-12-27 they were laid over
+/// a pack's too, and a pack that named a count never got it); a pack that replaced the preset
+/// decides its own: the fields it wrote win, and the engine's fill those it left as the
+/// engine's own preset has them. So a pack's `dust` of 5 gives 5 under the engine's low cloud,
+/// a pack's `sparks` of another speed and colour keeps the engine's 24, a pack's `splash` of 7
+/// gives 7; a preset out of range never gets in, and the engine's stays.
+#[test]
+fn a_pack_s_dust_sparks_and_splash_decide_what_a_hit_raises_where_the_material_names_none() {
+    use gamecraft_engine::effects::{Raised, impact_body, impact_dust, impact_sparks, wheel_dust};
+    use gamecraft_engine::{IMPACT_DUST_COUNT, IMPACT_SPARKS_COUNT, IMPACT_SPLASH_COUNT};
+    use gamecraft_world::Emission;
+
+    // The engine's own presets: its defaults, whole.
+    let plain = range();
+    assert_eq!(
+        (impact_dust(&plain).emission, impact_dust(&plain).size_m),
+        (
+            Emission::Burst {
+                count: IMPACT_DUST_COUNT
+            },
+            [0.08, 0.4]
+        )
+    );
+
+    let mut w = range();
+    w.set_effect_presets(vec![
+        // Out of range: it never gets in.
+        preset_of(
+            "dust",
+            "hostile",
+            "dust",
+            Effect {
+                count: Some(5000),
+                ..Effect::default()
+            },
+        ),
+        preset_of(
+            "dust",
+            "my-pack",
+            "dust",
+            Effect {
+                count: Some(5),
+                size_m: Some([0.2, 0.9]),
+                ..Effect::default()
+            },
+        ),
+        preset_of(
+            "sparks",
+            "my-pack",
+            "sparks",
+            Effect {
+                speed_mps: Some([4.0, 12.0]),
+                color: Some(vec![[1.0, 1.0, 0.0, 1.0]]),
+                ..Effect::default()
+            },
+        ),
+        preset_of(
+            "splash",
+            "my-pack",
+            "splash",
+            Effect {
+                count: Some(7),
+                ..Effect::default()
+            },
+        ),
+    ]);
+    assert_eq!(
+        w.effect_preset("dust").map(|p| p.pack),
+        Some("my-pack".to_owned()),
+        "the hostile one is left out, the pack's stands"
+    );
+
+    // The pack's count and size; the engine's low cloud under them.
+    let dust = impact_dust(&w);
+    assert_eq!(dust.emission, Emission::Burst { count: 5 });
+    assert_eq!(dust.size_m, [0.2, 0.9]);
+    assert_eq!(dust.lifetime_s, impact_dust(&plain).lifetime_s);
+    assert_eq!(dust.speed_mps, impact_dust(&plain).speed_mps);
+    assert_eq!(dust.color, impact_dust(&plain).color);
+    // The pack's speed and colour; the engine's count and nothing else laid over.
+    let sparks = impact_sparks(&w);
+    assert_eq!(
+        sparks.emission,
+        Emission::Burst {
+            count: IMPACT_SPARKS_COUNT
+        }
+    );
+    assert_eq!(sparks.speed_mps, [4.0, 12.0]);
+    assert_eq!(sparks.color, vec![[1.0, 1.0, 0.0, 1.0]]);
+    // A body's puff and a wheel's dust are the pack's `dust` too: what it wrote, and the
+    // engine's smallness under it. A wheel is a rate: the pack's count is its particles a
+    // second, as a material's is.
+    let body = impact_body(&w);
+    assert_eq!(body.emission, Emission::Burst { count: 5 });
+    assert_eq!(body.size_m, [0.2, 0.9]);
+    assert_eq!(body.lifetime_s, impact_body(&plain).lifetime_s);
+    let wheels = wheel_dust(&w);
+    assert_eq!(wheels.emission, Emission::Rate { per_s: 5.0 });
+    assert_eq!(wheels.size_m, [0.2, 0.9]);
+    assert_eq!(wheels.lifetime_s, wheel_dust(&plain).lifetime_s);
+    assert_eq!(
+        wheel_dust(&plain).emission,
+        Emission::Rate {
+            per_s: gamecraft_engine::WHEEL_DUST_PER_S
+        }
+    );
+    // The pack's splash.
+    let pond = add_pond(&mut w, None);
+    let splash = Raised::splash(&w, pond, IMPACT_SPLASH_COUNT).expect("a splash");
+    assert_eq!(splash.emission, Emission::Burst { count: 7 });
+
+    // Through a session: a hit on the ground, whose material names none, raises the pack's
+    // five; a round into the pond raises its seven.
+    let mut s = Session::new(w);
+    let gun = fire(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": gun, "position": [0, 1, 0]}),
+    );
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": gun, "pitch_deg": -45}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 2}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"seconds": 1}));
+    let impacts: Vec<Value> = runs_of(&mut s)
+        .into_iter()
+        .filter(|r| r["source"] == "impact")
+        .collect();
+    assert_eq!(impacts.len(), 1, "one burst: {impacts:?}");
+    assert_eq!(
+        impacts[0]["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 5}})
+    );
+    assert_eq!(impacts[0]["emitter"]["size_m"], json!([0.2, 0.9]));
+    run(
+        &mut s,
+        "entity.set",
+        json!({"id": gun, "position": [0, 0, 0]}),
+    );
+    let (_, runs) = shoot_into(&mut s, gun);
+    let splashes: Vec<&Value> = runs.iter().filter(|r| r["source"] == "splash").collect();
+    assert_eq!(splashes.len(), 1, "one splash: {runs:?}");
+    assert_eq!(
+        splashes[0]["emitter"]["emission"],
+        json!({"kind": "burst", "params": {"count": 7}})
     );
 }
 

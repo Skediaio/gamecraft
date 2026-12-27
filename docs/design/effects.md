@@ -185,6 +185,30 @@ Since 2026-12-07 a pack names its own presets and changes the engine's, in an op
   `preset` answers its `origin` too.
 - A component over a preset that is a burst is still a rate, or refused naming the preset, and
   a field of a component out of range over a pack's preset is refused as over an engine's.
+- **A pack's preset decides what the engine's defaults raise** (since 2026-12-27). Where a
+  material names no effect, a hit, a splash and a wheel raise one of the engine's defaults:
+  sparks of 24 on a hard surface, a low cloud of 36 on a soft one and on bare ground, a small
+  dark puff of 12 on a body, 14 puffs a second under a wheel, a splash of 48 (160 for a
+  landing). Each is the engine's own numbers over a preset as the world has it. **Where the
+  preset is the engine's own, the engine's numbers stand** as they always did. **Where a pack
+  replaced the preset** (`dust`, `sparks`, `splash`: an entry of the pack's `effects.json` of
+  that id), the pack's numbers win, field by field: a field the pack wrote is drawn as the
+  pack gave it, and the engine's default fills only what the pack left as the engine's own
+  preset has it. So a pack's `dust` with `"count": 5` gives 5 particles of a hit, in the
+  engine's low cloud's lifetime and speed unless the pack wrote those too; a pack's `sparks`
+  that wrote only a colour keeps the engine's 24 and the engine's speed in that colour; a
+  pack's `splash` with `"count": 7` gives 7 droplets; a wheel on a pack's `dust` of 5 raises 5
+  a second, as a material's count is a wheel's rate. The engine tells the two apart by the
+  preset's origin (`World::effect_preset`: `pack` `engine` or a pack's id): a host hands over a
+  pack's emitter whole and in range, so nothing of it is laid over unless the pack left the
+  engine's own number standing there. **What changes for a pack that named a count and never
+  got it**: until 2026-12-27 the engine laid its count, lifetime, speed and size over whatever
+  a pack wrote for `dust`, `sparks` and `splash`, so a pack's `dust` of 5 raised 36 in the
+  engine's cloud and only its colour survived; from now on the pack's count, lifetime, speed
+  and size are what is raised. A pack that wants the engine's cloud writes no field but the
+  colour, and gets it. Falling soil's dust follows the same rule over the `dust` preset, with
+  the soil's own colour over either; a burst asked of a pack's rate is a burst of the
+  engine's count.
 
 ## Caps
 
@@ -255,6 +279,11 @@ any order. The state hash does not move: nothing of an effect is simulation stat
   pixel, in a renderer that walked the clock there and in one that started cold; a burst
   whose particles died and no runs change nothing; the smoke of an emitter that travelled is
   far wider than that of one that stood still.
+- `gamecraft-render/tests/particles.rs` (GPU, `out/particles-hit-dust-*.png`): the engine's
+  own dust of a hit is a small cloud 7 m off (2 687 pixels of a 960 x 540 picture a third of
+  a second after the hit, 1 608 two thirds in), and its puffs cover one and a half times what
+  their quads stood for from an eye turned away from the axes, as they do from one along them:
+  a puff's size is its diameter as seen, now that every quad faces the camera (2026-12-26).
 - `gamecraft-engine/tests/it/effects.rs`: a standing effect follows its entity; the commands
   and the caps (a rate of 1000 a second is cut to 682.6 and `dropped` counts one that found no
   room); a hit raises dust or sparks by the material, up along the surface, and a round that
@@ -267,6 +296,11 @@ any order. The state hash does not move: nothing of an effect is simulation stat
   water's material or the preset, and a landing a bigger one where the feet went in, and dry
   land none; a glancing round makes a short burst at the glancing point, turned along the way
   it flies on, a third of what a hit on that material raises.
+- `gamecraft-engine/tests/it/effects.rs`: a pack's `dust` with count 5 gives 5 where the
+  material names none (a hit, a body, a wheel's rate, and through a session), its size and
+  lifetime as it wrote them and the engine's where it did not; a pack's `sparks` keeps the
+  speed and colour it wrote and the engine's count; a pack's `splash` of 7 gives 7; a preset
+  out of range never gets in, and the engine's stays (2026-12-27).
 - `gamecraft-project/tests/it/effects.rs`: the file is read and checked field by field
   (naming the file, the entry and the field); an entry builds on what is there; a mod's entry
   replaces the pack's by id and may remove the pack's, never the engine's; a world's effect

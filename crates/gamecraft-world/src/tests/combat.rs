@@ -84,6 +84,12 @@ fn ammo_round_trip_and_validation() {
         ("width_m", 2.0, r#"ammo "tracer".tracer.width_m is 2"#),
         ("width_m", -1.0, "from 0.001 to 1 metres"),
         (
+            "min_width_px",
+            1.0,
+            r#"ammo "tracer".tracer.min_width_px is 1"#,
+        ),
+        ("min_width_px", 30.0, "from 2 to 24 pixels"),
+        (
             "brightness_cd",
             0.0,
             r#"ammo "tracer".tracer.brightness_cd is 0"#,
@@ -99,6 +105,13 @@ fn ammo_round_trip_and_validation() {
             .to_string();
         assert!(error.contains(field), "{error}");
     }
+    // The least width in pixels is written only when it is set, and read back as it was.
+    let mut thick = json.clone();
+    thick["tracer"]["min_width_px"] = 5.0.into();
+    let round: Ammo = serde_json::from_value(thick.clone()).unwrap();
+    assert_eq!(round.tracer.as_ref().unwrap().min_width_px, Some(5.0));
+    round.validate().unwrap();
+    assert_eq!(serde_json::to_value(&round).unwrap(), thick);
     for field in ["tracer", "tip_color"] {
         let mut bad = json.clone();
         if field == "tracer" {
@@ -269,6 +282,7 @@ fn a_projectile_round_needs_its_card_and_an_inert_one_takes_none() {
         length_m: None,
         width_m: None,
         brightness_cd: None,
+        min_width_px: None,
     });
     let error = round.validate().unwrap_err().to_string();
     assert!(error.contains(r#"ammo "blank".tracer"#), "{error}");

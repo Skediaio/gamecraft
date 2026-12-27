@@ -625,53 +625,144 @@ fn hit_of(emitter: Emitter, count: u32) -> Emitter {
 }
 
 /// The `splash` preset as the world has it (a pack's of the same id stands in for the
-/// engine's) as a burst of `count` droplets.
+/// engine's) as a burst of `count` droplets: the engine's count where the preset is the
+/// engine's own, the pack's where it named one; a rate is no splash, and is made a burst of
+/// `count`.
 fn splash_of(world: &World, count: u32) -> Emitter {
-    let effect = Effect::new("splash").with(&Effect {
-        count: Some(count),
-        ..Effect::default()
-    });
-    world
-        .resolve_effect(&effect)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    let emitter = over_preset(
+        world,
+        "splash",
+        &Effect {
+            count: Some(count),
+            ..Effect::default()
+        },
+    );
+    match emitter.emission {
+        // A rate (a pack's `splash` that is one) is no splash: a burst of the engine's count.
+        Emission::Rate { .. } => hit_of(emitter, count),
+        Emission::Burst { .. } => emitter,
+    }
+}
+
+/// The emitter an effect names over the preset `id` as the world has it, and `fields`: the
+/// engine's own default. Where the preset is the engine's, `fields` are laid over it whole, as
+/// they always were. Where a pack replaced the preset ([`gamecraft_world::EFFECT_PRESET_ENGINE`]
+/// is not its pack), the pack's numbers win, field by field: `fields` are laid over only where
+/// the pack's emitter still has the engine's own preset's number (it never spoke of the field,
+/// so the default of what is left is the engine's to choose). So a pack decides its own
+/// effect, and the engine's default is a default.
+pub(crate) fn over_preset(world: &World, id: &str, fields: &Effect) -> Emitter {
+    let engine = match Effect::new(id).resolve() {
+        Ok(Some(engine)) => engine,
+        _ => return Emitter::default(),
+    };
+    let Some(found) = world.effect_preset(id) else {
+        return engine;
+    };
+    // A cap against a count that is not in range: a pack's emitter was checked when the host
+    // handed it over, and what is not in range now never got in (the engine's own stays).
+    if !found.emitter.in_range() {
+        return Effect::new(id)
+            .with(fields)
+            .resolve()
+            .ok()
+            .flatten()
+            .filter(|emitter| emitter.in_range())
+            .unwrap_or(engine);
+    }
+    if found.pack == gamecraft_world::EFFECT_PRESET_ENGINE {
+        return Effect::new(id)
+            .with(fields)
+            .resolve()
+            .ok()
+            .flatten()
+            .unwrap_or(engine);
+    }
+    // A pack's emitter is whole, and was checked in range when the host handed it over.
+    kept(&found.emitter, &engine, fields)
+}
+
+/// `pack`, a preset a pack gave, with `fields` over it where the pack left the engine's own
+/// preset's number standing (`engine`). A count or a rate in `fields` is laid over only where
+/// the pack kept the engine's own emission; a rate asked of a pack's burst is that many
+/// particles a second, and a burst asked of a pack's rate is a burst of that many.
+fn kept(pack: &Emitter, engine: &Emitter, fields: &Effect) -> Emitter {
+    let mut out = pack.clone();
+    if pack.emission == engine.emission {
+        if let Some(per_s) = fields.per_s {
+            out.emission = Emission::Rate { per_s };
+        } else if let Some(count) = fields.count {
+            out.emission = Emission::Burst { count };
+        }
+        if let Some(duration) = fields.duration_s {
+            out.duration_s = Some(duration);
+        }
+    }
+    if let Some(lifetime) = fields.lifetime_s
+        && pack.lifetime_s == engine.lifetime_s
+    {
+        out.lifetime_s = lifetime;
+    }
+    if let Some(speed) = fields.speed_mps
+        && pack.speed_mps == engine.speed_mps
+    {
+        out.speed_mps = speed;
+    }
+    if let Some(size) = fields.size_m
+        && pack.size_m == engine.size_m
+    {
+        out.size_m = size;
+    }
+    if let Some(radius) = fields.radius_m
+        && pack.radius_m == engine.radius_m
+    {
+        out.radius_m = radius;
+    }
+    if let Some(color) = &fields.color
+        && pack.color == engine.color
+    {
+        out.color = color.clone();
+    }
+    out
 }
 
 /// The burst a hit raises where the material names none and is not hard: a low cloud of
 /// dust, over the `dust` preset as the world has it.
 pub fn impact_dust(world: &World) -> Emitter {
-    resolved(
+    over_preset(
         world,
-        Effect::new("dust").with(&Effect {
+        "dust",
+        &Effect {
             count: Some(IMPACT_DUST_COUNT),
             lifetime_s: Some([0.5, 1.1]),
             speed_mps: Some([1.0, 3.0]),
             size_m: Some([0.08, 0.4]),
             ..Effect::default()
-        }),
+        },
     )
 }
 
 /// The burst a hit raises where the material names none and is hard: a shower of sparks,
 /// over the `sparks` preset as the world has it.
 pub fn impact_sparks(world: &World) -> Emitter {
-    resolved(
+    over_preset(
         world,
-        Effect::new("sparks").with(&Effect {
+        "sparks",
+        &Effect {
             count: Some(IMPACT_SPARKS_COUNT),
             speed_mps: Some([2.0, 6.0]),
             ..Effect::default()
-        }),
+        },
     )
 }
 
 /// The burst a hit on a character's body raises where its material names none: a small dark
 /// puff that is gone in half a second, over the `dust` preset as the world has it.
 pub fn impact_body(world: &World) -> Emitter {
-    resolved(
+    over_preset(
         world,
-        Effect::new("dust").with(&Effect {
+        "dust",
+        &Effect {
             radius_m: Some(0.02),
             count: Some(IMPACT_BODY_COUNT),
             lifetime_s: Some([0.2, 0.5]),
@@ -679,23 +770,35 @@ pub fn impact_body(world: &World) -> Emitter {
             size_m: Some([0.03, 0.16]),
             color: Some(IMPACT_BODY_COLOR.to_vec()),
             ..Effect::default()
-        }),
+        },
     )
 }
 
 /// The rate a rolling wheel raises on soft ground where the material names none, over the
-/// `dust` preset as the world has it.
+/// `dust` preset as the world has it: a pack's burst is its particles a second, as a
+/// material's is ([`Raised::of`]).
 pub fn wheel_dust(world: &World) -> Emitter {
-    resolved(
+    let emitter = over_preset(
         world,
-        Effect::new("dust").with(&Effect {
+        "dust",
+        &Effect {
             per_s: Some(WHEEL_DUST_PER_S),
             lifetime_s: Some([0.8, 1.8]),
             speed_mps: Some([0.5, 1.5]),
             size_m: Some([0.15, 0.8]),
             ..Effect::default()
-        }),
-    )
+        },
+    );
+    Emitter {
+        emission: match emitter.emission {
+            Emission::Rate { per_s } => Emission::Rate { per_s },
+            Emission::Burst { count } => Emission::Rate {
+                per_s: count as f64,
+            },
+        },
+        duration_s: None,
+        ..emitter
+    }
 }
 
 /// The burst a ricochet raises: what a hit on the same material raises, made short (a third

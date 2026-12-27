@@ -436,6 +436,10 @@ pub fn preset_names() -> [&'static str; 4] {
     PRESETS.map(|(name, _)| name)
 }
 
+/// The `pack` of one of the engine's own presets, as [`crate::World::effect_preset`] gives it
+/// and `effect.presets` names its origin: any other pack replaced the preset.
+pub const EFFECT_PRESET_ENGINE: &str = "engine";
+
 /// The preset `name` names among the engine's; `None` for any other name ([`EFFECT_NONE`]
 /// included: it is no emitter, it is an effect turned off). The presets a pack gives are
 /// found through a world ([`crate::World::effect_preset`]).
