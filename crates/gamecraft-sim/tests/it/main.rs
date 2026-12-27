@@ -93,6 +93,7 @@ mod prisms;
 mod projectile_cells;
 mod queries;
 mod ramp_climb;
+mod ray_mesh;
 mod recoil;
 mod relief_bound;
 mod reperfusion;

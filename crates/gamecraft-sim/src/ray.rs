@@ -1215,7 +1215,7 @@ fn cast_among<'w>(
                     cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
                 }
                 ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
-                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, &mesh),
+                ModelPart::Mesh(mesh) => scan_mesh(origin, dir, &mesh),
             };
             consider(cut(met), material.or(own), attachment, &mut best);
         });
@@ -1637,10 +1637,19 @@ fn stands_in(
                     cut_box_oriented(origin, dir, b.center, b.half, b.orientation())
                 }
                 ModelPart::Hull(hull) => cut_convex(origin, dir, hull.points(), hull.faces()),
-                ModelPart::Mesh(mesh) => cut_mesh(origin, dir, &mesh),
+                ModelPart::Mesh(mesh) => scan_mesh(origin, dir, &mesh),
             });
     });
     stands
+}
+
+/// [`cut_mesh`] over a mesh the world placed again for this cast, scanned whole: the way
+/// every ray met a mesh before 2026-12-27, kept for what the simulation keeps no placed copy
+/// of (a body's, a character's, a door's mesh). Counted
+/// ([`crate::placed::ray_meshes_placed`]).
+fn scan_mesh(origin: [f64; 3], dir: [f64; 3], mesh: &TriMesh) -> Option<Cut> {
+    crate::placed::count_scanned(mesh.triangle_count());
+    cut_mesh(origin, dir, mesh)
 }
 
 /// [`line_of_sight_in`] among many lines of one moment: the same answer, without a look at

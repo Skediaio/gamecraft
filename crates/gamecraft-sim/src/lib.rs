@@ -307,6 +307,8 @@ pub mod mounts;
 pub mod pace;
 mod parts;
 pub mod patrol;
+mod placed;
+pub use placed::{ray_mesh_triangles_tested, ray_meshes_placed};
 pub mod penetrate;
 pub mod perception;
 pub mod physics;

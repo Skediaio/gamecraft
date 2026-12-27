@@ -69,7 +69,9 @@
 //! it follows from the shots and the flight, which a journal replays.
 
 use gamecraft_math::{Portable, yaw_of};
-use gamecraft_world::{Attachment, Character, Entity, EntityId, Launcher, ModelPart, Sound};
+use gamecraft_world::{
+    Attachment, Character, Entity, EntityId, Launcher, ModelPart, Sound, TriMesh,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::combat::Field;
@@ -809,7 +811,7 @@ pub(crate) fn solids_between(
                     ModelPart::Hull(hull) => {
                         ray::ray_convex(from, dir, hull.points(), hull.faces())
                     }
-                    ModelPart::Mesh(mesh) => ray::ray_mesh(from, dir, &mesh),
+                    ModelPart::Mesh(mesh) => scan_mesh(from, dir, &mesh),
                 };
                 box_hit = met.is_some_and(|hit| hit.distance_m <= reach);
             });
@@ -824,6 +826,15 @@ pub(crate) fn solids_between(
         solids = solids.saturating_add(1);
     }
     solids
+}
+
+/// [`ray::ray_mesh`] over a mesh the world placed again for this line, scanned whole: the way
+/// every line met a mesh before 2026-12-27, kept for what the simulation keeps no placed copy
+/// of (a body's, a character's, a door's mesh). Counted
+/// ([`crate::placed::ray_meshes_placed`]).
+fn scan_mesh(from: [f64; 3], dir: [f64; 3], mesh: &TriMesh) -> Option<ray::RayHit> {
+    crate::placed::count_scanned(mesh.triangle_count());
+    ray::ray_mesh(from, dir, mesh)
 }
 
 /// The level of `source` at `ear`: the level at the ear and the solids between. Entities
