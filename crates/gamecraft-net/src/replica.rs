@@ -10,10 +10,20 @@
 //!
 //! Quantising is where hostile floating point ends: a NaN or an infinity becomes 0, and a
 //! number beyond the range is clamped, so nothing non-finite reaches the wire.
+//!
+//! **A body that fell** (`docs/design/death.md`, *In a shared game*) is a character whose
+//! record the server holds; while the body moves, its replica carries the frame of the box it
+//! is drawn in: the position is the middle of the box, the angles are its turn as a rigid
+//! body's are, and [`FLAG_LYING`] says so, with [`FLAG_SETTLING`] or [`FLAG_FLOATING`] for
+//! which stage it is in. At rest the replica is a character's again (where its feet are, its
+//! yaw): the pose it lies in travels once, reliably ([`crate::message::Message::Falls`]). A
+//! character that stands carries no bit more than before.
 
 use std::collections::BTreeMap;
 
+use gamecraft_math::{DQuat, Orientation};
 use gamecraft_sim::Sim;
+use gamecraft_sim::collapse::FallStage;
 use gamecraft_world::EntityId;
 
 use crate::NetError;
@@ -41,6 +51,15 @@ pub const FLAG_GROUNDED: u8 = 1;
 pub const FLAG_SWIMMING: u8 = 2;
 /// The rigid body is at rest.
 pub const FLAG_SLEEPING: u8 = 4;
+/// The character fell and its body moves: the position is the middle of the box it lies in and
+/// the angles turn the box (sole to crown up its +Y, its chest out of its -Z), as a rigid
+/// body's angles would ([`Replica::box_pose`]).
+pub const FLAG_LYING: u8 = 8;
+/// With [`FLAG_LYING`]: the body is one of the physics, settling, rather than swinging.
+/// Neither: it swings.
+pub const FLAG_SETTLING: u8 = 16;
+/// With [`FLAG_LYING`]: deep water carries the body.
+pub const FLAG_FLOATING: u8 = 32;
 
 /// What kind of entity a replica is of: who moves it in the simulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,6 +179,39 @@ impl Replica {
     /// The position in metres.
     pub fn position(&self) -> [f64; 3] {
         self.position_mm.map(mm_to_m)
+    }
+
+    /// The box of a fallen body this replica carries ([`FLAG_LYING`]): where its middle is and
+    /// how it is turned, as the simulation writes a pose (a unit quaternion `[x, y, z, w]`).
+    /// `None` for a replica that carries none.
+    pub fn box_pose(&self) -> Option<([f64; 3], [f64; 4])> {
+        if self.flags & FLAG_LYING == 0 {
+            return None;
+        }
+        let [yaw, pitch, roll] = self.rotation.map(turn_to_deg);
+        let turn = Orientation {
+            yaw_deg: yaw,
+            pitch_deg: pitch,
+            roll_deg: roll,
+        }
+        .quaternion();
+        Some((self.position(), turn.to_array()))
+    }
+
+    /// Which stage of its fall the body is in, as the replica says it: `None` for a replica
+    /// that carries no box (a character that stands, or a body at rest, whose pose travelled
+    /// reliably).
+    pub fn fall_stage(&self) -> Option<FallStage> {
+        if self.flags & FLAG_LYING == 0 {
+            return None;
+        }
+        Some(if self.flags & FLAG_FLOATING != 0 {
+            FallStage::Floating
+        } else if self.flags & FLAG_SETTLING != 0 {
+            FallStage::Settling
+        } else {
+            FallStage::Falling
+        })
     }
 
     /// Writes this replica whole: its kind and its difference from [`Replica::zero`].
@@ -377,6 +429,33 @@ pub fn capture(sim: &Sim) -> BTreeMap<EntityId, Replica> {
         if body.swimming {
             flags |= FLAG_SWIMMING;
         }
+        // A body that fell travels in the box it is drawn in while it moves: its middle, its
+        // turn as a rigid body's angles, and how it moves. At rest it is a character's again
+        // (`docs/design/death.md`, *In a shared game*); the pose it lies in travels once.
+        if let Some(fallen) = sim
+            .fallen(id)
+            .filter(|fallen| fallen.stage != FallStage::Resting)
+        {
+            let turn = Orientation::of_quaternion(DQuat::from_array(fallen.pose.rotation));
+            flags |= FLAG_LYING;
+            if fallen.stage == FallStage::Settling {
+                flags |= FLAG_SETTLING;
+            }
+            if fallen.stage == FallStage::Floating {
+                flags |= FLAG_FLOATING;
+            }
+            out.insert(
+                id,
+                Replica::from_parts(
+                    Kind::Character,
+                    fallen.pose.position,
+                    [turn.yaw_deg, turn.pitch_deg, turn.roll_deg],
+                    fallen.velocity.linear,
+                    flags,
+                ),
+            );
+            continue;
+        }
         out.insert(
             id,
             Replica::from_parts(
@@ -409,7 +488,11 @@ pub fn capture(sim: &Sim) -> BTreeMap<EntityId, Replica> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gamecraft_math::Rng;
+    use gamecraft_math::{DVec3, Rng};
+    use gamecraft_sim::Sim;
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Health, Terrain, TerrainSource, World,
+    };
 
     fn random_replica(rng: &mut Rng) -> Replica {
         let kind = if rng.below(2) == 0 {
@@ -592,5 +675,226 @@ mod tests {
         let out = delta.apply(&base);
         assert_eq!(out.position_mm, [MAX_POSITION_MM; 3]);
         assert_eq!(out.velocity_cms, [-MAX_VELOCITY_CMS; 3]);
+    }
+
+    /// A flat world with one character that has `collapse`, standing at the origin, one tick
+    /// in.
+    fn live_man() -> (Sim, EntityId) {
+        let mut world = World::new("replica", 11);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let id = world
+            .add_entity(EntityDraft {
+                name: "man".into(),
+                position: [0.0; 3],
+                components: vec![
+                    Component::Character(Character::falling()),
+                    Component::Health(Health {
+                        max: 100.0,
+                        current: 100.0,
+                        armor: 0.0,
+                        blood_volume_ml: None,
+                        bleed_down_share: None,
+                        incapacitation: None,
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        (sim, id)
+    }
+
+    /// Downs it by a command, as `entity.set_component` does.
+    fn dead(sim: &mut Sim, id: EntityId) {
+        let mut next = sim.world().clone();
+        next.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Health(Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }));
+        sim.replace_world(next).unwrap();
+    }
+
+    fn one(sim: &Sim, id: EntityId) -> Replica {
+        let mut replicas = capture(sim);
+        replicas.remove(&id).expect("the character replicates")
+    }
+
+    #[test]
+    fn a_character_that_stands_replicates_as_it_did() {
+        let (mut sim, id) = live_man();
+        sim.step(5);
+        let now = one(&sim, id);
+        let entity = sim.world().entity(id).unwrap();
+        assert_eq!(
+            now,
+            Replica::from_parts(
+                Kind::Character,
+                entity.position,
+                [entity.rotation_y_deg, 0.0, 0.0],
+                sim.body(id).unwrap().velocity,
+                FLAG_GROUNDED,
+            )
+        );
+        assert_eq!(now.flags & (FLAG_LYING | FLAG_SETTLING | FLAG_FLOATING), 0);
+        assert!(now.box_pose().is_none());
+        assert!(now.fall_stage().is_none());
+        // Standing still, nothing of it travels: the same one byte as before.
+        sim.step(3);
+        let mut w = Writer::new();
+        Delta::between(&now, &one(&sim, id)).write(&mut w);
+        assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn a_body_that_falls_travels_in_its_box_while_it_moves_and_as_a_character_at_rest() {
+        let (mut sim, id) = live_man();
+        dead(&mut sim, id);
+        let mut last = one(&sim, id);
+        let (mut swung, mut settled, mut rested) = (false, false, false);
+        let mut most_bytes = 0;
+        let mut bytes_all = 0;
+        let mut still = 0;
+        for _ in 0..900 {
+            sim.step(3);
+            let record = sim.fallen(id).expect("it fell").clone();
+            let now = one(&sim, id);
+            let mut w = Writer::new();
+            Delta::between(&last, &now).write(&mut w);
+            let entity = sim.world().entity(id).unwrap();
+            if record.stage == FallStage::Resting {
+                assert_eq!(
+                    now.flags & (FLAG_LYING | FLAG_SETTLING | FLAG_FLOATING),
+                    0,
+                    "a body at rest is a character's replica again"
+                );
+                assert_eq!(now.position_mm, entity.position.map(quantise_mm));
+                assert_eq!(now.rotation, [quantise_turn(entity.rotation_y_deg), 0, 0]);
+                assert!(now.box_pose().is_none());
+                assert!(now.fall_stage().is_none());
+                if rested {
+                    assert_eq!(w.len(), 1, "nothing once it rests");
+                }
+                rested = true;
+            } else {
+                assert_eq!(
+                    now.flags & FLAG_LYING,
+                    FLAG_LYING,
+                    "{}",
+                    record.stage.name()
+                );
+                assert_eq!(now.fall_stage(), Some(record.stage));
+                assert_eq!(now.position_mm, record.pose.position.map(quantise_mm));
+                assert_eq!(now.velocity_cms, record.velocity.linear.map(quantise_cms));
+                // The box comes back: its middle to a millimetre, its axes to a step of a turn.
+                let (at, turn) = now.box_pose().expect("the box");
+                assert_eq!(at.map(quantise_mm), record.pose.position.map(quantise_mm));
+                let (want, got) = (
+                    DQuat::from_array(record.pose.rotation),
+                    DQuat::from_array(turn),
+                );
+                for axis in [DVec3::Y, DVec3::NEG_Z, DVec3::X] {
+                    assert!(
+                        (got * axis - want * axis).length() < 1e-4,
+                        "{} against {}",
+                        got * axis,
+                        want * axis
+                    );
+                }
+                most_bytes = most_bytes.max(w.len());
+                bytes_all += w.len();
+                swung |= record.stage == FallStage::Falling;
+                settled |= record.stage == FallStage::Settling;
+            }
+            last = now;
+            if rested {
+                still += 1;
+                if still >= 10 {
+                    break;
+                }
+            }
+            if still >= 10 {
+                break;
+            }
+        }
+        assert!(swung, "it swung");
+        assert!(rested, "it came to rest");
+        eprintln!(
+            "a falling body: most {} bytes in three ticks, {} over the fall; settling seen: \
+             {settled}",
+            most_bytes, bytes_all
+        );
+        // Little while it falls: a tenth of a packet's budget, a body.
+        assert!(most_bytes <= 64, "{}", most_bytes);
+    }
+
+    #[test]
+    fn a_replica_s_angles_carry_the_turn_of_a_box() {
+        let mut rng = Rng::new(20_261_227);
+        for _ in 0..4000 {
+            let lying = rng.below(2) == 0;
+            let angles = [
+                rng.range(0.0, 360.0),
+                if lying {
+                    (if rng.below(2) == 0 { 90.0 } else { -90.0 }) + rng.range(-20.0, 20.0)
+                } else {
+                    rng.range(-90.0, 90.0)
+                },
+                rng.range(-180.0, 180.0),
+            ];
+            let want = Orientation {
+                yaw_deg: angles[0],
+                pitch_deg: angles[1],
+                roll_deg: angles[2],
+            }
+            .quaternion();
+            let replica = Replica::from_parts(
+                Kind::Character,
+                [1.0, 0.2, -3.0],
+                angles,
+                [0.0; 3],
+                FLAG_GROUNDED | FLAG_LYING,
+            );
+            let (at, turn) = replica.box_pose().expect("it carries a box");
+            assert_eq!(at, [1.0, 0.2, -3.0]);
+            let got = DQuat::from_array(turn);
+            assert!((got.length() - 1.0).abs() < 1e-9);
+            for axis in [DVec3::Y, DVec3::NEG_Z, DVec3::X] {
+                assert!(
+                    (got * axis - want * axis).length() < 2e-4,
+                    "{angles:?}: {} against {}",
+                    got * axis,
+                    want * axis
+                );
+            }
+            assert_eq!(replica.fall_stage(), Some(FallStage::Falling));
+        }
+    }
+
+    #[test]
+    fn a_replica_with_any_bits_and_angles_gives_a_box_that_is_a_turn_or_none() {
+        let mut rng = Rng::new(99);
+        for _ in 0..2000 {
+            let mut replica = random_replica(&mut rng);
+            replica.flags = rng.below(256) as u8;
+            if let Some((at, turn)) = replica.box_pose() {
+                assert!(at.iter().all(|v| v.is_finite()));
+                assert!((DQuat::from_array(turn).length() - 1.0).abs() < 1e-9);
+            } else {
+                assert_eq!(replica.flags & FLAG_LYING, 0);
+                assert!(replica.fall_stage().is_none());
+            }
+        }
     }
 }
