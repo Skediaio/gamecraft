@@ -2204,7 +2204,7 @@ Written only when given.",
     ),
     field(
         "zones",
-        "[{name, wheel | box: {at, size} | node, part?, armour_mm?, faces_mm?, ricochet_deg?, \
+        "[{name, wheel | box: {at, size} | node, on?, part?, armour_mm?, faces_mm?, ricochet_deg?, \
 health?, torque_at_health?, puncture_below?, leak_kpa_per_s?, capacity_l?, leak_l_per_s?, health_now?, \
 fuel_l?, tyre_pressure_kpa?}]",
         None,
@@ -2216,7 +2216,12 @@ size}: a box in the entity's own frame, `at` its centre and `size` its extent, m
 `node`: a named node of the entity's model (`engine`, or `engine_collider` where the model \
 follows the convention of its collision nodes), the box around its triangles as the host \
 measured the asset, placed as the model is (a node the asset does not have gives no shape to \
-meet). Exactly one of the three. `part` is what it is for: `engine` (no torque at no health), `fuel` (a tank at no health \
+meet). Exactly one of the three. `on` hangs a box or a node zone under the node of a seat's \
+mount it names, its `ring` or its `cradle`: the zone's shape is as the model rests and turns as \
+that node does while the mount is served (with the ring's bearing, and with the cradle's \
+elevation under `cradle`), so a gunner's shield turns with the mount when it points back; one \
+node of one mount of the vehicle, never with `wheel`; left out, the zone is the hull's and does \
+not turn. `part` is what it is for: `engine` (no torque at no health), `fuel` (a tank at no health \
 leaks `leak_l_per_s` litres per second, 0 to 100, 0.1, of the `capacity_l` litres it starts \
 full with, above 0 to 1e5; at 0 the engine gives no torque) or `crew` (a round that goes \
 through goes on into the cabin); any other text is a pack's own. `armour_mm` 0 to 1000, \
@@ -2865,7 +2870,10 @@ const KINDS: &[Kind] = &[
                   "eye": [-0.4, 0.75, -0.6]},
                 {"id": "passenger", "position": [0.4, 0.1, -0.5], "exit": [1.6, 0.0, -0.5], "yaw_deg": 15.0},
                 {"id": "gunner", "role": "gunner", "position": [0.0, 1.9, 0.3], "exit": [0.0, 1.9, 0.3],
-                 "door": false, "camera": {"mode": "first_person"}}
+                 "door": false, "camera": {"mode": "first_person"},
+                 "mount": {"ring": "ring", "cradle": "cradle", "trunnion": [0.0, 2.3, 0.3],
+                           "muzzle": [0.0, 2.35, -0.4],
+                           "launcher": {"muzzle_velocity_mps": 850.0, "magazine": 100}}}
             ], "enter_reach_m": 3.5, "enter_prompt": "Board the truck", "drivetrain": {
                 "engine": {"torque_curve": [
                     {"rpm": 700, "torque_nm": 260.0}, {"rpm": 1400, "torque_nm": 480.0},
@@ -2885,7 +2893,9 @@ const KINDS: &[Kind] = &[
                  "part": "fuel", "armour_mm": 6.0, "capacity_l": 95.0, "leak_l_per_s": 0.2},
                 {"name": "cabin", "box": {"at": [0.0, 1.2, -0.5], "size": [1.8, 0.9, 1.8]},
                  "part": "crew", "armour_mm": 10.0, "faces_mm": {"front": 12.0},
-                 "ricochet_deg": 25.0}
+                 "ricochet_deg": 25.0},
+                {"name": "shield", "box": {"at": [0.0, 2.45, -0.25], "size": [1.0, 0.5, 0.04]},
+                 "faces_mm": {"front": 6.0}, "on": "ring"}
             ],
             "sound": {"engine": {"loops": [
                 {"rpm": 800, "off_load": "assets/sounds/veh/idle_off.wav",

@@ -892,6 +892,16 @@ pub struct VehicleZone {
     /// this, not two. Left out: not written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// The node of the vehicle's model the zone hangs under, since 2026-12-26
+    /// (`docs/design/physics.md`, *Vehicle damage*): the `ring` or the `cradle` of a seat's
+    /// mount ([`RingMount`]). The zone's shape is as the model rests, and turns as that node
+    /// does while the mount is served: with the ring's bearing (under either node) and with
+    /// the cradle's elevation (under the cradle), then as the entity is. A shield on the
+    /// ring's pintle hangs under `ring` and does not tip with the gun; the gun's own receiver
+    /// hangs under `cradle`. One node of one mount of the vehicle; never with `wheel`. Left
+    /// out: the zone is the hull's and does not turn. Written only when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
     /// What it is for: `engine`, `fuel`, `crew` or a pack's own ([`crate::limits::ZONE_PARTS`]);
     /// a zone with a `wheel` is a wheel's tyre whatever this says. Left out: a part with
     /// health and armour only. Written only when given.
@@ -981,6 +991,7 @@ impl VehicleZone {
             wheel: None,
             boxed: Some(ZoneBox { at, size }),
             node: None,
+            on: None,
             part: None,
             armour_mm: 0.0,
             faces_mm: None,
@@ -1172,6 +1183,26 @@ impl VehicleZone {
                 ));
             }
             _ => {}
+        }
+        // A zone that hangs under a mount's node: not a tyre, and a node's name.
+        if let Some(on) = &self.on {
+            if self.wheel.is_some() {
+                return Err(ctx.invalid(
+                    at("on"),
+                    format!("{on:?}"),
+                    "a zone with `wheel` is a tyre, standing where the component hangs it; leave \
+                     `on` out, or make the zone a `box` or a `node` under the mount",
+                ));
+            }
+            ctx.text(at("on"), on, ZONE_NODE_MAX_CHARS)?;
+            if on.trim() != on || on.chars().any(char::is_control) {
+                return Err(ctx.invalid(
+                    at("on"),
+                    format!("{on:?}"),
+                    "it must be the name of a node of a seat's mount as it is written there, such \
+                     as \"ring\" or \"cradle\", without spaces round it",
+                ));
+            }
         }
 
         if let Some(part) = &self.part {
@@ -2406,6 +2437,45 @@ impl Vehicle {
         }
         for (index, zone) in self.zones.iter().enumerate() {
             zone.validate(ctx, index, &self.wheels)?;
+            // A zone under a mount's node: one mount of this vehicle names it.
+            if let Some(on) = zone.on.as_deref() {
+                let at = format!("vehicle.zones[{index}].on");
+                match self.mount_of_node(on) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let any = self.seats.iter().any(|seat| seat.mount.is_some());
+                        return Err(ctx.invalid(
+                            at,
+                            format!("{on:?}"),
+                            if any {
+                                format!(
+                                    "it must be the `ring` or the `cradle` of a seat's mount: the \
+                                     nodes the mounts of this vehicle name are {}; give one of \
+                                     them, or leave `on` out",
+                                    self.mount_nodes().join(", ")
+                                )
+                            } else {
+                                "it must be the `ring` or the `cradle` of a seat's mount, and this \
+                                 vehicle has no seat with a mount; give a seat a `mount` \
+                                 (vehicle.seats[i].mount), or leave `on` out"
+                                    .to_owned()
+                            },
+                        ));
+                    }
+                    Err(seats) => {
+                        return Err(ctx.invalid(
+                            at,
+                            format!("{on:?}"),
+                            format!(
+                                "two seats' mounts have a node named so (the seats {}): give each \
+                                 mount its own node names, or hang the zone under a node only one \
+                                 names",
+                                seats.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            }
             // A name given twice: the first is kept, the second refused, naming the first.
             if let Some(first) = self
                 .zones
@@ -2433,6 +2503,55 @@ impl Vehicle {
             .iter()
             .enumerate()
             .find(|(_, zone)| zone.name == name)
+    }
+
+    /// The seat whose mount names the node `node` as its `ring` or its `cradle`: the seat's
+    /// index and whether it is the cradle. `Ok(None)` when no seat with a mount names it;
+    /// `Err` with the quoted ids of the seats whose mounts do when more than one does (the document
+    /// refuses a zone that hangs under such a node, naming them).
+    pub fn mount_of_node(&self, node: &str) -> Result<Option<(usize, bool)>, Vec<String>> {
+        let found: Vec<(usize, bool)> = self
+            .seats
+            .iter()
+            .enumerate()
+            .filter_map(|(index, seat)| {
+                let mount = seat.mount.as_ref()?;
+                if mount.cradle == node {
+                    Some((index, true))
+                } else if mount.ring == node {
+                    Some((index, false))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(*one)),
+            _ => Err(found
+                .iter()
+                .filter_map(|(index, _)| {
+                    self.seats
+                        .get(*index)
+                        .map(|seat| format!("\"{}\"", seat.id))
+                })
+                .collect()),
+        }
+    }
+
+    /// The nodes the mounts of the seats name, as a sentence lists them: `"ring" (seat
+    /// "gunner")`, the ring before the cradle of each seat with a mount.
+    fn mount_nodes(&self) -> Vec<String> {
+        self.seats
+            .iter()
+            .filter_map(|seat| seat.mount.as_ref().map(|mount| (seat, mount)))
+            .flat_map(|(seat, mount)| {
+                [
+                    format!("\"{}\" (seat \"{}\")", mount.ring, seat.id),
+                    format!("\"{}\" (seat \"{}\")", mount.cradle, seat.id),
+                ]
+            })
+            .collect()
     }
 
     /// The seat of `id`, when it has one.

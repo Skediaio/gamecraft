@@ -380,9 +380,11 @@ children with it, `entity.remove` removes them too.
   its effective `components`; `world.inspect` and `prefab.list` list the prefabs with their
   instances.
 - `prefab.set {id, components?, children?, name?}` changes a prefab and every instance with it:
-  each keeps its overrides and takes the rest from the new prefab. An instance cannot lose a
-  component type of its prefab (override it instead). `prefab.remove` is refused while the
-  prefab is placed, and the error names the entities.
+  each keeps its overrides and takes the rest from the new prefab. An instance may lack a
+  component of its prefab: `entity.remove_component` on it works as on any entity, the file
+  keeps it as `removed_components`, and a changed prefab does not bring it back (since
+  2026-12-26). `prefab.remove` is refused while the prefab is placed, and the error names the
+  entities.
 - `prefab.spawn` works on a running world: the game master's "drop a squad here". What is
   spawned takes part from the next tick.
 

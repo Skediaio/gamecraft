@@ -80,19 +80,29 @@ pub(crate) struct LayerEntity {
     pub components: Option<Vec<Component>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Vec<Component>>,
+    /// The component types the instance does not have though its prefab does, as in a world
+    /// file; written only when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_components: Option<Vec<String>>,
 }
 
 impl LayerEntity {
     /// The file form of `e` in `world` under `key`, its parent named by `parent`: an instance
     /// of a prefab keeps its prefab and its overrides instead of its components.
     pub(crate) fn of(world: &World, e: &Entity, key: &str, parent: Option<String>) -> LayerEntity {
-        let (components, overrides) = match e.prefab.as_deref().and_then(|p| world.prefab(p)) {
-            Some(prefab) => {
-                let overrides = prefab.overrides_of(&e.components);
-                (None, (!overrides.is_empty()).then_some(overrides))
-            }
-            None => (Some(e.components.clone()), None),
-        };
+        let (components, overrides, removed) =
+            match e.prefab.as_deref().and_then(|p| world.prefab(p)) {
+                Some(prefab) => {
+                    let overrides = prefab.overrides_of(&e.components);
+                    let removed = prefab.removed_of(&e.components);
+                    (
+                        None,
+                        (!overrides.is_empty()).then_some(overrides),
+                        (!removed.is_empty()).then_some(removed),
+                    )
+                }
+                None => (Some(e.components.clone()), None, None),
+            };
         LayerEntity {
             id: key.to_string(),
             name: e.name.clone(),
@@ -105,6 +115,7 @@ impl LayerEntity {
             parent,
             components,
             overrides,
+            removed_components: removed,
         }
     }
 
@@ -125,6 +136,7 @@ impl LayerEntity {
             layer: layer.map(str::to_string),
             components: self.components,
             overrides: self.overrides,
+            removed_components: self.removed_components,
             children: None,
             child_edits: None,
         }
@@ -161,16 +173,21 @@ impl LayerEntity {
             if let Some(o) = &self.overrides {
                 map.insert("overrides".into(), json!(o));
             }
+            if let Some(r) = &self.removed_components {
+                map.insert("removed_components".into(), json!(r));
+            }
         }
         v
     }
 }
 
-/// One line of a layer file.
+/// One line of a layer file. The entity is boxed: [`LayerEntity`] is a wide struct (its
+/// components, its overrides and the types it lacks beside a name, a pose and a scale) next
+/// to a removal that is one string.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Entry {
     /// An entity, new or replacing the entity of an earlier pack with the same id.
-    Entity(LayerEntity),
+    Entity(Box<LayerEntity>),
     /// `{"id": "...", "removed": true}`: removes the entity of an earlier pack with this id.
     Removed(String),
 }
@@ -479,7 +496,7 @@ fn read_version(version: Option<&Value>, file: &str) -> Result<Read, ProjectErro
 /// without saying what: the file's value reader does.
 fn read_line(line: &str) -> Result<Entry, ()> {
     match serde_json::from_str::<LayerEntity>(line) {
-        Ok(entity) if is_entity_key(&entity.id) => Ok(Entry::Entity(entity)),
+        Ok(entity) if is_entity_key(&entity.id) => Ok(Entry::Entity(Box::new(entity))),
         _ => Err(()),
     }
 }
@@ -516,7 +533,7 @@ fn entry(value: Value, i: usize, file: &str) -> Result<Entry, ProjectError> {
     }
     let entity: LayerEntity =
         serde_json::from_value(value).map_err(|e| at(format!("entity `{key}`: {e}")))?;
-    Ok(Entry::Entity(entity))
+    Ok(Entry::Entity(Box::new(entity)))
 }
 
 #[cfg(test)]
@@ -542,6 +559,7 @@ mod tests {
                 current: 50.0,
                 ..gamecraft_world::Health::default()
             })]),
+            removed_components: None,
         }
     }
 
@@ -566,20 +584,21 @@ mod tests {
                 }),
             ]),
             overrides: None,
+            removed_components: None,
         };
         let layer = Layer {
             replace: true,
             entries: vec![
                 Entry::Removed("old-tree".into()),
-                Entry::Entity(LayerEntity {
+                Entry::Entity(Box::new(LayerEntity {
                     id: "house-1".into(),
                     name: "House".into(),
                     prefab: Some("house".into()),
                     ..full("house-1")
-                }),
-                Entry::Entity(plain),
-                Entry::Entity(full("tower-7")),
-                Entry::Entity(LayerEntity {
+                })),
+                Entry::Entity(Box::new(plain)),
+                Entry::Entity(Box::new(full("tower-7"))),
+                Entry::Entity(Box::new(LayerEntity {
                     id: "bare".into(),
                     name: String::new(),
                     position: [0.0; 3],
@@ -591,7 +610,8 @@ mod tests {
                     parent: None,
                     components: None,
                     overrides: None,
-                }),
+                    removed_components: None,
+                })),
             ],
         };
         layer.to_text().unwrap()
@@ -741,14 +761,14 @@ mod tests {
             let Entry::Entity(entity) = &entry else {
                 continue;
             };
-            let line = serde_json::to_string(&entity).unwrap();
+            let line = serde_json::to_string(entity.as_ref()).unwrap();
             let read = serde_json::from_str::<LayerEntity>(&line).unwrap_or_else(|e| {
                 panic!(
                     "the line of `{}` does not read typed: {e}\n{line}",
                     entity.id
                 )
             });
-            assert_eq!(read, *entity);
+            assert_eq!(read, *entity.as_ref());
             assert_eq!(read_line(&line).as_ref(), Ok(&entry), "{line}");
         }
     }
@@ -767,7 +787,7 @@ mod tests {
         let entities = Layer {
             replace: false,
             entries: (0..3)
-                .map(|i| Entry::Entity(full(&format!("tower-{i}"))))
+                .map(|i| Entry::Entity(Box::new(full(&format!("tower-{i}")))))
                 .collect(),
         }
         .to_text()

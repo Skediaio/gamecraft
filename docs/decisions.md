@@ -15264,6 +15264,62 @@ Why: rule 4 (everything can be asked for, and an error says how).
 
 Why: rule 3 (a replay that ends on another hash is a bug), rule 2 (a save holds what cannot be derived).
 
+### 2026-12-26: A hit zone says which node of a mount it hangs under, and turns with it
+
+- **Chosen.** A zone of a vehicle gets `on`, the name of the node it hangs under: the `ring` or
+  the `cradle` of a seat's mount, as the mount already names them. The zone's shape is as the model
+  rests and turns as that node does while the mount is served: with the ring's bearing, and with
+  the cradle's elevation under `cradle`; then as the entity is, pitch and roll included. A round
+  meets it there at the pose of the tick it flies. `vehicle.inspect` and `sim.state` show `on`.
+- **By the node, not by the seat.** The picture turns whatever hangs under the ring's node and
+  under the cradle's (`part_poses`), and a shield drawn under the ring must be met where it is
+  drawn: naming the node says exactly that, and nothing new is kept in the state (where the mount
+  stands is in the hash already).
+- **Refused.** `on` on a tyre, on a node no mount of the vehicle names, on a vehicle without a
+  mount, and where two seats' mounts name the same node; and a change that leaves a zone under a
+  node no mount names. A mount is never taken away from under a zone while it plays.
+- **Not chosen.** A zone that names the seat and a part (`{seat: "gunner", on: "ring"}`): the
+  node is what the model and the mount share. Nor a zone with its own angles: a zone is not a
+  second mount.
+- **A world without `on`** meets its zones as before, to the bit: no pinned hash moves.
+
+Why: rule 2 (the world document holds the recipe, and a zone follows the mount it hangs under),
+rule 4 (what a round meets is what the picture draws), rule 11 (the same bits natively and as wasm:
+the scene `ring-zones`).
+
+### 2026-12-26: An instance may lack a component of its prefab; the loss is an override of the document
+
+- **Chosen.** `entity.remove_component` on an instance of a prefab works as on any entity:
+  during play it is one change, undo puts the component back, and a kept world writes the loss
+  as `removed_components: [type, ...]` on the instance. A later `prefab.set` leaves those types
+  out, so a changed prefab does not bring the component back; a type the new prefab has not is
+  nothing to remove any more. A child of an instance already worked this way
+  (`ChildEdit::removed_components`); the instance itself did not, and the whole script was
+  undone.
+- **The rule it keeps.** The document stays a recipe: nothing of a removed component is kept
+  but its type, as an override keeps only what differs. The materialised entity has no trace
+  of the component, so the simulation, the renderer, the cooked form and the network's
+  replicas read it as any entity and change nothing.
+- **No new format.** The key is optional and written only when there is something in it; an
+  instance with every type of its prefab writes the text it did, and the version stays 1 (as
+  with every optional key since 2026-12-05).
+- **Refused, by name.** The same as for an entity without a prefab when another component
+  needs the one removed (a `body` needs its `shape`); in a file: a type that is no component,
+  one named twice, one that is also overridden, and the key on an entity without a prefab.
+- **A type the prefab has not is nothing to take off** (repair of 2026-12-26, on review).
+  Prefabs change outside `prefab.set` too: a later pack replaces one without the type, or
+  somebody edits its file. Refusing the file then would stop the whole world from loading for
+  a crate the base pack placed honestly, a trap `overrides` never had. The world loads, the
+  instance is as the prefab, and the next save leaves the key out, as `prefab.set` already
+  did. A child's `removed_components` never had the trap: it removes what it finds and refuses
+  only a type that is no component.
+- **Not chosen.** A sentinel component meaning "absent": every reader would have to know it.
+  Nor refusing the removal and pointing at `prefab.set`: a game asks for one crate without a
+  health, not for every crate.
+
+Why: rule 2 (the document is the recipe and holds the differences), rule 4 (nothing is hidden:
+`entity.get` says what an instance lacks), rule 6 (a running world takes the same commands).
+
 ### 2026-12-26: A road's image runs on through a bend and straight over a round end
 
 Reported by a game: on the outer sector of a bend and on the round cap of a road's end the

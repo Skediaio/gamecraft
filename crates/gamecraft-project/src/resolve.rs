@@ -204,7 +204,7 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
                             pack: pack.manifest.id.clone(),
                             layer: layer_name.clone(),
                             file: file.clone(),
-                            entity: Some(e.clone()),
+                            entity: Some((**e).clone()),
                         };
                         match found.and_then(|i| slots.get_mut(i)) {
                             Some(existing) => *existing = Some(slot),

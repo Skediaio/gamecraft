@@ -4289,6 +4289,7 @@ impl Sim {
             bodies: &self.bodies,
             // Only a round in flight meets the zones: nothing is met while a shot is made.
             zoned: &[],
+            mounts: &self.mounts,
             plants: &self.plants,
             down: &[],
         }
@@ -5891,6 +5892,7 @@ impl Sim {
                 &mut self.wear,
                 &mut self.physics,
                 &zoned,
+                &self.mounts,
                 &mut self.downs,
                 &self.water,
                 &cast,

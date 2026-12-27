@@ -2409,3 +2409,110 @@ fn a_client_asks_again_once_it_heard_the_servers_clock() {
         json!({ "sent": 4, "measured": 3, "answered": 4 })
     );
 }
+
+/// A master takes a component off an instance while the world plays (`docs/design/journal.md`,
+/// *Prefabs*, 2026-12-26): the server keeps it as `removed_components` (a later change of the
+/// prefab does not bring it back), and the client's replica of that entity is the server's,
+/// component left out; a client that joins afterwards gets the same document.
+#[test]
+fn a_component_a_master_took_off_an_instance_reaches_the_clients_and_a_late_joiner() {
+    let (mut world, _, _) = world();
+    world
+        .put_prefab(gamecraft_world::Prefab {
+            id: "totem".into(),
+            name: "Totem".into(),
+            components: vec![
+                Component::Tags(Tags {
+                    tags: vec!["totem".into()],
+                }),
+                Component::Health(Health::default()),
+            ],
+            children: Vec::new(),
+        })
+        .unwrap();
+    let totem = world
+        .spawn_prefab(
+            "totem",
+            gamecraft_world::Spawn {
+                name: Some("Totem".into()),
+                position: [66.0, 0.0, 66.0],
+                ..gamecraft_world::Spawn::default()
+            },
+        )
+        .unwrap()
+        .id;
+    let mut host = Host::new(world.clone());
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [("ana", Role::Player), ("gil", Role::GameMaster)]
+        .into_iter()
+        .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    run(&mut host, &mut peers, 1..=20, |_, _, _| None);
+    // Gil takes the totem's health off, as a master may, and the prefab gains a tag after it.
+    // (The prefab gains a launcher, which an entity may carry on its own; a second `tags`
+    // would be refused.)
+    let mut changed = world.prefab("totem").unwrap().clone();
+    changed
+        .components
+        .push(Component::Launcher(Launcher::default()));
+    run(&mut host, &mut peers, 21..=40, |index, now, client| {
+        if now != 30 {
+            return None;
+        }
+        if index == 1 {
+            client
+                .request(
+                    "entity.remove_component",
+                    json!({"id": totem.0, "type": "health"}),
+                )
+                .unwrap();
+        }
+        None
+    });
+    let current = host.session.current_world();
+    let kinds: Vec<&str> = current
+        .entity(totem)
+        .unwrap()
+        .components
+        .iter()
+        .map(Component::kind)
+        .collect();
+    assert_eq!(kinds, ["tags"], "the master's command took the health off");
+    assert_eq!(
+        current.removed_components_of(totem),
+        vec!["health".to_owned()]
+    );
+    assert!(
+        peers[1].replies.iter().all(|(_, r)| r.is_ok()),
+        "{:?}",
+        peers[1].replies
+    );
+    // The prefab changes after it: the instance keeps the loss and takes what is new.
+    host.session
+        .run("prefab.set", &serde_json::to_value(&changed).unwrap())
+        .unwrap();
+    run(&mut host, &mut peers, 41..=80, |_, _, _| None);
+    let current = host.session.current_world();
+    let kinds: Vec<&str> = current
+        .entity(totem)
+        .unwrap()
+        .components
+        .iter()
+        .map(Component::kind)
+        .collect();
+    assert_eq!(kinds, ["tags", "launcher"], "lost stays lost, new is taken");
+    for peer in &peers {
+        assert!(
+            document_equal(&host, &peer.client),
+            "a client's document is the server's"
+        );
+    }
+    // A player who joins afterwards is handed the document as the server has it.
+    let (ticks, _, _) = join_at(80, 0);
+    assert!(ticks > 0, "the join took {ticks} ticks");
+}

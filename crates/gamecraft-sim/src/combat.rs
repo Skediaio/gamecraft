@@ -792,6 +792,9 @@ pub(crate) struct Field<'a> {
     /// The vehicles with hit zones, in id order ([`crate::vehicle_damage`]): their chassis is
     /// left out of what a round meets, and it meets their zones instead.
     pub(crate) zoned: &'a [EntityId],
+    /// Where the mounts stand, by vehicle and seat ([`crate::mounts`]): a zone that hangs
+    /// under a mount's node ([`gamecraft_world::VehicleZone::on`]) is turned as its mount is.
+    pub(crate) mounts: &'a BTreeMap<crate::mounts::MountAt, crate::mounts::MountState>,
     /// The plant species the engine handed over ([`crate::Sim::set_plant_species`]): the trunk
     /// a round meets of a standing plant that has one, health or no health ([`standing_trunk`]).
     /// Empty for a simulation on its own, whose rounds then pass through every plant.
@@ -1253,7 +1256,8 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// rounds ([`Field::down`]), `bodies` are the characters' (their postures), `wear` the damage of
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
-/// into `zones` ([`crate::vehicle_damage`]). The characters are
+/// into `zones` ([`crate::vehicle_damage`]); `mounts` is where the mounts stand, so that a
+/// zone under a mount's node is turned as its mount is. The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
 /// a surface ([`Waters::crossing`]) and where a round lies under one ([`Waters::submerged`]):
@@ -1279,6 +1283,7 @@ pub(crate) fn fly(
     wear: &mut BTreeMap<EntityId, WornPlates>,
     zones: &mut impl ZoneHealth,
     zoned: &[EntityId],
+    mounts: &BTreeMap<crate::mounts::MountAt, crate::mounts::MountState>,
     downs: &mut BTreeMap<EntityId, Downed>,
     waters: &Waters,
     cast: &Cast<'_>,
@@ -1411,6 +1416,7 @@ pub(crate) fn fly(
                     characters,
                     bodies: &*bodies,
                     zoned,
+                    mounts,
                     plants,
                     down,
                 },
@@ -1944,6 +1950,7 @@ mod cells_tests {
                         characters: &characters,
                         bodies: &bodies,
                         zoned: &zoned,
+                        mounts: &BTreeMap::new(),
                         plants: &no_plants,
                         down: &down,
                     };

@@ -115,12 +115,18 @@ impl RingMount {
     /// the cradle about the `trunnion`, then carried with the ring about its axis, in the
     /// entity's own frame.
     pub fn muzzle_at(&self, bearing_deg: f64, elevation_deg: f64) -> [f64; 3] {
+        self.carried(bearing_deg, elevation_deg, self.muzzle)
+    }
+
+    /// Where a point that hangs under the cradle is at `bearing_deg` and `elevation_deg`: the
+    /// `point` of the entity's own frame as the model rests, raised with the cradle about the
+    /// `trunnion`, then carried with the ring about its axis, as [`Self::muzzle_at`] carries
+    /// the muzzle (the same products in the same order). What the picture draws under the
+    /// `cradle` node is there, and so is a zone that hangs under it
+    /// ([`crate::VehicleZone::on`]). A point under the ring alone is [`Self::on_ring`].
+    pub fn carried(&self, bearing_deg: f64, elevation_deg: f64, point: [f64; 3]) -> [f64; 3] {
         let [tx, ty, tz] = self.trunnion;
-        let ahead = [
-            self.muzzle[0] - tx,
-            self.muzzle[1] - ty,
-            self.muzzle[2] - tz,
-        ];
+        let ahead = [point[0] - tx, point[1] - ty, point[2] - tz];
         if self.ring_axis.is_none() {
             // The ring's axis through the trunnion: one turn, bit for bit as before
             // `ring_axis` was read, so a world without it keeps its hashes.

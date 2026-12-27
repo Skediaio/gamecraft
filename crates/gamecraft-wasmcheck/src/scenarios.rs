@@ -14351,6 +14351,240 @@ pub fn ring_mount(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The seed of the ring zones scene.
+const RING_ZONES_SEED: u64 = 0x41a6_2a17_0011_c0de;
+
+/// The zones under a mount (`ring-zones`, 2026-12-26; `docs/design/physics.md`, *Vehicle
+/// damage*): the car of the ring mount with a shield under its ring's node (a plate ahead of
+/// the ring's axis, 50 mm on its front face and nothing behind) and the engine of its hull, and
+/// two guns 20 m ahead of it and behind it. At rest the front gun's round stops in the shield's
+/// thick face; the gunner turns the ring half way round by an order, and the rear gun's round
+/// is stopped where the shield now stands, its thick face towards it, while the front gun's
+/// goes through the plate's bare back; the engine is met where it was. The hash after every
+/// shot and order, every second, and the kept document's text.
+///
+/// This is the oracle that a zone under a mount's node is met where the mount turned it, the
+/// same bits on every target: the mount's state, the vehicle's pose and the plate's turn are
+/// the same products natively and as wasm. `cargo xtask wasm-hash` and CI compare these
+/// hashes; the native ones are pinned by the test of this crate.
+pub fn ring_zones(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("ring-zones", RING_ZONES_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let wheel = |x: f64, z: f64| Wheel {
+        drive: z > 0.0,
+        steer: z < 0.0,
+        ..Wheel::at([x, 0.0, z])
+    };
+    let mount: RingMount = serde_json::from_value(json!({
+        "ring": "ring", "cradle": "cradle",
+        "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+        "launcher": {"muzzle_velocity_mps": 800, "ballistic_coefficient": 199.6,
+                     "dispersion_mrad": 0, "magazine": 100}
+    }))
+    .map_err(|e| format!("the mount is not valid: {e}"))?;
+    let shield: VehicleZone = serde_json::from_value(json!({
+        "name": "shield", "box": {"at": [0.0, 1.25, -0.75], "size": [1.0, 0.6, 0.04]},
+        "faces_mm": {"front": 50.0}, "health": 5000.0, "on": "ring"
+    }))
+    .map_err(|e| format!("the shield is not valid: {e}"))?;
+    let engine = VehicleZone {
+        armour_mm: 10.0,
+        health: 800.0,
+        ..VehicleZone::boxed("engine", [0.0, 0.3, -1.85], [1.6, 0.6, 1.0])
+    };
+    let mut vehicle = Vehicle::on(vec![
+        wheel(-0.8, -1.3),
+        wheel(0.8, -1.3),
+        wheel(-0.8, 1.3),
+        wheel(0.8, 1.3),
+    ]);
+    vehicle.engine_force_n = 4000.0;
+    vehicle.drag = 40.0;
+    vehicle.zones = vec![shield, engine];
+    vehicle.seats = vec![Seat {
+        id: "gunner".to_owned(),
+        role: "gunner".to_owned(),
+        position: [0.4, 0.1, 0.2],
+        exit: [1.6, 0.0, 0.2],
+        yaw_deg: 0.0,
+        camera: None,
+        eye: None,
+        door: true,
+        weapons: true,
+        posture: gamecraft_world::SeatPosture::Sit,
+        cushion: None,
+        feet: None,
+        clip: None,
+        hands: None,
+        steering_wheel: None,
+        mount: Some(mount),
+        controls: Vec::new(),
+    }];
+    let car = world
+        .add_entity(EntityDraft {
+            name: "Car".into(),
+            position: [0.0, 0.65, 100.0],
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.8, 0.6, 4.0],
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1200.0)),
+                Component::Vehicle(vehicle),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the car is not a valid entity: {e}"))?;
+    let gunner = world
+        .add_entity(EntityDraft {
+            name: "Gunner".into(),
+            position: [1.6, 0.0, 100.2],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the gunner is not a valid entity: {e}"))?;
+    // A heavy machine gun's ball round (its card 20 mm at 800 m/s) over the shield's middle,
+    // hurting a zone hardly at all, flying for a second.
+    let gun: Component = serde_json::from_value(json!({
+        "type": "launcher", "muzzle_velocity_mps": 820, "mass_kg": 0.04,
+        "ballistic_coefficient": 500, "damage_per_joule": 0.001, "muzzle_height_m": 1.9,
+        "penetration_mm": 20, "penetration_ref_mps": 800, "sound_range_m": 0,
+        "max_flight_s": 1.0
+    }))
+    .map_err(|e| format!("the gun is not valid: {e}"))?;
+    let front = world
+        .add_entity(EntityDraft {
+            name: "Front".into(),
+            position: [-0.3, 0.0, 80.0],
+            components: vec![gun.clone()],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the front gun is not a valid entity: {e}"))?;
+    let behind = world
+        .add_entity(EntityDraft {
+            name: "Behind".into(),
+            position: [-0.3, 0.0, 120.0],
+            components: vec![gun],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the rear gun is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the ring zones scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    // One round from `gun` along `yaw_deg`: the `vehicle_hit` events it raised, as text.
+    let shoot = |play: &mut Play<'_>,
+                 gun: EntityId,
+                 yaw_deg: f64,
+                 label: &str|
+     -> Result<Vec<Value>, String> {
+        run(
+            &mut play.session,
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": yaw_deg, "pitch_deg": 0}),
+        )?;
+        let mut hits: Vec<Value> = Vec::new();
+        play.step_with(70, |answer| {
+            for event in answer
+                .get("events")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if event.get("event").and_then(Value::as_str) == Some("vehicle_hit") {
+                    hits.push(event.clone());
+                }
+            }
+        })?;
+        play.mark(label)?;
+        Ok(hits)
+    };
+    // The one hit of a shot, its zone and outcome.
+    let met = |hits: &[Value], zone: &str, outcome: &str, what: &str| -> Result<(), String> {
+        match hits {
+            [one] if one["zone"] == json!(zone) && one["outcome"] == json!(outcome) => Ok(()),
+            _ => Err(format!(
+                "{what}: one hit of {zone} {outcome} was met, not {}",
+                serde_json::to_string(hits).unwrap_or_default()
+            )),
+        }
+    };
+    play.step(30)?;
+    run(
+        &mut play.session,
+        "vehicle.enter",
+        &json!({"entity": gunner, "vehicle": car, "seat": "gunner"}),
+    )?;
+    play.mark("gunner seated")?;
+    // At rest the shield is ahead of the car: the front gun's round stops in its thick face.
+    let hits = shoot(&mut play, front, 180.0, "front at rest")?;
+    met(&hits, "shield", "stops", "at rest, from the front")?;
+    // Half a turn by an order: the ring goes round in six seconds.
+    run(
+        &mut play.session,
+        "vehicle.aim",
+        &json!({"vehicle": car, "yaw_deg": 180, "pitch_deg": 0}),
+    )?;
+    play.mark("order back")?;
+    play.step(400)?;
+    let shown = run(
+        &mut play.session,
+        "vehicle.inspect",
+        &json!({"entity": car}),
+    )?;
+    let bearing = shown
+        .get("seats")
+        .and_then(Value::as_array)
+        .and_then(|seats| seats.first())
+        .and_then(|seat| seat.get("mount"))
+        .and_then(|mount| mount.get("bearing_deg"))
+        .and_then(Value::as_f64);
+    if bearing.is_none_or(|bearing| (bearing - 180.0).abs() > 1e-6) {
+        return Err(format!("the ring is at {bearing:?}, not at 180"));
+    }
+    // The shield is behind the car now, its thick face towards the rear gun; from the front
+    // the round goes through its bare back.
+    let hits = shoot(&mut play, behind, 0.0, "behind, ring at 180")?;
+    met(&hits, "shield", "stops", "ring at 180, from behind")?;
+    let hits = shoot(&mut play, front, 180.0, "front, ring at 180")?;
+    met(&hits, "shield", "through", "ring at 180, from the front")?;
+    // The hull's zone is where it was: a pistol-class round stops in the engine's 10 mm.
+    run(
+        &mut play.session,
+        "entity.add",
+        &json!({"name": "Low", "at": [0, 80], "components": [{
+            "type": "launcher", "muzzle_velocity_mps": 360, "mass_kg": 0.008,
+            "ballistic_coefficient": 70, "damage_per_joule": 0.001, "muzzle_height_m": 0.95,
+            "penetration_mm": 10, "penetration_ref_mps": 360, "sound_range_m": 0,
+            "max_flight_s": 1.0}]}),
+    )?;
+    let low = run(&mut play.session, "entity.get", &json!({"id": "Low"}))?
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "the low gun has no id".to_owned())?;
+    let hits = shoot(&mut play, EntityId(low), 180.0, "engine from the front")?;
+    met(&hits, "engine", "stops", "the engine, from the front")?;
+    // Kept: the document says where the shield hangs, and its text is hashed.
+    run(&mut play.session, "sim.stop", &json!({"keep": true}))?;
+    let text = play
+        .session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the kept document does not write: {e}"))?;
+    if !text.contains("\"on\": \"ring\"") {
+        return Err("the kept document lost the shield's `on`".to_owned());
+    }
+    play.hashes
+        .push(("kept document".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
 /// The seed of the hydraulics scene.
 const HYDRAULICS_SEED: u64 = 0x41a6_2a17_0003_c0de;
 

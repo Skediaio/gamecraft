@@ -38,14 +38,19 @@
 //! not one or a speed that is not one give a round that does not go through. A round meets at
 //! most [`crate::penetrate::MAX_SURFACES_PER_SUBSTEP`] faces in a substep, as it meets surfaces.
 
+use std::collections::BTreeMap;
+
 use gamecraft_math::{Orientation, StateHasher};
 use gamecraft_world::limits::{
     TYRE_PRESSURE_DEFAULT_KPA, ZONE_PART_CREW, ZONE_PART_ENGINE, ZONE_PART_FUEL,
 };
-use gamecraft_world::{Entity, EntityId, Penetration, TorqueAtHealth, VehicleZone, Wheel, World};
+use gamecraft_world::{
+    Entity, EntityId, Penetration, RingMount, TorqueAtHealth, Vehicle, VehicleZone, Wheel, World,
+};
 
 use crate::combat::{Field, Projectile};
 use crate::events::{EventKind, VehicleOutcome};
+use crate::mounts::{MountAt, MountState};
 use crate::penetrate::{
     MAX_DEFLECTION_MRAD, RICOCHET_SCATTER_MRAD, SURFACE_SKIN_M, Struck, away_from, bounce, grazes,
     turn, upset,
@@ -122,6 +127,9 @@ pub struct ZoneCard {
     pub puncture: Option<Puncture>,
     /// The pressure of its tyre as the document gives it now, kilopascals: a kept run's.
     pub pressure_now: Option<f64>,
+    /// The node of a seat's mount the zone hangs under ([`VehicleZone::on`]): it turns with
+    /// that mount while it is served.
+    pub on: Option<String>,
 }
 
 impl ZoneCard {
@@ -156,6 +164,7 @@ impl ZoneCard {
                 whole_pressure_kpa,
             }),
             pressure_now: zone.tyre_pressure_kpa,
+            on: zone.on.clone(),
         }
     }
 
@@ -218,6 +227,8 @@ pub struct ZoneRead {
     pub leaked_l: Option<f64>,
     /// Its tyre's pressure now, kilopascals, where its tyre can puncture.
     pub tyre_pressure_kpa: Option<f64>,
+    /// The node of a seat's mount the zone hangs under, where it does.
+    pub on: Option<String>,
 }
 
 impl VehicleDamage {
@@ -467,6 +478,7 @@ impl VehicleDamage {
                         .capacity_l
                         .map(|_| self.leaked_l.get(index).copied().unwrap_or(0.0)),
                     tyre_pressure_kpa: self.pressure_kpa(index),
+                    on: card.on.clone(),
                 }
             })
             .collect()
@@ -569,16 +581,112 @@ pub(crate) struct Face<'a> {
     pub normal: [f64; 3],
     /// The round is inside the zone and leaves it through this face.
     pub leaving: bool,
+    /// The turn of the mount a zone under its node hangs under, in the entity's own frame
+    /// ([`Turned::orientation`]); `None` for a zone of the hull.
+    pub turned: Option<Orientation>,
+}
+
+/// How a zone that hangs under the node of a mount is turned
+/// ([`gamecraft_world::VehicleZone::on`], `docs/design/physics.md`, *Vehicle damage*): the
+/// mount, whether the zone hangs under its cradle (the elevation moves it) or under its ring
+/// (it does not), and where the mount stands. The zone's shape is as the model rests; this
+/// carries it as the picture draws the node it hangs under.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Turned<'a> {
+    /// The mount of the seat whose node the zone hangs under.
+    pub mount: &'a RingMount,
+    /// The zone hangs under the cradle: it rises with the elevation too.
+    pub cradle: bool,
+    /// The ring's bearing, degrees in the entity's own frame.
+    pub bearing_deg: f64,
+    /// The cradle's elevation, degrees up from level.
+    pub elevation_deg: f64,
+}
+
+impl Turned<'_> {
+    /// The mount's turn in the entity's own frame.
+    pub fn orientation(&self) -> Orientation {
+        RingMount::orientation(
+            self.bearing_deg,
+            if self.cradle { self.elevation_deg } else { 0.0 },
+        )
+    }
+
+    /// Where a point of the entity's own frame at rest is, in the entity's own frame, as the
+    /// mount carries it: raised with the cradle about the trunnion where it hangs under the
+    /// cradle, and turned with the ring about its axis.
+    pub fn place(&self, point: [f64; 3]) -> [f64; 3] {
+        if self.cradle {
+            self.mount
+                .carried(self.bearing_deg, self.elevation_deg, point)
+        } else {
+            self.mount.on_ring(self.bearing_deg, point)
+        }
+    }
+}
+
+/// How the zone `zone` of the vehicle `id` is turned by the mount it hangs under: `None` for
+/// a zone of the hull, and for one under a node no mount of the vehicle names (a document the
+/// world refuses; the simulation meets it at its rest, as the hull's, and nothing panics). A
+/// mount nobody sat at yet is at its rest, as its gunner will find it.
+fn turned_of<'a>(
+    id: EntityId,
+    vehicle: &'a Vehicle,
+    zone: &VehicleZone,
+    mounts: &BTreeMap<MountAt, MountState>,
+) -> Option<Turned<'a>> {
+    let on = zone.on.as_deref()?;
+    let (seat, cradle) = vehicle.mount_of_node(on).ok()??;
+    let mount = vehicle.seats.get(seat)?.mount.as_ref()?;
+    let state = mounts
+        .get(&MountAt { vehicle: id, seat })
+        .copied()
+        .unwrap_or_else(|| MountState::fresh(mount));
+    if !(state.bearing_deg.is_finite() && state.elevation_deg.is_finite()) {
+        return None;
+    }
+    Some(Turned {
+        mount,
+        cradle,
+        bearing_deg: state.bearing_deg,
+        elevation_deg: state.elevation_deg,
+    })
+}
+
+/// The cut of a box of the entity's own frame at rest (its centre `centre` and its half
+/// extents `half`), carried by the mount `turned`, then turned and placed as the entity is.
+fn cut_carried(
+    entity: &Entity,
+    turned: Turned<'_>,
+    centre: [f64; 3],
+    half: [f64; 3],
+    origin: [f64; 3],
+    dir: [f64; 3],
+) -> Option<Cut> {
+    let own = entity.orientation();
+    let carried = own.turn(turned.place(centre));
+    let centre = [
+        entity.position[0] + carried[0],
+        entity.position[1] + carried[1],
+        entity.position[2] + carried[2],
+    ];
+    if !(centre.iter().all(|c| c.is_finite()) && half.iter().all(|c| c.is_finite())) {
+        return None;
+    }
+    ray::cut_box_oriented(origin, dir, centre, half, own.then(turned.orientation()))
 }
 
 /// The cut of a zone of `entity` by the ray from `origin` along the unit `dir`. A zone that is
 /// a named node of the entity's model is the box the host measured around that node, placed
 /// as the model is; `None` where the entity has no model, the asset was not measured or has
-/// no such node (`engine`, or `engine_collider` where it follows the convention).
+/// no such node (`engine`, or `engine_collider` where it follows the convention). A zone that
+/// hangs under a mount's node (`turned`) is carried by the mount first, as the picture draws
+/// the node it hangs under.
 fn cut_of(
     world: &World,
     entity: &Entity,
     zone: &VehicleZone,
+    turned: Option<Turned<'_>>,
     origin: [f64; 3],
     dir: [f64; 3],
 ) -> Option<Cut> {
@@ -589,6 +697,21 @@ fn cut_of(
             .get(node)
             .or_else(|| nodes.get(&format!("{node}_collider")))?;
         let bounds = part.bounds.as_ref().filter(|b| b.is_valid())?;
+        if let Some(turned) = turned {
+            // The measured box, times the model's scale and the entity's, as `ModelBox::part`
+            // places it, before the mount carries it.
+            let model = entity.model()?;
+            let scale = entity.scale.times([model.scale; 3]);
+            let (c, h) = (bounds.center(), bounds.half());
+            return cut_carried(
+                entity,
+                turned,
+                [c[0] * scale[0], c[1] * scale[1], c[2] * scale[2]],
+                [h[0] * scale[0], h[1] * scale[1], h[2] * scale[2]],
+                origin,
+                dir,
+            );
+        }
         let placed = gamecraft_world::ModelBox::part(entity, bounds.center(), bounds.half())?;
         return ray::cut_box_oriented(
             origin,
@@ -639,16 +762,20 @@ fn cut_of(
     let boxed = zone.boxed.as_ref()?;
     // Metres before the entity's scale, as its `shape`.
     let scale = entity.scale;
-    let centre = to_world([
+    let centre = [
         boxed.at[0] * scale.x,
         boxed.at[1] * scale.y,
         boxed.at[2] * scale.z,
-    ]);
+    ];
     let half = [
         boxed.size[0] * scale.x * 0.5,
         boxed.size[1] * scale.y * 0.5,
         boxed.size[2] * scale.z * 0.5,
     ];
+    if let Some(turned) = turned {
+        return cut_carried(entity, turned, centre, half, origin, dir);
+    }
+    let centre = to_world(centre);
     ray::cut_box_oriented(origin, dir, centre, half, orientation)
 }
 
@@ -664,11 +791,20 @@ fn comes_in(
     world: &World,
     entity: &Entity,
     zone: &VehicleZone,
+    turned: Option<Turned<'_>>,
     pos: [f64; 3],
     dir: [f64; 3],
     within_m: f64,
 ) -> Option<[f64; 3]> {
-    let entry = cut_of(world, entity, zone, ray::along(pos, dir, -LOOK_BACK_M), dir)?.hit;
+    let entry = cut_of(
+        world,
+        entity,
+        zone,
+        turned,
+        ray::along(pos, dir, -LOOK_BACK_M),
+        dir,
+    )?
+    .hit;
     // From inside there is no face to come in by.
     if entry.distance_m <= SAME_M {
         return None;
@@ -706,7 +842,9 @@ pub(crate) fn next<'a>(
             continue;
         };
         for (index, zone) in vehicle.zones.iter().enumerate() {
-            let Some(cut) = cut_of(field.world, entity, zone, pos, dir) else {
+            // How a zone under a mount's node is turned, as the last step left the mount.
+            let turned = turned_of(id, vehicle, zone, field.mounts);
+            let Some(cut) = cut_of(field.world, entity, zone, turned, pos, dir) else {
                 continue;
             };
             let (at_m, normal, leaving) = if cut.hit.distance_m > SAME_M {
@@ -718,7 +856,7 @@ pub(crate) fn next<'a>(
                 let entry = if known.contains(&(id, index)) {
                     None
                 } else {
-                    comes_in(field.world, entity, zone, pos, dir, within_m)
+                    comes_in(field.world, entity, zone, turned, pos, dir, within_m)
                 };
                 if let Some(normal) = entry {
                     (0.0, normal, false)
@@ -738,6 +876,7 @@ pub(crate) fn next<'a>(
                     at_m,
                     normal,
                     leaving,
+                    turned: turned.as_ref().map(Turned::orientation),
                 });
             }
         }
@@ -884,8 +1023,12 @@ pub(crate) fn meet(
             _ => VehicleOutcome::Through,
         },
     };
-    // The face's armour, in the entity's own frame: per face where the zone says so.
-    let local = face.entity.orientation().unturn(face.normal);
+    // The face's armour, in the entity's own frame: per face where the zone says so. A zone
+    // under a mount's node is turned by it, so its faces are the box's as it rests.
+    let mut local = face.entity.orientation().unturn(face.normal);
+    if let Some(turned) = face.turned {
+        local = turned.unturn(local);
+    }
     let armour = zone.armour_on(local);
     let along = armour_along_mm(armour, dir, face.normal);
     // A round that is inside cannot bounce off the way out.
@@ -956,9 +1099,10 @@ pub(crate) fn meet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gamecraft_math::Portable;
     use gamecraft_world::{
-        Component, EntityDraft, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes, Vehicle,
-        Wheel,
+        Component, EntityDraft, ModelCollider, NodeBounds, NodePart, NodeParts, Nodes, RingMount,
+        Seat, Vehicle, Wheel,
     };
 
     fn close(a: f64, b: f64, within: f64) -> bool {
@@ -1189,14 +1333,14 @@ mod tests {
                 entity.position[2] + origin[2],
             ];
             assert_eq!(
-                cut_of(&world, entity, &as_node, start, dir),
-                cut_of(&world, entity, &as_box, start, dir),
+                cut_of(&world, entity, &as_node, None, start, dir),
+                cut_of(&world, entity, &as_box, None, start, dir),
                 "along {dir:?}"
             );
         }
         // A node the asset does not have, or an entity without a model: no shape to meet.
         let missing = VehicleZone::of_node("engine", "gearbox_collider");
-        assert!(cut_of(&world, entity, &missing, [0.0; 3], [0.0, 0.0, 1.0]).is_none());
+        assert!(cut_of(&world, entity, &missing, None, [0.0; 3], [0.0, 0.0, 1.0]).is_none());
         let bare = world
             .add_entity(EntityDraft {
                 name: "Bare".to_owned(),
@@ -1218,11 +1362,289 @@ mod tests {
                 &world,
                 world.entity(bare).unwrap(),
                 &as_node,
+                None,
                 [0.0; 3],
                 [0.0, 0.0, 1.0]
             )
             .is_none()
         );
+    }
+
+    /// A car with a gunner's seat whose mount is `mount`, and the one box zone `zone` (its
+    /// `at` is the box's centre at rest): where a zone under a mount's node is met.
+    fn mounted(mount: Option<RingMount>, zone: &VehicleZone) -> (World, EntityId) {
+        let mut world = World::new("mounted", 5);
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Car".to_owned(),
+                position: [10.0, 0.65, 5.0],
+                rotation_y_deg: 90.0,
+                pitch_deg: 3.0,
+                components: vec![
+                    Component::Shape(gamecraft_world::Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..gamecraft_world::Shape::default()
+                    }),
+                    Component::Body(gamecraft_world::Body::of_mass(1200.0)),
+                    Component::Vehicle(Vehicle {
+                        wheels: vec![Wheel::at([-0.8, 0.0, -1.3])],
+                        seats: vec![Seat {
+                            mount,
+                            ..Seat::at("gunner", [0.4, 0.1, 0.2], [1.6, 0.0, 0.2])
+                        }],
+                        zones: vec![zone.clone()],
+                        ..Vehicle::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, id)
+    }
+
+    fn mount() -> RingMount {
+        serde_json::from_value(serde_json::json!({
+            "ring": "ring", "cradle": "cradle",
+            "trunnion": [0.0, 1.1, 0.2], "muzzle": [0.0, 1.2, -0.8],
+            "launcher": {"muzzle_velocity_mps": 800.0, "magazine": 100}
+        }))
+        .unwrap()
+    }
+
+    /// The zone `name` hanging under `on` (`None`: of the hull): a plate ahead of the ring's
+    /// axis.
+    fn plate(name: &str, on: Option<&str>) -> VehicleZone {
+        let mut value = serde_json::to_value(VehicleZone::boxed(
+            name,
+            [0.0, 1.25, -0.75],
+            [1.0, 0.6, 0.04],
+        ))
+        .unwrap();
+        if let Some(on) = on {
+            value["on"] = serde_json::json!(on);
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// The cut of the box whose centre `centre` and turn (`yaw_deg`, `pitch_deg`) are in the
+    /// entity's own frame, as the entity is: what a round meets of a zone the hand says where
+    /// it is.
+    fn placed_cut(
+        entity: &Entity,
+        centre: [f64; 3],
+        yaw_deg: f64,
+        pitch_deg: f64,
+        half: [f64; 3],
+        origin: [f64; 3],
+        dir: [f64; 3],
+    ) -> Cut {
+        let own = entity.orientation();
+        let turned = own.turn(centre);
+        ray::cut_box_oriented(
+            origin,
+            dir,
+            [
+                entity.position[0] + turned[0],
+                entity.position[1] + turned[1],
+                entity.position[2] + turned[2],
+            ],
+            half,
+            own.then(Orientation {
+                yaw_deg,
+                pitch_deg,
+                roll_deg: 0.0,
+            }),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "the hand's cut found nothing: centre {centre:?} yaw {yaw_deg} pitch \
+                 {pitch_deg} half {half:?} origin {origin:?} dir {dir:?} own {own:?}"
+            )
+        })
+    }
+
+    #[test]
+    fn a_zone_under_a_mount_s_node_is_carried_as_the_mount_carries_its_node() {
+        let ring = plate("shield", Some("ring"));
+        let (world, id) = mounted(Some(mount()), &ring);
+        let entity = world.entity(id).unwrap();
+        let own = entity.orientation();
+        let origin = own.turn([0.0, 1.25, -10.0]);
+        let start = [
+            entity.position[0] + origin[0],
+            entity.position[1] + origin[1],
+            entity.position[2] + origin[2],
+        ];
+        let dir = own.turn([0.0, 0.0, 1.0]);
+        // Nobody sat at the mount: the plate is where the hull's is, to the bit (the mount
+        // is not read at all).
+        let rest = cut_of(&world, entity, &ring, None, start, dir);
+        let hull = plate("shield", None);
+        assert_eq!(cut_of(&world, entity, &hull, None, start, dir), rest);
+        let at = MountAt {
+            vehicle: id,
+            seat: 0,
+        };
+        let mut mounts: BTreeMap<MountAt, MountState> = BTreeMap::new();
+        mounts.insert(at, MountState::fresh(&mount()));
+        // A mount nobody sat at is at its rest too: the same cut, within a nanometre.
+        let fresh = turned_of(id, entity.vehicle().unwrap(), &ring, &mounts).unwrap();
+        let at_rest = cut_of(&world, entity, &ring, Some(fresh), start, dir).unwrap();
+        assert!(
+            close(at_rest.hit.distance_m, rest.unwrap().hit.distance_m, 1e-9),
+            "{at_rest:?}"
+        );
+
+        // The ring turned a quarter to the left: the plate stands 0.95 m to the car's left,
+        // its thick face towards the left, where the ring carries it.
+        let mut state = MountState::fresh(&mount());
+        state.bearing_deg = 90.0;
+        mounts.insert(at, state);
+        let turned = turned_of(id, entity.vehicle().unwrap(), &ring, &mounts).unwrap();
+        assert!(!turned.cradle);
+        let half = [0.5, 0.3, 0.02];
+        // By hand: the plate's centre was 0.95 m ahead of the ring's axis at [0, 1.1, 0.2]
+        // and 0.15 m over it; a quarter turn to the left puts it 0.95 m to the left of the
+        // axis, at the axis's height and distance ahead, turned 90 degrees.
+        // The round comes from ahead of the car (its -z): the plate left that side.
+        assert_eq!(
+            cut_of(&world, entity, &ring, Some(turned), start, dir),
+            None
+        );
+        // The round from the car's right, over the plate's middle, meets its back where the
+        // ring carried it: the hand's cut, to the bit.
+        let from_right = own.turn([10.0, 1.25, 0.2]);
+        let from_right = [
+            entity.position[0] + from_right[0],
+            entity.position[1] + from_right[1],
+            entity.position[2] + from_right[2],
+        ];
+        let right_dir = own.turn([-1.0, 0.0, 0.0]);
+        let expected = placed_cut(
+            entity,
+            [-0.95, 1.25, 0.2],
+            90.0,
+            0.0,
+            half,
+            from_right,
+            right_dir,
+        );
+        assert!(expected.hit.distance_m > 9.0, "{expected:?}");
+        assert_eq!(
+            cut_of(&world, entity, &ring, Some(turned), from_right, right_dir),
+            Some(expected)
+        );
+        // Its outward normal is the rest's back turned by the ring.
+        let normal = own
+            .then(RingMount::orientation(90.0, 0.0))
+            .turn([0.0, 0.0, 1.0]);
+        assert!(
+            near3(expected.hit.normal, normal),
+            "{expected:?} vs {normal:?}"
+        );
+
+        // Under the cradle's node the zone rises with the elevation too, about the trunnion.
+        let cradle = plate("shield", Some("cradle"));
+        let mut state = MountState::fresh(&mount());
+        state.bearing_deg = 0.0;
+        state.elevation_deg = 30.0;
+        mounts.insert(at, state);
+        let turned = turned_of(id, entity.vehicle().unwrap(), &cradle, &mounts).unwrap();
+        assert!(turned.cradle);
+        // By hand: 0.15 m over and 0.95 m ahead of the trunnion, raised 30 degrees about
+        // the trunnion's x: 0.15 cos 30 + 0.95 sin 30 = 0.605 m over it, 0.15 sin 30 -
+        // 0.95 cos 30 = -0.748 m ahead of it (it went up and back), turned up 30 degrees.
+        let (s30, c30) = gamecraft_math::deg_to_rad(30.0).psin_cos();
+        let over = 0.15 * c30 + 0.95 * s30;
+        let ahead = 0.15 * s30 - 0.95 * c30;
+        assert!(
+            over > 0.6 && over < 0.61 && ahead < -0.74 && ahead > -0.75,
+            "{over} {ahead}"
+        );
+        // A level round over the rest's middle passes under the raised plate; one over the
+        // raised face meets it, face on: the hand's cut.
+        assert_eq!(
+            cut_of(&world, entity, &cradle, Some(turned), start, dir),
+            None,
+            "the bar went up: the level round passes under it"
+        );
+        let raised_origin = own.turn([0.0, 1.1 + over, -10.0]);
+        let raised_start = [
+            entity.position[0] + raised_origin[0],
+            entity.position[1] + raised_origin[1],
+            entity.position[2] + raised_origin[2],
+        ];
+        let expected = placed_cut(
+            entity,
+            [0.0, 1.1 + over, 0.2 + ahead],
+            0.0,
+            30.0,
+            half,
+            raised_start,
+            dir,
+        );
+        assert_eq!(
+            cut_of(&world, entity, &cradle, Some(turned), raised_start, dir),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn a_zone_under_a_node_no_mount_names_is_met_at_its_rest() {
+        // The world refuses a document like this; should one reach the simulation, the zone
+        // is the hull's: unturned, where it rests, and nothing panics.
+        let ring = plate("shield", Some("ring"));
+        let (mut world, id) = mounted(Some(mount()), &ring);
+        {
+            let entity = world.entity_mut(id).unwrap();
+            let Component::Vehicle(mut vehicle) = entity.remove_component("vehicle").unwrap()
+            else {
+                panic!("a vehicle")
+            };
+            if let Some(seat) = vehicle.seats.first_mut() {
+                seat.mount = None;
+            }
+            entity.set_component(Component::Vehicle(vehicle));
+        }
+        let entity = world.entity(id).unwrap();
+        let own = entity.orientation();
+        let origin = own.turn([0.0, 1.25, -10.0]);
+        let start = [
+            entity.position[0] + origin[0],
+            entity.position[1] + origin[1],
+            entity.position[2] + origin[2],
+        ];
+        let dir = own.turn([0.0, 0.0, 1.0]);
+        let mounts: BTreeMap<MountAt, MountState> = BTreeMap::new();
+        assert!(turned_of(id, entity.vehicle().unwrap(), &ring, &mounts).is_none());
+        assert_eq!(
+            cut_of(&world, entity, &ring, None, start, dir),
+            cut_of(&world, entity, &plate("shield", None), None, start, dir)
+        );
+        // A mount with no state of its own is at its rest too.
+        let (world, id) = mounted(Some(mount()), &ring);
+        let entity = world.entity(id).unwrap();
+        let turned = turned_of(id, entity.vehicle().unwrap(), &ring, &mounts).unwrap();
+        assert!(
+            turned.bearing_deg == 0.0 && turned.elevation_deg == 0.0,
+            "{turned:?}"
+        );
+        // The rest pose through the mount's own products: within a nanometre of the hull's
+        // (a yaw of 90 and a pitch of 3 compose a hair differently from the two turns apart).
+        let (at_rest, hull) = (
+            cut_of(&world, entity, &ring, Some(turned), start, dir).unwrap(),
+            cut_of(&world, entity, &ring, None, start, dir).unwrap(),
+        );
+        assert!(
+            close(at_rest.hit.distance_m, hull.hit.distance_m, 1e-9)
+                && near3(at_rest.hit.normal, hull.hit.normal),
+            "{at_rest:?} vs {hull:?}"
+        );
+    }
+
+    fn near3(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| close(*x, *y, 1e-9))
     }
 
     #[test]

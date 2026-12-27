@@ -889,8 +889,11 @@ impl crate::World {
             let Some(mut x) = self.entities.get(x_id).cloned() else {
                 continue;
             };
+            // What the instance replaced, and what it lost: the lost types stay lost, and a
+            // type the new prefab has not is nothing to lose.
+            let removed = old.removed_of(&x.components);
             let overrides = old.overrides_of(&x.components);
-            x.components = new.effective(&overrides);
+            x.components = new.without(&overrides, &removed);
             x.validate()?;
             self.entities.insert(x_id, x.clone());
             let slots = claims(

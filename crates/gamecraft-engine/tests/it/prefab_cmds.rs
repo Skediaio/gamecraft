@@ -305,7 +305,8 @@ fn bad_prefab_parameters_are_named() {
         json!({"id": "nothing"}),
         &["\"nothing\""],
     );
-    // An instance cannot lose a component type of its prefab.
+    // An instance may lose a component type of its prefab since 2026-12-26
+    // (prefab_removed.rs): the same spawn and removal that were refused before.
     let id = run(
         &mut s,
         "prefab.spawn",
@@ -313,12 +314,13 @@ fn bad_prefab_parameters_are_named() {
     )["id"]
         .as_u64()
         .unwrap();
-    refuse(
+    run(
         &mut s,
         "entity.remove_component",
         json!({"id": id, "type": "shape"}),
-        &["\"marker\"", "shape"],
     );
+    let shown = run(&mut s, "entity.get", json!({"id": id}));
+    assert_eq!(shown["removed_components"], json!(["shape"]), "{shown}");
 }
 
 #[test]
