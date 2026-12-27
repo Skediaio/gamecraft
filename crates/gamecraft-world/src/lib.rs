@@ -228,7 +228,8 @@ mod tests;
 
 pub use ammo::{
     Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, TRACER_BRIGHTNESS_CD, TRACER_BRIGHTNESS_DEFAULT_CD,
-    TRACER_LENGTH_M, TRACER_WIDTH_DEFAULT_M, TRACER_WIDTH_M, Tracer, round_at, validate_ammo_refs,
+    TRACER_LENGTH_M, TRACER_MIN_WIDTH_PX, TRACER_STREAK_S, TRACER_WIDTH_DEFAULT_M, TRACER_WIDTH_M,
+    Tracer, round_at, validate_ammo_refs,
 };
 pub use attachments::{
     Attachment, AttachmentCollider, BOX_ANGLE_NOISE_DEG, ColliderBox, Factors, LocalFrame,
@@ -277,8 +278,8 @@ pub use drivetrain::{
     TORQUE_CURVE_DEFAULT, TorquePoint,
 };
 pub use effect::{
-    Blend, Effect, EffectPreset, Emission, Emitter, EmitterShape, PRESETS, ParticleSprite,
-    is_preset_id, preset, preset_names,
+    Blend, EFFECT_PRESET_ENGINE, Effect, EffectPreset, Emission, Emitter, EmitterShape, PRESETS,
+    ParticleSprite, is_preset_id, preset, preset_names,
 };
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{

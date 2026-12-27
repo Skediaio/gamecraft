@@ -199,6 +199,9 @@ pub struct Streak {
     pub color: Option<[f64; 3]>,
     /// How wide its fire is, metres ([`Tracer::width_m`] or its default).
     pub width_m: f64,
+    /// The least width of its fire's core, pixels of a picture 720 high
+    /// ([`Tracer::min_width_px`] or its default).
+    pub min_width_px: f64,
     /// How bright it burns, candela ([`Tracer::brightness_cd`] or its default).
     pub brightness_cd: f64,
 }
@@ -218,8 +221,9 @@ impl Projectile {
 
     /// The streak a picture draws of it `ahead_s` seconds from its last tick (between two
     /// ticks, as the characters are drawn), as long as its tracer says ([`Tracer::length_m`])
-    /// and else what it flies in a tick: the round's tracer between its ignition and its
-    /// burnout, measured in a straight line from the muzzle; the ordinary streak of a shot the
+    /// and else what it flies in [`gamecraft_world::TRACER_STREAK_S`] (four ticks): the
+    /// round's tracer between its ignition and its burnout, measured in a straight line from
+    /// the muzzle; the ordinary streak of a shot the
     /// launcher named no round for; `None` for a round without a tracer (nothing shows of it)
     /// and before its tracer ignites or after it burnt out.
     pub fn streak(&self, ahead_s: f64) -> Option<Streak> {
@@ -232,7 +236,7 @@ impl Projectile {
         let speed = (vx * vx + vy * vy + vz * vz).sqrt();
         let shown = match own.and_then(|t| t.length_m) {
             Some(length) if speed > 0.0 => length / speed,
-            _ => crate::DT,
+            _ => gamecraft_world::TRACER_STREAK_S,
         };
         // A young round's streak reaches back to its birth: from the muzzle, exactly (the
         // round was faster then, so a line back along today's speed would stop short of it).
@@ -249,6 +253,9 @@ impl Projectile {
             width_m: own
                 .and_then(|t| t.width_m)
                 .unwrap_or(gamecraft_world::TRACER_WIDTH_DEFAULT_M),
+            min_width_px: own
+                .and_then(|t| t.min_width_px)
+                .unwrap_or(gamecraft_world::TRACER_MIN_WIDTH_PX[0]),
             brightness_cd: own
                 .and_then(|t| t.brightness_cd)
                 .unwrap_or(gamecraft_world::TRACER_BRIGHTNESS_DEFAULT_CD),

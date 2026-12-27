@@ -446,6 +446,7 @@ impl GpuPictures {
                         s.color,
                         s.width_m,
                         s.brightness_cd,
+                        s.min_width_px,
                     ),
                 })
                 .collect(),

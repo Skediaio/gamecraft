@@ -4290,7 +4290,12 @@ impl Game {
                 from: streak.from,
                 to: streak.to,
                 age_s: streak.age_s,
-                look: TracerLook::of_round(streak.color, streak.width_m, streak.brightness_cd),
+                look: TracerLook::of_round(
+                    streak.color,
+                    streak.width_m,
+                    streak.brightness_cd,
+                    streak.min_width_px,
+                ),
             };
             if own == Some(p.shooter) {
                 own_tracers.push(OwnTracer {

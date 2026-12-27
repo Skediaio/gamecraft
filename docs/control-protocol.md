@@ -622,7 +622,10 @@ where; `distance_band` names a blast's (`near`, `middle`, `far`), `miss_m` a cra
 `speed_mps` a flyby's and `surface` a step's (the material under the foot) or a splash's (the
 material of its water area);
 `round` is the ammunition a shot's launcher named for it, while it names any
-(`design/ballistics.md`, *The round in the shot*); `who`
+(`design/ballistics.md`, *The round in the shot*); a card's `tracer` says how its streak is
+drawn, `length_m`, `width_m`, `brightness_cd` and (since 2026-12-27) `min_width_px`, the least
+width of its core in pixels of a picture 720 high, 2 to 24 over the engine's 2
+(`design/ballistics.md`, *How a tracer looks*); `who`
 is absent for the host's ear (`sim.listen`); in a world without settings a shot is heard as it
 is made, within `sound_range_m`, with neither `kind` nor `level_db`: `design/sound.md`),
 `{tick, event: "vault", who,

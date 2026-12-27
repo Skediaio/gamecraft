@@ -8,6 +8,42 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A tracer's streak is four ticks long, for the eye that sums the frames
+
+A game reported that a tracer crossing the view from the side showed no line at the engine's
+defaults. The stills said otherwise: at 720p and at 1440p, by day and at night, from a raised
+eye, a standing one's and a lying one's, a streak of one tick's flight stands out of the
+ground behind it along its whole length (131 of 143 pixels crossing 50 m off by day, the most
+by 134 of 255; `tests/tracer_side.rs`). So it was none of too thin, too faint, too short for a
+picture, a gap between two pictures, or hidden by exposure, fog, tone mapping or
+anti-aliasing.
+
+- **The fault was the eye's, not the picture's.** A window draws each frame's streak where
+  the round is; the eye sums what it is shown over about a tenth of a second (Burr, *Motion
+  smear*, Nature 1980), and a point of the picture is lit only while the streak passes over
+  it. One tick of flight passes it for a sixtieth of that tenth: by day the streak was seen at
+  a sixth of its contrast, six faint dashes a frame apart at 60 frames a second (15 of 143
+  pixels by 24 of 255) and nothing at 144 (0 of 146). At night the head's glow stood out all
+  the same. A picture test sums the frames of a tenth of a second in light, as the eye does,
+  and counts on that.
+- **The default length is what the round flies in a fifteenth of a second** (`TRACER_STREAK_S`
+  = 4 ticks: 57 m at 850 m/s), two thirds of the eye's tenth, where the decision of 2026-12-25
+  took one tick so that no gap showed between two pictures. The streaks of four ticks overlap
+  seen from the side, so none does. In the sum the streak now stands out along its whole
+  length by 12 of 255 and over its burning head by 24, at 60 and at 144 frames a second.
+  Three ticks left the head's neck under 24: the fourth was worth its brightness.
+- **`min_width_px` on a card's `tracer`**, 2 to 24 pixels of a picture 720 high over the
+  engine's least of 2: worth having, for a game that wants thicker tracers far off, where a
+  metre of `width_m` is under a pixel. It is no bar near by unless it is over the engine's
+  most (6), and then it is the bar the game asks for. A round that goes straight away stays a
+  point.
+- **Not changed:** the core's bounds (2 to 6), the head's share, the tail's fade, the
+  defaults of 0.03 m and 500 cd. Nothing the simulation hashes reads a tracer, so no pin
+  moved (`wasm-hash`).
+- **A survey's plain picture must be plain.** The first survey found "nothing stands out"
+  against the night sky because its plain picture was drawn with the last group's effects
+  still set: `set_effects` replaces, it does not clear.
+
 ### 2026-12-27: A release takes over the proof of the gate the build server ran on the same tree
 
 A release run repeated on GitHub the whole gate (about 280 of 450 job minutes) that the build

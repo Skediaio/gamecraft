@@ -235,6 +235,15 @@ pub const TRACER_BRIGHTNESS_CD: [f64; 2] = [0.1, 1.0e6];
 /// The brightness of a tracer that says none, candela: an estimate of its order, not a
 /// measurement (no public figure was found).
 pub const TRACER_BRIGHTNESS_DEFAULT_CD: f64 = 500.0;
+/// The least and the most a tracer's `min_width_px` may be, pixels of a picture 720 high. The
+/// least is the engine's own least width of a fire's core.
+pub const TRACER_MIN_WIDTH_PX: [f64; 2] = [2.0, 24.0];
+/// How long the streak of a tracer that says no `length_m` is, seconds: what the round flies
+/// in four ticks of the simulation (`docs/design/ballistics.md`, *How a tracer looks*). The
+/// eye sums what a screen shows over about a tenth of a second, so a point of the picture a
+/// streak passes is seen at the share of its contrast that this is of that: two thirds, where
+/// one tick of flight gave a sixth, too little by day (2026-12-27).
+pub const TRACER_STREAK_S: f64 = 1.0 / 15.0;
 
 /// The colour of a tracer, the distances at which it ignites and burns out, and how it looks
 /// (`docs/design/ballistics.md`, *How a tracer looks*).
@@ -248,8 +257,9 @@ pub struct Tracer {
     /// Burnout distance, metres, greater than ignition.
     pub burnout_m: f64,
     /// The length of its streak, metres, from the burning head to where the tail has faded
-    /// away ([`TRACER_LENGTH_M`]). Left out: what the round flies in a tick of the simulation
-    /// (a sixtieth of a second: 14 m at 850 m/s), so that a flight seen from the side has no gaps.
+    /// away ([`TRACER_LENGTH_M`]). Left out: what the round flies in [`TRACER_STREAK_S`]
+    /// (four ticks: 57 m at 850 m/s), so that a flight seen from the side has no gaps and a
+    /// streak is seen by day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length_m: Option<f64>,
     /// How wide its fire is, metres ([`TRACER_WIDTH_M`]). A picture draws it no thinner and no
@@ -261,6 +271,12 @@ pub struct Tracer {
     /// round its head, by day it is a point. Left out: [`TRACER_BRIGHTNESS_DEFAULT_CD`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness_cd: Option<f64>,
+    /// The least width of its fire's core, pixels of a picture 720 high
+    /// ([`TRACER_MIN_WIDTH_PX`]; a taller picture draws it larger): over the engine's least of
+    /// 2, for a game that wants its tracers thicker at any distance than `width_m` can make
+    /// them, since a metre is less than a pixel far off. Left out: the engine's least.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_width_px: Option<f64>,
 }
 
 /// The asset and optional node of a spent case.
@@ -455,6 +471,12 @@ impl Ammo {
                     "metres",
                 ),
                 ("tracer.width_m", tracer.width_m, TRACER_WIDTH_M, "metres"),
+                (
+                    "tracer.min_width_px",
+                    tracer.min_width_px,
+                    TRACER_MIN_WIDTH_PX,
+                    "pixels",
+                ),
                 (
                     "tracer.brightness_cd",
                     tracer.brightness_cd,

@@ -1699,7 +1699,7 @@ mod combat {
             from: [0.0, 1.0, to_z + 14.0],
             to: [0.0, 1.0, to_z],
             age_s: 0.0,
-            look: TracerLook::of_round(Some([1.0, 0.0, 0.0]), 0.03, 500.0),
+            look: TracerLook::of_round(Some([1.0, 0.0, 0.0]), 0.03, 500.0, 2.0),
         }
     }
 
@@ -1746,7 +1746,7 @@ mod combat {
         assert_eq!(core(&round(-2000.0), 15.0), thin);
         assert_eq!(core(&round(19.5), 15.0), thick);
         let mut wide = round(0.0);
-        wide.look = TracerLook::of_round(None, 0.15, 500.0);
+        wide.look = TracerLook::of_round(None, 0.15, 500.0, 2.0);
         let between = core(&wide, 15.0);
         assert!((between - 0.15 * 514.0 / 20.0).abs() < 1e-3, "{between}");
         let t = round(-60.0);
@@ -1754,7 +1754,7 @@ mod combat {
         println!("the glow by day {day:.1} px, at night {night:.1} px");
         assert!(day < 4.0 && night > 3.0 * day, "{day}, {night}");
         let mut dim = t;
-        dim.look = TracerLook::of_round(None, 0.03, 5.0);
+        dim.look = TracerLook::of_round(None, 0.03, 5.0, 2.0);
         assert!(glow(&dim, 2.0) < night);
         assert!(glow(&t, -20.0) <= effects::FIRE_GLOW_MAX_PX);
         // A picture twice as tall draws it twice as large.
@@ -1768,6 +1768,60 @@ mod combat {
             f64::from(twice.last().unwrap().start.width_px),
             2.0 * core(&t, 15.0)
         );
+    }
+
+    /// A round's tracer may say a least width of its core in pixels of a picture 720 high: it
+    /// holds at any distance, where its metres are under a pixel and the engine's least would
+    /// win, and in a taller picture it grows with it; under the engine's most it is still no
+    /// bar near by, and over it a round is drawn that wide near too, the bar a game asks for.
+    /// One under the engine's least or not a number is the engine's.
+    #[test]
+    fn a_tracer_s_least_width_holds_far_off_and_is_no_bar_unless_asked_for() {
+        let core = |t: &Tracer, seen: &effects::Seen| {
+            f64::from(
+                effects::fire_segments(t, seen)
+                    .last()
+                    .unwrap()
+                    .start
+                    .width_px,
+            )
+        };
+        let mut far = round(-2000.0);
+        far.look = TracerLook::of_round(None, 0.03, 500.0, 5.0);
+        assert_eq!(
+            core(&far, &seen(15.0)),
+            5.0,
+            "far off: its least, not the engine's"
+        );
+        let tall = effects::Seen {
+            height_px: 1440,
+            px_per_m: 1028.0,
+            ..seen(15.0)
+        };
+        assert_eq!(
+            core(&far, &tall),
+            10.0,
+            "a picture twice as tall draws it twice"
+        );
+        // Half a metre from the eye of `seen`: the thickest a round's metres ask for.
+        let mut close = round(19.5);
+        close.look = TracerLook::of_round(None, 0.03, 500.0, 5.0);
+        assert_eq!(
+            core(&close, &seen(15.0)),
+            effects::FIRE_CORE_PX[1],
+            "near by, under the engine's most: the most, no bar"
+        );
+        close.look = TracerLook::of_round(None, 0.03, 500.0, 10.0);
+        assert_eq!(
+            core(&close, &seen(15.0)),
+            10.0,
+            "near by, over it: the bar it asks for"
+        );
+        for none in [f64::NAN, f64::INFINITY, 1.0, -3.0] {
+            let mut t = round(-2000.0);
+            t.look = TracerLook::of_round(None, 0.03, 500.0, none);
+            assert_eq!(core(&t, &seen(15.0)), effects::FIRE_CORE_PX[0], "{none}");
+        }
     }
 
     /// A round's tracer glows in its colour, over a core the colour lightened to white
