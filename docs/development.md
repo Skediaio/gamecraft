@@ -6,8 +6,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 
 - A recent stable Rust toolchain with `rustfmt` and `clippy` (1.100 at the time of writing).
 - The wasm target: `rustup target add wasm32-unknown-unknown`.
-- The Windows target, for the check that xtask builds where a release runs it (a check needs no
-  linker): `rustup target add x86_64-pc-windows-msvc`.
+- The Windows target, for the check that xtask, its tests too, builds where a release runs it (a
+  check needs no linker): `rustup target add x86_64-pc-windows-msvc`.
 - For pictures: a GPU that wgpu can use, or a software Vulkan adapter (on Debian and Ubuntu the
   package `mesa-vulkan-drivers`). Everything but pictures works without one.
 - For sound natively (optional): `cargo build -p gamecraft --features native-audio` needs
@@ -79,7 +79,7 @@ cargo xtask gpu-build gpu-artifacts   # build once into a new directory
 ./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
-cargo xtask windows   # cargo check --locked -p xtask --target x86_64-pc-windows-msvc: xtask builds for a release's Windows job
+cargo xtask windows   # cargo check --locked -p xtask --all-targets --target x86_64-pc-windows-msvc: xtask and its tests build for a release's Windows job
 cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
@@ -108,6 +108,18 @@ app's check took 74 s on the build server (2026-11-28, a loaded machine with a w
 sccache; 217 MiB of check artifacts) where layers L0 to L4 from an emptied wasm folder took
 117 s. What it adds is the browser crates the app alone pulls in: `web-sys`, `wasm-bindgen`,
 `winit`, `wgpu` and `gilrs` built for the web.
+
+`cargo xtask windows` checks xtask with `--all-targets`, its tests among them. Until 2026-12-27
+it checked the program alone, and the tests did not compile for `x86_64-pc-windows-msvc` (17
+errors, unix permission bits and symbolic links in tests) while every gate was green: no job
+runs xtask's tests on Windows, so only a check can see it. A test of a thing that exists under
+unix only (permission bits, symbolic links, a shell script made a program by its mode) is
+`cfg(unix)`, with a sentence why; a test that only used a unix way by habit holds on both. A
+check needs no linker and runs no test. What the tests add to the step is the test code of
+xtask alone, for the crate has no dependency of its own beyond `serde_json`: on the build
+server (2026-12-27) the check took 0.18 s for all targets and as much for the program alone
+with nothing to do; after an edit of xtask's code 0.68 s, where the program alone took 0.44 s;
+and 3.3 s the first time, with the test targets still to check.
 
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does. xtask's tests of

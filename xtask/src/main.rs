@@ -23,8 +23,9 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|windows|wasm-hash|check|ci-
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
-  windows       cargo check --locked -p xtask --target x86_64-pc-windows-msvc: xtask builds
-                where a release's Windows job runs it (a check needs no linker)
+  windows       cargo check --locked -p xtask --all-targets --target x86_64-pc-windows-msvc:
+                xtask, its tests too, builds where a release's Windows job runs it (a check
+                needs no linker)
   wasm-hash [--time]
                 the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN);
@@ -271,25 +272,31 @@ pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 /// one text, so a test can keep the two equal.
 pub(crate) const WINDOWS_STEP: &str = "cargo xtask windows";
 
-/// `cargo xtask windows`: `cargo check --locked -p xtask --target x86_64-pc-windows-msvc`, the
-/// check a release's Windows job makes of xtask (a check needs no linker). Until 2026-12-27
-/// xtask did not compile there: a function existed under unix only while its caller was
-/// compiled everywhere, and every release stood still on `cargo xtask export --list`. If the
-/// target is not installed the step says the line that adds it and fails; it never skips.
+/// The cargo arguments of [`run_windows`]: a check of xtask with all its targets, its tests
+/// among them, for [`WINDOWS_TARGET`]. One list, so a test keeps `--all-targets` in it: with
+/// the program alone checked (until 2026-12-27) the tests did not compile for Windows, and
+/// no job saw it, for none runs them there.
+pub(crate) const WINDOWS_CHECK_ARGS: [&str; 7] = [
+    "check",
+    "--locked",
+    "-p",
+    "xtask",
+    "--all-targets",
+    "--target",
+    WINDOWS_TARGET,
+];
+
+/// `cargo xtask windows`: [`WINDOWS_CHECK_ARGS`], the check a release's Windows job makes of
+/// xtask, its tests included (a check needs no linker and runs none). Until 2026-12-27 xtask
+/// did not compile there: a function existed under unix only while its caller was compiled
+/// everywhere, and every release stood still on `cargo xtask export --list`. If the target is
+/// not installed the step says the line that adds it and fails; it never skips.
 pub(crate) fn run_windows() -> Result<(), String> {
     let help = format!(
         "xtask must build for {WINDOWS_TARGET} (a release's Windows job runs it there); is the \
          target installed (`rustup target add {WINDOWS_TARGET}`)?"
     );
-    run_cargo(&[
-        "check",
-        "--locked",
-        "-p",
-        "xtask",
-        "--target",
-        WINDOWS_TARGET,
-    ])
-    .map_err(|e| format!("{e} {help}"))
+    run_cargo(&WINDOWS_CHECK_ARGS).map_err(|e| format!("{e} {help}"))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -456,6 +463,24 @@ mod tests {
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["metadata", "--locked", "--format-version", "1"]
+        );
+    }
+
+    #[test]
+    fn the_windows_check_compiles_the_tests_of_xtask_too() {
+        // The program alone was checked until 2026-12-27, and the tests did not compile for
+        // Windows: nothing runs them there, so only this check can see it.
+        assert_eq!(
+            WINDOWS_CHECK_ARGS,
+            [
+                "check",
+                "--locked",
+                "-p",
+                "xtask",
+                "--all-targets",
+                "--target",
+                "x86_64-pc-windows-msvc",
+            ]
         );
     }
 
