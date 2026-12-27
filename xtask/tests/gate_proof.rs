@@ -10,6 +10,7 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -90,6 +91,8 @@ impl Drop for Sandbox {
 /// steps run, printing what the test harness prints. `FAKE_FAIL` names a command that fails.
 const FAKE_CARGO: &str = r#"#!/bin/sh
 fail() { [ "${FAKE_FAIL:-}" = "$1" ]; }
+# What the environment a step starts with says of its target directory: a file a step.
+note() { printf '%s\n' "${CARGO_TARGET_DIR:-none}" > "$FAKE_SANDBOX/target-of-$1"; }
 tests() {
     if fail "$1"; then
         echo "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
@@ -113,14 +116,17 @@ case "$1" in
         # with a copy of xtask in it, as the real one does; the picture tests run that copy.
         case "$1" in
             # `FAKE_FAIL=test`: the step runs, and its one test program fails.
-            ci) if fail test; then tests test 30 1; else tests ci 40 2; fi ;;
-            wasm-hash) fail wasm-hash && exit 1; echo "wasm-hash: every hash agreed" ;;
+            ci) note check; if fail test; then tests test 30 1; else tests ci 40 2; fi ;;
+            wasm-hash) note wasm-hash; fail wasm-hash && exit 1; echo "wasm-hash: every hash agreed" ;;
             gpu-tests) echo "the stand-in was asked for the shards without --prebuilt" >&2; exit 9 ;;
             gpu-build)
+                note gpu-build
                 if fail gpu-build; then echo "gpu-build: failed on purpose" >&2; exit 100; fi
                 mkdir -p "$2"
                 cat > "$2/xtask" <<'STANDIN'
 #!/bin/sh
+# The picture step notes its target directory as `gpu-tests-N` (`--shard N/M` is its third word).
+printf '%s\n' "${CARGO_TARGET_DIR:-none}" > "$FAKE_SANDBOX/target-of-gpu-tests-${3%/*}"
 echo "adapter: AdapterInfo { name: \"fake adapter (LLVM 0.0, 1 bits)\", vendor: 0 }" >&2
 echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
 STANDIN
@@ -129,7 +135,7 @@ STANDIN
             *) echo "the stand-in for cargo was asked xtask $*, which the test did not foresee" >&2; exit 9 ;;
         esac
         ;;
-    deny) fail deny && exit 1; echo "deny ok" ;;
+    deny) note deny; fail deny && exit 1; echo "deny ok" ;;
     *)
         echo "the stand-in for cargo was asked $*, which the test did not foresee" >&2
         exit 9
@@ -435,6 +441,113 @@ fn a_try_with_some_steps_writes_a_file_that_check_refuses() {
     let text = printed(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("another list"), "{text}");
+}
+
+/// Whether `a` must pass before `b` runs, from what every step of the list follows: `b`
+/// follows `a`, or follows a step that must. `seen` bounds a list whose steps follow each other
+/// round.
+fn follows<'a>(
+    after: &BTreeMap<&'a str, Vec<&'a str>>,
+    a: &'a str,
+    b: &'a str,
+    seen: &mut BTreeSet<&'a str>,
+) -> bool {
+    if !seen.insert(b) {
+        return false;
+    }
+    after.get(b).is_some_and(|before| {
+        before
+            .iter()
+            .copied()
+            .any(|step| step == a || follows(after, a, step, seen))
+    })
+}
+
+/// Every step builds in a target directory of its chain, inside the clean checkout: on one
+/// machine the steps would otherwise share one, and `check` links the command line again with
+/// another profile while a picture test starts it by its path. Two steps that can run at the
+/// same time (neither must pass before the other, as the list says) share one directory only
+/// within one chain, where a step that must pass before both builds there too: the picture
+/// steps share `gpu-build`'s, whose programs they run. A `CARGO_TARGET_DIR` the caller has set
+/// makes none of them share again.
+#[test]
+fn every_step_builds_in_a_target_directory_of_its_chain_inside_the_checkout() {
+    let (sandbox, tree, pin) = ready("targets");
+    let elsewhere = sandbox.path("elsewhere/target");
+    let env = [
+        ("FAKE_RUSTC_VERSION", pin.as_str()),
+        ("CARGO_TARGET_DIR", elsewhere.to_str().unwrap()),
+    ];
+    let out = sandbox.run(&["--jobs", "8"], &env);
+    let said = printed(&out);
+    assert!(out.status.success(), "{said}");
+    // The list: what every step follows.
+    let list = sandbox.xtask(&["gate-proof", "list"], &[]);
+    let list = String::from_utf8_lossy(&list.stdout).into_owned();
+    let mut after: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in list.lines().skip(2) {
+        let columns: Vec<&str> = line.split('\t').collect();
+        let (Some(name), Some(follows)) = (columns.get(1).copied(), columns.get(6).copied()) else {
+            panic!("a line of the list without its columns: {line:?}")
+        };
+        let follows = if follows.is_empty() {
+            Vec::new()
+        } else {
+            follows.split(',').collect()
+        };
+        after.insert(name, follows);
+    }
+    assert_eq!(after.len(), 8, "{list}");
+    // What the environment of each step said when it started.
+    let inside = sandbox
+        .path("target/gate-proof")
+        .join(&tree)
+        .join("checkout/target");
+    let mut target_of: BTreeMap<&str, String> = BTreeMap::new();
+    for name in after.keys() {
+        let recorded = sandbox.text(&format!("target-of-{name}"));
+        let recorded = recorded.trim();
+        assert!(
+            recorded.starts_with(&format!("{}/", inside.display())),
+            "`{name}` started with CARGO_TARGET_DIR `{recorded}`: not a target directory \
+             inside the clean checkout"
+        );
+        assert!(
+            !recorded.contains("elsewhere"),
+            "`{name}` builds where the caller set CARGO_TARGET_DIR"
+        );
+        target_of.insert(name, recorded.to_owned());
+    }
+    let names: Vec<&str> = after.keys().copied().collect();
+    for (index, a) in names.iter().enumerate() {
+        for b in names.iter().skip(index + 1) {
+            let (mut a_first, mut b_first) = (BTreeSet::new(), BTreeSet::new());
+            let beside =
+                !follows(&after, a, b, &mut a_first) && !follows(&after, b, a, &mut b_first);
+            if !beside || target_of[a] != target_of[b] {
+                continue;
+            }
+            // One chain: a step that must pass before both builds there too (the picture steps
+            // run what `gpu-build` built), and it is the only one with no step before it.
+            let root = names.iter().any(|r| {
+                target_of[r] == target_of[a]
+                    && follows(&after, r, a, &mut BTreeSet::new())
+                    && follows(&after, r, b, &mut BTreeSet::new())
+            });
+            assert!(
+                root,
+                "`{a}` and `{b}` can run at the same time and both build in `{}`, and no step \
+                 that must pass before both builds there",
+                target_of[a]
+            );
+        }
+    }
+    for name in names.iter().filter(|name| name.starts_with("gpu-tests-")) {
+        assert_eq!(
+            target_of[name], target_of["gpu-build"],
+            "`{name}` does not build in the target directory of the programs it runs"
+        );
+    }
 }
 
 /// A good proof in the sandbox: the sandbox, its tree, the pin and the proof's text.

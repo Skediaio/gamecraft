@@ -34,6 +34,14 @@ releases.
   all the results, and writes the file only when every step passed. A step that skipped itself
   for lack of an adapter, a tool or a file fails the proof: the tests fail instead of skipping,
   and `check` refuses a proof with no tests where tests are due, or with no adapter named.
+- **Every chain of steps builds in a target directory of its own** inside the clean checkout
+  (`gpu-build` with the picture steps one, `check`, `wasm-hash` and `deny` each one), set as
+  `CARGO_TARGET_DIR` in the environment a step starts with: on one machine `check` linked the
+  command line again with another profile while a picture test started it by its path, and a
+  picture step's restore of that program onto its own hard link emptied it (the first real run,
+  2026-12-27). The restore leaves a file that is the same file alone and puts any other there
+  whole, by a rename; the directory says where a step builds, not what runs, so it is not in the
+  hash of the list.
 - **`check` refuses** another tree, another list, another format, a missing step, a failed or
   skipped one, and a file that is not text or far too large; the file is hostile input and never
   panics. **`publish`** prints the git commands and runs nothing: pushing is ours.

@@ -146,7 +146,11 @@ and its result is kept even when one fails; a step that follows a failed one is 
 that skipped itself for lack of an adapter, a tool or a file is a failure of the proof, never a
 pass: the tests fail instead of skipping, a proof with no tests where tests are due is refused,
 and one that names no adapter too. `--jobs N` runs independent steps side by side (the default
-is 1). The log of every step is kept beside the checkout.
+is 1), and each chain of steps builds in a target directory of its own inside the clean checkout
+(`target/<chain>`, set as `CARGO_TARGET_DIR`): on one machine `check` would otherwise link the
+command line again with another profile while a picture test starts it by its path. Where a step
+builds is not in the hash of the list, which says what runs. The log of every step is kept beside
+the checkout.
 
 The file is written only when every step passed and the proof passes the same `check` the
 release runs. **What it says:** the format version, the id of the tree, the commit, the date, the

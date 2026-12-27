@@ -35,9 +35,9 @@ the workflows pin, and the hash of the list
   run --out <file> [--jobs N] [--only <step>]...
                        the proof of HEAD's tree: refuses a dirty tree and a toolchain that is \
 not the pinned one, checks the tree out clean inside the target directory, runs every step \
-there and keeps all the results, and writes the file only when all passed; --jobs runs \
-independent steps side by side, N at a time; --only is a try with some of them, whose file \
-`check` refuses
+there (each chain of steps in a target directory of its own) and keeps all the results, and \
+writes the file only when all passed; --jobs runs independent steps side by side, N at a \
+time; --only is a try with some of them, whose file `check` refuses
   check <file> --tree <id>
                        whether the proof stands for that tree: a sentence per fault and exit 1, \
 or the sentence of the proof and exit 0
@@ -119,6 +119,15 @@ pub struct Step {
     pub env: &'static [(&'static str, &'static str)],
     /// The steps that must pass before it runs.
     pub after: &'static [&'static str],
+    /// The name of the target directory its chain builds in: a folder of this name under the
+    /// clean checkout's `target/` ([`step_env`]). Steps that run what another built share one:
+    /// the picture tests run the programs `gpu-build` built there, by the path cargo gave them.
+    /// Chains that can run beside each other never do. On GitHub every job is a machine of its
+    /// own; here `--jobs` runs them on one, and in one target directory `check` built the
+    /// command line again with another profile while a picture test started it by its path
+    /// (the first real run, 2026-12-27). It says where a step builds, not what runs, so the
+    /// hash of the list is not taken over it.
+    pub target: &'static str,
 }
 
 const REQUIRE_BOTH: &[(&str, &str)] = &[
@@ -170,6 +179,7 @@ pub fn steps() -> Vec<Step> {
             gpu: false,
             env: REQUIRE_BOTH,
             after: &[],
+            target: "check",
         },
         Step {
             job: "gpu-build",
@@ -180,6 +190,7 @@ pub fn steps() -> Vec<Step> {
             gpu: false,
             env: &[],
             after: &[],
+            target: "gpu",
         },
     ];
     for n in 1..=PICTURE_STEPS {
@@ -192,6 +203,7 @@ pub fn steps() -> Vec<Step> {
             gpu: true,
             env: SHARD,
             after: &["gpu-build"],
+            target: "gpu",
         });
     }
     steps.extend([
@@ -204,6 +216,7 @@ pub fn steps() -> Vec<Step> {
             gpu: false,
             env: &[],
             after: &[],
+            target: "wasm-hash",
         },
         Step {
             job: "deny",
@@ -214,15 +227,42 @@ pub fn steps() -> Vec<Step> {
             gpu: false,
             env: &[],
             after: &[],
+            target: "deny",
         },
     ]);
     steps
 }
 
+/// The environment a step starts with: what ci.yml gives it ([`Step::env`]) and
+/// `CARGO_TARGET_DIR`, the target directory of its chain inside `checkout`
+/// ([`Step::target`]). It is set here, once, for every step: an inherited `CARGO_TARGET_DIR` of
+/// the caller is thereby never where a step builds, and two chains that run side by side never
+/// share one. Inside the workspace the directory must be: `gpu-build` keeps the programs of the
+/// list by their path from it (`gpu_tests::build`). Under the checkout's `target/` it goes, where
+/// every test that walks the tree already expects cargo's.
+pub(crate) fn step_env(step: &Step, checkout: &Path) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = step
+        .env
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    env.push((
+        "CARGO_TARGET_DIR".to_owned(),
+        checkout
+            .join("target")
+            .join(step.target)
+            .display()
+            .to_string(),
+    ));
+    env
+}
+
 /// The text the hash of the list is taken over: every step with what the proof claims of it
 /// (its job, its name, how ci.yml runs it, what runs on the build server, whether tests are
 /// due, whether it opens an adapter, its environment and what it follows). The command names
-/// no path but `{gpu}`; nothing of a machine is in it.
+/// no path but `{gpu}`; nothing of a machine is in it. Nor is the target directory of a step's
+/// chain ([`Step::target`]): the hash says what runs, not where a step builds, and a directory
+/// renamed or moved leaves every proof standing.
 pub fn list_text(steps: &[Step]) -> String {
     steps
         .iter()
@@ -913,12 +953,12 @@ fn signal_of(status: &std::process::ExitStatus) -> i32 {
     status.signal().unwrap_or(0)
 }
 
-/// Runs `command` in `checkout` with `env`, its output kept in `log`; the exit code (a signal
-/// is 128 and its number), the tests that ran and the adapter it named.
+/// Runs `command` in `checkout` with `env` ([`step_env`]), its output kept in `log`; the exit
+/// code (a signal is 128 and its number), the tests that ran and the adapter it named.
 fn run_step(
     command: &str,
     checkout: &Path,
-    env: &[(&str, &str)],
+    env: &[(String, String)],
     log: &Path,
 ) -> Result<Ran, String> {
     let file = OpenOptions::new()
@@ -929,7 +969,7 @@ fn run_step(
     let mut child = Command::new("sh")
         .args(["-c", command])
         .current_dir(checkout)
-        .envs(env.iter().copied())
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::from(
             file.try_clone().map_err(|error| error.to_string())?,
         ))
@@ -1092,7 +1132,8 @@ fn select(steps: &[Step], names: &[String]) -> Result<Vec<Step>, String> {
 }
 
 /// Runs `steps` in `checkout`, `jobs` at a time: a step starts when the steps it follows
-/// passed; every result comes back. `{gpu}` in a command is `gpu`; a log a step is in `logs`.
+/// passed; every result comes back. `{gpu}` in a command is `gpu`; a log a step is in `logs`;
+/// the environment a step starts with is [`step_env`].
 fn schedule(
     steps: &[Step],
     checkout: &Path,
@@ -1126,7 +1167,9 @@ fn schedule(
             let log = logs.join(format!("{}.log", step.name.replace('/', "_")));
             let gpu = gpu.to_path_buf();
             let command = step.command.replace("{gpu}", &gpu.display().to_string());
-            let env = step.env.to_vec();
+            // The one place a step's environment is made: the target directory of its chain
+            // is in it, whatever the caller had set.
+            let env = step_env(step, &checkout);
             let send = send.clone();
             let name = step.name.to_owned();
             started.insert(name.clone());
@@ -1342,5 +1385,169 @@ fn command(args: impl Iterator<Item = String>) -> Ended {
             Err(RunError::Fault(why)) => Ended::Faults(vec![why]),
         },
         _ => Ended::Usage(Usage(String::new())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The step of the list named `name`.
+    fn step<'a>(steps: &'a [Step], name: &str) -> &'a Step {
+        steps
+            .iter()
+            .find(|step| step.name == name)
+            .unwrap_or_else(|| panic!("no step named `{name}`"))
+    }
+
+    /// Whether `a` must pass before `b` runs, from what each step of the list follows: `b`
+    /// follows `a`, or follows a step that must. `seen` bounds a list whose steps follow each
+    /// other round.
+    fn follows(steps: &[Step], a: &str, b: &str, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(b.to_owned()) {
+            return false;
+        }
+        step(steps, b)
+            .after
+            .iter()
+            .copied()
+            .any(|before| before == a || follows(steps, a, before, seen))
+    }
+
+    /// Whether two steps can run at the same time: neither must pass before the other.
+    fn beside(steps: &[Step], a: &str, b: &str) -> bool {
+        !follows(steps, a, b, &mut BTreeSet::new()) && !follows(steps, b, a, &mut BTreeSet::new())
+    }
+
+    /// Every pair of steps that can run at the same time.
+    fn beside_pairs(steps: &[Step]) -> Vec<(&'static str, &'static str)> {
+        let mut pairs = Vec::new();
+        for (index, a) in steps.iter().enumerate() {
+            for b in steps.iter().skip(index + 1) {
+                if beside(steps, a.name, b.name) {
+                    pairs.push((a.name, b.name));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// No two steps that can run at the same time share a target directory but in one chain:
+    /// then a step that must pass before both builds there too, the build whose programs they
+    /// run. Read from what each step follows, not from names: on one machine a step would
+    /// otherwise link a program again while another runs it. The picture steps are such a chain
+    /// with `gpu-build`, and cannot run beside it; the steps with nothing before them (`check`,
+    /// `gpu-build`, `wasm-hash`, `deny`) all run beside each other, each in a directory of its
+    /// own.
+    #[test]
+    fn steps_beside_each_other_share_a_target_directory_only_within_one_chain() {
+        let steps = steps();
+        let pairs = beside_pairs(&steps);
+        assert!(!pairs.is_empty());
+        for &(a, b) in &pairs {
+            let (x, y) = (step(&steps, a), step(&steps, b));
+            if x.target != y.target {
+                continue;
+            }
+            let root = steps.iter().any(|r| {
+                r.target == x.target
+                    && follows(&steps, r.name, x.name, &mut BTreeSet::new())
+                    && follows(&steps, r.name, y.name, &mut BTreeSet::new())
+            });
+            assert!(
+                root,
+                "`{a}` and `{b}` can run at the same time and both build in `{}`, and no step \
+                 that must pass before both builds there",
+                x.target
+            );
+        }
+        let roots: Vec<&str> = steps
+            .iter()
+            .filter(|s| s.after.is_empty())
+            .map(|s| s.name)
+            .collect();
+        for (index, a) in roots.iter().copied().enumerate() {
+            for b in roots.iter().copied().skip(index + 1) {
+                assert!(
+                    beside(&steps, a, b),
+                    "`{a}` and `{b}` do not run beside each other"
+                );
+                assert_ne!(
+                    step(&steps, a).target,
+                    step(&steps, b).target,
+                    "`{a}` and `{b}` run beside each other and both build in `{}`",
+                    step(&steps, a).target
+                );
+            }
+        }
+        let build = step(&steps, "gpu-build");
+        let pictures: Vec<&str> = steps
+            .iter()
+            .filter(|s| s.job == "gpu-tests")
+            .map(|s| s.name)
+            .collect();
+        assert!(pictures.len() >= 2, "one step is no chain");
+        for picture in pictures.iter().copied() {
+            assert_eq!(
+                step(&steps, picture).target,
+                build.target,
+                "`{picture}` does not build in the directory of the programs it runs"
+            );
+            assert!(
+                !beside(&steps, build.name, picture),
+                "`{picture}` can run beside the build whose programs it runs"
+            );
+            for root in roots.iter().copied().filter(|r| *r != build.name) {
+                assert!(beside(&steps, root, picture), "`{root}` and `{picture}`");
+            }
+            for other in pictures.iter().copied().filter(|o| *o != picture) {
+                assert!(beside(&steps, picture, other), "`{picture}` and `{other}`");
+            }
+        }
+    }
+
+    /// The environment a step starts with holds the target directory of its chain, once, and
+    /// what ci.yml gives it: an inherited `CARGO_TARGET_DIR` is thereby never used.
+    #[test]
+    fn the_environment_a_step_starts_with_holds_the_target_directory_of_its_chain() {
+        for step in steps() {
+            let env = step_env(&step, Path::new("/proof/checkout"));
+            let held: Vec<String> = env
+                .iter()
+                .filter(|(key, _)| key == "CARGO_TARGET_DIR")
+                .map(|(_, value)| value.clone())
+                .collect();
+            assert_eq!(
+                held,
+                [format!("/proof/checkout/target/{}", step.target)],
+                "{}",
+                step.name
+            );
+            for &(key, value) in step.env {
+                assert!(
+                    env.contains(&(key.to_owned(), value.to_owned())),
+                    "`{}` starts without {key}={value}",
+                    step.name
+                );
+            }
+            assert_eq!(env.len(), step.env.len() + 1, "{}", step.name);
+        }
+    }
+
+    /// The hash of the list says what runs, not where a step builds: the directory of a chain
+    /// is not in the list's text, so a directory renamed leaves every proof standing.
+    #[test]
+    fn the_hash_of_the_list_says_what_runs_not_where_a_step_builds() {
+        let steps = steps();
+        let mut moved = steps.clone();
+        for step in &mut moved {
+            step.target = "somewhere-else";
+        }
+        assert_eq!(list_text(&steps), list_text(&moved));
+        let text = list_text(&steps);
+        assert!(
+            !text.contains("CARGO_TARGET_DIR") && !text.contains("/target/"),
+            "{text}"
+        );
     }
 }
