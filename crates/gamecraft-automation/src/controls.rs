@@ -63,12 +63,14 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
              added to the action's bindings, or with `replace` true the action's only binding, \
              on every device (a binding that names no trigger is a plain press, as in a file). \
              `replace` \"device\" is a pick, what the controls list sends for a chosen key: the \
-             binding is the action's only one on its own device (the keyboard and the mouse \
-             together, or the pad), the other devices' bindings stand, and a binding that names \
-             no trigger keeps the way and the side the action had there: the trigger of its \
-             binding on the same device, else of its first one (on the wheel, where a hold or a \
+             binding is the action's only one of its kind on its own device (the keyboard and \
+             the mouse together, or the pad), the other devices' bindings stand, and a binding \
+             that names no trigger keeps the way the action had there (the trigger of its \
+             binding on the same device, else of its first one; on the wheel, where a hold or a \
              long press can never act, a press, or a toggle where the action has a way that \
-             stays on), and for an axis the scale of its first binding there. The list starts \
+             stays on); one that names no scale takes the axis's \"on\" side (+1). On an axis a \
+             key replaces the keys of its side and a stick the stick of its device; a key of the \
+             other side picked swaps with them. The list starts \
              as a copy of what the layers below give the first time the action is touched, so \
              one binding moves nothing else; a binding that is already there changes nothing. \
              One that names a trigger, a \
@@ -99,13 +101,17 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                     T::Any,
                     "Left out or false: added beside the action's bindings. True: the action's \
                      only binding, on every device, as written. \"device\": a pick, what the \
-                     controls list sends: the only one of the picked key's device (the \
-                     keyboard and the mouse together, or the pad), the other devices' bindings \
-                     standing, and a binding that names no trigger keeps the way and the side \
-                     the action had there (the trigger of its binding on the same device, else \
-                     of its first one, else a press; on the wheel a hold or a long press \
-                     becomes a press, or a toggle where the action has a way that stays on; \
-                     for an axis the scale of its first binding there).",
+                     controls list sends: the only one of the picked key's kind on its device \
+                     (the keyboard and the mouse together, or the pad), the other devices' \
+                     bindings standing; a binding that names no trigger keeps the way the action \
+                     had there (the trigger of its binding on the same device, else of its first \
+                     one, else a press; on the wheel a hold or a long press becomes a press, or \
+                     a toggle where the action has a way that stays on) and one that names no \
+                     scale takes the axis's \"on\" side; a trigger or a scale the binding names \
+                     wins. On an axis a key replaces the keys of its own side (W picked away \
+                     leaves S) and a key of the other side picked swaps with them (S picked \
+                     walks forward, W backward); a stick or the mouse's motion, which give both \
+                     sides, stand beside a picked key, and a stick picked replaces the stick.",
                 )
                 .default(json!(false)),
             ],
@@ -198,12 +204,13 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
             let replace = replace_param(p).map_err(strip_owner)?;
             let binding = binding_param(&action, p, true)?.ok_or_else(|| p.missing("binding"))?;
             // What `replace` says is what is done. `true` is `bind`'s own: the action's only
-            // binding on every device, as written (a trigger named or not). `"device"` is the
-            // list's pick (`ActionMap::pick`): the only one of its device, and it keeps the way
-            // and the side the action had there.
+            // binding on every device, as written. `"device"` is the list's pick
+            // (`ActionMap::pick`): the only one of its device; a trigger or a scale the
+            // binding names wins, one it does not name is kept from the action.
+            let written = p.get("binding").cloned().unwrap_or(Value::Null);
             let map = host.controls_mut();
             let change = match replace {
-                Replace::Device => map.pick(&action.id, binding),
+                Replace::Device => map.pick(&action.id, binding, &written),
                 Replace::All => map.bind(&action.id, binding, true),
                 Replace::Add => map.bind(&action.id, binding, false),
             };

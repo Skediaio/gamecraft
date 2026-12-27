@@ -232,11 +232,12 @@ impl Host {
     fn clash_of(&self, action: &str, key: &str) -> Option<gamecraft_project::menu::ClashAsk> {
         let map = self.controls();
         let own = map.action(action)?;
-        let binding = Binding::parse(&own.id, own.kind, &Value::String(key.to_string())).ok()?;
+        let written = Value::String(key.to_string());
+        let binding = Binding::parse(&own.id, own.kind, &written).ok()?;
         let mut after = map.clone();
         // As the pick would bind it, with both: a binding that would give way is asked about
         // too, and the way the action keeps decides whether a press acts on both.
-        after.pick(action, binding.sharing()).ok()?;
+        after.pick(action, binding.sharing(), &written).ok()?;
         let at = (own.id.to_string(), binding.input, binding.modifiers);
         Some(gamecraft_project::menu::ClashAsk {
             action: own.id.to_string(),

@@ -771,23 +771,6 @@ fn same_side(a: Input, b: Input) -> bool {
     pad(a) == pad(b)
 }
 
-/// What a pick of `key` must leave of `shipped`: the bindings of the other device, in their
-/// order and to the letter (none of them gave way: the picked keys are nobody's), and for an
-/// axis, held or relative, the other side of its own device too (W picked away leaves S; the
-/// up notch picked away leaves the down one).
-fn the_other_device_keeps(shipped: &[Value], key: &str) -> Vec<Value> {
-    let picked = Input::parse(key).unwrap();
-    let side = the_side_it_keeps(shipped, key);
-    shipped
-        .iter()
-        .filter(|b| {
-            let input = Input::parse(b["input"].as_str().unwrap()).unwrap();
-            !same_side(input, picked) || (b["scale"].as_f64().unwrap_or(1.0) * side < 0.0)
-        })
-        .cloned()
-        .collect()
-}
-
 /// The side a picked key takes on an axis: the scale of the first binding on its own device
 /// (the plus key for the action's plus key: W is +1 and S is -1, and the first is W), else 1.
 /// A pick names an action, never a key, so it can only take the side the row names first.
@@ -897,11 +880,14 @@ fn pick(h: &mut Host, road: Road, id: &str, key: &str) -> Result<Vec<Value>, Str
 
 /// Walks every action the listing shows, as a key is picked for it on `road`: what each is
 /// bound to as it ships; after a pick of each key of [`PICKS`], each pick from the shipped
-/// bindings; and after a reset. Of every pick it asks three things: the picked key is the
-/// action's **only one on its own device**, with the way the action had there
-/// ([`the_way_it_had`]) and, for an axis, the side it had ([`the_side_it_keeps`]); and **every
-/// binding of the other device stands, to the letter** ([`the_other_device_keeps`]). The
-/// listing's order.
+/// bindings; and after a reset. Of every pick it asks the invariant: **after any pick, every
+/// binding the action had before still stands, to the letter, but for the keys of the pick's
+/// own side on its own hands** (a key picked for walking forward takes W's place); a key of
+/// the axis's other side, picked, swaps sides with them; a stick or the mouse's motion, which
+/// give both sides, are never replaced by a key. And the picked key is there with the way
+/// ([`the_way_it_had`]) and the side ([`the_side_it_keeps`]) the action had. On the `Only`
+/// road the picked key is the action's only binding, as `replace: true` says. The listing's
+/// order.
 fn walk(h: &mut Host, road: Road) -> Walk {
     let listed = ok(h, "input.actions", json!({}));
     let mut walk = Walk {
@@ -918,10 +904,21 @@ fn walk(h: &mut Host, road: Road) -> Walk {
             continue;
         }
         walk.bound += 1;
+        // The keys picked for it: the four of the table, then **the action's own keys** (a
+        // pick of the key of an axis's other side must swap, not cancel), walked with the
+        // same checks but shown in no cell.
+        let own: Vec<String> = shipped
+            .iter()
+            .filter_map(|b| b["input"].as_str().map(str::to_owned))
+            .filter(|k| !PICKS.iter().any(|(p, _)| p == k))
+            .collect();
         let mut cells = Vec::new();
-        for (key, _device) in PICKS {
+        let mut tries: Vec<(String, bool)> =
+            PICKS.iter().map(|(k, _)| ((*k).to_owned(), true)).collect();
+        tries.extend(own.into_iter().map(|k| (k, false)));
+        for (key, shown) in tries {
             ok(h, "input.reset", json!({}));
-            let after = match pick(h, road, id, key) {
+            let after = match pick(h, road, id, &key) {
                 Ok(after) => after,
                 Err(why) => {
                     let kept = why
@@ -931,58 +928,117 @@ fn walk(h: &mut Host, road: Road) -> Walk {
                         .split(':')
                         .next()
                         .unwrap_or(&why);
-                    cells.push(format!("refused: {kept}"));
+                    if shown {
+                        cells.push(format!("refused: {kept}"));
+                    }
                     continue;
                 }
             };
             let text = written(after.as_slice());
-            cells.push(text.clone());
-            let picked = Input::parse(key).unwrap();
-            let side_kept = the_side_it_keeps(&shipped, key);
-            let on = |b: &Value| {
-                let input = Input::parse(b["input"].as_str().unwrap()).unwrap();
-                same_side(input, picked) && b["scale"].as_f64().unwrap_or(1.0) * side_kept > 0.0
-            };
-            let own: Vec<Value> = after.iter().filter(|b| on(b)).cloned().collect();
-            let others: Vec<Value> = after.iter().filter(|b| !on(b)).cloned().collect();
-            let way = the_way_it_had(&shipped, key);
+            if shown {
+                cells.push(text.clone());
+            }
+            let picked = Input::parse(&key).unwrap();
+            let way = the_way_it_had(&shipped, &key);
             // A pick keeps the way and the side the action had; `replace: true` is as
             // written: a press, and the scale of the binding as it was sent (1).
             let (way, side) = if road.is_a_pick() {
-                (way, the_side_it_keeps(&shipped, key))
+                (way, the_side_it_keeps(&shipped, &key))
             } else {
                 ("press".to_owned(), 1.0)
             };
-            let mine = own.first().cloned().unwrap_or(Value::Null);
+            let mine = after
+                .iter()
+                .find(|b| b["input"] == json!(key))
+                .cloned()
+                .unwrap_or(Value::Null);
             let scale = mine["scale"].as_f64().unwrap_or(1.0);
-            let own_is_right = mine["input"] == json!(key)
-                && mine["trigger"] == json!(way)
-                && (scale - side).abs() <= 1e-9
-                && own.len() == 1;
-            if !own_is_right {
+            let picks_right = mine["trigger"] == json!(way) && (scale - side).abs() <= 1e-9;
+            if !picks_right {
                 walk.faults.push(format!(
-                    "{road:?}: {id}: a pick of `{key}` left `{}` on its own device; wanted \
-                     `{key}` with the way `{way}` and the side `{side}`, and nothing else",
-                    written(own.as_slice())
+                    "{road:?}: {id}: a pick of `{key}` left it `{}`; wanted the way `{way}` and \
+                     the side `{side}`",
+                    written(std::slice::from_ref(&mine))
                 ));
             }
-            let want = written(the_other_device_keeps(&shipped, key).as_slice());
-            let got = written(others.as_slice());
-            // A pick leaves the other devices alone; `replace: true` says the picked key is
-            // the action's only binding, on every device, and does it.
+            // **The invariant**: after a pick, every binding the action had before still
+            // stands, to the letter, but for the keys of the pick's own side on the pick's own
+            // hands, which it replaced; and the pick's own key, if the action had it on the
+            // other side, swapped sides with the keys of the side it took. So every side an
+            // axis had still has an input on the same hands, and a stick or the mouse's motion
+            // (which give both sides) are never replaced by a key. `replace: true` says the
+            // picked key is the action's only binding, on every device, and does it.
+            let picks_of = |b: &Value| {
+                Input::parse(b["input"].as_str().unwrap())
+                    .is_some_and(|input| same_side(input, picked))
+            };
+            let gives_both = |b: &Value| {
+                Input::parse(b["input"].as_str().unwrap()).is_some_and(|input| {
+                    matches!(
+                        input.kind(),
+                        gamecraft_engine::controls::InputKind::Stick
+                            | gamecraft_engine::controls::InputKind::Motion
+                    )
+                })
+            };
+            let scale_of = |b: &Value| b["scale"].as_f64().unwrap_or(1.0);
+            let same_binding = |a: &Value, b: &Value| {
+                a["input"] == b["input"]
+                    && a["modifiers"] == b["modifiers"]
+                    && a["trigger"] == b["trigger"]
+                    && (scale_of(a) - scale_of(b)).abs() <= 1e-9
+            };
+            // The pick is of a shape too: a stick or the mouse's motion gives both sides, a key
+            // or a button one. What it replaces is of its own shape: a key never takes the
+            // stick, a stick never takes the keys.
+            let pick_gives_both = gives_both(&mine);
+            let swapped = shipped
+                .iter()
+                .any(|b| b["input"] == json!(key) && scale_of(b) * side < 0.0);
+            let mut owed: Vec<Value> = Vec::new();
+            for b in &shipped {
+                let replaced = road.is_a_pick()
+                    && picks_of(b)
+                    && gives_both(b) == pick_gives_both
+                    && (swapped || scale_of(b) * side > 0.0 || b["input"] == json!(key));
+                if !replaced {
+                    owed.push(b.clone());
+                }
+            }
+            if swapped {
+                for b in &shipped {
+                    if picks_of(b)
+                        && !gives_both(b)
+                        && b["input"] != json!(key)
+                        && scale_of(b) * side > 0.0
+                    {
+                        let mut b = b.clone();
+                        b["scale"] = json!(-scale_of(&b));
+                        owed.push(b);
+                    }
+                }
+            }
+            let stands: Vec<Value> = after
+                .iter()
+                .filter(|b| !(b["input"] == json!(key)))
+                .cloned()
+                .collect();
+            let want = written(owed.as_slice());
+            let got = written(stands.as_slice());
             let others_are_right = if road.is_a_pick() {
-                got == want
+                owed.iter()
+                    .all(|o| stands.iter().any(|s| same_binding(o, s)))
             } else {
-                others.is_empty()
+                stands.is_empty()
             };
             if !others_are_right {
-                let owed = if road.is_a_pick() {
-                    format!("it had `{want}` and must keep it to the letter")
+                let owed_words = if road.is_a_pick() {
+                    format!("it had `{want}` and must keep it")
                 } else {
                     "it says the picked key is the only binding".to_owned()
                 };
                 walk.faults.push(format!(
-                    "{road:?}: {id}: a pick of `{key}` left `{got}` on the other device; {owed}"
+                    "{road:?}: {id}: a pick of `{key}` left `{got}` standing; {owed_words}"
                 ));
             }
         }

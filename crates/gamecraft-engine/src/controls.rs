@@ -641,6 +641,14 @@ impl Binding {
         self.input == other.input && self.modifiers == other.modifiers
     }
 
+    /// Whether a binding as written (the short form or the object) names `field` of its own:
+    /// `trigger` or `scale`. The short form, and an object without the field, name nothing, so
+    /// a pick may keep what the action had there ([`ActionMap::pick`]); one that names a
+    /// trigger or a scale gets it, a `press` and a `-1` included.
+    pub fn names(value: &Value, field: &str) -> bool {
+        matches!(value.get(field), Some(named) if !named.is_null())
+    }
+
     /// The binding as a file writes it: the short form when it is a plain press (`KeyW`,
     /// `ctrl+WheelUp`), else an object with what differs from a plain press.
     pub fn to_json(&self) -> Value {
@@ -3333,52 +3341,114 @@ impl ActionMap {
     }
 
     /// A key picked for `action`, as the controls list picks one (`input.bind` with `replace:
-    /// "device"`). **A key picked for one device leaves the other devices alone**: it replaces
-    /// the bindings of its own hands ([`Input::same_hands`]: the keyboard and the mouse, or
-    /// the pad) and every binding of the others stands, to the letter. On an axis, held or
-    /// relative, it replaces only the keys of its own side and takes that side's scale
-    /// ([`ActionMap::kept_scale`]): a key picked for walking forward takes W's place and
-    /// leaves S, and one picked for the pace (the wheel's two notches) takes the up notch's
-    /// place and leaves the down one. **The pick changes the key, never the trigger**: a binding that names none
-    /// keeps the way the action had on its device ([`ActionMap::kept_trigger`]); one that names
-    /// a trigger gets it. The picked key takes the place of the first binding it replaced, so
-    /// the row keeps its order. Until 2026-12-27 the pick was a plain press and the action's
-    /// only key on every device: who picked another key for Crouch lost the pad's button, and a
-    /// forward key picked took backward away.
-    pub fn pick(&mut self, action: &str, mut binding: Binding) -> Result<Change, String> {
+    /// "device"`): `binding` as it was parsed and `written` as it was given, so that a trigger
+    /// or a scale the binding **names** wins (a `press`, a `-1` included) and one it does not
+    /// name is kept from the action: **the pick changes the key, never the trigger** (the way
+    /// the action had on its device, [`ActionMap::kept_trigger`]) nor the side (for an axis the
+    /// "on" side, +1: [`ActionMap::kept_scale`]).
+    ///
+    /// **A key picked for one device leaves the other devices alone**: it replaces the
+    /// bindings of its own hands ([`Input::same_hands`]: the keyboard and the mouse, or the
+    /// pad) and every binding of the others stands, to the letter. The picked key takes the
+    /// place of the first binding it replaced, so the row keeps its order.
+    ///
+    /// On an axis, held or relative, **the pick replaces what is of its own shape**: an input
+    /// that gives one side (a key, a button, a wheel notch) or one that gives both (a stick,
+    /// the mouse's motion). A key or button never takes the stick or the motion, which stands,
+    /// and a stick picked takes the stick of its hands and leaves the keys. And for a key:
+    /// - it replaces the keys of its own side on its own hands (W picked away leaves S);
+    /// - **a key of the action's other side, picked, swaps the two**: S picked for walking
+    ///   forward becomes +1 and W becomes -1, so no side is ever left without a key, and the
+    ///   picked key keeps its place in the row.
+    ///
+    /// So after any pick every side an axis had still has an input on the same hands. Until
+    /// 2026-12-27 the pick was a plain press and the action's only key on every device: who
+    /// picked another key for Crouch lost the pad's button, and a forward key picked took
+    /// backward away.
+    pub fn pick(
+        &mut self,
+        action: &str,
+        mut binding: Binding,
+        written: &Value,
+    ) -> Result<Change, String> {
         let a = self.action(action).ok_or_else(|| unknown_action(action))?;
         let id = a.id.to_string();
         check_fits(&a.id, a.kind, &binding)?;
-        binding.trigger = self.kept_trigger(&a.id, binding.input);
-        binding.scale = self.kept_scale(&id, binding.input);
+        if !Binding::names(written, "trigger") {
+            binding.trigger = self.kept_trigger(&a.id, binding.input);
+        }
+        if !Binding::names(written, "scale") {
+            binding.scale = self.kept_scale(&id, binding.input);
+        }
         let before = self.bindings_of(&id).0.to_vec();
         let mut list = self.user_list(&id);
-        // What the picked key replaces: the bindings of its own hands, and for an axis only
-        // those of its own side (a key picked for walking forward takes W's place and leaves S,
-        // the backward key). The other devices' bindings, and the other side's, stand, in their
-        // order. The picked key goes where the first binding it replaced stood; one picked for
-        // a device (or a side) the action had none on goes last.
-        let side = binding.scale;
         let has_sides = matches!(a.kind, Kind::Axis | Kind::Relative);
-        let replaced =
-            |b: &Binding| binding.input.same_hands(b.input) && (!has_sides || b.scale * side > 0.0);
-        let at = before.iter().position(&replaced);
+        let same_hands = |input: Input| binding.input.same_hands(input);
+        // An input that gives both sides of an axis at once (a stick, the mouse's motion) and
+        // one that gives a side (a key, a button, a wheel notch) do not replace each other: a
+        // pad button picked for walking is added beside the left stick, and the stick stands;
+        // a stick picked for an axis replaces the stick of its hands and leaves the keys. What
+        // the pick replaces is of its own shape, on its own hands, and of its side.
+        let pick_gives_both =
+            has_sides && matches!(binding.input.kind(), InputKind::Stick | InputKind::Motion);
+        let gives_both = |b: &Binding| {
+            has_sides && matches!(b.input.kind(), InputKind::Stick | InputKind::Motion)
+        };
+        let same_shape = |b: &Binding| gives_both(b) == pick_gives_both;
+        // A key of the axis's other side, picked: the two swap, so no side is left without a
+        // key. S picked for walking forward (it was -1) takes W's side, +1, and W takes S's,
+        // -1: every key of that side on the pick's hands is turned to the pick's old side, and
+        // stands. The pick's own old binding is replaced, whatever its side was, and the pick
+        // takes its place.
+        let swap = before
+            .iter()
+            .position(|b| b.same_key(&binding))
+            .filter(|_| has_sides)
+            .filter(|&at| {
+                before
+                    .get(at)
+                    .is_some_and(|b| b.scale * binding.scale < 0.0)
+            });
+        if let Some(at) = swap {
+            let was = before.get(at).map_or(-binding.scale, |b| b.scale);
+            for b in list
+                .iter_mut()
+                .filter(|b| same_hands(b.input) && !b.same_key(&binding) && !gives_both(b))
+            {
+                if b.scale * binding.scale > 0.0 {
+                    b.scale = was;
+                }
+            }
+        }
+        // What the picked key replaces: the bindings of its own shape on its own hands, and
+        // for an axis those of its own side (a key picked for walking forward takes W's place
+        // and leaves S, the backward key, and the left stick, which gives both). In a swap it
+        // is the pick's own old binding, and its place.
+        let replaced = |b: &Binding| {
+            same_hands(b.input)
+                && same_shape(b)
+                && (b.same_key(&binding) || !has_sides || b.scale * binding.scale > 0.0)
+        };
+        let at = swap.or_else(|| before.iter().position(&replaced));
         list.retain(|b| !replaced(b));
         let at = at.unwrap_or(list.len()).min(list.len());
         list.insert(at, binding);
         Ok(self.keep_user(a, list, before))
     }
 
-    /// The side a key picked for an axis `action` takes, held or relative: the scale of the
-    /// action's first binding on the same hands as `input` (W is +1 and S is -1, and the first
-    /// is W; the wheel's up notch is +1), else of its first binding, else 1. A pick names an
-    /// action, never a key, so a picked key can only take the side the row names first; on a
-    /// button the scale is 1 always.
+    /// The side a key picked for an axis `action` takes, held or relative, when the binding
+    /// names none: **+1, the "on" side** (forward, right, up), whatever the row's first key
+    /// is, so that it is the same before and after a swap (W picked after S was is forward
+    /// again). Only an action that has no +1 on its hands but a -1 takes that. On a button
+    /// the scale is 1 always. A binding that names a scale gets it.
     pub fn kept_scale(&self, action: &str, input: Input) -> f64 {
         let (list, _) = self.bindings_of(action);
         list.iter()
             .find(|b| input.same_hands(b.input))
-            .or_else(|| list.first())
+            .filter(|_| {
+                list.iter()
+                    .all(|o| !input.same_hands(o.input) || o.scale < 0.0)
+            })
             .map_or(1.0, |b| b.scale)
     }
 
@@ -5081,6 +5151,40 @@ mod tests {
     }
 
     /// The bindings of `action` as the map lists them: each input with the way it acts.
+    /// Picks `input` for `action` as the controls list does: the short form, naming no
+    /// trigger and no scale, so the action's way and side are kept.
+    fn pick(map: &mut ActionMap, action: &str, input: Input) -> Change {
+        let written = serde_json::json!(input.name());
+        map.pick(action, Binding::press(input), &written).unwrap()
+    }
+
+    /// `(pad_hands, side, had)`: whether the axis `action` has an input on the pad's hands and
+    /// on the desk's (the keyboard and the mouse), for each side (+, -). An input that gives
+    /// both sides (a stick, the mouse's motion) counts for both.
+    fn sides_on(map: &ActionMap, action: &str) -> Vec<(bool, f64, bool)> {
+        let list = map.bindings_of(action).0;
+        let pad = Input::PadNorth;
+        [true, false]
+            .into_iter()
+            .flat_map(|hands| {
+                let on = |side: f64| {
+                    list.iter().any(|b| {
+                        b.input.same_hands(pad) == hands
+                            && (matches!(b.input.kind(), InputKind::Stick | InputKind::Motion)
+                                || b.scale * side > 0.0)
+                    })
+                };
+                [(hands, 1.0, on(1.0)), (hands, -1.0, on(-1.0))]
+            })
+            .collect()
+    }
+
+    /// [`pick`] that may be refused (the wheel for a held axis is).
+    fn pick_fallible(map: &mut ActionMap, action: &str, input: Input) -> Result<Change, String> {
+        let written = serde_json::json!(input.name());
+        map.pick(action, Binding::press(input), &written)
+    }
+
     fn ways(map: &ActionMap, action: &str) -> Vec<(Input, Trigger)> {
         map.bindings(action).map_or_else(Vec::new, |(list, _)| {
             list.iter().map(|b| (b.input, b.trigger)).collect()
@@ -5112,7 +5216,7 @@ mod tests {
     fn a_pick_changes_the_key_never_the_trigger() {
         let mut map = crouch_toggles();
         // The pack's order stands: the picked key takes the place of the one it replaces.
-        map.pick("crouch", Binding::press(Input::KeyV)).unwrap();
+        pick(&mut map, "crouch", Input::KeyV);
         assert_eq!(
             ways(&map, "crouch"),
             [
@@ -5122,7 +5226,7 @@ mod tests {
         );
         // A pick over a pick keeps the way, and the keyboard's key: the pad's Mode button
         // takes the pad's north button's place. Before 2026-12-27 KeyV went here.
-        map.pick("crouch", Binding::press(Input::PadSouth)).unwrap();
+        pick(&mut map, "crouch", Input::PadSouth);
         assert_eq!(
             ways(&map, "crouch"),
             [
@@ -5133,7 +5237,7 @@ mod tests {
         // The pad's way, and the mouse's own. The mouse and the keyboard are one pair of
         // hands, so the mouse's click takes the mouse button's place and the pad's key
         // stands; a pad's button takes the pad's place and the mouse's click stands.
-        map.pick("aim", Binding::press(Input::PadNorth)).unwrap();
+        pick(&mut map, "aim", Input::PadNorth);
         assert_eq!(
             ways(&map, "aim"),
             [
@@ -5142,7 +5246,7 @@ mod tests {
             ]
         );
         map.reset(Some("aim")).unwrap();
-        map.pick("aim", Binding::press(Input::MouseMiddle)).unwrap();
+        pick(&mut map, "aim", Input::MouseMiddle);
         assert_eq!(
             ways(&map, "aim"),
             [
@@ -5153,7 +5257,7 @@ mod tests {
         // A key picked for a device the action had none on keeps the first way it had, and
         // takes the place of the first binding of its hands (the mouse is the keyboard's).
         map.reset(Some("aim")).unwrap();
-        map.pick("aim", Binding::press(Input::F4)).unwrap();
+        pick(&mut map, "aim", Input::F4);
         assert_eq!(
             ways(&map, "aim"),
             [
@@ -5162,18 +5266,18 @@ mod tests {
             ]
         );
         // Bound to nothing: nothing to keep.
-        map.pick("prone", Binding::press(Input::KeyG)).unwrap();
+        pick(&mut map, "prone", Input::KeyG);
         assert_eq!(ways(&map, "prone"), [(Input::KeyG, Trigger::Press)]);
         // The key the action has already, picked, on an action of one binding: the list is
         // the layer's again, and nothing changed.
-        let change = map.pick("flashlight", Binding::press(Input::KeyL)).unwrap();
+        let change = pick(&mut map, "flashlight", Input::KeyL);
         assert!(!change.changed, "{change:?}");
         assert_eq!(change.source, Source::Default);
         // The key the action has already, picked, on an action of two devices: the list is
         // the pack's again, to the letter and in its order, and nothing is the player's: the
         // picked key takes its own place, so no choice of the player's remains.
         map.reset(Some("crouch")).unwrap();
-        let change = map.pick("crouch", Binding::press(Input::KeyC)).unwrap();
+        let change = pick(&mut map, "crouch", Input::KeyC);
         assert!(!change.changed, "{change:?}");
         assert_eq!(change.source, Source::Pack);
         assert_eq!(
@@ -5195,8 +5299,7 @@ mod tests {
         // An axis: a key picked takes the side the action's first key on its hands had (W is
         // +1), in its place, and the other side keeps its key: W picked away leaves S. The
         // pad's stick stands.
-        map.pick("move_forward", Binding::press(Input::KeyT))
-            .unwrap();
+        pick(&mut map, "move_forward", Input::KeyT);
         assert_eq!(
             map.bindings_of("move_forward").0,
             [
@@ -5207,19 +5310,226 @@ mod tests {
         );
         // Two keys on one device: both are that device's, and the pick takes both, in the
         // first one's place.
-        map.pick("interact", Binding::press(Input::KeyG)).unwrap();
+        pick(&mut map, "interact", Input::KeyG);
         assert_eq!(
             map.bindings_of("interact").0,
             [Binding::press(Input::KeyG), Binding::press(Input::PadWest)]
         );
         // Then a pad's button picked for it: the keyboard's key stands to the letter (the
         // keys the pick before took do not come back: a reset gives them).
-        map.pick("interact", Binding::press(Input::PadMode))
-            .unwrap();
+        pick(&mut map, "interact", Input::PadMode);
         assert_eq!(
             map.bindings_of("interact").0,
             [Binding::press(Input::KeyG), Binding::press(Input::PadMode)]
         );
+    }
+
+    /// A trigger or a scale the picked binding **names** wins; one it does not name is kept from
+    /// the action. So `{"input": "KeyV", "trigger": "press"}` picked on a toggle gives a press,
+    /// and `{"input": "KeyG", "scale": -1}` picked for walking is the backward key (it takes S's
+    /// place and leaves W). Before the repair the pick overwrote both with the action's own.
+    #[test]
+    fn a_pick_that_names_a_trigger_or_a_scale_gets_it() {
+        let mut map = crouch_toggles();
+        let written = serde_json::json!({"input": "KeyV", "trigger": "press"});
+        let binding = Binding::parse("crouch", Kind::Button, &written).unwrap();
+        map.pick("crouch", binding, &written).unwrap();
+        assert_eq!(
+            ways(&map, "crouch"),
+            [
+                (Input::KeyV, Trigger::Press),
+                (Input::PadNorth, Trigger::Toggle)
+            ]
+        );
+        // A named `toggle` too, on an action that was a press.
+        map.reset(Some("crouch")).unwrap();
+        let written = serde_json::json!({"input": "KeyL", "trigger": "toggle"});
+        let binding = Binding::parse("flashlight", Kind::Button, &written).unwrap();
+        map.pick("flashlight", binding, &written).unwrap();
+        assert_eq!(ways(&map, "flashlight"), [(Input::KeyL, Trigger::Toggle)]);
+        // A named scale: G picked for walking, as the backward key. W stands, S gives way.
+        let written = serde_json::json!({"input": "KeyG", "scale": -1});
+        let binding = Binding::parse("move_forward", Kind::Axis, &written).unwrap();
+        map.pick("move_forward", binding, &written).unwrap();
+        assert_eq!(
+            map.bindings_of("move_forward").0,
+            [
+                Binding::scaled(Input::KeyW, 1.0),
+                Binding::scaled(Input::KeyG, -1.0),
+                Binding::scaled(Input::PadLeftStickY, 1.0)
+            ]
+        );
+    }
+
+    /// A key of the axis's own other side, picked, swaps the two: S picked for walking forward
+    /// becomes +1 and W becomes -1, so the character walks, backward with W and forward with S.
+    /// Before the repair S was +1 and S -1 stood too, and the character did not walk at all.
+    /// The same for the wheel's two notches of the pace.
+    #[test]
+    fn a_key_of_the_other_side_picked_swaps_the_two_and_the_character_walks() {
+        let mut map = ActionMap::defaults();
+        pick(&mut map, "move_forward", Input::KeyS);
+        // The picked key keeps its own place in the row (it was the second key), and W, turned
+        // to backward, keeps its: the row reads W, S still, and the character walks with S.
+        assert_eq!(
+            map.bindings_of("move_forward").0,
+            [
+                Binding::scaled(Input::KeyW, -1.0),
+                Binding::scaled(Input::KeyS, 1.0),
+                Binding::scaled(Input::PadLeftStickY, 1.0)
+            ]
+        );
+        // Through the resolver: S held walks forward, W held walks backward.
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyS, true, 0.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+        r.button(Input::KeyS, false, 1.0);
+        r.button(Input::KeyW, true, 2.0);
+        assert!(close(r.axis("move_forward"), -1.0));
+        r.button(Input::KeyW, false, 3.0);
+        assert!(close(r.axis("move_forward"), 0.0));
+        // Both held: they cancel, as W and S did.
+        r.button(Input::KeyW, true, 4.0);
+        r.button(Input::KeyS, true, 4.0);
+        assert!(close(r.axis("move_forward"), 0.0));
+        // The wheel's two notches: the down notch picked for the pace becomes the up one, in
+        // its own place, and the up notch becomes the down one.
+        pick(&mut map, "pace_adjust", Input::WheelDown);
+        assert_eq!(
+            map.bindings_of("pace_adjust").0,
+            [
+                Binding::scaled(Input::WheelUp, -1.0),
+                Binding::scaled(Input::WheelDown, 1.0)
+            ]
+        );
+        // Swapping back: W picked again takes forward, S backward.
+        pick(&mut map, "move_forward", Input::KeyW);
+        assert_eq!(
+            map.bindings_of("move_forward").0,
+            [
+                Binding::scaled(Input::KeyW, 1.0),
+                Binding::scaled(Input::KeyS, -1.0),
+                Binding::scaled(Input::PadLeftStickY, 1.0)
+            ]
+        );
+    }
+
+    /// An input that gives both sides of an axis at once, a stick or the mouse's motion, is never
+    /// replaced by a key or a button, which gives one side. A pad button picked for walking is
+    /// added beside the left stick, and the stick stands: backward on the pad stays. A key
+    /// picked for the look is added beside the mouse's motion, and the player can still turn.
+    /// Before the repair the stick went (its scale is +1, "of that side"), and the motion too.
+    #[test]
+    fn a_key_picked_for_an_axis_leaves_the_stick_and_the_motion_stand() {
+        let mut map = ActionMap::defaults();
+        pick(&mut map, "move_forward", Input::PadMode);
+        assert_eq!(
+            map.bindings_of("move_forward").0,
+            [
+                Binding::scaled(Input::KeyW, 1.0),
+                Binding::scaled(Input::KeyS, -1.0),
+                Binding::scaled(Input::PadLeftStickY, 1.0),
+                Binding::scaled(Input::PadMode, 1.0)
+            ]
+        );
+        // Through the resolver: the stick still walks both ways.
+        let mut r = Resolver::new(&map);
+        r.stick(Input::PadLeftStickY, -1.0, 0.0);
+        assert!(close(r.axis("move_forward"), -1.0));
+        r.stick(Input::PadLeftStickY, 1.0, 1.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+        r.stick(Input::PadLeftStickY, 0.0, 2.0);
+        // The look: a key beside the mouse's motion.
+        pick(&mut map, "look_x", Input::KeyQ);
+        assert_eq!(
+            map.bindings_of("look_x").0,
+            [
+                Binding::scaled(Input::MouseX, 1.0),
+                Binding::scaled(Input::PadRightStickX, 1.0),
+                Binding::scaled(Input::KeyQ, 1.0)
+            ]
+        );
+        // A stick picked for an axis does replace the stick of its hands.
+        // An axis input picked for an axis does replace the one of its hands: a pack that walks
+        // with the left stick, picked the right stick, walks with the right one and the left
+        // gives way.
+        let mut pack = ActionMap::defaults();
+        pack.set_pack(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"move_right": [
+                    {"input": "KeyD", "scale": 1}, {"input": "KeyA", "scale": -1},
+                    {"input": "PadLeftStickX", "scale": 1}]}}"#,
+            )
+            .unwrap(),
+        );
+        pick(&mut pack, "move_right", Input::PadRightStickX);
+        assert_eq!(
+            pack.bindings_of("move_right").0,
+            [
+                Binding::scaled(Input::KeyD, 1.0),
+                Binding::scaled(Input::KeyA, -1.0),
+                Binding::scaled(Input::PadRightStickX, 1.0)
+            ]
+        );
+        // The defaults' walking aside, the right stick picked for it: the left stick (the
+        // defaults' sideways stick) gives way, it is the stick of its hands; the keys stand.
+        pick(&mut map, "move_right", Input::PadRightStickX);
+        assert_eq!(
+            map.bindings_of("move_right").0,
+            [
+                Binding::scaled(Input::KeyD, 1.0),
+                Binding::scaled(Input::KeyA, -1.0),
+                Binding::scaled(Input::PadRightStickX, 1.0)
+            ]
+        );
+    }
+
+    /// **After any pick, every side an axis had before has an input on the same hands**: the
+    /// invariant of a pick, over every action and a set of keys that includes the action's
+    /// own, for both the keyboard-and-mouse and the pad. Before the repair a key of the other
+    /// side picked left a side without a key, and a button picked took the stick away.
+    #[test]
+    fn after_any_pick_every_side_an_axis_had_still_has_a_key_on_its_hands() {
+        const KEYS: [Input; 14] = [
+            Input::KeyW,
+            Input::KeyS,
+            Input::KeyA,
+            Input::KeyD,
+            Input::KeyQ,
+            Input::KeyT,
+            Input::KeyG,
+            Input::WheelUp,
+            Input::WheelDown,
+            Input::MouseMiddle,
+            Input::PadMode,
+            Input::PadNorth,
+            Input::PadLeftStickY,
+            Input::MouseX,
+        ];
+        let mut faults = Vec::new();
+        for action in ActionMap::defaults().listed() {
+            if !matches!(action.action.kind, Kind::Axis | Kind::Relative) {
+                continue;
+            }
+            let id = action.action.id.to_string();
+            for key in KEYS {
+                let mut map = ActionMap::defaults();
+                let sides = sides_on(&map, &id);
+                let Ok(_) = pick_fallible(&mut map, &id, key) else {
+                    continue;
+                };
+                let now = sides_on(&map, &id);
+                for (hands, side, had) in &sides {
+                    if *had && !now.contains(&(*hands, *side, true)) {
+                        let whose = if *hands { "the pad" } else { "the desk" };
+                        faults.push(format!(
+                            "{id}: {key:?} picked took its {side:+} side off {whose}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
     }
 
     /// What a person or a pack writes out in full still wins: `bind` takes a binding as it is
@@ -5243,8 +5553,6 @@ mod tests {
         );
     }
 
-    /// Whether a binding as written names a trigger: the short form does not, nor an object
-    /// without `trigger` or with it null; one with `trigger` does, a `press` included.
     /// What a notch of the wheel does through the resolver, by trigger. A notch is a press and
     /// a release at one instant: a `press` is on for a tick, a `release` and a `tap` fire once,
     /// a `click` and a `toggle` flip a latch on every notch and a `double_tap` on the second
@@ -5309,7 +5617,7 @@ mod tests {
         assert_eq!(map.kept_trigger("focus", Input::MouseMiddle), Trigger::Hold);
         // `focus`: on while a key is held; a notch fires it once.
         assert_eq!(map.kept_trigger("focus", Input::WheelUp), Trigger::Press);
-        map.pick("focus", Binding::press(Input::WheelUp)).unwrap();
+        pick(&mut map, "focus", Input::WheelUp);
         assert_eq!(ways(&map, "focus"), [(Input::WheelUp, Trigger::Press)]);
         let mut r = Resolver::new(&map);
         r.wheel(Input::WheelUp, 10.0);
@@ -5320,8 +5628,7 @@ mod tests {
             map.kept_trigger("free_look", Input::WheelUp),
             Trigger::Toggle
         );
-        map.pick("free_look", Binding::press(Input::WheelUp))
-            .unwrap();
+        pick(&mut map, "free_look", Input::WheelUp);
         assert_eq!(ways(&map, "free_look"), [(Input::WheelUp, Trigger::Toggle)]);
         let mut r = Resolver::new(&map);
         r.wheel(Input::WheelUp, 10.0);
@@ -5331,7 +5638,7 @@ mod tests {
         assert!(!r.level("free_look"), "off after the next");
         // A way that acts on a notch stays: the aim's click, the crouch's toggle.
         assert_eq!(map.kept_trigger("aim", Input::WheelUp), Trigger::Click);
-        map.pick("aim", Binding::press(Input::WheelUp)).unwrap();
+        pick(&mut map, "aim", Input::WheelUp);
         // The wheel is the keyboard-and-mouse pair's, so the mouse's click gives way to it;
         // the pad's press stands.
         assert_eq!(
