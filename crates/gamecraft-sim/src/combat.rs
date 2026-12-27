@@ -1273,7 +1273,9 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// the plates that wear ([`crate::wear`]). The vehicles with hit zones are `zoned`, in id
 /// order: a round meets their zones and not their chassis, and what it took off a zone goes
 /// into `zones` ([`crate::vehicle_damage`]); `mounts` is where the mounts stand, so that a
-/// zone under a mount's node is turned as its mount is `solids` is the running world's solids, with the placed triangles of the models that stand still: a round's ray cuts a `trimesh` collider through them ([`crate::placed`]). The characters are
+/// zone under a mount's node is turned as its mount is. `solids` is the running world's
+/// solids, with the placed triangles of the models that stand still: a round's ray cuts a
+/// `trimesh` collider through them ([`crate::placed`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`. The water areas (`waters`) say where a substep's way meets
 /// a surface ([`Waters::crossing`]) and where a round lies under one ([`Waters::submerged`]):

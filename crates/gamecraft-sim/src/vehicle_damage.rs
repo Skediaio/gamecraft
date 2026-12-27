@@ -2419,6 +2419,7 @@ mod tests {
                 zone_health: None,
                 plants: &no_plants,
                 down: &[],
+                solids: &crate::solid::Solids::default(),
             };
             for (card_mm, ref_mps, speed) in [(25.0, 800.0, 800.0), (10.0, 360.0, 360.0)] {
                 for _ in 0..600 {

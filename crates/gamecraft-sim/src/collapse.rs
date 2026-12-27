@@ -432,6 +432,8 @@ impl Fallen {
             rested: stage == FallStage::Resting,
             supports: Vec::new(),
             ground: [0.0; 5],
+            // Nothing here settles a given fall: the server's own bound ends its settling.
+            settling_since: said.since_tick,
             swing: Swing {
                 sole: at.to_array(),
                 yaw_deg: said.yaw_deg,
