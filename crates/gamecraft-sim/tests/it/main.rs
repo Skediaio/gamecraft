@@ -47,6 +47,7 @@ mod down_capsule;
 mod drive;
 mod drivetrain;
 mod dump_body;
+mod edge_fall;
 mod events;
 mod face;
 mod fall_mesh;
