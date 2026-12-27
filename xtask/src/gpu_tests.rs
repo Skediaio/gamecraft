@@ -1064,6 +1064,24 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
+    /// The name of the variable that makes [`a_helper_that_reads_its_input_to_the_end`] read:
+    /// its value says so. Without it the helper does nothing, so that a whole run of xtask's
+    /// tests passes it by.
+    const READ_INPUT: &str = "GAMECRAFT_XTASK_TEST_READ_INPUT";
+
+    /// A helper for the tests that run a program of ours: started with `--exact` and
+    /// [`READ_INPUT`] set, it reads its standard input to the end (so it runs until the pipe
+    /// is closed) and ends well; without the variable it does nothing and ends well at once.
+    /// Nothing else runs it.
+    #[test]
+    fn a_helper_that_reads_its_input_to_the_end() {
+        if std::env::var_os(READ_INPUT).is_none() {
+            return;
+        }
+        let mut input = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).unwrap();
+    }
+
     /// A program is linked, not copied, also over the one a package before it left there, and
     /// it stays what it was when the build puts a new file in its first place.
     #[test]
@@ -1229,43 +1247,96 @@ mod tests {
         );
     }
 
-    /// The first program on `PATH` of this name, if a test needs one to run.
-    fn program_on_path(name: &str) -> Option<PathBuf> {
-        std::env::var_os("PATH").and_then(|paths| {
-            std::env::split_paths(&paths)
-                .map(|dir| dir.join(name))
-                .find(|path| path.is_file())
-        })
-    }
-
     /// A picture test of one step runs the program while another step restores it: the new file
     /// is written beside the running one and renamed over it, so the running one goes on (a
     /// copy written over a running program fails with "Text file busy") and the next test starts
-    /// the new one.
+    /// the new one. The program is this test binary itself, copied under another name and
+    /// started with `--exact` for the helper that reads its input to the end: a program of our
+    /// own, whose behaviour depends on nothing off `PATH`. (Until 2026-12-27 it was `cat`,
+    /// copied under another name: Ubuntu 26.04's coreutils is one program that looks at the
+    /// name it is started by, so the copy was no `cat` and ended with 1.)
     #[cfg(unix)]
     #[test]
     fn a_program_that_is_running_is_replaced_without_disturbing_it() {
-        let Some(cat) = program_on_path("cat") else {
-            panic!("no `cat` on PATH: the test runs a program of its own");
-        };
+        let own = std::env::current_exe().expect("the path of this test binary");
         let restored = Restored::new("running");
         let new = vec![0x5au8; 1 << 16];
         std::fs::create_dir_all(restored.built().parent().unwrap()).unwrap();
         std::fs::create_dir_all(restored.support().parent().unwrap()).unwrap();
-        std::fs::copy(cat, restored.built()).unwrap();
+        std::fs::copy(&own, restored.built()).unwrap();
         std::fs::write(restored.support(), &new).unwrap();
-        // `cat` reads a pipe nobody writes to: it runs until the pipe is closed.
-        let mut child = Command::new(restored.built())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        // The helper reads a pipe nobody writes to: it runs until the pipe is closed. Started
+        // right after the copy, the spawn can meet "Text file busy" while a fork of another
+        // test still holds the write handle of a copy of its own: tried again, a few times,
+        // on that error alone.
+        let mut tries = 0;
+        let mut child = loop {
+            let started = Command::new(restored.built())
+                .args([
+                    "--exact",
+                    "gpu_tests::tests::a_helper_that_reads_its_input_to_the_end",
+                ])
+                .env(READ_INPUT, "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn();
+            match started {
+                Ok(child) => break child,
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    tries += 1;
+                    assert!(
+                        tries < 20,
+                        "{} still busy after {tries} tries: {error}",
+                        restored.built().display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => panic!("cannot start the copy: {error}"),
+            }
+        };
+        // It runs: a wrong `--exact` name would run no test and end at once, and the rest
+        // would prove nothing about a running program.
+        assert!(
+            matches!(child.try_wait(), Ok(None)),
+            "the program is not running: {:?}",
+            child.try_wait()
+        );
         let restored_error = restored.restore();
+        assert!(
+            matches!(child.try_wait(), Ok(None)),
+            "the program ended while it was replaced: {:?}",
+            child.try_wait()
+        );
         drop(child.stdin.take());
         let status = child.wait().unwrap();
         restored_error.expect("the restore of a program that runs failed");
         assert!(status.success(), "the program that ran ended with {status}");
         assert_eq!(std::fs::read(restored.built()).unwrap(), new);
+    }
+
+    /// The helper the test above runs reads its input only when the variable names it: started
+    /// without it, the binary ends well at once and reads nothing, so a whole run of the suite
+    /// passes it by.
+    #[test]
+    fn the_helper_reads_its_input_only_when_asked() {
+        let own = std::env::current_exe().expect("the path of this test binary");
+        let mut child = Command::new(own)
+            .args([
+                "--exact",
+                "gpu_tests::tests::a_helper_that_reads_its_input_to_the_end",
+            ])
+            .env_remove(READ_INPUT)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take();
+        let status = child.wait().unwrap();
+        assert!(
+            status.success(),
+            "the helper ends well without the variable: {status}"
+        );
     }
 
     /// The programs of the shards are built without debug information, every one of the list and
