@@ -1272,6 +1272,53 @@ fn the_hash_of_the_list_follows_the_command_of_a_step() {
     }
 }
 
+/// How the proof runs the picture steps beside ci.yml: the same command where the proof runs
+/// it, and one thing more. `{gpu}` is the folder of the picture binaries, four shards are
+/// sixteen (a way to spread the same tests over machines), and `-- --show-output` goes to the
+/// harness of the picture binaries. That last is the proof's own: VisionCraft prints the
+/// adapter a test opens with `eprintln!`, the harness captures what a passing test prints, and
+/// only the flag puts it in the step's log, where the proof reads it (`gate_proof::adapter_of`).
+/// ci.yml needs no name: nobody reads a shard's log for one. The first real proof run
+/// (2026-12-27) passed every step and named no adapter.
+#[test]
+fn the_picture_steps_of_the_proof_run_what_ci_runs_with_the_output_shown() {
+    use crate::gate_proof::PICTURE_STEPS;
+
+    let steps = crate::gate_proof::steps();
+    let mut pictures = 0;
+    for step in steps.iter().filter(|step| step.job == "gpu-tests") {
+        let InCi::Run(ci) = &step.ci else {
+            panic!("{} is not run by a `run:` line", step.name);
+        };
+        let n = step
+            .name
+            .rsplit('-')
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("{} names no shard number", step.name));
+        let expected = ci
+            .replace("./gpu-artifacts/xtask", "{gpu}/xtask")
+            .replace(
+                &format!("${{{{ matrix.shard }}}}/{SHARD_COUNT}"),
+                &format!("{n}/{PICTURE_STEPS}"),
+            )
+            .replace("--prebuilt gpu-artifacts", "--prebuilt {gpu}")
+            + " -- --show-output";
+        assert_eq!(step.command, expected, "`{}`", step.name);
+        pictures += 1;
+    }
+    assert_eq!(pictures, PICTURE_STEPS);
+    // No other step hands anything to a harness: only the picture steps need a name in a log.
+    for step in steps.iter().filter(|step| step.job != "gpu-tests") {
+        assert!(
+            !step.command.contains(" -- "),
+            "`{}` hands `{}` to a harness",
+            step.name,
+            step.command
+        );
+    }
+}
+
 /// Nothing a proof says is expanded into a shell line: the adapter's name and the toolchain
 /// are free text in a proof, and `${{ }}` in a `run:` is expanded before the shell reads it,
 /// so a quote or a `$(...)` in a proof would run on the runner. The proof's outputs reach the

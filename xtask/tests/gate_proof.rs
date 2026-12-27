@@ -16,10 +16,20 @@ use std::process::{Command, Output};
 
 /// A temporary folder with a git repository and the stand-in tools in its `bin/`. Every
 /// command of the xtask runs with those on `PATH`, `CARGO` and `RUSTC` naming them.
+///
+/// `bin/picture` is no stand-in: it is this test's own program, a real one of libtest, asked
+/// for its one test that names an adapter ([`a_picture_test_names_its_adapter`]), with whatever
+/// arguments the harness is given. The picture steps of the sandbox run it, so the proof reads
+/// the log of a real harness: it captures what a passing test prints, and shows it only with
+/// `--show-output`. An echo of the line hid that (the first real proof run, 2026-12-27).
 struct Sandbox {
     dir: PathBuf,
     xtask: PathBuf,
 }
+
+/// The adapter the picture test names: brackets, commas and dots, as a software rasteriser's
+/// name has them.
+const ADAPTER: &str = "llvmpipe (LLVM 20.1.8, 256 bits)";
 
 impl Sandbox {
     fn new(name: &str) -> Self {
@@ -28,10 +38,18 @@ impl Sandbox {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let xtask = std::fs::canonicalize(env!("CARGO_BIN_EXE_xtask")).unwrap();
+        let picture = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
         let sandbox = Sandbox { dir, xtask };
         sandbox.write("bin/cargo", FAKE_CARGO);
         sandbox.write("bin/rustc", FAKE_RUSTC);
-        for tool in ["bin/cargo", "bin/rustc"] {
+        sandbox.write(
+            "bin/picture",
+            &format!(
+                "#!/bin/sh\nexec '{}' --exact a_picture_test_names_its_adapter \"$@\"\n",
+                picture.display()
+            ),
+        );
+        for tool in ["bin/cargo", "bin/rustc", "bin/picture"] {
             std::fs::set_permissions(
                 sandbox.path(tool),
                 std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -125,10 +143,26 @@ case "$1" in
                 mkdir -p "$2"
                 cat > "$2/xtask" <<'STANDIN'
 #!/bin/sh
-# The picture step notes its target directory as `gpu-tests-N` (`--shard N/M` is its third word).
+# The picture step. It notes its target directory (`--shard N/M` is its third word), then runs
+# what a real one runs: test programs of libtest, with the arguments the proof hands the harness
+# after `--`. `bin/picture` is the test binary of the test that made this sandbox, asked for its
+# one test that names an adapter. The harness captures what a passing test prints, so the name is
+# in the step's log only where the proof asks for `--show-output`.
+# What a test asks for: FAKE_MUTE_STEP, a comma-separated list of shards whose step gets no
+# argument of the harness (its tests print the line, the log does not hold it); FAKE_ADAPTER_NAME,
+# the adapter the tests name instead, in every step or, with FAKE_ADAPTER_SHARD, in that one.
+shard=${3%/*}
 printf '%s\n' "${CARGO_TARGET_DIR:-none}" > "$FAKE_SANDBOX/target-of-gpu-tests-${3%/*}"
-echo "adapter: AdapterInfo { name: \"fake adapter (LLVM 0.0, 1 bits)\", vendor: 0 }" >&2
-echo "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+harness=given
+case ",${FAKE_MUTE_STEP:-}," in *",$shard,"*) harness=none ;; esac
+if [ -n "${FAKE_ADAPTER_NAME:-}" ] && { [ -z "${FAKE_ADAPTER_SHARD:-}" ] || [ "$shard" = "$FAKE_ADAPTER_SHARD" ]; }; then
+    PICTURE_ADAPTER=$FAKE_ADAPTER_NAME; export PICTURE_ADAPTER
+fi
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+# `$1` is `--` by now, or there is nothing: what follows is the harness's.
+[ $# -eq 0 ] || shift
+[ "$harness" = given ] || set --
+exec "$FAKE_SANDBOX/bin/picture" "$@"
 STANDIN
                 chmod +x "$2/xtask"
                 ;;
@@ -140,8 +174,23 @@ STANDIN
         echo "the stand-in for cargo was asked $*, which the test did not foresee" >&2
         exit 9
         ;;
-esac
+    esac
 "#;
+
+/// The test the picture steps of the sandbox run ([`Sandbox`]): it names its adapter as
+/// VisionCraft's `headless_device` does, with `eprintln!`, from the test's own thread. The
+/// line is the one a real picture program printed with `--show-output` (2026-12-27).
+/// `PICTURE_ADAPTER` names another one, where a test asks for two.
+#[test]
+fn a_picture_test_names_its_adapter() {
+    let name = std::env::var("PICTURE_ADAPTER").unwrap_or_else(|_| ADAPTER.to_owned());
+    eprintln!(
+        "adapter: AdapterInfo {{ name: \"{name}\", vendor: 65541, device: 0, device_type: Cpu, \
+         device_pci_bus_id: \"\", driver: \"llvmpipe\", driver_info: \"Mesa 26.1.8 (LLVM \
+         22.1.8)\", backend: Vulkan, subgroup_min_size: 8, subgroup_max_size: 8, \
+         transient_saves_memory: Some(false), limit_bucket: None }}"
+    );
+}
 
 /// Stands in for rustc: `rustc --version` with `FAKE_RUSTC_VERSION`.
 const FAKE_RUSTC: &str = r#"#!/bin/sh
@@ -338,11 +387,12 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
         format!("tree: {tree}\n"),
         format!("commit: {commit}\n"),
         format!("toolchain: rustc {pin} (000000000 1970-01-01)\n"),
-        "adapter: fake adapter (LLVM 0.0, 1 bits)\n".to_owned(),
+        format!("adapter: {ADAPTER}\n"),
         "step: check 0 42 0 2\n".to_owned(),
         "step: gpu-build 0 0 0 0\n".to_owned(),
-        "step: gpu-tests-1 0 7 0 0\n".to_owned(),
-        "step: gpu-tests-4 0 7 0 0\n".to_owned(),
+        // A picture step runs one test program of one test, which names the adapter.
+        "step: gpu-tests-1 0 1 0 0\n".to_owned(),
+        "step: gpu-tests-4 0 1 0 0\n".to_owned(),
         "step: deny 0 0 0 0\n".to_owned(),
     ] {
         assert!(proof.contains(&line), "{proof} lacks {line:?}");
@@ -376,9 +426,123 @@ fn run_checks_out_the_tree_clean_runs_every_step_and_writes_a_proof_that_check_a
     let text = printed(&out);
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("8 steps") && text.contains("fake adapter") && text.contains(&pin),
+        text.contains("8 steps") && text.contains(ADAPTER) && text.contains(&pin),
         "{text}"
     );
+}
+
+/// What a passing test prints is captured by the harness: the proof's picture steps hand it
+/// `--show-output` for that reason, and here is why. The program is this test's own, a real one
+/// of libtest, asked for its one test that names an adapter: without the flag the line is in no
+/// stream, with it the harness prints it after the results, as text.
+#[test]
+fn what_a_passing_test_prints_is_shown_by_the_harness_only_with_show_output() {
+    let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(&exe);
+        command.args(["--exact", "a_picture_test_names_its_adapter"]);
+        command.args(extra);
+        command.env("PICTURE_ADAPTER", "the adapter of this test");
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", printed(&out));
+        printed(&out)
+    };
+    let hidden = run(&[]);
+    assert!(
+        !hidden.contains("adapter: ") && hidden.contains("test result: ok. 1 passed"),
+        "{hidden}"
+    );
+    let shown = run(&["--show-output"]);
+    assert!(
+        shown.contains("adapter: AdapterInfo { name: \"the adapter of this test\""),
+        "{shown}"
+    );
+    // Still one summary line a program: the count of a step is not upset by what is shown.
+    assert_eq!(
+        shown
+            .lines()
+            .filter(|line| line.trim_start().starts_with("test result:"))
+            .count(),
+        1,
+        "{shown}"
+    );
+}
+
+/// Every picture step names one adapter in its log, and all the same one: a proof says of one
+/// machine which adapter drew its pictures. A step whose log names none is refused by a sentence
+/// that says so and names the step, never that the tests skipped (with
+/// `GAMECRAFT_REQUIRE_GPU=1` they fail instead); two names are refused too. The first real proof
+/// run (2026-12-27) passed every step and ended "no adapter was named, and the picture tests
+/// need one: they skipped themselves": no log held the line, as the harness had captured it.
+#[test]
+fn every_picture_step_names_one_adapter_and_all_the_same_one() {
+    let (sandbox, _, pin) = ready("adapters");
+    // One picture step, whose tests' output the harness kept: refused, and said.
+    let env = [
+        ("FAKE_RUSTC_VERSION", pin.as_str()),
+        ("FAKE_MUTE_STEP", "3"),
+    ];
+    let out = sandbox.run(&["--only", "gpu-build", "--only", "gpu-tests-3"], &env);
+    let said = printed(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(!sandbox.path("proof.txt").exists(), "{said}");
+    assert!(
+        said.contains("gpu-tests-3: passed, 1 test")
+            && said.contains("no proof written:")
+            && said.contains("no adapter was named in the log of `gpu-tests-3`")
+            && !said.contains("skipp"),
+        "{said}"
+    );
+    // Two of the four name none: both are named.
+    let env = [
+        ("FAKE_RUSTC_VERSION", pin.as_str()),
+        ("FAKE_MUTE_STEP", "2,4"),
+    ];
+    let out = sandbox.run(&[], &env);
+    let said = printed(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(!sandbox.path("proof.txt").exists(), "{said}");
+    assert!(
+        said.contains("no adapter was named in the logs of `gpu-tests-2` and `gpu-tests-4`")
+            && !said.contains("skipp"),
+        "{said}"
+    );
+    // One step opened another adapter: the proof of one machine names one.
+    let env = [
+        ("FAKE_RUSTC_VERSION", pin.as_str()),
+        ("FAKE_ADAPTER_SHARD", "2"),
+        ("FAKE_ADAPTER_NAME", "llvmpipe (LLVM 19.0, 128 bits)"),
+    ];
+    let out = sandbox.run(&[], &env);
+    let said = printed(&out);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(!sandbox.path("proof.txt").exists(), "{said}");
+    assert!(
+        said.contains("two adapters are named")
+            && said.contains(&format!("`{ADAPTER}` in the logs of `gpu-tests-1`"))
+            && said.contains("`llvmpipe (LLVM 19.0, 128 bits)` in the log of `gpu-tests-2`"),
+        "{said}"
+    );
+    // A name a proof cannot hold is refused as well, said so, and never written: one with a
+    // control character in it, and one longer than a line of a proof.
+    let long = "x".repeat(1024);
+    for (name, why) in [
+        ("an adapter with a \t in its name", "control character"),
+        (long.as_str(), "longer than"),
+    ] {
+        let env = [
+            ("FAKE_RUSTC_VERSION", pin.as_str()),
+            ("FAKE_ADAPTER_NAME", name),
+        ];
+        let out = sandbox.run(&[], &env);
+        let said = printed(&out);
+        assert_eq!(out.status.code(), Some(1), "{why}: {said}");
+        assert!(!sandbox.path("proof.txt").exists(), "{why}: {said}");
+        assert!(
+            said.contains("does not read back") && said.contains(why),
+            "{why}: {said}"
+        );
+    }
 }
 
 #[test]
@@ -604,7 +768,7 @@ fn check_names_each_fault_of_a_proof() {
             "9.9.9",
         ),
         (
-            proof.replace("adapter: fake adapter (LLVM 0.0, 1 bits)", "adapter: none"),
+            proof.replace(&format!("adapter: {ADAPTER}"), "adapter: none"),
             "no adapter",
         ),
     ];
@@ -634,7 +798,10 @@ fn check_refuses_a_file_that_is_not_a_proof_not_text_or_too_large() {
             "format",
         ),
         (proof.replace("date: ", "date: x"), "format"),
-        (proof.replace("adapter: fake", "host: fake"), "format"),
+        (
+            proof.replace(&format!("adapter: {ADAPTER}"), "host: an adapter"),
+            "format",
+        ),
         (
             proof.replace(
                 "step: deny 0 0 0 0\n",

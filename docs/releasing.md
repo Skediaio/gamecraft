@@ -142,10 +142,13 @@ directory (`target/gate-proof/<tree>/`), so nothing of the checkout but the tree
 runs every step there: `cargo xtask ci --no-gpu-tests` with `GAMECRAFT_REQUIRE_GPU=1` and
 `GAMECRAFT_REQUIRE_CLI=1`, the picture binaries and the picture tests in four steps, `cargo
 xtask wasm-hash`, and `cargo deny` with the arguments the cargo-deny action gives it. Every step runs
-and its result is kept even when one fails; a step that follows a failed one is not run. A step
-that skipped itself for lack of an adapter, a tool or a file is a failure of the proof, never a
-pass: the tests fail instead of skipping, a proof with no tests where tests are due is refused,
-and one that names no adapter too. `--jobs N` runs independent steps side by side (the default
+and its result is kept even when one fails; a step that follows a failed one is not run. The
+programs of the picture steps run with `--show-output`: the test harness captures what a passing
+test prints, and the adapter a test opens is printed, so only with the flag is its name in the log
+of the step. A step that skipped itself for lack of an adapter, a tool or a file is a failure of
+the proof, never a pass: the tests fail instead of skipping, a proof with no tests where tests are
+due is refused, and one of which a picture step's log names no adapter, or two name different
+ones, too. `--jobs N` runs independent steps side by side (the default
 is 1), and each chain of steps builds in a target directory of its own inside the clean checkout
 (`target/<chain>`, set as `CARGO_TARGET_DIR`): on one machine `check` would otherwise link the
 command line again with another profile while a picture test starts it by its path. Where a step
@@ -154,10 +157,10 @@ the checkout.
 
 The file is written only when every step passed and the proof passes the same `check` the
 release runs. **What it says:** the format version, the id of the tree, the commit, the date, the
-toolchain, the adapter the picture tests ran on, the hash of the list, and a line a step with its
-exit code and the tests that ran, failed and were ignored. It names no host, no path, no user and
-no job. It says what was run, not what was found: a test that passed on the build server is
-taken to pass on GitHub.
+toolchain, the adapter the picture tests ran on (the one name in the logs of every picture step),
+the hash of the list, and a line a step with its exit code and the tests that ran, failed and were
+ignored. It names no host, no path, no user and no job. It says what was run, not what was found:
+a test that passed on the build server is taken to pass on GitHub.
 
 **Putting it where the release reads it.** The proof lives on a ref of its own, one a tree:
 

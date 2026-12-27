@@ -22,6 +22,17 @@ pub(crate) const RELEASE_YML: &str = include_str!("../../.github/workflows/relea
 pub const FORMAT: &str = "gamecraft-gate-proof 1";
 /// What the proof says when no step opened an adapter.
 const NO_ADAPTER: &str = "none";
+/// What the picture steps hand the harness of their test programs after `--`: libtest's
+/// `--show-output`. The tests print the adapter they open as VisionCraft's `headless_device`
+/// does, with `eprintln!`, and the harness captures what a passing test prints: the first real
+/// proof run (2026-12-27) passed every step and named no adapter, as no log held the line. With
+/// the flag the harness prints, after a program's results, what the tests that passed printed
+/// (as text, whatever was not UTF-8 replaced), and [`adapter_of`] reads the line from the
+/// step's log. The name thereby comes from what ran, not from a guess of xtask's. What is shown
+/// cannot pose as a program's summary to [`count_tests`] unless a test prints a line the
+/// harness itself prints; none of the picture tests prints what it captures from another
+/// program. ci.yml hands nothing: nobody reads a shard's log for a name.
+const SHOW_OUTPUT: &str = " -- --show-output";
 /// A proof is a small text file: one over this size is not read.
 const MAX_BYTES: u64 = 64 * 1024;
 /// No line of a proof is longer.
@@ -113,7 +124,8 @@ pub struct Step {
     pub command: String,
     /// Test programs run in it: a proof where it ran none is refused.
     pub tests: bool,
-    /// It opens a graphics adapter: a proof that names none is refused.
+    /// It opens a graphics adapter: a proof is refused of which a picture step's log names
+    /// none, or two name different ones ([`adapters`]).
     pub gpu: bool,
     /// Its environment, as ci.yml sets it.
     pub env: &'static [(&'static str, &'static str)],
@@ -161,9 +173,10 @@ fn picture_name(n: usize) -> &'static str {
 }
 
 /// The command of picture step `n` of [`PICTURE_STEPS`]: `--shard N/M` divides the picture
-/// binaries of `gpu_tests` over M parts, so the steps together run each once.
+/// binaries of `gpu_tests` over M parts, so the steps together run each once; what follows
+/// `--` goes to the harness of every program ([`SHOW_OUTPUT`]).
 fn picture_command(n: usize, m: usize) -> String {
-    format!("{{gpu}}/xtask gpu-tests --shard {n}/{m} --prebuilt {{gpu}}")
+    format!("{{gpu}}/xtask gpu-tests --shard {n}/{m} --prebuilt {{gpu}}{SHOW_OUTPUT}")
 }
 
 /// The gate the proof covers: the jobs of ci.yml that are not a pull request's, minus
@@ -589,8 +602,23 @@ impl From<String> for Usage {
 }
 
 /// Whether the proof stands for `tree`: the sentences of every fault there is, or the sentence
-/// of the proof. `steps` is the list of today, the pin the toolchain the workflows name.
+/// of the proof. `steps` is the list of today, the pin the toolchain the workflows name. Of the
+/// adapter the proof has one word, and that is what is judged here; what the steps named is
+/// known where they ran ([`adapters`]).
 pub fn faults(proof: &Proof, tree: &str, steps: &[Step], pin: &str) -> (Vec<Fault>, String) {
+    let (mut faults, sentence) = step_faults(proof, tree, steps, pin);
+    if step_gpu(steps) && proof.adapter == NO_ADAPTER {
+        faults.push(
+            "the proof names no adapter, and a picture step opens one: a proof says which drew \
+             its pictures."
+                .to_owned(),
+        );
+    }
+    (faults, sentence)
+}
+
+/// [`faults`] without the adapter: the tree, the list, every step and the toolchain.
+fn step_faults(proof: &Proof, tree: &str, steps: &[Step], pin: &str) -> (Vec<Fault>, String) {
     let mut faults = Vec::new();
     if proof.tree != tree {
         faults.push(format!(
@@ -656,12 +684,6 @@ pub fn faults(proof: &Proof, tree: &str, steps: &[Step], pin: &str) -> (Vec<Faul
             "the proof was made with `{}`, and the workflows pin Rust {pin}.",
             proof.toolchain
         ));
-    }
-    if step_gpu(steps) && proof.adapter == NO_ADAPTER {
-        faults.push(
-            "no adapter was named, and the picture tests need one: they skipped themselves."
-                .to_owned(),
-        );
     }
     let count = proof.steps.len();
     let sentence = format!(
@@ -929,21 +951,118 @@ fn count_tests(log: &str, result: &mut StepResult) {
             .take(3)
             .collect();
         if let [passed, failed, ignored] = numbers.as_slice() {
-            result.run += passed + failed + ignored;
-            result.failed += failed;
-            result.skipped += ignored;
+            // Saturating: the numbers are words of a log, and three near the end of a u32 in
+            // one line do not end the run in a panic of the sum.
+            result.run = result
+                .run
+                .saturating_add(passed.saturating_add(failed.saturating_add(*ignored)));
+            result.failed = result.failed.saturating_add(*failed);
+            result.skipped = result.skipped.saturating_add(*ignored);
         }
     }
 }
 
-/// The adapter a log names, as `headless_device` prints it on standard error.
+/// The adapter a log names, as `headless_device` prints it on standard error:
+/// `adapter: AdapterInfo { name: "llvmpipe (LLVM 20.1.8, 256 bits)", vendor: 0, … }`. The name
+/// is what stands between `name: "` and the next quote, brackets, commas and colons as they
+/// are; a quote of its own ends it. A name that is empty names nothing: a proof cannot say one.
 fn adapter_of(log: &str) -> Option<String> {
     log.lines().find_map(|line| {
         let rest = line.trim().strip_prefix("adapter: ")?;
         let start = rest.find("name: \"")? + 7;
         let end = start + rest[start..].find('"')?;
-        Some(rest[start..end].to_owned())
+        let name = &rest[start..end];
+        (!name.is_empty()).then(|| name.to_owned())
     })
+}
+
+/// The adapter the proof names, and the faults among what the picture steps named: every
+/// picture step that ran names one adapter in its log, and all name the same one, for a proof
+/// is of one machine. A step that did not run has no log, and [`step_faults`] says it did not
+/// run. [`NO_ADAPTER`] when they do not agree on one, with a fault that says which step named
+/// none and which named what. The sentence of the first real proof run (2026-12-27) said the
+/// picture tests "skipped themselves", which `GAMECRAFT_REQUIRE_GPU=1` makes impossible: every
+/// step had passed, and no log held the line ([`SHOW_OUTPUT`]).
+fn adapters(steps: &[Step], results: &BTreeMap<String, Ran>) -> (String, Vec<Fault>) {
+    // Each name, and the steps whose log says it.
+    let mut named: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut nameless: Vec<&str> = Vec::new();
+    for step in steps.iter().filter(|step| step.gpu) {
+        let Some(ran) = results.get(step.name) else {
+            continue;
+        };
+        if ran.result.exit == NOT_RUN {
+            continue;
+        }
+        match &ran.adapter {
+            Some(name) => named.entry(name.clone()).or_default().push(step.name),
+            None => nameless.push(step.name),
+        }
+    }
+    let mut faults = Vec::new();
+    if !nameless.is_empty() {
+        faults.push(format!(
+            "no adapter was named in the {}: the picture tests print the adapter they open, and \
+             a step's log holds it only where the harness shows what a passing test printed.",
+            in_the_logs_of(&nameless)
+        ));
+    }
+    if named.len() > 1 {
+        let each: Vec<String> = named
+            .iter()
+            .map(|(name, steps)| format!("`{name}` in the {}", in_the_logs_of(steps)))
+            .collect();
+        faults.push(format!(
+            "{} adapters are named, {}: a proof is of one machine, and names one adapter.",
+            small_count(named.len()),
+            joined(&each)
+        ));
+    }
+    let one = if named.len() == 1 {
+        named.keys().next().cloned()
+    } else {
+        None
+    };
+    (one.unwrap_or_else(|| NO_ADAPTER.to_owned()), faults)
+}
+
+/// `log of \`a\``, or `logs of \`a\` and \`b\``: where a sentence says a thing was named, or
+/// was not.
+fn in_the_logs_of(steps: &[&str]) -> String {
+    format!(
+        "{}{}",
+        if steps.len() == 1 {
+            "log of "
+        } else {
+            "logs of "
+        },
+        listed(steps)
+    )
+}
+
+/// `a`, `b` and `c`, each in backticks: a list of names in a sentence.
+fn listed(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    joined(&quoted)
+}
+
+/// `a`, `a and b`, `a, b and c`: parts of a list in a sentence.
+fn joined(parts: &[String]) -> String {
+    match parts.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, first)) => format!("{} and {last}", first.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// Two, three, four: a count as a sentence says it while it is small, digits after.
+fn small_count(count: usize) -> String {
+    match count {
+        2 => "two".to_owned(),
+        3 => "three".to_owned(),
+        4 => "four".to_owned(),
+        count => count.to_string(),
+    }
 }
 
 /// The signal that ended `status`, on a system that has them.
@@ -979,7 +1098,12 @@ fn run_step(
     let status = child
         .wait()
         .map_err(|error| format!("`{command}` did not end: {error}"))?;
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    // The log is bytes a machine wrote, child processes among them: what is not UTF-8 is read
+    // as U+FFFD, so one such byte does not hide every `test result:` line and the adapter of
+    // the whole log.
+    let text = std::fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let mut result = StepResult {
         exit: match status.code() {
             Some(code) => code,
@@ -1037,11 +1161,9 @@ fn run(args: impl Iterator<Item = String>) -> Result<String, RunError> {
     std::fs::create_dir_all(&logs).map_err(|e| fault(e.to_string()))?;
     clean_checkout(&root, &tree, &checkout, &folder.join("tree.tar")).map_err(fault)?;
     let results = schedule(&selected, &checkout, &logs, &gpu, options.jobs);
-    let adapter = results
-        .values()
-        .filter_map(|ran| ran.adapter.clone())
-        .next()
-        .unwrap_or_else(|| NO_ADAPTER.to_owned());
+    // The adapter is what the picture steps named in their logs, and all the same one: not a
+    // step's that draws nothing, and not a guess of xtask's.
+    let (adapter, adapter_faults) = adapters(&selected, &results);
     let proof = Proof {
         tree: tree.clone(),
         commit,
@@ -1064,15 +1186,31 @@ fn run(args: impl Iterator<Item = String>) -> Result<String, RunError> {
     };
     let report = report(&selected, &results);
     // Judged on the steps that were selected: without `--only` that is the whole list; a try's
-    // file is written when its steps passed, and `check` refuses it for the steps it lacks.
-    let (found, sentence) = faults(&proof, &tree, &selected, &pin);
+    // file is written when its steps passed, and `check` refuses it for the steps it lacks. Of
+    // the adapter the logs are judged here ([`adapters`]), where they are; `check` has the
+    // proof's one word of it.
+    let (mut found, sentence) = step_faults(&proof, &tree, &selected, &pin);
+    found.extend(adapter_faults);
+    // `check` reads a file, and the file is written when `check` would accept it: so the proof
+    // reads back, as `check` reads it, to what was written. An adapter's name a line of a proof
+    // cannot hold (a control character in it, or longer than a line) is refused here, with the
+    // sentence of the file format, instead of written for `check` to refuse.
+    let text = proof.to_text();
+    match Proof::parse(&text) {
+        Ok(read) if read == proof => {}
+        Ok(_) => found
+            .push("the proof does not read back as it was written: nothing is written.".to_owned()),
+        Err(why) => found.push(format!(
+            "the proof does not read back as it was written ({why}): nothing is written."
+        )),
+    }
     if !found.is_empty() {
         return Err(RunError::Fault(format!(
             "{report}no proof written: {}\n",
             found.join(" ")
         )));
     }
-    std::fs::write(&options.out, proof.to_text()).map_err(|error| {
+    std::fs::write(&options.out, text.as_bytes()).map_err(|error| {
         RunError::Fault(format!("cannot write {}: {error}", options.out.display()))
     })?;
     let try_ = if options.only.is_some() {
@@ -1549,5 +1687,164 @@ mod tests {
             !text.contains("CARGO_TARGET_DIR") && !text.contains("/target/"),
             "{text}"
         );
+    }
+
+    /// A log as the harness of a picture step writes it with `--show-output` (a real picture
+    /// program with the flag, 2026-12-27, is where the line is from): the captured output of
+    /// every test that passed follows the results, each after `---- <test> stdout ----`, and
+    /// one `test result:` line ends a program. The counts are the summary lines alone, over
+    /// as many programs as a picture step runs, and the adapter is the first line that names
+    /// one, with its brackets, commas and colons as they are.
+    #[test]
+    fn a_log_of_the_harness_counts_its_summaries_and_names_its_adapter() {
+        let program = |name: &str, adapter: Option<&str>, result: &str| {
+            let mut text = format!("\nRunning gamecraft-render::{name}\n\nrunning 2 tests\n");
+            text.push_str(&format!("test {name}::a ... ok\ntest {name}::b ... ok\n"));
+            if let Some(adapter) = adapter {
+                text.push_str(&format!(
+                    "\nsuccesses:\n\n---- {name}::b stdout ----\nadapter: AdapterInfo {{ name: \
+                     \"{adapter}\", vendor: 65541, device: 0, device_type: Cpu, \
+                     device_pci_bus_id: \"\", driver: \"llvmpipe\", driver_info: \"Mesa 26.1.8 \
+                     (LLVM 22.1.8)\", backend: Vulkan, subgroup_min_size: 8, subgroup_max_size: \
+                     8, transient_saves_memory: Some(false), limit_bucket: None \
+                     }}\n\nsuccesses:\n    \
+                     {name}::b\n"
+                ));
+            }
+            text.push_str(&format!("\ntest result: {result}\n"));
+            text
+        };
+        let log = format!(
+            "{}{}{}",
+            program(
+                "anim_play",
+                None,
+                "ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s"
+            ),
+            program(
+                "animation",
+                Some("llvmpipe (LLVM 20.1.8, 256 bits)"),
+                "ok. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.00s"
+            ),
+            program(
+                "walkers_bench",
+                Some("llvmpipe (LLVM 20.1.8, 256 bits)"),
+                "ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            ),
+        );
+        let mut result = StepResult::default();
+        count_tests(&log, &mut result);
+        assert_eq!(
+            result,
+            StepResult {
+                exit: 0,
+                run: 13,
+                failed: 1,
+                skipped: 1
+            }
+        );
+        assert_eq!(
+            adapter_of(&log).as_deref(),
+            Some("llvmpipe (LLVM 20.1.8, 256 bits)")
+        );
+        // A step runs forty programs and more: they all count.
+        let many: String = (0..40)
+            .map(|n| format!("\nRunning p::{n}\n\ntest result: ok. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"))
+            .collect();
+        let mut result = StepResult::default();
+        count_tests(&many, &mut result);
+        assert_eq!(
+            result,
+            StepResult {
+                exit: 0,
+                run: 440,
+                failed: 0,
+                skipped: 40
+            }
+        );
+        // Words that start like a summary are none: the line is the harness's only at its start.
+        let mut result = StepResult::default();
+        count_tests(
+            "it says test result: ok. 5 passed;\n  test result: FAILED. 1 passed; 2 failed; 0 ignored;\n",
+            &mut result,
+        );
+        assert_eq!(
+            result,
+            StepResult {
+                exit: 0,
+                run: 3,
+                failed: 2,
+                skipped: 0
+            }
+        );
+    }
+
+    /// The numbers are a log's words: three near the end of a u32 do not end the run in a panic
+    /// of the sum.
+    #[test]
+    fn the_counts_of_a_log_do_not_overflow() {
+        let line = "test result: ok. 4294967295 passed; 4294967295 failed; 4294967295 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+        let mut result = StepResult::default();
+        count_tests(&format!("{line}{line}"), &mut result);
+        assert_eq!(
+            result,
+            StepResult {
+                exit: 0,
+                run: u32::MAX,
+                failed: u32::MAX,
+                skipped: u32::MAX
+            }
+        );
+    }
+
+    /// An adapter with no name names none (a proof cannot say an empty value), a quote in a name
+    /// ends it, and a line that only talks of an adapter is not one.
+    #[test]
+    fn an_adapter_with_no_name_is_none() {
+        assert_eq!(
+            adapter_of("adapter: AdapterInfo { name: \"\", vendor: 0 }"),
+            None
+        );
+        assert_eq!(
+            adapter_of("adapter: AdapterInfo { name: \"a \"quoted\" one\", vendor: 0 }").as_deref(),
+            Some("a ")
+        );
+        assert_eq!(adapter_of("no adapter: the device is software"), None);
+        assert_eq!(adapter_of(""), None);
+    }
+
+    /// A step's log is bytes a machine wrote, child processes among them: what is not UTF-8 is
+    /// read as U+FFFD, so one such byte does not hide every `test result:` line and the adapter
+    /// of the whole log.
+    #[test]
+    fn a_log_that_is_not_all_text_is_still_counted() {
+        let dir = std::env::temp_dir().join(format!("gamecraft-xtask-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("step.log");
+        std::fs::write(&log, [0xff, 0xfe, b'\n']).unwrap();
+        let ran = run_step(
+            "echo 'adapter: AdapterInfo { name: \"llvmpipe (LLVM 20.1.8, 256 bits)\", vendor: 0 }'; \
+             echo 'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+             finished in 0.01s'",
+            &dir,
+            &[],
+            &log,
+        )
+        .unwrap();
+        assert_eq!(
+            ran.result,
+            StepResult {
+                exit: 0,
+                run: 3,
+                failed: 0,
+                skipped: 0
+            }
+        );
+        assert_eq!(
+            ran.adapter.as_deref(),
+            Some("llvmpipe (LLVM 20.1.8, 256 bits)")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

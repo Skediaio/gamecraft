@@ -1523,6 +1523,15 @@ mod tests {
         let prebuilt = parse(&["--shard", "1/6", "--dry-run", "--prebuilt", "."]).unwrap();
         assert!(prebuilt.prebuilt.is_some());
         assert_eq!(plain.shard, prebuilt.shard);
+        // What follows `--` is the harness's, whole, for every program of the step: the proof's
+        // picture steps hand `--show-output` so that the adapter their tests name reaches the
+        // step's log (`gate_proof::SHOW_OUTPUT`).
+        assert_eq!(
+            parse(&["--shard", "1/6", "--prebuilt", ".", "--", "--show-output"])
+                .unwrap()
+                .harness,
+            ["--show-output"]
+        );
         assert_eq!(
             shard_plan(
                 &shards(plain.shard.1),

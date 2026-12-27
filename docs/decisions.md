@@ -33,7 +33,10 @@ releases.
   one, checks the tree out clean inside the target directory, runs every step there and keeps
   all the results, and writes the file only when every step passed. A step that skipped itself
   for lack of an adapter, a tool or a file fails the proof: the tests fail instead of skipping,
-  and `check` refuses a proof with no tests where tests are due, or with no adapter named.
+  and `check` refuses a proof with no tests where tests are due, or with no adapter named. The
+  picture steps hand `--show-output` to the harness of their programs, which captures what a
+  passing test prints (the first real run named no adapter: no log held the line): the name comes
+  from what ran, every picture step's log names one, and all name the same one.
 - **Every chain of steps builds in a target directory of its own** inside the clean checkout
   (`gpu-build` with the picture steps one, `check`, `wasm-hash` and `deny` each one), set as
   `CARGO_TARGET_DIR` in the environment a step starts with: on one machine `check` linked the
