@@ -2806,9 +2806,24 @@ fn character_pose_in(e: &Entity, body: Body, fall: Option<collapse_pose::Fall>) 
 /// and of the neck ([`Skeleton::head_and_neck`]) shrinks to a point at each of their joints
 /// ([`Skeleton::palette_hiding`]), the rest of the body as it is posed under `fit`.
 fn palette_hiding_head(rig: &CharacterRig, globals: &[Mat4], fit: Mat4) -> Vec<Mat4> {
+    palette_hiding_set(rig, globals, fit, &rig.skeleton.head_and_neck())
+}
+
+/// [`palette_hiding_head`] for a body that lies: the upper body is left out with the head
+/// ([`gamecraft_render::pose::Skeleton::lying_hidden`]).
+fn palette_hiding_lying(rig: &CharacterRig, globals: &[Mat4], fit: Mat4) -> Vec<Mat4> {
+    palette_hiding_set(rig, globals, fit, &rig.skeleton.lying_hidden())
+}
+
+fn palette_hiding_set(
+    rig: &CharacterRig,
+    globals: &[Mat4],
+    fit: Mat4,
+    hidden: &[usize],
+) -> Vec<Mat4> {
     let mut flags = vec![false; rig.skeleton.joints.len()];
-    for j in rig.skeleton.head_and_neck() {
-        if let Some(flag) = flags.get_mut(j) {
+    for j in hidden {
+        if let Some(flag) = flags.get_mut(*j) {
             *flag = true;
         }
     }
@@ -7658,6 +7673,11 @@ impl WorldRenderer {
         // the neck of a body skinned on the canonical skeleton (none for any other body,
         // which is left out as a whole). A rigid item worn on a socket under one of them is
         // left out of the viewer's picture with the joint.
+        // Lying from `LYING_HIDDEN_FROM`, the upper body is hidden with them
+        // (`Skeleton::lying_hidden`).
+        let lying = hidden
+            .and_then(|id| self.holds.get(&id))
+            .is_some_and(|h| h.report.lying);
         let hidden_joints: Vec<String> = hidden
             .and_then(|id| world.entity(id))
             .and_then(|e| e.model())
@@ -7665,8 +7685,12 @@ impl WorldRenderer {
             .and_then(|m| m.as_ref().ok())
             .and_then(|m| m.rig.as_ref())
             .map(|rig| {
-                rig.skeleton
-                    .head_and_neck()
+                let joints = if lying {
+                    rig.skeleton.lying_hidden()
+                } else {
+                    rig.skeleton.head_and_neck()
+                };
+                joints
                     .into_iter()
                     .filter_map(|j| rig.skeleton.joints.get(j).map(|j| j.name.clone()))
                     .collect()
@@ -9011,9 +9035,12 @@ impl WorldRenderer {
                         }
                     }
                     // The viewer's own body: its head and neck are drawn as nothing, a point at
-                    // each of their joints, behind the eye (lying too: the head lifts on its
-                    // neck, so the neck's joints stand under the eye, not before it).
-                    (true, None) => palette_hiding_head(rig, &globals, drawn.fit),
+                    // each of their joints, behind the eye; lying, its upper body with them
+                    // (`Skeleton::lying_hidden`), which else stands round the eye.
+                    (true, None) => match held_now.get(id).is_some_and(|r| r.lying) {
+                        true => palette_hiding_lying(rig, &globals, drawn.fit),
+                        false => palette_hiding_head(rig, &globals, drawn.fit),
+                    },
                     (false, _) => drawn.palette(&rig.skeleton),
                 });
                 bodies_posed.insert(*id, gi);

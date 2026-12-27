@@ -204,6 +204,11 @@ pub const LYING_SHOULDER_UNDER_EYE_M: f32 = 0.01;
 /// the ground, the eye a centimetre over the neck's base). The head and the neck are not drawn
 /// in the first person; in the third person the head is the clip's.
 pub const LYING_HEAD_LIFT_DEG: f32 = 42.0;
+/// From this share of lying on ([`lying`]) the first person leaves the upper body out
+/// ([`Skeleton::lying_hidden`]): the hidden set is one thing or another, so it changes once,
+/// halfway down, where the chest is furthest from the view and nothing of it is in the
+/// picture (the pictures of the ticks round it: `tests/prone_forearm_picture.rs`).
+pub const LYING_HIDDEN_FROM: f32 = 0.5;
 /// The tries of the way the weapon gives way ([`LYING_PULL_MAX_M`]): a step of what the hand
 /// is short each, as the handguard comes nearer with the weapon.
 const LYING_PULL_TRIES: u32 = 4;
@@ -412,9 +417,10 @@ pub struct HoldReport {
     /// first person, [`Skeleton::hold_given`]; the fit carries it): 0 in the third person and
     /// at the hip, aimed the distance between the two before the move.
     pub eye_shift_m: f32,
-    /// Lying in the first person: the head lifted on its neck and the body set under the eye
-    /// for it ([`LYING_HEAD_LIFT_DEG`]), so the picture leaves the hidden head's skin out at
-    /// the eye. False standing, in the third person and at the hip standing.
+    /// Lying in the first person, from [`LYING_HIDDEN_FROM`] of lying on: the head lifted on
+    /// its neck and the body set under the eye for it ([`LYING_HEAD_LIFT_DEG`]), and the
+    /// picture leaves the upper body out ([`Skeleton::lying_hidden`]). False standing, in the
+    /// third person and before that share.
     pub lying: bool,
     /// Lying in the first person, how far the weapon came towards the eye along its bore for
     /// the support hand to reach its handguard ([`LYING_PULL_MAX_M`] at most), metres.
@@ -654,6 +660,45 @@ impl Skeleton {
         };
         let mut out = self.chain_under(chest, head);
         out.extend(self.under(head));
+        out
+    }
+
+    /// The joints the first person leaves out of a body that **lies** ([`Self::head_and_neck`]
+    /// and more): the head and the neck, the whole spine from the hips up to the chest, and
+    /// the clavicles, with what is worn on them (a carrier is bound to a spine joint). Lying,
+    /// the eye hangs over the shoulders' breadth: the chest and what it wears stand round the
+    /// lens (their surface 4 cm from the eye, 5–12 % of the picture), and the loins come
+    /// round it when the body leans to its stock's side, where standing the chest is under
+    /// the eye and unseen. The arms from the shoulder on stay (the mannequin's upper arm is
+    /// bound to no clavicle), the legs stay (they lie behind the eye), the shadow keeps the
+    /// whole body, and the third person sees all. A hidden joint's skin shrinks into a point
+    /// at the joint, so the body closes where each part began instead of ending in an open
+    /// ring.
+    pub fn lying_hidden(&self) -> Vec<usize> {
+        let joint = |role: Option<usize>| {
+            role.and_then(|node| self.joints.iter().position(|j| j.node == node))
+        };
+        let (Some(hips), Some(chest)) = (
+            joint(self.node(self.roles.hips)),
+            joint(self.node(self.roles.chest)),
+        ) else {
+            return self.head_and_neck();
+        };
+        let mut out = self.head_and_neck();
+        // The spine from the hips up to the chest: the lower ones stay, the upper ones go.
+        // The whole spine from the hips up to the chest: lying, the loins come round the
+        // eye too when the body leans to its stock's side (2 % of the picture).
+        out.extend(self.chain_under(hips, chest));
+        // The clavicles: the chest's own children that are not the neck (the arms hang from
+        // them).
+        let chest_node = self.node(Some(chest));
+        for (j, joint) in self.joints.iter().enumerate() {
+            if self.rig.parents.get(joint.node) == Some(&chest_node) && !out.contains(&j) {
+                out.push(j);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
         out
     }
 
@@ -1219,7 +1264,7 @@ impl Skeleton {
             roll_deg: weld.as_ref().map_or(0.0, |w| w.roll_deg),
             tuck_deg: weld.as_ref().map_or(0.0, |w| w.tuck_deg),
             eye_shift_m,
-            lying: head_lift_deg > 0.0,
+            lying: head_lift_deg > 0.0 && lie >= LYING_HIDDEN_FROM,
             pull_m,
             shoulder_sag_deg,
             reloaded: None,
