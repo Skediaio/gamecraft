@@ -307,9 +307,6 @@ const GPU: &[Gpu] = &[
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).
     gpu("gamecraft", "loading_window", 90),
-    // A window drawn while its game is read on a thread, four tests with a renderer each and
-    // small pictures of 640x360 (an estimate).
-    gpu("gamecraft", "window_first", 110),
     // A first start whose pipelines are all compiled under the loading screen, and what comes
     // into the game after one: a renderer and a few pictures of 320x180 each (2026-12-26,
     // estimates).

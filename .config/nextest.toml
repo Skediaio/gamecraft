@@ -118,7 +118,6 @@ binary_id(=gamecraft-render::stills_first) |
 binary_id(=gamecraft::effect_pictures) |
 binary_id(=gamecraft::far_levels) |
 binary_id(=gamecraft::loading_window) |
-binary_id(=gamecraft::window_first) |
 binary_id(=gamecraft::cold_start) |
 binary_id(=gamecraft::cold_play) |
 binary_id(=gamecraft::map_window) |
