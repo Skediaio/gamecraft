@@ -18,7 +18,8 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 - For Windows (optional): on Windows the stable toolchain is `x86_64-pc-windows-msvc`, and the
   build needs the C++ build tools of Visual Studio (the linker) and the Windows SDK (`rc.exe`,
   which the build script of a dependency runs). A release builds the programs for that target on a
-  Windows runner (`build-windows`, `docs/releasing.md`), and nothing checks them before. From
+  Windows runner (`build-windows`, `docs/releasing.md`); the gate checks the window and xtask
+  before that (`cargo xtask windows --app`, below), and only the CLI is first built there. From
   another system `cargo check --locked --target x86_64-pc-windows-msvc -p gamecraft-cli -p
   gamecraft -p xtask` needs the target (`rustup target add x86_64-pc-windows-msvc`) and links
   nothing: the window and xtask check without more, the CLI stops in that build script, which
@@ -42,7 +43,8 @@ disambiguate; a bare name selects all matching binaries.
 GitHub runs as little as possible, and only on pull requests (owner, 2026-12-16): nothing on a
 push. On a pull request, draft or ready, it runs only the light jobs `quick` and `quick-tests`
 (formatting, clippy, layers, wasm, the Windows check of xtask and the tests of xtask and of
-the crates the pull request changes). The full gate is T2, `cargo xtask ci`, on the build server before a merge
+the crates the pull request changes). The window's Windows check is not among them: GitHub's
+minutes are scarce, and `cargo xtask ci` runs it. The full gate is T2, `cargo xtask ci`, on the build server before a merge
 (`AGENTS.md`, *Merging*). On GitHub it runs only for a release (`docs/releasing.md`): T1 as the
 `check` job, the pictures as `cargo xtask gpu-tests --shard N/M` in sixteen shards
 (`SHARD_COUNT` of `xtask/src/gpu_tests.rs`) with
@@ -79,7 +81,7 @@ cargo xtask gpu-build gpu-artifacts   # build once into a new directory
 ./gpu-artifacts/xtask gpu-tests --shard 1/16 --prebuilt gpu-artifacts   # run without Cargo
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
-cargo xtask windows   # cargo check --locked -p xtask --all-targets --target x86_64-pc-windows-msvc: xtask and its tests build for a release's Windows job
+cargo xtask windows [--app]   # cargo check --target x86_64-pc-windows-msvc: xtask and its tests (--app: the window too, all its targets); they build for a release's Windows job
 cargo xtask wasm-hash [--time]   # the determinism scenarios natively and as wasm in Node, every hash compared; --time also prints each one's time
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
@@ -120,6 +122,26 @@ xtask alone, for the crate has no dependency of its own beyond `serde_json`: on 
 server (2026-12-27) the check took 0.18 s for all targets and as much for the program alone
 with nothing to do; after an edit of xtask's code 0.68 s, where the program alone took 0.44 s;
 and 3.3 s the first time, with the test targets still to check.
+
+**The window too** (`--app`, 2026-12-27). Until that day the first that compiled the window for
+`x86_64-pc-windows-msvc` was the release's own Windows runner, after the tag: a fault there cost
+a whole release. `cargo xtask ci` ends with `cargo xtask windows --app`, which also runs
+`cargo check --locked -p gamecraft --all-targets --target x86_64-pc-windows-msvc` with
+`RUSTFLAGS=-D warnings` (the workspace's warnings denied, as the gate's clippy denies them for
+every crate; `cargo check` takes no `-D` of its own). All targets: the window's tests share
+`gamecraft-cli/tests/common/peers.rs` with the command line's, and the first thing the step
+denied was two imports of that file that `hold_up` uses under unix only. The command line stays
+out, and the step says so itself: `turso_sdk_kit`'s build script wants a resource compiler
+(`rc.exe`), which only Windows has. In a pool slot on the build server (2026-12-27) the step took
+2 s warm and 182 s cold (the window's 160 s of it); the xtask check alone, which the job `quick`
+of ci.yml keeps to, took 12 s warm and 8 s cold. Nothing measured by time runs beside it.
+
+**Where it runs matters.** `cargo xtask ci`: yes. The job `quick` of ci.yml: no, it keeps to
+`cargo xtask windows` (xtask alone) as it did, for it runs on every pull request and GitHub's
+minutes are scarce; the comment above the step in ci.yml says the same. A test of `xtask`
+(`workflows::the_windows_check_runs_in_the_quick_job_and_in_ci_with_the_window`) holds both
+and the reason: `quick` runs the one and not the other, `ci` ends with the other, and the two
+texts differ on `--app` alone.
 
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does. xtask's tests of

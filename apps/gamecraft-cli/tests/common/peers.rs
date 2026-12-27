@@ -11,7 +11,9 @@ use gamecraft_sim::{Face, Input};
 use gamecraft_world::World;
 use serde_json::{Value, json};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Child, Command};
+#[cfg(unix)]
 use std::time::Duration;
 
 /// The log a peer wrote.

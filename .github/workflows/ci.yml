@@ -67,7 +67,9 @@ jobs:
       - run: cargo xtask layers
       - run: cargo xtask wasm
       # xtask must build where the release's Windows job runs it (a check needs no linker):
-      # a release stood still on it (2026-12-27).
+      # a release stood still on it (2026-12-27). xtask alone here: this job runs on every
+      # pull request and GitHub's minutes are scarce; the window's Windows check is
+      # `cargo xtask ci`'s (`cargo xtask windows --app`, docs/development.md).
       - run: cargo xtask windows
       - run: cargo test -p xtask
 
