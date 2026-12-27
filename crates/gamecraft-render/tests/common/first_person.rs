@@ -49,7 +49,7 @@ pub const HELMET_SKINNED: &str = "gear/helmet-skinned.glb";
 
 pub const HELMET_RIGID: &str = "gear/helmet-rigid.glb";
 
-const GLOVES: &str = "gear/gloves.glb";
+pub const GLOVES: &str = "gear/gloves.glb";
 
 /// A garment that hides every region of the wearer's body (the mannequin's 16) and draws
 /// nothing of its own that the viewer could see: with it, the first person shows the weapon
@@ -233,7 +233,7 @@ pub fn measured(
 
 /// Every material of a GLB black and `color` as emissive light: an id colour, whatever the
 /// light.
-fn id_colours(bytes: &[u8], color: [f32; 3]) -> Vec<u8> {
+pub fn id_colours(bytes: &[u8], color: [f32; 3]) -> Vec<u8> {
     id_colours_of(bytes, color, &[])
 }
 
@@ -438,7 +438,7 @@ const REGIONS: [&str; 16] = [
 const GLOVE_M: [f32; 3] = [0.10, 0.08, 0.14];
 
 /// Gloves: a tan box over each hand, the size of [`GLOVE_M`], bound to `hand_r` and `hand_l`.
-fn gloves() -> Vec<u8> {
+pub fn gloves() -> Vec<u8> {
     let [w, h, d] = GLOVE_M;
     let [x, y, z] = HAND_R_AT_REST;
     let [lo, hi] = [

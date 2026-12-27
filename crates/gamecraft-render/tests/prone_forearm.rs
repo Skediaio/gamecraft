@@ -19,8 +19,10 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::disallowed_methods
+    clippy::disallowed_methods,
+    clippy::type_complexity
 )]
+mod common;
 
 use gamecraft_render::foot_ik::{ElbowGround, GroundUnderFoot};
 use gamecraft_render::held::{self, Held};
@@ -88,6 +90,11 @@ fn read(path: &str) -> Vec<u8> {
 
 struct Scene {
     body: ModelData,
+    /// The example weapon, read like the body.
+    body_weapon: ModelData,
+    /// What the viewer wears in the pictures, as the host hands it over: the armour's carrier
+    /// and the gloves, skinned on the body's skeleton.
+    worn: Vec<ModelData>,
     body_sockets: BTreeMap<String, Socket>,
     weapon_sockets: BTreeMap<String, Socket>,
     /// The stock's rear face in the weapon's own axes.
@@ -104,7 +111,15 @@ fn scene() -> Scene {
             .clone()
     };
     let weapon = model::parse(&weapon_bytes, &|_: &str| None).unwrap();
+    // What the viewer wears in the pictures, as the host hands it over: the armour's carrier
+    // (an olive box over the chest and the back, bound to `spine_03`) and the gloves.
+    let worn = vec![
+        model::parse(&common::first_person::vest(&[]), &|_: &str| None).unwrap(),
+        model::parse(&common::first_person::gloves(), &|_: &str| None).unwrap(),
+    ];
     Scene {
+        worn,
+        body_weapon: weapon.clone(),
         body: model::parse(&body_bytes, &|_: &str| None).unwrap(),
         body_sockets: sockets(&body_bytes),
         weapon_sockets: sockets(&weapon_bytes),
@@ -184,6 +199,32 @@ impl Scene {
                 self.stock_behind * length as f32,
             )),
         }
+    }
+
+    /// The weapon's triangles in its own axes, `length` times its own along its axis.
+    fn weapon(&self, length: f64) -> Vec<[Vec3; 3]> {
+        let mut model = self.body_weapon.clone();
+        for prim in &mut model.prims {
+            for p in prim.positions.iter_mut() {
+                p[2] *= length as f32;
+            }
+        }
+        model
+            .prims
+            .iter()
+            .flat_map(|prim| {
+                prim.indices
+                    .chunks(3)
+                    .map(|t| {
+                        [
+                            Vec3::from(prim.positions[t[0] as usize]),
+                            Vec3::from(prim.positions[t[1] as usize]),
+                            Vec3::from(prim.positions[t[2] as usize]),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// The muzzle, in the weapon's own axes.
@@ -446,12 +487,95 @@ type Tri = ([Vec3; 3], u16);
 
 /// The triangles of the viewer's own body, the head and the neck hidden, each with the joint
 /// that carries its first vertex.
-fn own_body(scene: &Scene, drawn: &StancePose) -> Vec<Tri> {
+/// A worn triangle that is not the torso: a glove, a box over a hand. It counts as the hand.
+const GLOVE: u16 = u16::MAX - 1;
+
+/// What the viewer wears, as the first person draws it: each skinned item with the body's
+/// palette (the item's joints follow the wearer's, by name), in the world. A triangle carries
+/// `u16::MAX`: not the body, not an arm; one bound to a hand [`GLOVE`].
+/// Where the first person draws a hidden joint's skin: the point at the joint.
+fn origin_in(sk: &gamecraft_render::pose::Skeleton, drawn: &StancePose, joint: usize) -> Vec3 {
+    let globals = sk.rig.space(&drawn.pose.locals);
+    let node = sk.node(Some(joint)).unwrap_or(0);
+    drawn
+        .fit
+        .transform_point3(matrix_at(&globals, node).transform_point3(Vec3::ZERO))
+}
+
+fn worn_of(
+    scene: &Scene,
+    sk: &gamecraft_render::pose::Skeleton,
+    drawn: &StancePose,
+    hidden_set: &[usize],
+) -> Vec<Tri> {
+    // A worn item is skinned with the wearer's palette: a joint the first person hides
+    // takes the item's skin on it into the point at the joint, as it does the body's.
+    let shrunk: Vec<Option<Vec3>> = (0..sk.joints.len())
+        .map(|j| hidden_set.contains(&j).then(|| origin_in(sk, drawn, j)))
+        .collect();
+    let globals = sk.rig.space(&drawn.pose.locals);
+    let mut out = Vec::new();
+    for item in &scene.worn {
+        for prim in &item.prims {
+            let Some(skin) = prim.skin else {
+                continue;
+            };
+            let skin = item.skins.get(skin).expect("the prim's skin");
+            // A glove: every joint the item's skin really weighs (a weight over zero) is a
+            // hand's; the other slots of a vertex name the root with no weight.
+            let on_a_hand = prim.joints.iter().zip(&prim.weights).all(|(js, ws)| {
+                js.iter().zip(ws).filter(|(_, w)| **w > 0.0).all(|(j, _)| {
+                    skin.follows
+                        .get(usize::from(*j))
+                        .is_some_and(|name| name.starts_with("hand_"))
+                })
+            });
+            let mark = if on_a_hand { GLOVE } else { u16::MAX };
+            // The item's joint `j` follows the wearer's joint of that name.
+            let row_of = |j: u16| -> Option<Mat4> {
+                let name = skin.follows.get(usize::from(j))?;
+                let joint = sk.joint(name)?;
+                let node = sk.node(Some(joint))?;
+                Some(
+                    drawn.fit
+                        * matrix_at(&globals, node)
+                        * matrix_at(&skin.inverse_bind, usize::from(j)),
+                )
+            };
+            let at: Vec<Vec3> = prim
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(v, p)| {
+                    prim.joints[v]
+                        .iter()
+                        .zip(prim.weights[v])
+                        .filter(|(_, w)| *w > 0.0)
+                        .filter_map(|(&j, w)| {
+                            let joint = sk.joint(skin.follows.get(usize::from(j))?)?;
+                            match shrunk.get(joint).copied().flatten() {
+                                Some(at) => Some(w * at),
+                                None => row_of(j).map(|row| w * row.transform_point3((*p).into())),
+                            }
+                        })
+                        .fold(Vec3::ZERO, |acc, p| acc + p)
+                })
+                .collect();
+            for t in prim.indices.chunks(3) {
+                let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                out.push(([at[a], at[b], at[c]], mark));
+            }
+        }
+    }
+    out
+}
+
+fn own_body(scene: &Scene, drawn: &StancePose, hidden_set: &[usize]) -> Vec<Tri> {
     let sk = &scene.rig().skeleton;
     let globals = sk.rig.space(&drawn.pose.locals);
     let mut hidden = vec![false; sk.joints.len()];
-    for j in sk.head_and_neck() {
-        if let Some(h) = hidden.get_mut(j) {
+    for j in hidden_set {
+        if let Some(h) = hidden.get_mut(*j) {
             *h = true;
         }
     }
@@ -476,7 +600,7 @@ fn own_body(scene: &Scene, drawn: &StancePose) -> Vec<Tri> {
             .collect();
         for t in prim.indices.chunks(3) {
             let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
-            let head = |i: usize| hidden[usize::from(prim.joints[i][0])];
+            let head = |i: usize| hidden.get(usize::from(prim.joints[i][0])) == Some(&true);
             if !(head(a) && head(b) && head(c)) {
                 out.push(([at[a], at[b], at[c]], prim.joints[a][0]));
             }
@@ -543,6 +667,15 @@ struct Seen {
     elbow_over_ground: f32,
     /// How far the weapon came towards the eye along its bore, metres.
     pull_m: f32,
+    /// The share of the picture of everything of the own body that is not an arm, a hand or
+    /// a glove: the torso's skin and what it wears. Wanted: at most 1 %.
+    torso: f32,
+    /// The share of the picture where the torso or what it wears stands in front of the
+    /// weapon. Wanted: none, ever.
+    torso_before_weapon: f32,
+    /// How near the nearest drawn surface of the own body comes to the eye, what it wears
+    /// included, metres.
+    nearest_surface_m: f32,
     /// How near the own body's skin comes to the eye, metres, and how many of its triangles
     /// are within [`NEAR_SKIN_M`] of it: the camera must not be in the chest.
     nearest_skin_m: f32,
@@ -679,22 +812,53 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
     let bend = foot.y - elbow.y;
 
     // The skin, and the rays.
-    let tris: Vec<Tri> = own_body(scene, &drawn)
+    // What the first person draws of the own body, as the renderer does: the head and the
+    // neck as nothing, lying from `LYING_HIDDEN_FROM` the upper body with them.
+    let hidden_set: Vec<usize> = if report.lying {
+        sk.lying_hidden()
+    } else {
+        sk.head_and_neck()
+    };
+    let tris: Vec<Tri> = own_body(scene, &drawn, &hidden_set)
         .into_iter()
         .map(|(t, j)| ([to_world(t[0]), to_world(t[1]), to_world(t[2])], j))
         .collect();
     let eye = to_world(motion.eye());
-    // The skin the eye can meet: not the head's and the neck's, which the first person draws
-    // as nothing (a point a tenth of a millimetre at each of their joints, behind the eye).
-    let hidden: Vec<u16> = sk.head_and_neck().into_iter().map(|j| j as u16).collect();
+    // The skin the eye can meet: not what the first person draws as nothing (a point a
+    // tenth of a millimetre at each hidden joint, behind the eye).
+    let hidden: Vec<u16> = hidden_set.iter().map(|j| *j as u16).collect();
+    // The hidden joints' skin is a point a tenth of a millimetre at each joint: no surface,
+    // not in the picture (within the near plane or subpixel), so neither the rays nor the
+    // eye's clearance meet it.
     let skin: Vec<Tri> = tris
         .iter()
         .filter(|(_, j)| !hidden.contains(j))
         .cloned()
         .collect();
-    // The rays too meet only that skin: the hidden points lie behind the eye, within the near
-    // plane (1 cm), and are not in the picture.
     let all_tris: Vec<&Tri> = skin.iter().collect();
+    // What the body wears, and the weapon, in the world: the torso may not stand before the
+    // weapon, and the eye's clearance is to the nearest surface, worn items included.
+    let worn = worn_of(scene, sk, &drawn, &hidden_set)
+        .into_iter()
+        .map(|(t, j)| ([to_world(t[0]), to_world(t[1]), to_world(t[2])], j))
+        .collect::<Vec<Tri>>();
+    let worn_tris: Vec<&Tri> = worn.iter().collect();
+    let in_world = drawn.fit * weapon;
+    let weapon_tris: Vec<Tri> = scene
+        .weapon(m.length)
+        .iter()
+        .map(|t| {
+            (
+                [
+                    to_world(in_world.transform_point3(t[0])),
+                    to_world(in_world.transform_point3(t[1])),
+                    to_world(in_world.transform_point3(t[2])),
+                ],
+                0u16,
+            )
+        })
+        .collect();
+    let weapon_of: Vec<&Tri> = weapon_tris.iter().collect();
     let (arm, rest): (Vec<&Tri>, Vec<&Tri>) = all_tris
         .clone()
         .into_iter()
@@ -709,6 +873,9 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
     };
     let (mut n_arm, mut n_arm_upper, mut n_arm_window, mut n_body, mut all) = (0, 0, 0, 0, 0);
     let mut rows_over = 0usize;
+    // The torso (its skin and what it wears) in the picture, and where it stands before the
+    // weapon: along a ray, the torso is nearer than the weapon is.
+    let (mut n_torso, mut n_torso_before_weapon) = (0usize, 0usize);
     for iy in 0..GRID[1] {
         for ix in 0..GRID[0] {
             let x = ((ix as f32 + 0.5) / GRID[0] as f32) * 2.0 - 1.0;
@@ -723,6 +890,18 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
                     None => continue,
                 },
             };
+            // The torso and what it wears along the ray (neither arm nor hand nor glove: the
+            // trigger arm counts as an arm too), and the weapon behind it.
+            let not_an_arm = |j: u16| !is_arm(rig, j, "l") && !is_arm(rig, j, "r");
+            let torso_hit = nearest(dir, f32::INFINITY, &rest)
+                .filter(|(_, j)| not_an_arm(*j))
+                .or_else(|| nearest(dir, f32::INFINITY, &worn_tris).filter(|(_, j)| *j != GLOVE));
+            if let Some((d_torso, _)) = torso_hit {
+                n_torso += 1;
+                if nearest(dir, f32::INFINITY, &weapon_of).is_some_and(|(d_w, _)| d_w > d_torso) {
+                    n_torso_before_weapon += 1;
+                }
+            }
             n_body += 1;
             if is_arm(rig, seen, "l") {
                 n_arm += 1;
@@ -763,6 +942,14 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
         elbow_over_ground,
         pull_m: report.pull_m,
         shoulder_sag_deg: report.shoulder_sag_deg,
+        torso: n_torso as f32 / all as f32,
+        torso_before_weapon: n_torso_before_weapon as f32 / all as f32,
+        nearest_surface_m: skin
+            .iter()
+            .chain(worn.iter())
+            .filter(|(_, j)| !is_arm(rig, *j, "l") && !is_arm(rig, *j, "r") && *j != GLOVE)
+            .map(|(t, _)| distance_to(eye, t))
+            .fold(f32::INFINITY, f32::min),
         nearest_skin_m: skin
             .iter()
             .map(|(t, _)| distance_to(eye, t))
@@ -801,8 +988,8 @@ fn line(s: &Seen) -> String {
     format!(
         "{:<44} arm {:>4.1} % (upper {:>4.1}, window {:>2}) body {:>4.1} % | before sight {:>3} \
          muzzle {:>3} | hands {:.3} {:.3} {:>7} | elbow {:+.3} m over the ground, {:.3} m \
-         below the line | weapon {:.3} m, shoulder sag {:.1} deg | skin near {:.3} m, \
-         {} within 4 cm | bones {:.4} {:.4}",
+         below the line | weapon {:.3} m, shoulder sag {:.1} deg | torso {:>4.1} % ({:>4.1} % before the \
+         weapon), surface near {:.3} m, skin near {:.3} m, {} within 4 cm | bones {:.4} {:.4}",
         s.name,
         s.arm * 100.0,
         s.arm_upper * 100.0,
@@ -817,6 +1004,9 @@ fn line(s: &Seen) -> String {
         s.bend,
         s.pull_m,
         s.shoulder_sag_deg,
+        s.torso * 100.0,
+        s.torso_before_weapon * 100.0,
+        s.nearest_surface_m,
         s.nearest_skin_m,
         s.near_skin,
         s.bones[0],

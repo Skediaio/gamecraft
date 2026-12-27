@@ -40,6 +40,14 @@ use std::path::PathBuf;
 /// the gear's green and the weapon's orange.
 const ARM_ID: [f32; 3] = [1.0, 1.0, 0.0];
 const BODY_ID: [f32; 3] = [1.0, 0.0, 1.0];
+/// The hands and the gloves on them: pure blue, an id colour no sky has (the sky's blue is
+/// light, with red in it: a third of its blue at least), so that they are neither the body's
+/// magenta (the torso's skin) nor the gear's green (what the torso wears).
+const HAND_ID: [f32; 3] = [0.0, 0.0, 1.0];
+/// How to know the hands' blue in a picture: blue well over red and green (three times).
+fn is_hand(r: i32, g: i32, b: i32) -> bool {
+    b >= 60 && r * 3 <= b && g * 3 <= b
+}
 /// The slope of the slope moments, degrees.
 const SLOPE_DEG: f64 = 20.0;
 /// The upright share of prone's lowest notch (flat) and of its highest (up on the elbows).
@@ -47,8 +55,13 @@ const FLAT: f64 = 0.1;
 const UP: f64 = 0.2;
 /// The size of the id pictures: a quarter of the pixels of a still, the same measures.
 const ID_SIZE: [u32; 2] = [640, 360];
+/// The most of the picture the torso and what it wears may take, lying: a hundredth.
+const TORSO_MOST: f32 = 0.01;
 /// The moments that get a still in their own colours, and those that get one from the side.
-const STILLS: [&str; 8] = [
+const STILLS: [&str; 11] = [
+    "aimed, level, 4 tenths down",
+    "aimed, level, 5 tenths down",
+    "aimed, level, 6 tenths down",
     "aimed, level",
     "aimed, 20 down",
     "aimed, 40 down",
@@ -93,7 +106,10 @@ fn body_with_arm_id() -> Vec<u8> {
         &[
             ("body_upperarm_l", ARM_ID),
             ("body_forearm_l", ARM_ID),
-            ("body_hand_l", ARM_ID),
+            ("body_hand_l", HAND_ID),
+            ("body_upperarm_r", ARM_ID),
+            ("body_forearm_r", ARM_ID),
+            ("body_hand_r", HAND_ID),
         ],
     )
 }
@@ -164,6 +180,24 @@ fn moments() -> Vec<Moment> {
             };
             out.push(Moment::new(&format!("{how}, {look}"), aiming, pitch));
         }
+    }
+    // On the way down: the body a share of the way from the crouch to lying (0.4, 0.5 and
+    // 0.6), round the share from which the first person leaves the upper body out
+    // (`hold::LYING_HIDDEN_FROM`). The hidden set is one thing or another and changes
+    // once, there: the pictures say whether a player sees it (the chest is then furthest
+    // from the view and nothing of it is in the picture).
+    let (crouch_low, prone_high) = (
+        gamecraft_sim::stance::notch_upright(3),
+        gamecraft_sim::stance::notch_upright(2),
+    );
+    for share in [0.4, 0.5, 0.6] {
+        let mut m = Moment::new(
+            &format!("aimed, level, {} tenths down", (share * 10.0) as u32),
+            true,
+            0.0,
+        );
+        m.upright = crouch_low - share * (crouch_low - prone_high);
+        out.push(m);
     }
     let mut flat = Moment::new("aimed, level, flat", true, 0.0);
     flat.upright = FLAT;
@@ -428,6 +462,7 @@ fn sync(r: &mut WorldRenderer, s: &Lying) {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Arm,
+    Hand,
     Body,
     Gear,
     Weapon,
@@ -446,9 +481,14 @@ fn kind_of(px: [u8; 4]) -> Kind {
     let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
     if r >= 40 && g >= 40 && (r - g).abs() * 5 <= r.max(g) && b * 3 <= r.max(g) && hi < 110 {
         Kind::Arm
+    } else if is_hand(r, g, b) {
+        Kind::Hand
     } else if lo >= 25 && r * 5 >= g * 6 && b * 5 >= g * 6 && hi >= 60 {
         Kind::Body
-    } else if g >= 25 && g * 5 >= r * 6 && g * 5 >= b * 6 {
+    } else if g >= 55 && g * 5 >= r * 8 && g * 5 >= b * 6 {
+        // The gear's green (38, 82, 25): green with red under five eighths of it, and
+        // bright. Grass (64, 80, 32), (80, 96, 48) is green with red over seven tenths;
+        // grass in the body's shadow (0, 16, 0) is dark.
         Kind::Gear
     } else if r >= 40 && r * 4 >= g * 5 && r >= 2 * b {
         Kind::Weapon
@@ -460,29 +500,33 @@ fn kind_of(px: [u8; 4]) -> Kind {
 fn kind_index(k: Kind) -> Option<usize> {
     match k {
         Kind::Arm => Some(0),
-        Kind::Body => Some(1),
-        Kind::Gear => Some(2),
-        Kind::Weapon => Some(3),
+        Kind::Hand => Some(1),
+        Kind::Body => Some(2),
+        Kind::Gear => Some(3),
+        Kind::Weapon => Some(4),
         Kind::Other => None,
     }
 }
 
-/// How many pixels of the picture are of each kind, and all.
-fn counted(p: &Picture) -> [usize; 5] {
-    let mut n = [0; 5];
+/// How many kinds a pixel of an id picture can be ([`Kind::Other`] is none of them).
+const KINDS: usize = 5;
+
+/// How many pixels of the picture are of each kind ([`KINDS`]), and all (the last).
+fn counted(p: &Picture) -> [usize; KINDS + 1] {
+    let mut n = [0; KINDS + 1];
     for px in p.rgba.as_chunks::<4>().0 {
         if let Some(k) = kind_index(kind_of(*px)) {
             n[k] += 1;
         }
-        n[4] += 1;
+        n[KINDS] += 1;
     }
     n
 }
 
 /// How many pixels of each kind are in the square of half-width `half` round (`cx`, `cy`).
-fn kinds_in(p: &Picture, cx: i64, cy: i64, half: i64) -> [usize; 4] {
+fn kinds_in(p: &Picture, cx: i64, cy: i64, half: i64) -> [usize; KINDS] {
     let (w, h) = (i64::from(p.width), i64::from(p.height));
-    let mut n = [0; 4];
+    let mut n = [0; KINDS];
     for y in (cy - half).max(0)..=(cy + half).min(h - 1) {
         for x in (cx - half).max(0)..=(cx + half).min(w - 1) {
             let i = usize::try_from(y * w + x).unwrap() * 4;
@@ -517,6 +561,11 @@ struct Seen {
     /// the window round the sight (32 pixels of 1280, scaled).
     arm: f32,
     body: f32,
+    /// The share of the picture of everything of the own body that is neither an arm nor a
+    /// hand nor a glove: the torso's skin (the body's magenta) and what it wears (the gear's
+    /// green, the carrier). Wanted: at most [`TORSO_MOST`] of it, nothing of it in front of
+    /// the weapon while the view is level to 20 down.
+    torso: f32,
     arm_window: usize,
     /// The arm is drawn over the sight / over the muzzle.
     arm_over: [bool; 2],
@@ -532,6 +581,7 @@ fn see(adapter: &Adapter, m: &Moment) -> Seen {
     let s = lying(m, &weapon);
     let mut ids = adapter.renderer_ids();
     ids.provide_asset(BODY, body_with_arm_id());
+    ids.provide_asset(GLOVES, id_colours(&gloves(), HAND_ID));
     let p = through_the_eyes(&mut ids, &s, m, ID_SIZE);
     save(&format!("fp-prone-{}-id.png", m.file()), &p);
     let held = ids
@@ -554,8 +604,9 @@ fn see(adapter: &Adapter, m: &Moment) -> Seen {
     let rows_over = rows_over(&p);
     Seen {
         name: m.name.clone(),
-        arm: n[0] as f32 / n[4] as f32,
-        body: (n[0] + n[1]) as f32 / n[4] as f32,
+        arm: n[0] as f32 / n[KINDS] as f32,
+        body: (n[0] + n[1] + n[2] + n[3]) as f32 / n[KINDS] as f32,
+        torso: (n[2] + n[3]) as f32 / n[KINDS] as f32,
         arm_window: window[0],
         arm_over: [
             arm_at(&p, sight.0, sight.1),
@@ -597,12 +648,13 @@ fn rows_over(p: &Picture) -> usize {
 
 fn line(s: &Seen) -> String {
     format!(
-        "{:<36} arm {:>5.2} % of the picture (the body {:>5.2} %), {:>3} of it in the sight's \
-         window, over the sight {}, over the muzzle {}, {} rows over the middle | hands {:.3} \
-         {:.3} {}",
+        "{:<36} arm {:>5.2} % of the picture (the body {:>5.2} %, the torso and what it wears \
+         {:>4.2} %), {:>3} of it in the sight's window, over the sight {}, over the muzzle {}, \
+         {} rows over the middle | hands {:.3} {:.3} {}",
         s.name,
         s.arm * 100.0,
         s.body * 100.0,
+        s.torso * 100.0,
         s.arm_window,
         if s.arm_over[0] { "yes" } else { "no" },
         if s.arm_over[1] { "yes" } else { "no" },
@@ -613,13 +665,21 @@ fn line(s: &Seen) -> String {
     )
 }
 
+/// The most of the pixels of two stills round the change of the hidden set that may differ
+/// strongly (a channel over 64): the set changes where nothing of the body is in the picture,
+/// so the pictures are the same. A hundredth of a percent.
+const POP_MOST: f32 = 0.0001;
+
 /// The stills of the key moments in their own colours, and of a few from the side:
-/// `fp-prone-*.png`, `side-prone-*.png`.
+/// `fp-prone-*.png`, `side-prone-*.png`. The stills on the way down, round the share from
+/// which the first person leaves the upper body out ([`gamecraft_render::hold::
+/// LYING_HIDDEN_FROM`]), are compared: no pop a player sees.
 #[test]
 fn the_stills_of_lying_in_the_first_person() {
     let Some((_gpu, adapter)) = gpu() else {
         return;
     };
+    let mut way: Vec<(f64, Picture)> = Vec::new();
     for m in moments() {
         let weapon = weapon_of(m.length);
         let s = lying(&m, &weapon);
@@ -627,12 +687,51 @@ fn the_stills_of_lying_in_the_first_person() {
             let mut r = adapter.renderer();
             let p = through_the_eyes(&mut r, &s, &m, [W, H]);
             save(&format!("fp-prone-{}.png", m.file()), &p);
+            if let Some(at) = m.name.find(" tenths down") {
+                let tenths: f64 = m.name[..at]
+                    .rsplit(' ')
+                    .next()
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0.0);
+                way.push((tenths, p));
+            }
         }
         if SIDES.contains(&m.name.as_str()) {
             let mut r = adapter.renderer();
             let p = from_the_side(&mut r, &s, &m);
             save(&format!("side-prone-{}.png", m.file()), &p);
         }
+    }
+    // No pop: from one tenth to the next, round the share the set changes at, hardly a pixel
+    // differs strongly.
+    way.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in way.windows(2) {
+        let (a, b) = (&pair[0].1, &pair[1].1);
+        let mut strong = 0usize;
+        for (pa, pb) in a
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.rgba.as_chunks::<4>().0)
+        {
+            let most = (0..3).map(|k| pa[k].abs_diff(pb[k])).max().unwrap_or(0);
+            strong += usize::from(most > 64);
+        }
+        let share = strong as f32 / (a.width * a.height) as f32;
+        println!(
+            "from {} to {} tenths down: {:.3} % of the pixels differ strongly",
+            pair[0].0,
+            pair[1].0,
+            share * 100.0
+        );
+        assert!(
+            share <= POP_MOST,
+            "from {} to {} tenths down: a pop, {:.3} % of the pixels differ strongly",
+            pair[0].0,
+            pair[1].0,
+            share * 100.0
+        );
     }
 }
 
@@ -647,7 +746,11 @@ fn in_the_id_pictures_the_support_arm_is_out_of_the_way() {
     for m in moments() {
         let seen = see(&adapter, &m);
         println!("{}", line(&seen));
-        if seen.hands[0] >= 0.02 || seen.hands[1] >= 0.02 || !seen.reached {
+        // The moments on the way down are a share between two notches, a pose the simulation
+        // passes through and never holds: the hands are checked in the notches alone; they are
+        // there for the picture round the change of the hidden set.
+        let on_the_way = m.name.contains("tenths down");
+        if !on_the_way && (seen.hands[0] >= 0.02 || seen.hands[1] >= 0.02 || !seen.reached) {
             wrong.push(format!("{}: a hand is off the weapon", seen.name));
         }
         if seen.arm_over[0] {
@@ -660,6 +763,16 @@ fn in_the_id_pictures_the_support_arm_is_out_of_the_way() {
             wrong.push(format!(
                 "{}: the support arm is drawn over the muzzle",
                 seen.name
+            ));
+        }
+        // Nothing of the torso or what it wears in the picture: lying, the first person
+        // leaves the upper body out with the head (`Skeleton::lying_hidden`), as the
+        // renderer does, the arms from the shoulder on staying.
+        if seen.torso > TORSO_MOST {
+            wrong.push(format!(
+                "{}: the torso or what it wears takes {:.2} % of the picture",
+                seen.name,
+                seen.torso * 100.0
             ));
         }
         // A slope that rises ahead of the body: the simulation lays a lying body level and
