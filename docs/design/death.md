@@ -133,13 +133,16 @@ character's centre stays inside the terrain square (`motion.rs`, `clamp_horizont
 does too now: the choice of a fall and its swing refuse a place any corner of whose box lies
 beyond the square, and along a border within reach of a body that is not at rest a wall stands
 just outside the ground in the fall's world (`fall_world.rs`), 0.1 m thick, from a metre under the
-lowest sample to two metres over the highest, its corners closed. A death at each of the four
-edges and the corner, on flat ground and on a slope down to the edge, rests on the ground within
-45 to 95 ticks, no part of it deeper than one well inside the map (`tests/it/edge_fall.rs`). A
-settling is bounded besides: `collapse::SETTLING_TICKS_MAX` (600) after a body is let go, it
-rests where it is and costs nothing more; the count is the fall world's, which is derived, so no
-state hash changes. Loose things and vehicles have no such bound: a crate put beyond the edge
-falls for ever (`docs/decisions.md`, 2026-12-27).
+lowest sample to two metres over the highest, its corners closed. Nothing of the ground is read
+for it before a border is within reach, and the range is read once a ground: a corpse in the
+middle of a map of 2049 by 2049 samples reads none (before: four million samples a gather, 11 ms
+a tick for one death). A death at each of the four edges and the corner, on flat ground and on a
+slope down to the edge, rests on the ground within 45 to 95 ticks, no part of it deeper than one
+well inside the map (`tests/it/edge_fall.rs`). A settling is bounded besides:
+`collapse::SETTLING_TICKS_MAX` (600) from the tick the body was let go, it rests where it is and
+costs nothing more. The tick is the record's (`Fallen::settling_since`) and in the state hash
+while the body settles only, so a resting body hashes as it did. Loose things and vehicles have
+no such bound: a crate put beyond the edge falls for ever (`docs/decisions.md`, 2026-12-27).
 
 ### The switch
 

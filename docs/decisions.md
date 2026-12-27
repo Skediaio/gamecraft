@@ -24,10 +24,14 @@ settling that did not come to rest.
   the rule is that its whole stays inside: the choice of a fall and its swing refuse a place
   any corner of whose box lies beyond the square, and the fall's world lays a wall just outside
   each border within reach of a body that is not at rest (`fall_world.rs`), corners closed.
+  Nothing of the ground is read for it before a border is near, and the range once a ground.
 - **A cap in any case**: `collapse::SETTLING_TICKS_MAX` (600) after a body is let go it rests
   where it is. A body with ground under it rests within 150 ticks of its swing and the tips
-  may wait 480 at the most; the floor a kilometre down took 857. The clock is the fall world's,
-  which is derived: no state hash moves, and a death well inside the map is the same to the bit.
+  may wait 480 at the most; the floor a kilometre down took 857. The tick is the record's
+  (`Fallen::settling_since`), in the state hash while the body settles only: a resting body
+  hashes as it did, so no pinned hash moves, and a death well inside the map is the same to the
+  bit. A clock in the fall world, which is derived, was rejected in review: a state taken over
+  without it would count from another tick.
 - **UNSURE:** the character's rule with a terrain is a clamp on its centre, which lets a
   standing character's capsule hang over the edge; made a wall for a box it keeps the whole
   body inside, so a corpse cannot hang its head over the edge of the world. A crate and a
