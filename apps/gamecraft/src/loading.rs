@@ -32,6 +32,7 @@
 use crate::game::Game;
 use crate::view::GameView;
 use gamecraft_project::loading::{Progress, Stage, Tracker};
+use gamecraft_project::locale::Translate;
 use gamecraft_render::loading::LoadingFrame;
 use gamecraft_render::{Build, PrepareStage, Preparing, RenderError};
 use serde_json::{Value, json};
@@ -839,8 +840,22 @@ impl GameView {
     /// The loading screen of `game` for the loading going on, as it is drawn now.
     pub fn loading_frame(&self, game: &Game) -> Option<LoadingFrame> {
         let loader = self.loader.as_ref()?;
-        let mut frame = frame_of(game, &loader.progress());
-        if loader.failed() && loader.reads_the_game() {
+        let (progress, failed, closes) = {
+            let mut progress = loader.progress();
+            // A join's screen can be left, by Escape and, when a pad is in use, by its Back
+            // button (`Self::loading_back`); the screen says so through its own document
+            // (`loading.leave`). A failure says so with its button, an opening and a start
+            // cannot be left.
+            if loader.cause() == Cause::Join && !loader.failed() {
+                let texts = game.session().catalog_texts();
+                progress.leaving = Some(crate::pad::leave_names(game.pad_in_use(), &|key| {
+                    texts.text(key, &[])
+                }));
+            }
+            (progress, loader.failed(), loader.reads_the_game())
+        };
+        let mut frame = frame_of(game, &progress);
+        if failed && closes {
             // There is nothing to go back to.
             let texts = game.session().catalog_texts();
             let close = gamecraft_project::loading::CLOSE_KEY;

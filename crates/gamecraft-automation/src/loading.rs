@@ -111,6 +111,9 @@ pub(crate) fn request(session: &Session, value: &Value) -> Result<LoadingRequest
             .ok_or_else(|| format!("`loading.fraction` must be 0 to 1, got {v}"))?;
     }
     progress.error = text("error")?;
+    // How the screen says it can be left (`loading.leave`): as a join's screen does with
+    // `Escape / Pad B`; `null` (left out) for a screen that cannot be left.
+    progress.leaving = text("leave")?;
     let title = match text("title")? {
         Some(t) => t,
         None => session.current_world().name.clone(),

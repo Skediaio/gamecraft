@@ -387,6 +387,11 @@ impl<G: Resizable> Screen<G> {
     pub(crate) fn gpu(&mut self) -> Option<&mut G> {
         self.gpu.as_mut()
     }
+
+    /// The GPU side, from when it exists, as it is.
+    pub(crate) fn gpu_ref(&self) -> Option<&G> {
+        self.gpu.as_ref()
+    }
 }
 
 /// What the browser's start-up hands the window once it is done.
@@ -915,9 +920,17 @@ impl App {
             }
         }
         // Opened on the first frame: the browser reports pads only once the page is running.
-        let pads = self.pads.get_or_insert_with(Pads::new);
+        let steps = self.pads.get_or_insert_with(Pads::new).poll();
         game.set_pad_config(self.pad_config);
-        game.pad_steps(&pads.poll(), frame_s);
+        game.pad_steps(&steps, frame_s);
+        // The pad's Back button is Back on a join's screen and on a failed loading, as
+        // Escape is (`App::window_event`): the window leaves it below, once the frame is
+        // stepped (the game is borrowed by the frame until then).
+        let back = game.pad_back()
+            && self
+                .screen
+                .gpu_ref()
+                .is_some_and(|gpu| gpu.view.loading_has_back());
         let tick_clock = Instant::now();
         let stepped =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| game.frame(frame_s)));
@@ -954,6 +967,11 @@ impl App {
         let free_now = game.pointer_is_free();
         if free_now && self.captured {
             self.release();
+        }
+        // The pad's Back button on a join's screen or a failed loading leaves it, as Escape
+        // does: said here, where the game is no longer borrowed by the frame above.
+        if back {
+            self.loading_back();
         }
         let Some(game) = &mut self.game else { return };
         // The game master's panel, in the corner of the page (a native window has no text in

@@ -86,6 +86,9 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     // Whether loading failed, and why (`null` while it has not).
     ("loading.failed", BindKind::Bool),
     ("loading.error", BindKind::Text),
+    // How this screen can be left, as the names of the key and of the pad's button that do it
+    // (`Escape`, `Escape / Pad B`); `null` while it cannot be (an opening, a start).
+    ("loading.leave", BindKind::Text),
 ];
 
 /// The kind of the loading binding `name`, `None` for another name.
@@ -215,6 +218,10 @@ pub struct Progress {
     pub elapsed_ms: f64,
     /// Why loading failed, a sentence; `None` while it has not.
     pub error: Option<String>,
+    /// How this screen can be left: the names of the key and of the pad's button that are
+    /// Back on it (`Escape`, `Escape / Pad B`), in the language in use; `None` while the
+    /// screen cannot be left (an opening, a start), and on a failure, whose button says so.
+    pub leaving: Option<String>,
 }
 
 impl Default for Progress {
@@ -226,6 +233,7 @@ impl Default for Progress {
             fraction: 1.0,
             elapsed_ms: 0.0,
             error: None,
+            leaving: None,
         }
     }
 }
@@ -241,6 +249,7 @@ impl Progress {
             "fraction": self.fraction,
             "elapsed_ms": self.elapsed_ms,
             "error": self.error,
+            "leave": self.leaving,
         })
     }
 
@@ -284,6 +293,7 @@ impl Tracker {
                 fraction: 0.0,
                 elapsed_ms: 0.0,
                 error: None,
+                leaving: None,
             },
         }
     }
@@ -641,6 +651,10 @@ pub fn values(
     out.insert(
         "loading.error".into(),
         progress.error.clone().map_or(Value::Null, Value::from),
+    );
+    out.insert(
+        "loading.leave".into(),
+        progress.leaving.clone().map_or(Value::Null, Value::from),
     );
     out
 }

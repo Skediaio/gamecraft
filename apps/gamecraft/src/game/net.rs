@@ -1929,6 +1929,15 @@ impl Game {
         self.own = None;
         self.sent = None;
         self.step.reset();
+        if std::mem::take(&mut self.joined_from_the_start_menu) {
+            // The player joined from the start menu, a world that waited: back there, as a
+            // join the server refused leaves them (`game/menu.rs`, `menu_act`). The start
+            // menu opens again by its own condition once the world waits.
+            self.unstart();
+            let _ = self.show_start_menu();
+            self.player_stale = true;
+            return;
+        }
         self.restart();
     }
 

@@ -8,6 +8,23 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A join's screen says how to leave it in its own document, and the pad's Back button leaves it
+
+- **The hint is a widget of the loading screen's file**, not a line the window draws beside
+  it: a text bound to the new `loading.leave` binding, whose value is the names of the key and
+  of the pad's Back button (`Escape`, `Escape / Pad B`). So a game that restyles its screen
+  keeps, rewords or leaves out the hint as it pleases, in the HUD's vocabulary, and a HUD
+  widget bound to it is never drawn (the binding reads `null` outside a loading).
+- **The pad's east button is Back on the screen**, as it is in a menu, and only a new press of
+  it: `Game::pad` reads nothing else behind a screen, and tells the window through
+  `Game::pad_back`. The window answers it as Escape (`GameView::loading_back`), once the
+  frame is stepped, to where the player came from.
+- **Why not a line of the window's own, under the screen**: it would be the only text on a
+  loading screen that a pack cannot restyle or translate, and the pack's own screen would have
+  to leave room for it. A binding costs one widget in the default file. The other way, a
+  press of any pad button leaving the screen, was refused: Start held when the screen came
+  would leave it.
+
 ### 2026-12-27: A release takes over the proof of the gate the build server ran on the same tree
 
 A release run repeated on GitHub the whole gate (about 280 of 450 job minutes) that the build

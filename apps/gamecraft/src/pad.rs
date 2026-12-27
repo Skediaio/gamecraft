@@ -158,12 +158,37 @@ pub fn push_step(steps: &mut Vec<PadStep>, step: PadStep) {
 pub struct PadMapper {
     /// How the pad is read.
     pub config: PadConfig,
+    /// The buttons of the last snapshot read, to tell a new press from a button that stays
+    /// down (a pad read every frame says "held" again).
+    before: PadState,
 }
 
 impl PadMapper {
     /// A mapper reading pads with `config`.
     pub fn new(config: PadConfig) -> PadMapper {
-        PadMapper { config }
+        PadMapper {
+            config,
+            before: PadState::default(),
+        }
+    }
+
+    /// The pad's Back button: the east button, as in a menu (`Game::menu_nav_key`).
+    pub const BACK: Input = Input::PadEast;
+
+    /// Whether `button` went down between the last snapshot and `state`: a new press, not a
+    /// button that stays down.
+    fn went_down(&self, button: fn(&PadState) -> bool, state: &PadState) -> bool {
+        button(state) && !button(&self.before)
+    }
+
+    /// Reads `state` only for what the window does behind a screen that hides the world
+    /// nobody saw yet (`Game::behind_the_screen`): whether the pad's Back button was pressed
+    /// anew. Nothing goes to the controls there; the snapshot is kept as the last, so the
+    /// press is not seen again.
+    pub fn behind_screen(&mut self, state: &PadState) -> bool {
+        let back = self.went_down(|s| s.east, state);
+        self.before = *state;
+        back
     }
 
     /// Applies `state` for a frame of `dt_s` seconds to `controls`: both sticks, and every
@@ -171,6 +196,7 @@ impl PadMapper {
     /// says what each does. Returns the window actions that fired since the last snapshot.
     pub fn update(&mut self, state: &PadState, dt_s: f64, controls: &mut Controls) -> Vec<Action> {
         let c = &self.config;
+        self.before = *state;
         let (forward, right) = move_axes(state.left_x, state.left_y, c);
         controls.stick(Input::PadLeftStickY, forward);
         controls.stick(Input::PadLeftStickX, right);
@@ -200,6 +226,17 @@ impl PadMapper {
         controls.pad_look(yaw, pitch);
         controls.take_actions()
     }
+}
+
+/// How a join's screen can be left, for its own document (`loading.leave`): the name of the
+/// Escape key, and of the pad's Back button too when a pad is in use, as the language `name`
+/// gives them (`key.Escape`, `key.PadEast`).
+pub fn leave_names(pad_in_use: bool, name: &dyn Fn(&str) -> String) -> String {
+    let escape = name("key.Escape");
+    if !pad_in_use {
+        return escape;
+    }
+    format!("{escape} / {}", name("key.PadEast"))
 }
 
 #[cfg(test)]
