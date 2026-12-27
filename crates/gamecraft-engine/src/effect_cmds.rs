@@ -548,7 +548,7 @@ fn particles(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         let origin = world
             .effect_preset(preset)
             .map(|found| found.pack)
-            .unwrap_or_else(|| "engine".to_owned());
+            .unwrap_or_else(|| gamecraft_world::EFFECT_PRESET_ENGINE.to_owned());
         return Ok(json!({ "preset": preset, "origin": origin, "emitter": emitter }));
     }
     let tick = session.live().map(Sim::tick).unwrap_or(0);

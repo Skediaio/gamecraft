@@ -1504,8 +1504,9 @@ impl World {
         if let Some(preset) = self.measured.presets.get(id) {
             return Some(preset.clone());
         }
-        crate::effect::preset(id)
-            .map(|emitter| crate::effect::EffectPreset::new(id, "engine", emitter))
+        crate::effect::preset(id).map(|emitter| {
+            crate::effect::EffectPreset::new(id, crate::effect::EFFECT_PRESET_ENGINE, emitter)
+        })
     }
 
     /// The presets the packs gave or replaced, in order of id ([`Self::set_effect_presets`]).

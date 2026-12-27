@@ -6476,6 +6476,12 @@ impl WorldRenderer {
         self.particle_scratch.iter().map(|p| p.position).collect()
     }
 
+    /// How wide the particles of the last [`Self::set_particles`] are drawn, metres, for
+    /// tests: the same particles as [`Self::particle_positions`], in its order.
+    pub fn particle_sizes(&self) -> Vec<f32> {
+        self.particle_scratch.iter().map(|p| p.size_m).collect()
+    }
+
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
     /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
     /// and impacts marks on what they hit ([`crate::marks`]); the burst of a hit is a run of

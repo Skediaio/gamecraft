@@ -20,7 +20,7 @@ use gamecraft_world::{
     EARTH_COLOR, Effect, Emission, Emitter, EmitterShape, EntityId, ParticleSprite, World,
 };
 
-use crate::effects::{Anchor, EffectRing, Origin, Run, Source, push_origin, resolved};
+use crate::effects::{Anchor, EffectRing, Origin, Run, Source, over_preset, push_origin, resolved};
 
 /// The most clods one fall has in the air: past it a clod stands for more soil and is bigger.
 pub const FALL_PARTICLES_MAX: f64 = 640.0;
@@ -327,7 +327,12 @@ fn dust(world: &World, fall: &SoilFall, m3s: f64) -> Option<Emitter> {
 }
 
 /// The rate emitter a soil's `own` effect makes of the engine's: its preset gives the look
-/// and its fields go over all, and what it does not say of the motion follows the fall.
+/// and its fields go over all, and what it does not say of the motion follows the fall. With
+/// no effect of its own the fall raises the `dust` preset as the world has it: where that is
+/// the engine's, the fall's motion and the soil's colour go over it; where a pack replaced
+/// it, the pack's numbers stand and the fall's motion fills only what the pack left as the
+/// engine's own preset has it (`effects::over_preset`). The soil's colour is the fall's
+/// own, not the preset's, and goes over either.
 fn emitter(
     world: &World,
     own: Option<&Effect>,
@@ -335,12 +340,17 @@ fn emitter(
     look: &Effect,
     most: f64,
 ) -> Option<Emitter> {
-    let effect = match own {
+    let mut emitter = match own {
         Some(own) if own.is_none() => return None,
-        Some(own) => Effect::new(&own.preset).with(motion).with(own),
-        None => Effect::new("dust").with(motion).with(look),
+        Some(own) => resolved(world, Effect::new(&own.preset).with(motion).with(own)),
+        None => {
+            let mut emitter = over_preset(world, "dust", motion);
+            if let Some(color) = &look.color {
+                emitter.color = color.clone();
+            }
+            emitter
+        }
     };
-    let mut emitter = resolved(world, effect);
     let per_s = match emitter.emission {
         Emission::Rate { per_s } => per_s,
         Emission::Burst { count } => f64::from(count),

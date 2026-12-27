@@ -16,10 +16,14 @@
 //!
 //! - dust of a burst half a second ago on the ground lies over it: a cloud wider than tall
 //!   with its foot on the ground's row.
+//! - the engine's own dust of a hit (`gamecraft_engine::effects::impact_dust`) is a small
+//!   cloud a few metres off, and covers what its size says now that its particles face the
+//!   camera.
 //!
 //! The stills are `out/particles-smoke.png`, `out/particles-sparks.png` (smoke and sparks),
-//! `out/particles-dust.png` (the three) and `out/particles-trail.png`. The tests skip with one printed line when `headless_gpu()` finds
-//! no adapter, and fail instead when `GAMECRAFT_REQUIRE_GPU=1`.
+//! `out/particles-dust.png` (the three), `out/particles-trail.png` and
+//! `out/particles-hit-dust-*.png` (the hit's dust). The tests skip with one printed line when
+//! `headless_gpu()` finds no adapter, and fail instead when `GAMECRAFT_REQUIRE_GPU=1`.
 
 // Integration tests are compiled as their own crate, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them. Picture statistics are not part of the deterministic core.
@@ -468,4 +472,180 @@ fn a_moving_emitter_leaves_its_smoke_over_the_road() {
     // picture, where the column of a fire that has burnt for hours goes out of it.
     assert!(wide[1] > 100, "{wide:?}");
     assert!(wide_px >= 2000, "{wide_px} px");
+}
+
+/// The camera's axes: forward, right and up, unit vectors.
+fn axes() -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let cam = camera();
+    let unit = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        v.map(|c| c / l)
+    };
+    let f = unit([
+        cam.target[0] - cam.position[0],
+        cam.target[1] - cam.position[1],
+        cam.target[2] - cam.position[2],
+    ]);
+    let right = unit([-f[2], 0.0, f[0]]);
+    let up = [
+        right[1] * f[2] - right[2] * f[1],
+        right[2] * f[0] - right[0] * f[2],
+        right[0] * f[1] - right[1] * f[0],
+    ];
+    (f, right, up)
+}
+
+/// The area in pixels of the quad of `half` metres round `centre` whose edges are `e0` and
+/// `e1`: its four corners projected as the picture projects them.
+fn quad_px(centre: [f64; 3], half: f64, e0: [f64; 3], e1: [f64; 3]) -> f64 {
+    let cam = camera();
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    let corner = |a: f64, b: f64| {
+        let p = [
+            centre[0] + e0[0] * half * a + e1[0] * half * b,
+            centre[1] + e0[1] * half * a + e1[1] * half * b,
+            centre[2] + e0[2] * half * a + e1[2] * half * b,
+        ];
+        let [x, y] = cam.project(p, aspect).unwrap();
+        (
+            (x * 0.5 + 0.5) * f64::from(WIDTH),
+            (0.5 - y * 0.5) * f64::from(HEIGHT),
+        )
+    };
+    let c = [
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0),
+    ];
+    let mut area = 0.0;
+    for k in 0..4 {
+        let (a, b) = (c[k], c[(k + 1) % 4]);
+        area += a.0 * b.1 - b.0 * a.1;
+    }
+    (area * 0.5).abs()
+}
+
+/// The pixels one burst of the engine's own dust of a hit covers, a third of a second and two
+/// thirds of a second after it was raised, from the camera of these tests (7 m off, turned
+/// away from every axis): how many stand out from the plain picture, and over what box; and
+/// what its particles' quads cover in all, in pixels, as they face the camera now (their edges
+/// the camera's right and up) and as they stood before 2026-12-26 (their edges the first two
+/// columns of the view matrix, which are the camera's axes only for a camera along an axis).
+/// The stills are `out/particles-hit-dust-<thirds>.png`.
+fn hit_dust_covered(r: &mut WorldRenderer, plain: &Picture) -> [(usize, [i64; 4], f64, f64); 2] {
+    let (world, _) = scene();
+    let emitter = gamecraft_engine::effects::impact_dust(&world);
+    let run = burst(9, emitter, [-1.6, 0.05, 0.6], 3.5);
+    let (f, right, up) = axes();
+    // The view matrix's first two columns: (right.x, up.x, back.x) and (right.y, up.y, back.y).
+    let col0 = [right[0], up[0], -f[0]];
+    let col1 = [right[1], up[1], -f[1]];
+    let mut out = [(0, [0; 4], 0.0, 0.0); 2];
+    for (k, at) in [3.5 + 1.0 / 3.0, 3.5 + 2.0 / 3.0].into_iter().enumerate() {
+        let with = picture(r, std::slice::from_ref(&run), at);
+        let positions = r.particle_positions();
+        let sizes = r.particle_sizes();
+        let (mut facing, mut old) = (0.0, 0.0);
+        for (p, size) in positions.iter().zip(&sizes) {
+            let centre = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+            let half = f64::from(*size) * 0.5;
+            facing += quad_px(centre, half, right, up);
+            old += quad_px(centre, half, col0, col1);
+        }
+        println!(
+            "hit dust at {at}: {} particles, their quads cover {facing:.0} px facing the \
+             camera, {old:.0} px as they stood before 2026-12-26",
+            positions.len()
+        );
+        save(&format!("particles-hit-dust-{k}.png"), &with);
+        let (bbox, pixels) = difference(&with, plain, 10).expect("the hit's dust is drawn");
+        println!("hit dust at {at}: {pixels} px over {bbox:?}");
+        // The same particles drawn as small as their quads stood before the fix, from here:
+        // the picture of before.
+        let mut shrunk = run.clone();
+        let share = (old / facing).sqrt();
+        shrunk.emitter.size_m = shrunk.emitter.size_m.map(|m| m * share);
+        let before = picture(r, std::slice::from_ref(&shrunk), at);
+        let (_, before_px) = difference(&before, plain, 10).expect("the shrunk dust is drawn");
+        println!(
+            "hit dust at {at} drawn at {share:.2} of its size, as its quads stood before: \
+             {before_px} px"
+        );
+        save(&format!("particles-hit-dust-{k}-before.png"), &before);
+        let (w, h) = (160_i64, 120_i64);
+        let (cx, cy) = pixel_of([-1.6, 0.05, 0.6]);
+        let strip = |p: &Picture| -> Vec<u8> {
+            let mut out = Vec::with_capacity((w * h * 4) as usize);
+            for y in cy - h / 2..cy + h / 2 {
+                for x in cx - w / 2..cx + w / 2 {
+                    let i = ((y * i64::from(p.width) + x) * 4) as usize;
+                    out.extend_from_slice(&p.rgba[i..i + 4]);
+                }
+            }
+            out
+        };
+        let mut rows = Vec::new();
+        for p in [plain, &before, &with] {
+            rows.extend(strip(p));
+            rows.extend(std::iter::repeat_n([128, 128, 128, 255], w as usize).flatten());
+        }
+        save_rgba(
+            &format!("particles-hit-dust-{k}-plain-before-after.png"),
+            &rows,
+            w as u32,
+            ((h + 1) * 3) as u32,
+        );
+        out[k] = (pixels, bbox, facing, old);
+    }
+    out
+}
+
+/// Saves a still of raw RGBA bytes.
+fn save_rgba(name: &str, rgba: &[u8], width: u32, height: u32) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
+        std::path::PathBuf::from,
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, encode_png(rgba, width, height).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// The engine's dust of a hit, with its particles facing the camera (2026-12-26), covers
+/// about one and a half times what its quads stood for in a view turned away from the axes,
+/// and as much as in a view along them: a hit's cloud 7 m off is a few thousand pixels of a
+/// 960 x 540 picture, not a screenful, and spreads as it settles. Its sizes are kept: a
+/// puff's `size_m` is its diameter as seen, and it is drawn so now; before, it was a sliver
+/// in most views. The stills `out/particles-hit-dust-<thirds>-plain-before-after.png` show
+/// the ground, the dust as its quads stood before (drawn as small as they covered, from this
+/// eye) and the dust as it is, over 160 x 120 pixels.
+#[test]
+fn the_dust_of_a_hit_is_a_small_cloud_and_covers_what_its_size_says() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = scene();
+    r.sync(&world, Some(&hf));
+    let plain = picture(&mut r, &[], 4.0);
+    let covered = hit_dust_covered(&mut r, &plain);
+    for (pixels, bbox, facing, old) in covered {
+        // From this eye the old quads covered less than the puffs do facing it: 1.3 to 1.8
+        // times (a view along an axis: one; edge-on: a sliver).
+        let ratio = facing / old;
+        assert!(
+            (1.3..=1.8).contains(&ratio),
+            "quads facing {facing:.0} px, before {old:.0}: {ratio:.2}"
+        );
+        assert!(
+            (1500..=4000).contains(&pixels),
+            "{pixels} px over {bbox:?}: a small cloud, not a wisp and not a screenful"
+        );
+    }
+    assert!(
+        covered[0].0 > covered[1].0,
+        "the cloud spreads and thins as it settles: {:?}",
+        covered
+    );
 }

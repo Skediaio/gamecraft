@@ -8,6 +8,39 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: A pack's dust, sparks and splash decide what a hit raises; the engine's defaults fill what the pack left
+
+The dust of a hit was `IMPACT_DUST_COUNT` (36) over whatever count a pack's own effect said,
+and the same for its lifetime, speed and size, and for `sparks` and `splash`: `impact_dust`
+built its default over the `dust` preset "as the world has it", which a pack replaces by id,
+and the engine's fields were laid over the pack's whatever the pack wrote. Only a colour the
+engine's default never sets survived. A pack that named a count never got it.
+
+- **Where the preset is the engine's own, the engine's numbers stay** (a hit raises 36 in a
+  low cloud, 24 sparks, a splash of 48): as before.
+- **Where a pack replaced the preset, the pack's numbers win, field by field.** The engine's
+  default is laid over only a field the pack left as the engine's own preset has it (it never
+  spoke of it, or wrote the engine's own number back). So a pack's `dust` of 5 raises 5, in
+  the engine's cloud's lifetime and speed unless the pack wrote those too; a mod's `sparks`
+  that wrote only a colour keeps the engine's 24 and speed in that colour; a pack's `splash`
+  of 7 gives 7. Under a wheel a pack's burst count is its particles a second, as a material's
+  is. A burst asked of a pack's rate is a burst of the engine's count: a rate is no splash
+  nor hit. Falling soil's dust follows the same rule, with the soil's own colour over either.
+- **Told apart by origin.** `World::effect_preset` gives the preset's `pack`: `engine`, or a
+  pack's id (`EFFECT_PRESET_ENGINE`; `effect.presets` says the same). The two are told apart
+  by that and nothing else.
+- **Caps against a hostile count** stay where they were: a pack's emitter is taken only in
+  range when the host hands it over (`Emitter::in_range`, at most `EFFECT_BURST_MAX`), and
+  the run's demand is cut to the room besides. A preset not in range is treated as the
+  engine's own.
+- **The engine's own dust keeps its size.** With the particles facing the camera (2026-12-26)
+  a hit's dust covers 2 687 pixels of a 960 x 540 picture 7 m off, a third of a second after
+  the hit, against the 1 711 its quads stood for from that eye: one and a half times, and
+  as much as from an eye along an axis. A puff's `size_m` is its diameter as seen, which it
+  is now; before, it was a sliver in most views. Shrinking it would hide the fix again.
+  Rejected: scaling by one eye's ratio (1.56 here, 1 along an axis, a sliver edge-on).
+- **What changes for a pack** is written in `design/effects.md`, *A pack's presets*.
+
 ### 2026-12-27: A tracer's streak is four ticks long, for the eye that sums the frames
 
 A game reported that a tracer crossing the view from the side showed no line at the engine's
