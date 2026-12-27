@@ -993,8 +993,12 @@ fn is_open(
 #[cfg(test)]
 mod proof {
     use super::*;
+    use crate::Sim;
+    use crate::collapse::FallStage;
     use gamecraft_math::Rng;
-    use gamecraft_world::{Component, EntityDraft, Plant, Shape, Terrain, TerrainSource};
+    use gamecraft_world::{
+        Collapse, Component, EntityDraft, Health, Plant, Shape, Terrain, TerrainSource,
+    };
     use std::sync::Arc;
 
     /// Worlds of each kind.
@@ -1465,5 +1469,263 @@ mod proof {
         println!("PROOF {searches} searches, {candidates} candidates, every one as it was");
         assert!(searches >= 2000, "{searches} searches");
         assert!(candidates >= 20_000, "{candidates} candidates");
+    }
+
+    /// The men of `s` fall, and lie: each gets the block and is downed and dead of it at once
+    /// on the run (health 0, so the record stays with the run and the body does not breathe),
+    /// and the run is stepped until every body rests. The entities stand as they stood, over
+    /// their feet; where each body lies is in its posture alone (`Posture::laid`).
+    fn fallen(s: Scene) -> Sim {
+        let men = s.men.clone();
+        let mut sim = Sim::new(s.world).unwrap();
+        sim.step(1);
+        {
+            let mut next = sim.world().clone();
+            for id in &men {
+                let e = next.entity_mut(*id).unwrap();
+                e.character_mut().unwrap().collapse = Some(Collapse::default());
+                e.set_component(Component::Health(Health {
+                    max: 100.0,
+                    current: 0.0,
+                    armor: 0.0,
+                    blood_volume_ml: None,
+                    bleed_down_share: None,
+                    incapacitation: None,
+                }));
+            }
+            sim.replace_world(next).unwrap();
+        }
+        for _ in 0..900 {
+            let rests = sim
+                .all_fallen()
+                .values()
+                .all(|f| f.stage == FallStage::Resting);
+            if rests && sim.all_fallen().len() == men.len() {
+                return sim;
+            }
+            sim.step(1);
+        }
+        panic!(
+            "every body rests within 900 ticks: {:?}",
+            sim.all_fallen()
+                .values()
+                .map(|f| f.stage)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Whether `world` is one in which every man is down and lies where his fall left him.
+    fn lies_everywhere(sim: &Sim, men: &[EntityId]) -> bool {
+        men.iter().all(|id| {
+            sim.world().entity(*id).is_some_and(|e| e.is_down())
+                && sim.fallen(*id).is_some()
+                && sim.posture(*id).is_some_and(|p| p.laid.is_some())
+        })
+    }
+
+    /// The cover search's lines are asked of bodies that fell (`docs/design/death.md`; the
+    /// merge line of the 27th of December 2026, question b). A fall puts where the body lies in
+    /// the posture alone: the entity keeps its place, its shape and its model's collider as it
+    /// stood, and a line of the search meets a character by those, never by the capsule a round
+    /// meets ([`Posture::body_capsule`], `cells`). So the box made beforehand for a fallen man
+    /// is the box of what the line tests, and the search of today answers what the search of the
+    /// 24th did with bodies on the ground: place, score and order, to the bit.
+    #[test]
+    fn with_fallen_bodies_the_search_answers_what_it_did() {
+        let (mut searches, mut candidates) = (0usize, 0usize);
+        for kind in ["flat", "hills", "wood", "ruins", "bodies"] {
+            for seed in 1..=SEEDS {
+                let s = scene(kind, seed);
+                let (men, species, field) = (s.men.clone(), s.species.clone(), s.field.clone());
+                let sim = fallen(s);
+                assert!(lies_everywhere(&sim, &men), "{kind}, seed {seed}");
+                let world = sim.world();
+                let index = SpatialIndex::build(world);
+                let kept = CoverWorld::of(world);
+                let everywhere = index.standing_everywhere(world);
+                let standing = Standing {
+                    index: &index,
+                    everywhere: &everywhere,
+                };
+                let heights = field.as_ref();
+                let mut rng = Rng::new(seed.wrapping_mul(104_729));
+                for k in 0..ASKS {
+                    // Around the bodies: the lines of the search cross where they lie.
+                    let near = men[rng.range(0.0, men.len() as f64) as usize % men.len()];
+                    let c = world.entity(near).map_or([0.0; 3], |e| e.position);
+                    let mut feet = [
+                        c[0] + rng.range(-12.0, 12.0),
+                        0.0,
+                        c[2] + rng.range(-12.0, 12.0),
+                    ];
+                    feet[1] = heights
+                        .and_then(|f| f.height_at(feet[0], feet[2]))
+                        .unwrap_or(0.0);
+                    let n = 1 + k % 4;
+                    let threats: Vec<Threat> = (0..n)
+                        .map(|i| {
+                            let angle = 360.0 * (i as f64 + rng.range(0.0, 0.5)) / n as f64;
+                            let d = rng.range(6.0, 40.0);
+                            let (sine, cosine) = angle.psin_cos();
+                            let x = feet[0] + d * cosine;
+                            let z = feet[2] + d * sine;
+                            let y = heights.and_then(|f| f.height_at(x, z)).unwrap_or(0.0)
+                                + rng.range(0.8, 2.6);
+                            // One threat in three is a man, down or not: a body on the ground.
+                            let entity = (i == 0 && rng.range(0.0, 1.0) < 0.34)
+                                .then(|| men[(k + seed as usize) % men.len()]);
+                            Threat {
+                                point: [x, y, z],
+                                entity,
+                            }
+                        })
+                        .collect();
+                    let friends: Vec<[f64; 2]> = (0..k % 5)
+                        .map(|_| {
+                            [
+                                feet[0] + rng.range(-8.0, 8.0),
+                                feet[2] + rng.range(-8.0, 8.0),
+                            ]
+                        })
+                        .collect();
+                    let first = threats[0].point;
+                    let towards = (k % 2 == 0).then(|| {
+                        [
+                            first[0] + (first[0] - feet[0]) * 0.3,
+                            first[1],
+                            first[2] + (first[2] - feet[2]) * 0.3,
+                        ]
+                    });
+                    let eye_m = rng.range(1.35, 1.75);
+                    let ask = CoverAsk {
+                        me: None,
+                        feet,
+                        height_m: rng.range(1.6, 2.0),
+                        chest_m: eye_m - rng.range(0.35, 0.6),
+                        eye_m,
+                        radius_m: rng.range(0.25, 0.4),
+                        search_m: rng.range(5.0, 25.0),
+                        threats: &threats,
+                        friends: &friends,
+                        concealment_weight: [0.0, 0.25, 0.5, 1.0][k % 4],
+                        towards,
+                        upright: 1.0,
+                        seated: None,
+                    };
+                    let was = evaluate_reference(
+                        world,
+                        heights,
+                        Some(standing),
+                        &kept.solids,
+                        &species,
+                        &ask,
+                    );
+                    let mut work = CoverWork::ZERO;
+                    let is = evaluate(
+                        world,
+                        heights,
+                        Some(standing),
+                        &kept.solids,
+                        &species,
+                        &ask,
+                        &mut work,
+                    );
+                    if let Some(why) = first_difference(&was, &is) {
+                        panic!("{kind}, seed {seed}, search {k}: {why}; {ask:?}");
+                    }
+                    searches += 1;
+                    candidates += was.len();
+                }
+            }
+        }
+        println!(
+            "PROOF {searches} searches over fallen bodies, {candidates} candidates, every one as \
+             it was"
+        );
+        assert!(searches >= 2000, "{searches} searches");
+        assert!(candidates >= 20_000, "{candidates} candidates");
+    }
+
+    /// One man on flat ground, downed, his fall at rest: a line of sight at the height of his
+    /// chest passes over the body as it lies and through his shape as it stands, and both
+    /// searches' lines stop at him: the box made beforehand for him says the line may meet him,
+    /// [`crate::ray::is_blocked`] (the search of today) stops at him, and so does the line the
+    /// reference casts. A fallen body is left out by neither.
+    #[test]
+    fn a_line_through_a_fallen_body_stops_at_it_in_both_searches() {
+        use crate::ray::{Between, is_blocked, line_of_sight_standing};
+        let mut world = World::new("fallen", 1);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 1.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Default::default()
+        });
+        world.environment.wind_speed_mps = 0.0;
+        let field = world.terrain.as_ref().and_then(|t| t.build().ok());
+        let mut s = Scene {
+            world,
+            species: BTreeMap::new(),
+            field,
+            men: Vec::new(),
+        };
+        let who = s.man(0.0, 0.0);
+        s.men.push(who);
+        let sim = fallen(s);
+        assert!(lies_everywhere(&sim, &[who]));
+        let world = sim.world();
+        let [x, y, z] = world.entity(who).unwrap().position;
+        // The body lies ahead of his feet, on the ground; the line is a metre up.
+        let laid = sim.posture(who).and_then(|p| p.laid).expect("it lies");
+        assert!(
+            laid.up[1].abs() < 0.2,
+            "the box it lies in is no longer upright: sole to crown {:?}",
+            laid.up
+        );
+        println!(
+            "COUNT a fallen body: feet {x} {y} {z}; the middle of its sole {:?} from there, sole \
+             to crown {:?}, {:?} across, sole to crown, back to chest; the line is 1 m up",
+            laid.sole, laid.up, laid.size
+        );
+        let index = SpatialIndex::build(world);
+        let everywhere = index.standing_everywhere(world);
+        let (_, reach) = everywhere
+            .iter()
+            .find(|(id, _)| *id == who)
+            .expect("a character is found everywhere");
+        let (from, to) = ([x - 6.0, y + 1.0, z], [x + 6.0, y + 1.0, z]);
+        assert!(
+            reach.met_by(from, [1.0, 0.0, 0.0], 12.0),
+            "the box made beforehand for him says the line may meet him"
+        );
+        let (blocked, by, looked) = is_blocked(
+            world,
+            None,
+            &index,
+            from,
+            to,
+            &Between {
+                skip: &|_: EntityId| false,
+                everywhere: &everywhere,
+                last: None,
+            },
+        );
+        println!("COUNT is_blocked: {blocked} {by:?} {looked:?}");
+        assert_eq!(
+            (blocked, by),
+            (true, Some(who)),
+            "the line of today stops at him"
+        );
+        let standing = Standing {
+            index: &index,
+            everywhere: &everywhere,
+        };
+        let sight = line_of_sight_standing(world, None, Some(standing), from, to, |_| false)
+            .expect("the line is measured");
+        assert_eq!(
+            sight.blocked_by.map(|f| f.entity),
+            Some(Some(who)),
+            "and the line the reference casts"
+        );
     }
 }
