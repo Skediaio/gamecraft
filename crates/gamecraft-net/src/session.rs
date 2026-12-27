@@ -398,6 +398,11 @@ pub struct SeatStats {
     pub checks_matched: u64,
     /// Answers whose hash differed.
     pub checks_differed: u64,
+    /// Checks whose answer never came: a check is sent for the one before it that still waited
+    /// ([`SeatStats::checks_sent`], every `check_ticks`), and that one's answer was lost on the
+    /// way (2026-12-27: it was in no count, and nothing said the seat's interest was not
+    /// compared for it).
+    pub checks_unanswered: u64,
     /// Times every entity was sent whole again because checks in a row differed.
     pub repairs: u64,
     /// Events sent to the seat.
@@ -2290,8 +2295,12 @@ impl NetServer {
                 continue;
             }
             count(&mut seat.stats.events_sent, near.len() as u64);
-            if check.is_some() {
-                seat.check = check;
+            if let Some(check) = check {
+                // A check still waiting is replaced: its answer was lost, and it is counted.
+                if seat.check.is_some() {
+                    count(&mut seat.stats.checks_unanswered, 1);
+                }
+                seat.check = Some(check);
                 count(&mut seat.stats.checks_sent, 1);
             }
             let depth = seat.newest_input.map_or(0, |newest| {
@@ -3024,6 +3033,8 @@ impl NetServer {
                         "checks_sent": s.checks_sent,
                         "matched": s.checks_matched,
                         "differed": s.checks_differed,
+                        "waiting": u64::from(seat.check.is_some()),
+                        "unanswered": s.checks_unanswered,
                         "repairs": s.repairs,
                         "misses_in_a_row": seat.check_misses,
                     },

@@ -2516,3 +2516,67 @@ fn a_component_a_master_took_off_an_instance_reaches_the_clients_and_a_late_join
     let (ticks, _, _) = join_at(80, 0);
     assert!(ticks > 0, "the join took {ticks} ticks");
 }
+
+#[test]
+fn a_check_whose_answer_is_on_its_way_is_waiting_and_one_whose_answer_is_lost_is_counted() {
+    let (world, _, _) = world();
+    let mut host = Host::new(world.clone());
+    let config = SessionConfig {
+        check_ticks: 30,
+        ..session_config()
+    };
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    let mut peers = two_players(&mut host, &world, 3);
+    run(&mut host, &mut peers, 1..=29, |_, _, _| None);
+    // The check of tick 30 goes out; its answer needs the link's three ticks twice: until it
+    // comes the check waits, and the state says so.
+    run(&mut host, &mut peers, 30..=35, |_, _, _| None);
+    let state = host.net.state_json(35);
+    let interest = &state["seats"][0]["interest"];
+    eprintln!("WAITING: {interest}");
+    assert_eq!(interest["checks_sent"], json!(1), "{interest}");
+    assert_eq!(interest["matched"], json!(0), "{interest}");
+    assert_eq!(interest["waiting"], json!(1), "{interest}");
+    assert_eq!(interest["unanswered"], json!(0), "{interest}");
+    run(&mut host, &mut peers, 36..=36, |_, _, _| None);
+    let state = host.net.state_json(36);
+    let interest = &state["seats"][0]["interest"];
+    assert_eq!(interest["matched"], json!(1), "{interest}");
+    assert_eq!(interest["waiting"], json!(0), "{interest}");
+    run(&mut host, &mut peers, 37..=59, |_, _, _| None);
+    // The check of tick 60 loses its answer: every frame the seat sends up from 60 to 65 is
+    // lost, and the next check takes its place. Until 2026-12-27 nothing said so: it was in
+    // no count, and the seat's interest was never compared again for it.
+    let kept = std::mem::replace(
+        &mut peers[0].up,
+        Loopback::new(
+            Profile {
+                latency_ticks: 3,
+                jitter_ticks: 0,
+                loss_per_mille: 1000,
+                duplicate_per_mille: 0,
+            },
+            7,
+        ),
+    );
+    run(&mut host, &mut peers, 60..=65, |_, _, _| None);
+    peers[0].up = kept;
+    run(&mut host, &mut peers, 66..=100, |_, _, _| None);
+    let state = host.net.state_json(100);
+    let interest = &state["seats"][0]["interest"];
+    eprintln!("LOST: {interest}");
+    let sent = interest["checks_sent"].as_u64().unwrap();
+    let matched = interest["matched"].as_u64().unwrap();
+    let differed = interest["differed"].as_u64().unwrap();
+    let waiting = interest["waiting"].as_u64().unwrap();
+    let unanswered = interest["unanswered"].as_u64().unwrap();
+    assert_eq!(
+        unanswered, 1,
+        "{interest}: the check of tick 60 lost its answer"
+    );
+    assert_eq!(
+        sent,
+        matched + differed + waiting + unanswered,
+        "{interest}"
+    );
+}
