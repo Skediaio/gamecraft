@@ -43,6 +43,9 @@
 //!
 //! - [`identity`]: the engine's name a hello states, a world's fingerprint and a server's
 //!   address (`ws://HOST:PORT/`), read the same by the command line, the window and the page.
+//! - [`patience`]: how long a client waits for the answer to its hello and for the first
+//!   state of the world ([`Patience`]), counted in the ticks its host steps it, and the
+//!   sentence it ends with at its limit ([`ClientState::TimedOut`]).
 //! - [`echo`]: the round trip of a link, measured with echo packets (`rtt_ms`).
 //! - [`socket`] and [`serve`] (native only): WebSocket over TCP behind the [`Link`], and a
 //!   server bound on a socket that its host pumps around each tick ([`Serving`]), which
@@ -85,6 +88,7 @@ pub mod lagcomp;
 pub mod link;
 pub mod message;
 pub mod packet;
+pub mod patience;
 pub mod plan;
 pub mod predict;
 pub mod relay;
@@ -118,6 +122,9 @@ pub use knowledge::{Knowledge, KnowledgeIndex};
 pub use link::{Counters, Duplex, Link, LinkStats, Loopback, Profile};
 pub use message::{DocEdit, Message, Notice, ResidentCells, ScenarioState, SeatChange, SoilEdit};
 pub use packet::{InputPacket, Record, RecordBody, StatePacket};
+pub use patience::{
+    FIRST_STATE_PATIENCE_TICKS, HELLO_PATIENCE_TICKS, MAX_PATIENCE_TICKS, Patience,
+};
 pub use plan::Plan;
 pub use predict::{Exact, MAX_CATCH_UP_TICKS, PredictStats, Predictor, exact_states};
 #[cfg(not(target_arch = "wasm32"))]

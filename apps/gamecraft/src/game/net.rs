@@ -272,8 +272,9 @@ impl Net {
     }
 
     /// Where a join stands for the loading screen ([`crate::loading`]): connecting, seated
-    /// without the server's first state yet, or refused with why; `None` when the window is
-    /// not joining (joined and playing, or no session).
+    /// without the server's first state yet, or over with why (the server refused it, or the
+    /// client stopped waiting for it: nobody answered its hello, or no state came); `None`
+    /// when the window is not joining (joined and playing, or no session).
     pub(crate) fn joining(&self) -> Option<crate::loading::Joining> {
         match &*self.state.borrow() {
             State::Joined(joined) => match joined.client.state() {
@@ -286,6 +287,13 @@ impl Net {
                     "The session at {} refused this window: {}.",
                     joined.url,
                     joined.client.refusal().unwrap_or("it gave no reason")
+                ))),
+                ClientState::TimedOut => Some(crate::loading::Joining::Failed(format!(
+                    "The join did not end: {}.",
+                    joined
+                        .client
+                        .timeout()
+                        .unwrap_or("the client stopped waiting")
                 ))),
             },
             _ => None,
@@ -431,7 +439,10 @@ impl NetBackend for Net {
             role: Role::Player,
             token,
         };
-        let client = NetClient::new(hello, document.clone()).map_err(|e| e.to_string())?;
+        // The client's sentences, when it stops waiting for this server, name it.
+        let client = NetClient::new(hello, document.clone())
+            .map_err(|e| e.to_string())?
+            .at(url);
         let link = open_link(url).map_err(|e| e.to_string())?;
         let answer = json!({
             "role": "client",
@@ -667,6 +678,9 @@ struct Joined {
     /// The replies the server gave since the last frame, for the plan: they are the control
     /// channel's too.
     plan_replies: Vec<(u64, Result<Value, String>)>,
+    /// Whether the window told that its client stopped waiting for the server
+    /// ([`Game::net_read`]): once.
+    gave_up_told: bool,
 }
 
 impl Joined {
@@ -689,6 +703,7 @@ impl Joined {
             lines: Vec::new(),
             plan: None,
             plan_replies: Vec::new(),
+            gave_up_told: false,
         }
     }
 
@@ -1158,6 +1173,7 @@ fn client_state_name(state: ClientState) -> &'static str {
         ClientState::Connecting => "connecting",
         ClientState::Seated => "seated",
         ClientState::Refused => "refused",
+        ClientState::TimedOut => "timed out: the join is over and its screen says why",
     }
 }
 
@@ -1648,6 +1664,9 @@ impl Game {
             self.play_heard();
         }
         self.read_net_notices();
+        // The wait of the client is counted in its send, within the ticks above: a join that
+        // ended there is told in the frame it ended.
+        self.tell_gave_up();
         ran
     }
 
@@ -1709,6 +1728,29 @@ impl Game {
             && !self.return_to_seat(&why)
         {
             self.out_of_session(&why);
+        }
+    }
+
+    /// Tells, once, that the window's client stopped waiting for the server
+    /// (`gamecraft_net::ClientState::TimedOut`): the join is over but the connection is not,
+    /// so the window stays in the session and its screen says why with its Back
+    /// ([`Net::joining`]) until the player leaves it.
+    fn tell_gave_up(&mut self) {
+        let why = {
+            let mut state = self.net.state.borrow_mut();
+            let State::Joined(joined) = &mut *state else {
+                return;
+            };
+            if joined.client.state() != ClientState::TimedOut || joined.gave_up_told {
+                return;
+            }
+            joined.gave_up_told = true;
+            joined.client.timeout().map(str::to_string)
+        };
+        if let Some(why) = why {
+            self.told.push(format!(
+                "The join did not end: {why}; the screen stays until Back leaves the session"
+            ));
         }
     }
 

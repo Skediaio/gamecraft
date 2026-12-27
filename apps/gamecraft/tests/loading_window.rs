@@ -494,10 +494,11 @@ fn a_button_let_go_behind_the_loading_screen_does_not_stay_down() {
 }
 
 /// A join has a way out whatever the other side does. A server that took the connection and
-/// its handshake, and then said nothing, is never found out: the link's reader waits for ever
-/// and nothing clocks the hello. So the screen of a join would stand for ever, and since keys
-/// do nothing behind it, Escape is Back there, as it is on a loading that failed: the window
-/// leaves the session and the screen goes.
+/// its handshake, and then said nothing, used to be never found out: the link's reader
+/// waited for ever and nothing clocked the hello (since 2026-12-27 the client gives up at
+/// its patience, `gamecraft_net::Patience`, and the screen says why). Until then the screen
+/// of a join stood for ever, and since keys do nothing behind it, Escape is Back there, as
+/// it is on a loading that failed: the window leaves the session and the screen goes.
 #[test]
 fn a_join_nobody_answers_has_a_way_out() {
     let Some((_guard, device, queue)) = gpu() else {

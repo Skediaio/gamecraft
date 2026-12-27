@@ -54,6 +54,7 @@ use crate::packet::{
     TYPE_ECHO, TYPE_HELLO, TYPE_INPUT, TYPE_REFUSE, TYPE_SESSION, TYPE_STATE, TYPE_WELCOME,
     packet_type,
 };
+use crate::patience::Patience;
 use crate::predict::{Exact, exact_states};
 use crate::reliable::{Inbox, Outbox};
 use crate::replica::Replica;
@@ -3017,6 +3018,10 @@ pub enum ClientState {
     Seated,
     /// The server refused it ([`NetClient::refusal`] says why).
     Refused,
+    /// It stopped waiting: nobody answered its hello, or the server seated it and sent no
+    /// state of the world ([`NetClient::timeout`] says which, after how long, and what to
+    /// try). It ended: nothing goes out any more, and whatever comes is not its.
+    TimedOut,
 }
 
 /// What a client counted besides its replication.
@@ -3119,6 +3124,21 @@ pub struct NetClient {
     /// Where the host that runs this client shows its own character, ahead of the server's
     /// states: a window's prediction ([`NetClient::show_position`]).
     shown: Option<(EntityId, [f64; 3])>,
+    /// How long the client waits for the server's answers ([`Patience`]).
+    patience: Patience,
+    /// The address the client was told it joins ([`NetClient::at`]), for its sentences.
+    address: String,
+    /// The tick of the step a wait began at ([`NetClient::wait`]): of the hello, at the
+    /// client's first step; of the first state, at the step after the last that came of the
+    /// server. `None` before the first step.
+    wait_since: Option<u64>,
+    /// That something came of the server since the last step: the wait for the first state
+    /// starts afresh at the next.
+    progress: bool,
+    /// How many ticks the client had waited at its last step, while a wait was on.
+    waited_ticks: u64,
+    /// Why the client stopped waiting, once it did ([`NetClient::timeout`]).
+    timeout: Option<String>,
 }
 
 impl NetClient {
@@ -3159,8 +3179,49 @@ impl NetClient {
             echo_answers: Vec::new(),
             resident: None,
             shown: None,
+            patience: Patience::default(),
+            address: String::new(),
+            wait_since: None,
+            progress: false,
+            waited_ticks: 0,
+            timeout: None,
             stats: NetClientStats::default(),
         })
+    }
+
+    /// The client of the server at `address` (`ws://HOST:PORT/`): its sentences, when it
+    /// stops waiting for that server, name it ([`Patience::hello_timeout`]). A client that
+    /// was told no address names the server only. At most [`crate::patience::MAX_ADDRESS_BYTES`]
+    /// bytes go into a sentence.
+    pub fn at(mut self, address: &str) -> NetClient {
+        self.address = address.to_string();
+        self
+    }
+
+    /// The address the client was told it joins ([`NetClient::at`]); empty when none.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// How long the client waits for the server's answers.
+    pub fn patience(&self) -> Patience {
+        self.patience
+    }
+
+    /// How long the client waits for the server's answers from now on
+    /// ([`Patience`]). A limit outside its range is an error that names the field, and the
+    /// patience it had stands. A wait that is on goes on from where it was, under the new
+    /// limit.
+    pub fn set_patience(&mut self, patience: Patience) -> Result<(), NetError> {
+        patience.validate()?;
+        self.patience = patience;
+        Ok(())
+    }
+
+    /// Why the client stopped waiting for the server ([`ClientState::TimedOut`]): a sentence
+    /// that names the address, how long it waited and what to try. `None` while it did not.
+    pub fn timeout(&self) -> Option<&str> {
+        self.timeout.as_deref()
     }
 
     /// Says where the host shows the character `id` this client plays, as a window's
@@ -3367,13 +3428,56 @@ impl NetClient {
     }
 
     /// Takes a packet of the server. Any bytes whatever give `Ok` or an error, and an error
-    /// changes nothing but the counts of bad packets.
+    /// changes nothing but the counts of bad packets. While the first state of the world is
+    /// waited for, a packet that is read is the server living: the wait starts afresh at the
+    /// client's next step ([`NetClient::wait`]).
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), NetError> {
         let result = self.receive_inner(bytes);
-        if result.is_err() {
-            count(&mut self.stats.bad_packets, 1);
+        match result {
+            Ok(()) if self.waiting_for_state() => self.progress = true,
+            Err(_) => count(&mut self.stats.bad_packets, 1),
+            Ok(()) => {}
         }
         result
+    }
+
+    /// Whether the client is seated and the server's clock did not come yet: the wait for
+    /// the first state of the world is on.
+    fn waiting_for_state(&self) -> bool {
+        self.state == ClientState::Seated && self.clock.is_none()
+    }
+
+    /// The client's host stepped it to tick `now`: counts the wait that is on, and ends it
+    /// at its limit. A wait begins at the client's first step; the wait for the first state
+    /// begins anew at the first step after anything came of the server ([`NetClient::receive`]).
+    /// At its limit the client is [`ClientState::TimedOut`] and says why
+    /// ([`NetClient::timeout`]); from then on this counts nothing.
+    fn wait(&mut self, now: u64) {
+        let limit = match self.state {
+            ClientState::Connecting => self.patience.hello_ticks,
+            ClientState::Seated if self.clock.is_none() => self.patience.first_state_ticks,
+            ClientState::Seated | ClientState::Refused | ClientState::TimedOut => {
+                self.progress = false;
+                return;
+            }
+        };
+        if self.progress {
+            self.wait_since = Some(now);
+            self.progress = false;
+        }
+        let since = *self.wait_since.get_or_insert(now);
+        let waited = now.saturating_sub(since);
+        self.waited_ticks = waited;
+        if waited < limit {
+            return;
+        }
+        self.state = ClientState::TimedOut;
+        self.timeout = Some(match self.welcome.as_ref() {
+            None => self.patience.hello_timeout(&self.address, waited),
+            Some(welcome) => self
+                .patience
+                .first_state_timeout(&self.address, welcome.seat, waited),
+        });
     }
 
     fn receive_inner(&mut self, bytes: &[u8]) -> Result<(), NetError> {
@@ -3384,13 +3488,17 @@ impl NetClient {
                     self.state = ClientState::Seated;
                     self.hello.token = welcome.token;
                     self.welcome = Some(welcome);
+                    // The welcome is the server's first answer: the wait for its first
+                    // state begins at the next step.
+                    self.progress = true;
                 }
                 Ok(())
             }
             TYPE_REFUSE => {
                 let refusal = Refusal::decode(bytes)?;
-                // A refusal while seated is the host sending the seat away (`net.kick`).
-                if self.state != ClientState::Refused {
+                // A refusal while seated is the host sending the seat away (`net.kick`). A
+                // client that stopped waiting is ended: nothing is its any more.
+                if matches!(self.state, ClientState::Connecting | ClientState::Seated) {
                     self.state = ClientState::Refused;
                     self.refusal = Some(refusal.reason);
                 }
@@ -3745,7 +3853,9 @@ impl NetClient {
     /// `sim.input` without the entity) with those not yet acknowledged; without, an
     /// acknowledgement every [`ACK_EVERY_TICKS`]; and the reliable channel's units when some
     /// are due. Inputs are one a tick: an input whose tick does not follow the last one starts
-    /// the repeats afresh.
+    /// the repeats afresh. The step counts the client's wait for the server and ends it at
+    /// its limit ([`NetClient::wait`]): a client that stopped waiting, or that the server
+    /// refused, sends nothing more.
     pub fn send(
         &mut self,
         now: u64,
@@ -3753,6 +3863,7 @@ impl NetClient {
     ) -> Result<Vec<Vec<u8>>, NetError> {
         let mut out = Vec::new();
         self.now = now;
+        self.wait(now);
         // An answer that came between two of this client's frames is measured at `now`.
         self.echo.sending(now);
         // The echoes the server sent, answered as they came.
@@ -3768,7 +3879,7 @@ impl NetClient {
                 }
                 return Ok(out);
             }
-            ClientState::Refused => return Ok(out),
+            ClientState::Refused | ClientState::TimedOut => return Ok(out),
             ClientState::Seated => {}
         }
         if let Some(echo) = self.echo.request(now) {
@@ -3839,17 +3950,29 @@ impl NetClient {
     }
 
     /// Everything the client knows of its session, as JSON: what `net.state` answers on a
-    /// client (AGENTS.md rule 4).
+    /// client (AGENTS.md rule 4). `waited_ticks` is how long it waited at its last step while
+    /// a wait was on or ended ([`Patience`]), `null` once the server's clock came; `timeout`
+    /// is why it stopped waiting.
     pub fn state_json(&self) -> Value {
         let r = self.replication.stats();
+        let waiting = matches!(self.state, ClientState::Connecting | ClientState::TimedOut)
+            || self.waiting_for_state();
         json!({
             "role": "client",
             "state": match self.state {
                 ClientState::Connecting => "connecting",
                 ClientState::Seated => "seated",
                 ClientState::Refused => "refused",
+                ClientState::TimedOut => "timed_out",
             },
             "refusal": self.refusal,
+            "timeout": self.timeout,
+            "waited_ticks": if waiting { json!(self.waited_ticks) } else { Value::Null },
+            "patience": {
+                "hello_ticks": self.patience.hello_ticks,
+                "first_state_ticks": self.patience.first_state_ticks,
+            },
+            "address": self.address,
             "seat": self.welcome.as_ref().map(|w| w.seat),
             "seat_role": self.welcome.as_ref().map(|w| w.role.name()),
             "role_changes": self.stats.role_changes,

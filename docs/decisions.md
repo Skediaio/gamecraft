@@ -229,7 +229,8 @@ is an answer), rule 11 (an oracle that is not argued).
   (`crates/gamecraft-net/src/socket.rs`, `read_connection`), and nothing clocks the hello or the
   server's first state (`apps/gamecraft/src/game/net.rs`, `Net::joining`). With every key nobody's
   behind the screen, the window could never leave such a session. An opening and a start keep no
-  Back.
+  Back. (A limit on both waits was added on 2026-12-27: `design/networking.md`, *As built: a
+  client stops waiting*.)
 
 Why: the repair above that held the keys behind a start's screen covered a start only. A game that
 opened, a world a menu's row loaded behind the same screen, let a click through to the menu under

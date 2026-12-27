@@ -613,8 +613,9 @@ pub fn join(raw: &[String]) -> Res {
         role,
         token: 0,
     };
-    let mut client =
-        NetClient::new(hello, document).map_err(|e| CliError::Failed(e.to_string()))?;
+    let mut client = NetClient::new(hello, document)
+        .map_err(|e| CliError::Failed(e.to_string()))?
+        .at(url);
     let mut link = SocketLink::connect(url, u64::from(std::process::id()))
         .map_err(|e| CliError::Failed(e.to_string()))?;
     let started = Instant::now();
@@ -1118,7 +1119,7 @@ impl Seat {
             role,
             token,
         };
-        let client = NetClient::new(hello, document.clone())?;
+        let client = NetClient::new(hello, document.clone())?.at(url);
         let link = SocketLink::connect(url, u64::from(std::process::id()))?;
         Ok(Seat {
             linked: Some(Linked { client, link }),
@@ -1148,8 +1149,8 @@ impl Seat {
     }
 
     /// One tick `now`: what came is read and what is due goes out. `false` when the session
-    /// is over, the server having refused the seat or the connection having ended
-    /// ([`Seat::ended`]).
+    /// is over: the server refused the seat, the client stopped waiting for it
+    /// ([`NetClient::timeout`]), or the connection ended ([`Seat::ended`]).
     pub fn pump(&mut self, now: u64) -> bool {
         let Some(linked) = &mut self.linked else {
             return false;
@@ -1174,22 +1175,30 @@ impl Seat {
                 }
             }
         }
-        !(linked.link.closed() || linked.client.state() == ClientState::Refused)
+        !matches!(
+            linked.client.state(),
+            ClientState::Refused | ClientState::TimedOut
+        ) && !linked.link.closed()
     }
 
-    /// Why the session is over, when the server ended it.
+    /// Why the session is over, when the server ended it or the client stopped waiting for
+    /// it.
     pub fn ended(&self) -> Option<String> {
         let linked = self.linked.as_ref()?;
-        if linked.client.state() == ClientState::Refused {
-            return Some(format!(
+        match linked.client.state() {
+            ClientState::Refused => Some(format!(
                 "the server refused this seat: {}",
                 linked.client.refusal().unwrap_or("no reason given")
-            ));
+            )),
+            ClientState::TimedOut => Some(format!(
+                "this seat stopped waiting: {}",
+                linked.client.timeout().unwrap_or("no reason given")
+            )),
+            ClientState::Connecting | ClientState::Seated => linked
+                .link
+                .closed()
+                .then(|| "the connection to the server was lost".to_string()),
         }
-        linked
-            .link
-            .closed()
-            .then(|| "the connection to the server was lost".to_string())
     }
 
     /// Leaves: the connection is closed and the seat's token kept for a return.
@@ -1352,6 +1361,9 @@ impl Remote for SeatHandle {
                     ClientState::Connecting => "connecting",
                     ClientState::Seated => "seated",
                     ClientState::Refused => "refused",
+                    ClientState::TimedOut =>
+                        "timed out: the session is over (net.state says \
+                                              after how long, and what to try)",
                 }
             ));
         }
