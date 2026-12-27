@@ -371,3 +371,66 @@ fn a_server_is_joined_from_mcp_and_served_from_serve() {
         assert!(help.out.contains(word), "`{word}` missing from mcp --help");
     }
 }
+
+/// A seat's loop counts ticks of time, not turns (2026-12-27). With standard input closed the
+/// loop used to spin: `recv_timeout` returned Disconnected at once, and six hundred turns
+/// passed in under a second, so a join whose server had not answered yet ended as "stopped
+/// waiting" long before its ten seconds. And a line an agent sent took its tick early, so an
+/// agent that talks a lot while its seat still connects cut its own join short. The server
+/// here listens and says nothing: the hello's limit is the only end.
+#[test]
+fn a_seat_whose_input_closed_or_that_hears_many_lines_waits_its_whole_ten_seconds() {
+    let temp = Temp::new("net-mcp-patience");
+    let file = temp.write("arena.gamecraft", &world("arena"));
+    let silent = gamecraft_net::Listener::bind("127.0.0.1:0").expect("a listener");
+    let url = silent.url();
+    // Input closed from the start: the seat hears SEATED_WITHIN_S (five seconds) whether the
+    // server takes it, then leaves well (an agent that closed its input is gone). Before the
+    // repair the loop spun, and those five seconds were a fraction of one.
+    let started = Instant::now();
+    let ran = run(&["mcp", "--net", &url, "--file", file.to_str().unwrap()]);
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        (4.5..7.0).contains(&seconds),
+        "a seat whose input closed hears five seconds of time, and left after {seconds:.1} s: {}",
+        ran.err
+    );
+    // Many lines while the seat still connects: none takes a tick, and the seat outlives
+    // them all, to the same limit. Every answer is read as it comes, so no pipe fills.
+    let mut seat = Server::spawn(
+        "mcp",
+        &["--net", &url, "--file", file.to_str().unwrap()],
+        &temp.0,
+        Stdio::piped(),
+    );
+    let started = Instant::now();
+    for id in 0..700u64 {
+        let reply = seat.raw(&line(
+            id,
+            "engine.commands",
+            json!({"filter": "net.", "brief": true}),
+        ));
+        assert_eq!(reply["id"], id, "{reply}");
+    }
+    let talked = started.elapsed().as_secs_f64();
+    assert!(talked < 9.5, "the lines went in {talked:.1} s: {talked}");
+    // A while later the seat is still waiting, not cut off by the lines it answered, and
+    // it ends by its limit alone (input stays open).
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        seat.running(),
+        "seven hundred lines took no tick: the seat still connects"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while seat.running() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    assert!(!seat.running(), "the seat never ended: {seconds:.1} s");
+    assert!(
+        seconds >= 9.5,
+        "the seat ended after {seconds:.1} s: its limit is ten seconds of time"
+    );
+    seat.kill();
+}

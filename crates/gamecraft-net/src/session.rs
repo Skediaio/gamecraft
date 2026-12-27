@@ -3498,9 +3498,17 @@ impl NetClient {
             TYPE_REFUSE => {
                 let refusal = Refusal::decode(bytes)?;
                 // A refusal while seated is the host sending the seat away (`net.kick`). A
-                // client that stopped waiting is ended: nothing is its any more.
-                if matches!(self.state, ClientState::Connecting | ClientState::Seated) {
+                // client that stopped waiting takes it too: the server is there and says why
+                // it will not have this seat, which is a better answer than that nobody came
+                // (under a heavy load the answer is late, and a seat that opened another
+                // world ended as "stopped waiting" without the reason; 2026-12-27). What it
+                // ignores after its wait is everything else.
+                if matches!(
+                    self.state,
+                    ClientState::Connecting | ClientState::Seated | ClientState::TimedOut
+                ) {
                     self.state = ClientState::Refused;
+                    self.timeout = None;
                     self.refusal = Some(refusal.reason);
                 }
                 Ok(())

@@ -21,7 +21,7 @@ use gamecraft_engine::Session;
 use gamecraft_net::reliable::Outbox;
 use gamecraft_net::{
     ClientId, ClientState, Event, Hello, Link, Loopback, Message, NetClient, NetError, NetServer,
-    Patience, Profile, Role, ServerConfig, SessionConfig, SessionPacket, Welcome, capture,
+    Patience, Profile, Refusal, Role, ServerConfig, SessionConfig, SessionPacket, Welcome, capture,
 };
 use gamecraft_world::{
     Character, Component, Entity, EntityDraft, EntityId, Terrain, TerrainSource, World,
@@ -710,4 +710,41 @@ fn a_host_that_answers_echoes_only_ends_at_the_limit() {
         Some(100),
         "an empty session packet is not progress"
     );
+}
+
+/// A refusal that comes after the client stopped waiting is still the server's answer, and a
+/// better one than "nobody answered": the server is there and says why it will not have this
+/// seat. Until 2026-12-27 a client that timed out ignored everything, and under a heavy load
+/// (the server slow to answer) a seat that opened another world ended with "stopped waiting"
+/// instead of the refusal and its reason (the command line's `net_mcp` test, review 1).
+#[test]
+fn a_refusal_after_the_wait_ended_still_refuses_with_its_reason() {
+    let (world, _) = world(0);
+    let mut side = Side::new(
+        1,
+        NetClient::new(hello("ana", 0), world).unwrap(),
+        clean(),
+        1,
+    );
+    side.client.set_patience(patience(50, 100)).unwrap();
+    for now in 0..=60u64 {
+        side.step(now);
+    }
+    assert_eq!(
+        side.client.state(),
+        ClientState::TimedOut,
+        "nobody answered"
+    );
+    // The server's answer comes late: it refuses the fingerprint.
+    let refusal = Refusal {
+        reason: "the server's project has the fingerprint 0000000000000001 and this client's \
+                 is 0000000000000002: open the server's world"
+            .to_string(),
+    };
+    side.client.receive(&refusal.encode()).unwrap();
+    assert_eq!(side.client.state(), ClientState::Refused);
+    assert_eq!(side.client.refusal(), Some(refusal.reason.as_str()));
+    // And it sends nothing more, as a refused client does not.
+    let frames = side.client.send(1000, None).unwrap_or_default();
+    assert!(frames.is_empty(), "{frames:?}");
 }
