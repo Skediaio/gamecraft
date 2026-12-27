@@ -15597,7 +15597,7 @@ of one colour round a bend, rays out of a round end). Decisions:
 Why: rule 4 (what is hidden is a bug: the stripes hid the image), rule 18 (the triangles are
 counted), rule 2 (nothing of it is stored).
 
-### 2026-12-27: Lying in the first person, the head lifts on its neck and the elbows rest on the ground
+### 2026-12-27: Lying in the first person, the head lifts on its neck, the elbows rest on the ground and the upper body is left out
 
 Lying behind a rifle, the support forearm crossed the lower view as a straight plank: the
 support hand 0.09–0.24 m short of the handguard, the arm 11 % of an aimed picture and 15 % at
@@ -15628,13 +15628,27 @@ an arm of 0.55 m does not reach 0.82 m.
   (`Game::elbow_ground`), one per picture in the CLI, none when nobody lies. The renderer
   never queries the simulation itself, as for the feet. `ground_pole`'s most downward way
   square to the reach was not of unit length and gave a wrong pole; it is `(dir * dir.y - Y)`.
-- **Three views are not mended, and the page says why**: a slope that rises ahead of the body
+- **The upper body is left out with the head** (review 1, 2026-12-27): the armour's carrier
+  stood 5–12 % in the picture with its surface 4 cm from the eye, and nothing measured it (the
+  tests counted skin and the support arm; what the body wears is neither). A lying eye hangs
+  over the shoulders' breadth, where a standing one is over the chest, and no turn of a
+  shoulder brings the chest from under it: the first person leaves the spine from the hips up
+  to the chest and the clavicles out with the head and the neck (`Skeleton::lying_hidden`),
+  with what is worn on them. The arms from the shoulder on stay, the legs stay, the shadow
+  keeps the whole body, the third person sees all. From half of lying on (`LYING_HIDDEN_FROM`),
+  once: the set is one thing or another, and it changes where the chest is furthest from the
+  view (the stills of 4, 5 and 6 tenths down differ in 0.000 % of their pixels strongly). Two
+  ways were weighed by numbers: this one, and turning the body back about its eye against a
+  lean. The turn was built and measured: it moved the shoulders from under the eye but put
+  the support arm across the view again (10–15 %, the elbow 15–20 cm off the ground), since
+  the arms are solved after it; it is gone. With the spine hidden the nearest drawn surface
+  is 7.4 cm through every change of stance, and `weapon_hold`'s rule counts the body as its
+  first person draws it (its text says so; its number stays 7 cm).
+- **Two views are not mended, and the page says why**: a slope that rises ahead of the body
   (the simulation lays a lying body level, so the elbow rests on higher ground and the forearm
-  rises over the middle), a look 40 degrees down (the view is turned to the ground at the
-  shooter's side; a shoulder at the eye's height is over its middle), and leaning on the
-  support arm's side (the own skin 4 cm from the eye where 7 are kept: a clavicle's turn
-  brings that shoulder round the eye, not from under it). The window round the sight is free
-  in the first two.
+  rises over the middle), and a look 40 degrees down (the view is turned to the ground at the
+  shooter's side; a shoulder at the eye's height is over its middle). The window round the
+  sight is free in both.
 - **The third person keeps the clip's body**: only a view through the eyes has an eye to set
   the shoulders under; its prone clips stay as they are, and `held-weapon.md`'s *Open* says so.
 
