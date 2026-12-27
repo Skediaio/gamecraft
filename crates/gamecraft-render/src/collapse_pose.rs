@@ -231,6 +231,16 @@ impl Fall {
         self.since_tick as f64 * gamecraft_sim::DT
     }
 
+    /// The same fall begun at `since_tick` on the clock the picture shows
+    /// (`docs/design/networking.md`, *In a shared game*): everything else is the record's. A
+    /// host that shows a server's world keeps its own clock, ahead of the server's by the
+    /// round trip when it predicts or behind it by the interpolation when it shows the
+    /// others, so the tick the body went down in is not the server's on that clock: the host
+    /// says which it is, and the fall plays where the server had it play.
+    pub fn begun_at(self, since_tick: u64) -> Fall {
+        Fall { since_tick, ..self }
+    }
+
     /// How far the fall is at `time_s`, 0 to 1: the simulation's own measure of it, the ticks
     /// since it began over the length of its swing. A time that is not a number is the end.
     pub fn share(&self, time_s: f64) -> f32 {
@@ -2644,5 +2654,93 @@ mod tests {
             !stirs(&skeleton, &mut drawn.clone(), Vec3::NAN, EntityId(5), top),
             "a sky that is not one"
         );
+    }
+
+    /// A fall retimed onto another clock plays there as it did on its own: at the clock's
+    /// `t + shift` the pose is the original's at `t`, for the engine's own fall and for a clip,
+    /// and before the shift the body stands as it did when it went down.
+    #[test]
+    fn a_fall_begun_at_another_tick_plays_there_as_it_did_on_its_own_clock() {
+        let skeleton = mannequin();
+        let rig = &skeleton.rig;
+        let shift = 37_u64;
+        // The engine's own fall.
+        let own = fall(180.0, LiesOn::Supine);
+        let moved = own.begun_at(own.since_tick + shift);
+        assert_eq!(moved.since_tick, own.since_tick + shift);
+        for share in [0.0, 0.25, 0.5, 0.75, 1.0, 1.4] {
+            let t = own.since_s() + f64::from(share * own.down_s);
+            let (points, _, _) = own_joints(&skeleton, &own, &standing(), EntityId(1), share);
+            let placed = of_own(
+                &skeleton,
+                &moved,
+                &skeleton.stance(
+                    &stance_of(&skeleton, &rig.rest),
+                    &crate::pose::Motion::default(),
+                ),
+                &standing(),
+                EntityId(1),
+                t + (shift as f64) * gamecraft_sim::DT,
+            )
+            .expect("posed");
+            let again = joints_in(&skeleton, &rig.space(&placed.pose.locals), placed.fit);
+            for (a, b) in points.iter().zip(&again) {
+                for (x, y) in a.to_array().into_iter().zip(b.to_array()) {
+                    near(x, y, &format!("the own fall at {share}"));
+                }
+            }
+        }
+        // On the moved clock, before the tick it went down in, nothing has given way.
+        let standing_pose = of_own(
+            &skeleton,
+            &moved,
+            &skeleton.stance(
+                &stance_of(&skeleton, &rig.rest),
+                &crate::pose::Motion::default(),
+            ),
+            &standing(),
+            EntityId(1),
+            moved.since_s() - 1.0,
+        )
+        .expect("posed");
+        assert_eq!(
+            standing_pose.pose.locals, rig.rest,
+            "the body stands until the fall begins on this clock"
+        );
+        // A clip of the pack.
+        let clip = back_fall(&skeleton, [0.05, 0.12, 0.9]);
+        let mut f = fall(180.0, LiesOn::Supine);
+        f.own = false;
+        let measured = measure(
+            &skeleton,
+            &rig.space(&Pose::from_clip(rig, &clip, 1.0).locals),
+            1.0,
+        )
+        .expect("measured");
+        f.size = Vec3::from_array(measured.size);
+        let moved = f.begun_at(f.since_tick + shift);
+        let time = f.since_s() + 0.3;
+        let here = of_clip(&skeleton, &f, &standing(), &clip, time, 1.0).expect("posed");
+        let there = of_clip(
+            &skeleton,
+            &moved,
+            &standing(),
+            &clip,
+            time + (shift as f64) * gamecraft_sim::DT,
+            1.0,
+        )
+        .expect("posed");
+        assert_eq!(
+            here.pose, there.pose,
+            "the clip at the same moment of the fall"
+        );
+        for (a, b) in here
+            .fit
+            .to_cols_array()
+            .iter()
+            .zip(there.fit.to_cols_array())
+        {
+            near(*a, b, "the same frame");
+        }
     }
 }
