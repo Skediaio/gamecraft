@@ -19,14 +19,29 @@ developer as a recommendation.
 - **Keyboard and mouse are one device for this**, the pad the other (`Input::same_hands`): a
   player has both hands on them, and `fire` on MouseLeft picked to a key must not stay on the
   mouse. The wheel belongs to the keyboard and the mouse.
-- **On an axis, held or relative, a pick replaces only the keys of its own side.** A pick names
-  an action, never a key (`Target` is an element and a row), so it can only take the side the
-  row names first: the scale of the action's first binding on its own hands (W is +1, and the
-  first). So a key picked for walking forward takes W's place and leaves S, one picked for the
-  pace (`pace_adjust`, the wheel's two notches) takes the up notch's place and leaves the down
-  one, and the pad's sticks stand. *Why not the other way round*: a player who gives "Walk
-  forward" another key means the forward key; taking backward away is the worst of it, as the
-  brief said, and the walking row shows both keys as one.
+- **On an axis a pick replaces what is of its own shape, and a key takes the "on" side.** A
+  pick names an action, never a key (`Target` is an element and a row), so a binding that names
+  no scale takes +1 (forward, right, up), whatever the row's first key is, so that it means the
+  same before and after a swap. A key replaces the keys of that side on its own hands (W picked
+  away leaves S), a stick or the mouse's motion, which give both sides, are never replaced by a
+  key (a pad button picked for walking is added beside the left stick: backward on the pad
+  stays; a key picked for the look leaves the mouse's motion: the player can still turn), and a
+  stick picked replaces the stick of its hands. *Why not the other way round*: taking backward
+  or the turn away is the worst of it, as the brief said. The first cut let a key take the
+  stick (its scale is +1, "of that side"), and the review caught it.
+- **A key of the axis's other side, picked, swaps the two.** S picked for walking forward (it
+  was -1) becomes +1 and W becomes -1, each in its place: the character walks, forward with S
+  and backward with W. *Why*: my first cut gave S +1 and left S -1 standing too, one key on
+  both sides, which cancel: the character did not walk at all, and no clash is asked, for it is
+  the same action. The same for the wheel's two notches of the pace.
+- **A trigger or a scale the picked binding names wins.** `{"input": "KeyV", "trigger": "press"}`
+  picked on a toggle gives a press; `{"input": "KeyG", "scale": -1}` picked for walking is the
+  backward key. The pick keeps what the action had only where the binding names nothing. My
+  first cut overwrote both, and had removed the function that told the two apart; it is back as
+  `Binding::names(value, field)`.
+- **The invariant**: after any pick, every side an axis had still has an input on the same
+  hands. A test walks it over every action and keys that include the action's own, on the
+  list's road and the command's, and the same in the engine over the resolver.
 - **Two keys on one device are both replaced** (`interact` on E and F): they are that device's,
   and a player who gives Interact a key means one key. Nothing in the code or the tests spoke
   against the rule.

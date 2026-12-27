@@ -640,8 +640,9 @@ keyboard and on the pad alike, and the row shows `V` just as bare. Before, the p
 action a plain press, a hold, where it was a toggle (`design/controls.md`, *A pick keeps the
 way*). **A key picked for one device leaves the other alone** (2026-12-27): the list sends
 `replace: "device"`, so the other device's key stands where it was on the row, and on a walking
-axis the other side keeps its key (W picked away leaves S; `design/controls.md`, *A pick keeps
-the other device's keys*). Before, each pick threw them away.
+axis the other side keeps its key (W picked away leaves S), the stick stands beside a picked
+button, and S picked for forward swaps with W (`design/controls.md`, *A pick keeps the other
+device's keys*). Before, each pick threw them away.
 
 **A key another action has is asked about** (2026-12-24; before, it was refused). A pair can be
 meant, so it is not forbidden, and it is never made unseen. When a press of the chosen key would

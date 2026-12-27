@@ -438,11 +438,20 @@ replaces the bindings of the picked key's own hands, and every binding of the ot
 to the letter and in its place: who picks V for a crouch that was on C and on the pad's north
 button has V and the north button; who then picks the pad's Mode button has V and Mode. The
 picked key takes the place of the first binding it replaced, so the row keeps its order, and
-picking the key an action has already leaves the row as it was. On an axis, held or relative, a
-pick replaces only the keys of its own side and takes that side's scale: a key picked for walking
-forward takes W's place and leaves S, and one picked for the pace takes the up notch's place and
-leaves the down one; the pad's sticks stand. Two keys on one device (`interact` on E and F) are
-both replaced, as a player who gives Interact one key means. **The command keeps its words**:
+picking the key an action has already leaves the row as it was. Two keys on one device
+(`interact` on E and F) are both replaced, as a player who gives Interact one key means. A
+trigger or a scale the binding names wins; one it does not name is kept from the action.
+
+**On an axis a pick replaces what is of its own shape** (held or relative). An input that gives
+one side (a key, a button, a wheel notch) and one that gives both (a stick, the mouse's motion)
+do not replace each other: a pad button picked for walking is added beside the left stick, and
+the stick stands, so backward on the pad stays; a key picked for the look is added beside the
+mouse's motion, and the player can still turn. A stick picked replaces the stick of its hands
+and leaves the keys. A key takes the axis's "on" side (+1) when the binding names no scale, and
+replaces the keys of that side on its own hands: W picked away leaves S. **A key of the other
+side, picked, swaps the two**: S picked for walking forward becomes +1 and W becomes -1, each
+in its place, so no side is ever left without a key and the character walks. So after any pick
+every side an axis had still has an input on the same hands. **The command keeps its words**:
 `replace: true` is still the action's *only* binding, on every device, as written; the list sends
 `replace: "device"` for a pick, and both end in the same place (`ActionMap::pick`), so a command
 and the list cannot drift apart.
