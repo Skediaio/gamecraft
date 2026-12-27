@@ -57,19 +57,31 @@ const UP: f64 = 0.2;
 const ID_SIZE: [u32; 2] = [640, 360];
 /// The most of the picture the torso and what it wears may take, lying: a hundredth.
 const TORSO_MOST: f32 = 0.01;
+/// The most of the picture the support arm may take **above the wrist**: the forearm comes
+/// from under the hand, never from over it (review 2: at 40 down it ended beside the
+/// handguard as a bare point, 3.7–4.6 % of the picture over the wrist). A quarter of a
+/// percent: the arm's breadth where it meets the hand.
+const ARM_OVER_WRIST_MOST: f32 = 0.0025;
 /// The moments that get a still in their own colours, and those that get one from the side.
-const STILLS: [&str; 11] = [
+const STILLS: [&str; 18] = [
     "aimed, level, 4 tenths down",
     "aimed, level, 5 tenths down",
     "aimed, level, 6 tenths down",
     "aimed, level",
+    "aimed, 10 down",
     "aimed, 20 down",
+    "aimed, 30 down",
     "aimed, 40 down",
     "aimed, 15 up",
     "hip, level",
+    "hip, 10 down",
     "hip, 20 down",
+    "hip, 30 down",
+    "hip, 40 down",
     "aimed, level, flat",
     "aimed, level, slope down",
+    "aimed, level, leaning left",
+    "aimed, level, leaning right",
 ];
 const SIDES: [&str; 4] = [
     "aimed, level",
@@ -144,6 +156,9 @@ struct Moment {
     slope_deg: f64,
     length: f64,
     reload: Option<f64>,
+    /// The body holds no weapon: nothing is held, and the first person is still a lying
+    /// body's, with its armour.
+    unarmed: bool,
 }
 
 impl Moment {
@@ -158,6 +173,7 @@ impl Moment {
             slope_deg: 0.0,
             length: 1.0,
             reload: None,
+            unarmed: false,
         }
     }
 
@@ -172,7 +188,7 @@ fn moments() -> Vec<Moment> {
     let mut out = Vec::new();
     for aiming in [false, true] {
         let how = if aiming { "aimed" } else { "hip" };
-        for pitch in [15.0, 0.0, -10.0, -20.0, -40.0] {
+        for pitch in [15.0, 0.0, -10.0, -20.0, -25.0, -30.0, -35.0, -40.0] {
             let look = match pitch {
                 p if p > 0.0 => format!("{p} up"),
                 0.0 => "level".into(),
@@ -251,6 +267,8 @@ struct Lying {
     sockets: BTreeMap<String, BTreeMap<String, gamecraft_world::Socket>>,
     /// The entity's position.
     at: [f64; 3],
+    /// What the body holds: `None` for a body without a weapon.
+    holds: Option<Held>,
 }
 
 fn lying(m: &Moment, weapon: &[u8]) -> Lying {
@@ -285,6 +303,8 @@ fn lying(m: &Moment, weapon: &[u8]) -> Lying {
     ]);
     world.set_model_sockets(sockets.clone());
     world.set_model_holds(held);
+    // An unarmed body carries no weapon and holds nothing: there is no hold to report.
+    let holds = (!m.unarmed).then(|| Held::settled(m.aiming).lying(1.0));
     let posture = Posture {
         upright: m.upright,
         ..Posture::default()
@@ -294,21 +314,25 @@ fn lying(m: &Moment, weapon: &[u8]) -> Lying {
     let at = [0.0, y, 0.0];
     let mut model = Model::of(BODY);
     model.wears = dressed();
+    // An unarmed body carries no weapon: it has no `Weapons` at all, so nothing is held.
+    let mut components = vec![
+        Component::Character(Character {
+            eye_height_m: 1.65,
+            ..Character::default()
+        }),
+        Component::Model(model),
+    ];
+    if !m.unarmed {
+        components.push(Component::Weapons(Weapons {
+            slots: vec![slot()],
+            active: 0,
+        }));
+    }
     let id = world
         .add_entity(EntityDraft {
             name: "Soldier".into(),
             position: at,
-            components: vec![
-                Component::Character(Character {
-                    eye_height_m: 1.65,
-                    ..Character::default()
-                }),
-                Component::Model(model),
-                Component::Weapons(Weapons {
-                    slots: vec![slot()],
-                    active: 0,
-                }),
-            ],
+            components,
             ..EntityDraft::default()
         })
         .unwrap();
@@ -318,6 +342,7 @@ fn lying(m: &Moment, weapon: &[u8]) -> Lying {
         id,
         sockets,
         at,
+        holds,
     }
 }
 
@@ -343,8 +368,8 @@ impl Lying {
         }
     }
 
-    fn held(&self, m: &Moment) -> Held {
-        Held::settled(m.aiming).lying(1.0).reloading(m.reload)
+    fn held(&self, m: &Moment) -> Option<Held> {
+        self.holds.map(|held| held.reloading(m.reload))
     }
 
     /// The camera at the simulation's eye, looking `pitch_deg`.
@@ -415,7 +440,7 @@ fn through_the_eyes(r: &mut WorldRenderer, s: &Lying, m: &Moment, size: [u32; 2]
     let camera = s.camera(m);
     r.set_followed_character(Some(s.id));
     r.set_hidden_character(Some(s.id));
-    r.set_held(Some(s.held(m)));
+    r.set_held(s.held(m));
     r.set_bodies(BTreeMap::from([(s.id, s.motion(m))]));
     sync(r, s);
     let mut t = 0.0;
@@ -572,6 +597,13 @@ struct Seen {
     /// How many rows of the picture above its middle the arm reaches away from the sides it
     /// comes in at ([`EDGE_PX`]): 0 none.
     rows_over: usize,
+    /// The support arm's pixels above the wrist, as a share of the picture, and the wrist's
+    /// and the elbow's row in the picture: the forearm comes from under the hand, or over it.
+    arm_over_wrist: f32,
+    wrist_elbow_rows: [i64; 2],
+    /// The angle of the forearm over the horizon in the picture, degrees: the way from the
+    /// elbow to the wrist. Positive, the forearm rises to the hand from under it.
+    forearm_rise_deg: f64,
     hands: [f32; 2],
     reached: bool,
 }
@@ -602,6 +634,37 @@ fn see(adapter: &Adapter, m: &Moment) -> Seen {
     let n = counted(&p);
     let window = kinds_in(&p, sight.0, sight.1, (32.0 * scale).round() as i64);
     let rows_over = rows_over(&p);
+    // The wrist and the elbow in the picture, and the arm above the wrist.
+    let wrist_px = ids
+        .support_wrist(s.id)
+        .and_then(|at| pixel_of(&camera, at.to_array().map(f64::from), ID_SIZE));
+    let elbow_px = ids
+        .support_elbow(s.id)
+        .and_then(|at| pixel_of(&camera, at.to_array().map(f64::from), ID_SIZE));
+    let wrist_row = wrist_px.map_or(i64::MIN, |w| w.1);
+    let elbow_row = elbow_px.map_or(i64::MIN, |w| w.1);
+    // The forearm's rise in the picture: the angle of the way from the elbow to the wrist
+    // over the horizon (the wrist's row is the smaller: it is drawn higher). From under the
+    // hand is a rise; from beside it, none.
+    let forearm_rise_deg = match (wrist_px, elbow_px) {
+        (Some(w), Some(e)) => {
+            let (across, up) = ((w.0 - e.0) as f64, (e.1 - w.1) as f64);
+            up.atan2(across.abs()).to_degrees()
+        }
+        _ => f64::NAN,
+    };
+    let mut over_wrist = 0usize;
+    if wrist_row > i64::MIN {
+        let to = wrist_row.clamp(0, i64::from(p.height)) as usize;
+        for y in 0..to {
+            for x in 0..p.width as usize {
+                let i = (y * p.width as usize + x) * 4;
+                if kind_of(p.rgba[i..i + 4].try_into().unwrap()) == Kind::Arm {
+                    over_wrist += 1;
+                }
+            }
+        }
+    }
     Seen {
         name: m.name.clone(),
         arm: n[0] as f32 / n[KINDS] as f32,
@@ -613,6 +676,9 @@ fn see(adapter: &Adapter, m: &Moment) -> Seen {
             muzzle.is_some_and(|(x, y)| arm_at(&p, x, y)),
         ],
         rows_over,
+        arm_over_wrist: over_wrist as f32 / n[KINDS] as f32,
+        wrist_elbow_rows: [wrist_row, elbow_row],
+        forearm_rise_deg,
         hands: [held.report.right_miss_m, held.report.left_miss_m],
         reached: held.report.left_reached,
     }
@@ -650,7 +716,8 @@ fn line(s: &Seen) -> String {
     format!(
         "{:<36} arm {:>5.2} % of the picture (the body {:>5.2} %, the torso and what it wears \
          {:>4.2} %), {:>3} of it in the sight's window, over the sight {}, over the muzzle {}, \
-         {} rows over the middle | hands {:.3} {:.3} {}",
+         {} rows over the middle, the arm over the wrist {:>4.2} % (wrist row {}, elbow row {}, \
+         the forearm rises {:>5.1} deg) | hands {:.3} {:.3} {}",
         s.name,
         s.arm * 100.0,
         s.body * 100.0,
@@ -659,6 +726,10 @@ fn line(s: &Seen) -> String {
         if s.arm_over[0] { "yes" } else { "no" },
         if s.arm_over[1] { "yes" } else { "no" },
         s.rows_over,
+        s.arm_over_wrist * 100.0,
+        s.wrist_elbow_rows[0],
+        s.wrist_elbow_rows[1],
+        s.forearm_rise_deg,
         s.hands[0],
         s.hands[1],
         if s.reached { "reached" } else { "short" },
@@ -765,6 +836,19 @@ fn in_the_id_pictures_the_support_arm_is_out_of_the_way() {
                 seen.name
             ));
         }
+        // The forearm from under the hand: the support arm's pixels above the wrist are the
+        // arm's breadth where it meets the hand at most, whatever the look. One named
+        // exception: lying flat (no look down there, so it is not this fault): the hand is on
+        // the handguard and no bare end is seen in its picture, but the elbow rests on the
+        // ground beside the body, level with the wrist, and the arm's breadth over the wrist
+        // is 0.47 % of the picture (`fp-prone-aimed-level-flat-id.png`, review 2).
+        if seen.arm_over_wrist > ARM_OVER_WRIST_MOST && m.upright != FLAT {
+            wrong.push(format!(
+                "{}: {:.2} % of the picture is the support arm above the wrist, the forearm from over the hand",
+                seen.name,
+                seen.arm_over_wrist * 100.0
+            ));
+        }
         // Nothing of the torso or what it wears in the picture: lying, the first person
         // leaves the upper body out with the head (`Skeleton::lying_hidden`), as the
         // renderer does, the arms from the shoulder on staying.
@@ -798,6 +882,47 @@ fn in_the_id_pictures_the_support_arm_is_out_of_the_way() {
             wrong.push(format!(
                 "{}: the support arm is drawn {} rows over the middle of the picture",
                 seen.name, seen.rows_over
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A body that lies **without a weapon** (or with it put away): nothing is held, so there is no
+/// hold to say it lies, and the first person's own upper body must still be left out with the
+/// head, by the body's lying and not by the hold. The armour's carrier stood before the eye
+/// there (review 2). Id pictures, level and 20 down: the torso and what it wears at most
+/// [`TORSO_MOST`] of the picture, as for a body with a weapon.
+#[test]
+fn a_body_lying_without_a_weapon_leaves_its_upper_body_out_too() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (pitch, how) in [(0.0, "level"), (-20.0, "20 down")] {
+        let mut m = Moment::new(&format!("unarmed, aimed, {how}"), true, pitch);
+        m.unarmed = true;
+        let s = lying(&m, &weapon_of(1.0));
+        let mut ids = adapter.renderer_ids();
+        ids.provide_asset(BODY, body_with_arm_id());
+        ids.provide_asset(GLOVES, id_colours(&gloves(), HAND_ID));
+        let p = through_the_eyes(&mut ids, &s, &m, ID_SIZE);
+        save(&format!("fp-prone-{}-id.png", m.file()), &p);
+        let mut r = adapter.renderer();
+        let still = through_the_eyes(&mut r, &s, &m, [W, H]);
+        save(&format!("fp-prone-{}.png", m.file()), &still);
+        let n = counted(&p);
+        let torso = (n[2] + n[3]) as f32 / n[KINDS] as f32;
+        println!(
+            "{:<36} the torso and what it wears {:>4.2} % of the picture",
+            m.name,
+            torso * 100.0
+        );
+        if torso > TORSO_MOST {
+            wrong.push(format!(
+                "{}: the torso or what it wears takes {:.2} % of the picture",
+                m.name,
+                torso * 100.0
             ));
         }
     }

@@ -63,6 +63,9 @@ const EDGE_COLS: usize = 4;
 const SLOPE_DEG: f64 = 20.0;
 /// How far a hand may be from its place on the weapon, metres (`check_hands`).
 const HAND_MISS_M: f32 = 0.02;
+/// How far the end of the support forearm's skin may stand from the start of the hand's,
+/// metres: never an arm without a hand.
+const WRIST_GAP_M: f32 = 0.01;
 
 /// A matrix of a list, the identity beyond it.
 fn matrix_at(mats: &[Mat4], i: usize) -> Mat4 {
@@ -307,7 +310,7 @@ fn moments() -> Vec<Moment> {
     for aiming in [false, true] {
         let how = if aiming { "aimed" } else { "hip" };
         let hold = Input { aiming, ..still() };
-        for pitch in [15.0, 0.0, -10.0, -20.0, -40.0] {
+        for pitch in [15.0, 0.0, -10.0, -20.0, -25.0, -30.0, -35.0, -40.0] {
             out.push(Moment::new(
                 &format!("{how}, looking {pitch}, up on the elbows"),
                 aiming,
@@ -662,6 +665,9 @@ struct Seen {
     /// How far the right and the left hand are from the weapon, metres, and whether the
     /// support hand reached.
     hands: [f32; 2],
+    /// How far the end of the support forearm's skin stands from the start of the hand's,
+    /// metres ([`WRIST_GAP_M`] at most): the arm, the wrist and the hand are one, always.
+    wrist_gap_m: f32,
     reached: bool,
     /// The support elbow over the ground under it, metres.
     elbow_over_ground: f32,
@@ -738,7 +744,11 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
             },
         }
         .in_axes_of(viewer.place().1);
-        Some(ElbowGround { at, under })
+        Some(ElbowGround {
+            at,
+            under,
+            inwards: None,
+        })
     };
     let mut ground = {
         let mut before = drawn.clone();
@@ -836,6 +846,36 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
         .cloned()
         .collect();
     let all_tris: Vec<&Tri> = skin.iter().collect();
+
+    // The end of the forearm's skin and the start of the hand's: the forearm's skin nearest
+    // the wrist among its triangles that are not at the wrist joint, and the hand's skin
+    // nearest to it. One, always: never more than [`WRIST_GAP_M`] apart.
+    let hand_tris: Vec<&Tri> = skin
+        .iter()
+        .filter(|(_, j)| {
+            is_arm(rig, *j, "l")
+                && rig.skeleton.joints[usize::from(*j)]
+                    .name
+                    .starts_with("hand")
+        })
+        .collect();
+    let forearm_tris: Vec<&Tri> = skin
+        .iter()
+        .filter(|(_, j)| {
+            is_arm(rig, *j, "l")
+                && !rig.skeleton.joints[usize::from(*j)]
+                    .name
+                    .starts_with("hand")
+        })
+        .collect();
+    let nearest_between = |a: &[&Tri], b: &[&Tri]| -> f32 {
+        let pa: Vec<Vec3> = a.iter().flat_map(|(t, _)| t.iter().copied()).collect();
+        let pb: Vec<Vec3> = b.iter().flat_map(|(t, _)| t.iter().copied()).collect();
+        pa.iter()
+            .flat_map(|p| pb.iter().map(move |q| (p - q).length()))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let wrist_gap_m = nearest_between(&forearm_tris, &hand_tris);
     // What the body wears, and the weapon, in the world: the torso may not stand before the
     // weapon, and the eye's clearance is to the nearest surface, worn items included.
     let worn = worn_of(scene, sk, &drawn, &hidden_set)
@@ -863,7 +903,6 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
         .clone()
         .into_iter()
         .partition(|(_, j)| is_arm(rig, *j, "l"));
-    let view = facing * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
     let half = (FOV_DEG / 2.0).to_radians().tan();
     let nearest = |dir: Vec3, within: f32, of: &[&Tri]| -> Option<(f32, u16)> {
         of.iter()
@@ -871,6 +910,7 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
             .filter(|(d, _)| *d < within)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     };
+    let view = facing * Quat::from_rotation_x(motion.head_pitch_deg.to_radians());
     let (mut n_arm, mut n_arm_upper, mut n_arm_window, mut n_body, mut all) = (0, 0, 0, 0, 0);
     let mut rows_over = 0usize;
     // The torso (its skin and what it wears) in the picture, and where it stands before the
@@ -938,6 +978,7 @@ fn see(viewer: &mut Viewer, m: &Moment, settle: usize) -> Seen {
         body: n_body as f32 / all as f32,
         arm_before: [before(sight), before(muzzle)],
         hands: [report.right_miss_m, report.left_miss_m],
+        wrist_gap_m,
         reached: report.left_reached,
         elbow_over_ground,
         pull_m: report.pull_m,
@@ -989,7 +1030,7 @@ fn line(s: &Seen) -> String {
         "{:<44} arm {:>4.1} % (upper {:>4.1}, window {:>2}) body {:>4.1} % | before sight {:>3} \
          muzzle {:>3} | hands {:.3} {:.3} {:>7} | elbow {:+.3} m over the ground, {:.3} m \
          below the line | weapon {:.3} m, shoulder sag {:.1} deg | torso {:>4.1} % ({:>4.1} % before the \
-         weapon), surface near {:.3} m, skin near {:.3} m, {} within 4 cm | bones {:.4} {:.4}",
+         weapon), surface near {:.3} m, skin near {:.3} m, {} within 4 cm | wrist gap {:.3} | bones {:.4} {:.4}",
         s.name,
         s.arm * 100.0,
         s.arm_upper * 100.0,
@@ -1009,6 +1050,7 @@ fn line(s: &Seen) -> String {
         s.nearest_surface_m,
         s.nearest_skin_m,
         s.near_skin,
+        s.wrist_gap_m,
         s.bones[0],
         s.bones[1],
     )
@@ -1033,6 +1075,10 @@ fn lying_in_the_first_person_the_support_arm_rises_from_below() {
         check(
             seen.hands[0] >= HAND_MISS_M || seen.hands[1] >= HAND_MISS_M || !seen.reached,
             "a hand is off the weapon",
+        );
+        check(
+            !(seen.wrist_gap_m.is_finite()) || seen.wrist_gap_m > WRIST_GAP_M,
+            "the forearm ends without a hand on it",
         );
         let slope_ahead = m.slope_deg > 0.0;
         if !slope_ahead {
@@ -1098,4 +1144,186 @@ fn lying_in_the_first_person_the_support_arm_rises_from_below() {
         );
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// Two ways with nothing to leap on. **A look going down** from level to 45 degrees in steps of
+/// half a degree, aimed and at the hip: the support elbow rests inwards at every look (a
+/// shooter who lies puts it under the weapon), so it moves with the weapon alone, and a step
+/// moves the elbow and the wrist at most a bound. **The way of lying down** (`lie` 0 to 1 in
+/// steps of a twentieth): the rest comes in with that share, as the rest itself does, so a
+/// step moves the elbow at most a twentieth of the way between the elbow without a rest and
+/// the rested one, and a centimetre for the solve's own noise. The bounds are derived, not
+/// tuned: the rest's share is a lerp, whose slope is 1.
+#[test]
+fn a_look_going_down_and_the_way_of_lying_down_move_the_support_elbow_by_a_bound_a_step() {
+    let scene = scene();
+    // The support elbow and the wrist after the hold, the body lying `lie` (0 to 1, by the
+    // upright it comes from), looking `pitch_deg`, the ground under the elbow taken from the
+    // pose before, as the window hands it over ([`WorldRenderer::support_elbow`]).
+    // The same, for a viewer as it is (a change of stance tick by tick).
+    let arm_at = |viewer: &mut Viewer, input: &Input, inwards: Option<bool>| -> (Vec3, Vec3) {
+        let (mut drawn, motion, posture) = viewer.pose(input);
+        let aiming = input.aiming;
+        let sk = &scene.rig().skeleton;
+        let kit = scene.kit(1.0);
+        let held = Held::settled(aiming).lying(posture.lying());
+        let weapon = drawn.fit.inverse() * scene.first_person_weapon(&motion, held, &kit);
+        // A joint with its pose's own fit (every pose of one body has the same).
+        let joint = |posed: &StancePose, name: &str| {
+            let globals = sk.rig.space(&posed.pose.locals);
+            let fit = posed.fit;
+            fit.transform_point3(
+                matrix_at(&globals, node_of(sk, name)).transform_point3(Vec3::ZERO),
+            )
+        };
+        let ground_under = |posed: &StancePose| {
+            Some(ElbowGround {
+                at: joint(posed, "lowerarm_l"),
+                under: GroundUnderFoot {
+                    height_m: 0.0,
+                    normal: [0.0, 1.0, 0.0],
+                },
+                inwards,
+            })
+        };
+        let mut ground = ground_under(&drawn);
+        for _ in 0..2 {
+            let mut once = drawn.clone();
+            let _ = sk.hold_given_on(
+                &mut once,
+                &motion,
+                &kit,
+                weapon,
+                held.aim as f32,
+                Some(motion.eye().as_dvec3()),
+                None,
+                Down::UP,
+                ground,
+            );
+            ground = ground_under(&once);
+        }
+        let report = sk.hold_given_on(
+            &mut drawn,
+            &motion,
+            &kit,
+            weapon,
+            held.aim as f32,
+            Some(motion.eye().as_dvec3()),
+            None,
+            Down::UP,
+            ground,
+        );
+        if std::env::var_os("GAMECRAFT_PRONE_DEBUG").is_some()
+            && let Some(report) = report
+        {
+            eprintln!(
+                "  hold: left miss {:.3}, reached {}, pull {:.3}, lying {}",
+                report.left_miss_m, report.left_reached, report.pull_m, report.lying
+            );
+        }
+        (joint(&drawn, "lowerarm_l"), joint(&drawn, "hand_l"))
+    };
+    // The support elbow and the wrist after the hold of a body settled on `input` from a fresh
+    // viewer, the ground under the elbow taken from the pose before, as the window hands it
+    // over ([`WorldRenderer::support_elbow`]).
+    let arm_settled = |input: &Input| -> (Vec3, Vec3) {
+        let mut viewer = Viewer::new(&scene, 0.0);
+        for _ in 0..150 {
+            viewer.tick(input);
+        }
+        arm_at(&mut viewer, input, None)
+    };
+    // The most one step moves the elbow or the wrist along `looks`, against a bound.
+    let worst_along = |how: &str, looks: Vec<(f64, f64)>| -> (f32, f64, f64) {
+        let (mut worst, mut at_worst) = (0.0f32, 0.0f64);
+        let mut before: Option<(Vec3, Vec3)> = None;
+        for &(lie, pitch) in &looks {
+            let input = Input {
+                aiming: how == "aimed",
+                head_pitch_deg: pitch,
+                ..prone(lie, &Input::default())
+            };
+            let now = arm_settled(&input);
+            if let Some(before) = before
+                && (now.0 - before.0).length().max((now.1 - before.1).length()) > worst
+            {
+                worst = (now.0 - before.0).length().max((now.1 - before.1).length());
+                at_worst = pitch;
+            }
+            before = Some(now);
+        }
+        (worst, at_worst, 0.0)
+    };
+    for aiming in [true, false] {
+        let how = if aiming { "aimed" } else { "hip" };
+        // A look going down: nothing of the rest changes with it, so a step moves the arm by
+        // what the weapon moves, a bound of a centimetre a half degree (the weapon's own
+        // swing with the look, 0.5 m ahead of the eye, is 4 mm a half degree).
+        let looks: Vec<(f64, f64)> = {
+            let mut v = Vec::new();
+            let mut pitch = 0.0;
+            while pitch >= -45.0 {
+                v.push((1.0, pitch));
+                pitch -= 0.5;
+            }
+            v
+        };
+        let (worst, at_worst, _) = worst_along(how, looks);
+        let bound_m = 0.012;
+        println!(
+            "{how}, a look going down: the most a step moved {:.3} m at {:.1} deg; the bound {bound_m:.3} m",
+            worst, at_worst
+        );
+        assert!(
+            worst <= bound_m,
+            "{how}, a look going down: the support elbow or the wrist moved {worst:.3} m in one step of half a degree at {at_worst} degrees down; the bound is {bound_m:.3} m"
+        );
+        // The way of lying down: a change of stance from the crouch to prone, tick by tick, as
+        // the simulation makes it, the elbow measured from the wrist (the wrist is where the
+        // weapon puts it, and the weapon sinks with the body and comes towards the eye as the
+        // hand grows short: that is the weapon's move, not the rest's). The rest inwards is
+        // measured against the rest outwards, as it was before: it may not move the elbow more
+        // than that did, and a centimetre for the solve's own noise.
+        let lying_down = |rest: Option<bool>| -> (f32, f32, usize) {
+            let mut viewer = Viewer::new(&scene, 0.0);
+            let crouch = Input {
+                aiming,
+                stance: gamecraft_sim::stance::Stance::Crouch,
+                stance_height: gamecraft_sim::stance::Stance::Crouch.default_height(),
+                ..Input::default()
+            };
+            for _ in 0..150 {
+                viewer.tick(&crouch);
+            }
+            let from_wrist = |arm: (Vec3, Vec3)| arm.0 - arm.1;
+            let start = from_wrist(arm_at(&mut viewer, &crouch, rest));
+            let down = Input {
+                stance: gamecraft_sim::stance::Stance::Prone,
+                stance_height: gamecraft_sim::stance::Stance::Prone.default_height(),
+                ..crouch.clone()
+            };
+            let (mut before, mut ticks, mut worst) = (start, 0usize, 0.0f32);
+            let mut still = 0;
+            while ticks < 300 && still < 20 {
+                let now = from_wrist(arm_at(&mut viewer, &down, rest));
+                viewer.tick(&down);
+                ticks += 1;
+                let moved = (now - before).length();
+                worst = worst.max(moved);
+                still = if moved < 1e-4 { still + 1 } else { 0 };
+                before = now;
+            }
+            ((before - start).length(), worst, ticks)
+        };
+        let (out_way, out_worst, out_ticks) = lying_down(Some(false));
+        let (in_way, in_worst, in_ticks) = lying_down(Some(true));
+        let bound_m = out_worst + 0.012;
+        println!(
+            "{how}, the way of lying down: the elbow's way from the wrist {in_way:.3} m over {in_ticks} ticks, the most a tick moved {in_worst:.3} m; outwards, as before: {out_way:.3} m over {out_ticks} ticks, the most a tick {out_worst:.3} m; the bound {bound_m:.3} m"
+        );
+        assert!(
+            in_worst <= bound_m,
+            "{how}, the way of lying down: with the elbow resting inwards the elbow moved {in_worst:.3} m from the wrist in one tick, and {out_worst:.3} m with it resting outwards; the bound is {bound_m:.3} m"
+        );
+    }
 }
