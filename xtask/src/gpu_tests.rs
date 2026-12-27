@@ -148,6 +148,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "first_person_place", 175),
     gpu("gamecraft-render", "first_person_stills", 240),
     gpu("gamecraft-render", "first_person_view", 205),
+    // Lying in the first person: an id picture of every moment (640x360), eight stills and
+    // four from the side: an estimate.
+    gpu("gamecraft-render", "prone_forearm_picture", 360),
     gpu("gamecraft-render", "fp_loose", 115),
     // Counted until its first gate reports: 90 for the slope and the step, and 40 more for
     // the crouched mannequin on the slope (2026-12-17): a renderer made for stills, two
@@ -465,6 +468,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "graphs"),
     ("gamecraft-render", "locomotion"),
     ("gamecraft-render", "locomotion_equiv"),
+    ("gamecraft-render", "prone_forearm"),
     ("gamecraft-render", "roads"),
     ("gamecraft-render", "seated"),
     ("gamecraft-render", "skinned_parse"),

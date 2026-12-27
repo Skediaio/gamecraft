@@ -39,9 +39,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-const BODY: &str = "characters/mannequin.glb";
+pub const BODY: &str = "characters/mannequin.glb";
 
-const WEAPON: &str = "models/example-weapon.glb";
+pub const WEAPON: &str = "models/example-weapon.glb";
 
 pub const VEST: &str = "gear/vest.glb";
 
@@ -195,7 +195,7 @@ pub fn save(name: &str, p: &Picture) {
 /// runs through the receiver, 11 cm under its rear sight: the weapon rides that much high and
 /// the hand on its grip is on the line, in the window round it (502 pixels of the body there
 /// on the default line, where this test has none).
-fn weapon() -> Vec<u8> {
+pub fn weapon() -> Vec<u8> {
     let bytes = read("examples/models/example-weapon.glb");
     let (text, bin) = split_glb(&bytes).unwrap();
     let mut doc: Value = serde_json::from_slice(text).unwrap();
@@ -211,7 +211,9 @@ fn weapon() -> Vec<u8> {
 
 /// What the host measures in the models, as the window hands it to the world: the sockets
 /// ([`World::set_model_sockets`]) and what the first person holds ([`World::set_model_holds`]).
-fn measured(files: &[(&str, &[u8])]) -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
+pub fn measured(
+    files: &[(&str, &[u8])],
+) -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
     let mut sockets = BTreeMap::new();
     let mut held = HeldModels::new();
     for (asset, bytes) in files {
@@ -232,12 +234,38 @@ fn measured(files: &[(&str, &[u8])]) -> (BTreeMap<String, BTreeMap<String, Socke
 /// Every material of a GLB black and `color` as emissive light: an id colour, whatever the
 /// light.
 fn id_colours(bytes: &[u8], color: [f32; 3]) -> Vec<u8> {
+    id_colours_of(bytes, color, &[])
+}
+
+/// [`id_colours`]: every material `color`, and the meshes of the nodes named in `regions`
+/// (each with its own colour) another.
+pub fn id_colours_of(bytes: &[u8], color: [f32; 3], regions: &[(&str, [f32; 3])]) -> Vec<u8> {
     let (text, bin) = split_glb(bytes).unwrap();
     let mut doc: Value = serde_json::from_slice(text).unwrap();
     for m in doc["materials"].as_array_mut().unwrap() {
         m["pbrMetallicRoughness"]["baseColorFactor"] = json!([0.0, 0.0, 0.0, 1.0]);
         m["pbrMetallicRoughness"]["metallicFactor"] = json!(0.0);
         m["emissiveFactor"] = json!(color);
+    }
+    for (name, color) in regions {
+        let mesh = doc["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == *name)
+            .and_then(|n| n["mesh"].as_u64())
+            .unwrap_or_else(|| panic!("a node `{name}` with a mesh"));
+        let material = doc["materials"].as_array().unwrap().len();
+        doc["materials"].as_array_mut().unwrap().push(json!({
+            "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 0.0, 1.0], "metallicFactor": 0.0},
+            "emissiveFactor": color,
+        }));
+        for p in doc["meshes"][mesh as usize]["primitives"]
+            .as_array_mut()
+            .unwrap()
+        {
+            p["material"] = json!(material);
+        }
     }
     pack_glb(&serde_json::to_vec(&doc).unwrap(), bin).unwrap()
 }
