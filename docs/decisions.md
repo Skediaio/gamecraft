@@ -23,15 +23,19 @@ people still in their seats at −194,684 m, never down.
   place. A command that puts it back (`entity.set`, `body.teleport`) makes it a body again,
   with the ground and the fixed colliders the world drops while it has no dynamic body. The
   floor is only where there is no ground: a terrain may lie under `FALL_FLOOR_M`, and a crate
-  lies on one at −1,200 m as on any ground; under a terrain the floor is its lowest point
-  less 1,000 m, so a thing pushed over such a terrain's edge stops too (review 1, 3).
+  lies on one at −1,200 m as on any ground. The floor is a function of the ground as it is
+  now, nothing remembered: asked only for a middle at or under `FALL_FLOOR_M`, it is the
+  terrain's height at the point nearest to the middle (clamped into its square, one sample;
+  `FALL_FLOOR_M` without a terrain), and that ground above `FALL_FLOOR_M` gives `FALL_FLOOR_M`,
+  else the ground less 1,000 m. A remembered bound (the terrain's lowest point, read once a
+  ground) was rejected: a tool that digs never moved it, every rebuilt ground read every
+  sample, and a terrain at −5 m had its floor at −1,005 m where a character's is at −1,000 m.
 - **In the state, no derived clock.** The list of bodies at the floor is hashed under its own
   mark, only while any is; the tick a body stopped at is nowhere, for nothing counts from it.
   A save made while a crate falls, an undo of the push done again, and a late joiner's replay
   end on the same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`); a save
-  made after the stop loads on the same hashes (review 1, 4). The list holds only entities
-  that still have a body (review 1, 2), and a whole take-over builds a body again whose entity
-  it moved (review 1, 1).
+  made after the stop loads on the same hashes. The list holds only entities that still have a
+  body, and a whole take-over builds a body again whose entity it moved.
 - **No wall for them**: a car may drive off the world, that is the level's business. The
   fall's walls are for the bodies of characters.
 - **The people in a vehicle** meet what a character at that floor meets today: out of their

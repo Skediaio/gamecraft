@@ -1974,9 +1974,6 @@ pub struct Sim {
     /// physics, their entities at rest at the floor, until a command moves one
     /// ([`Sim::settle_rigids`]).
     at_the_floor: BTreeSet<EntityId>,
-    /// The floor under a terrain's lowest point ([`FLOOR_UNDER_TERRAIN_M`]), read once a
-    /// ground; `None` without a terrain, and until the first ground is read.
-    floor_of_terrain: Option<f64>,
     /// The entities of the running world that have a parent, by parent: the children of
     /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
     /// touched, made again by a whole one.
@@ -2363,7 +2360,6 @@ impl Sim {
             physics: physics::Physics::new(),
             rigids: Derived::default(),
             at_the_floor: BTreeSet::new(),
-            floor_of_terrain: None,
             children: Derived::default(),
             carried_levels: Derived::default(),
             carries: BTreeMap::new(),
@@ -8842,10 +8838,6 @@ impl Sim {
         };
         let rebuilt_ground = rebuilt.is_some();
         if let Some(ground) = rebuilt {
-            // The floor under the terrain's lowest point, read once a ground: a terrain may
-            // lie lower than the floor of the world (`Sim::floor_under`).
-            self.floor_of_terrain =
-                Some(f64::from(ground.field.height_range().0) - FLOOR_UNDER_TERRAIN_M);
             self.heights = Some(ground.field);
             self.natural = ground.natural;
             self.firm = ground.firm;
@@ -9168,6 +9160,9 @@ impl Sim {
         self.at_the_floor.iter().copied()
     }
 
+    /// What could not be done since the start, as sentences an agent can act on: a body
+    /// that could not be built, a solid the physics has no room for, a body that left the
+    /// world. Each is kept once, at most [`MAX_PROBLEMS`] of them, in order.
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
@@ -9621,9 +9616,13 @@ impl Sim {
         let ids: Vec<EntityId> = self.physics.dynamic_ids().collect();
         for id in ids {
             match self.physics.pose(id) {
-                Ok(pose) if pose.position[1] <= self.floor_under() => {
-                    let floor = self.floor_under();
-                    self.stop_at_the_floor(id, floor, pose);
+                Ok(pose) if pose.position[1] <= FALL_FLOOR_M => {
+                    let floor = self.floor_under(pose.position);
+                    if pose.position[1] <= floor {
+                        self.stop_at_the_floor(id, floor, pose);
+                    } else {
+                        self.settle_pose(id, pose);
+                    }
                 }
                 Ok(pose) if in_the_world(&pose) => {
                     if self.written.get(&id) != Some(&pose) {
@@ -9640,16 +9639,39 @@ impl Sim {
         }
     }
 
-    /// The floor under a body at `at`: the floor of the world where the terrain has no sample
-    /// under its middle (beyond its edge, or no terrain at all), and where it has one, a
-    /// bound under the terrain's lowest point: a terrain may lie anywhere down to 1,000,000 m,
-    /// and a crate that sank under one it is above in x and z fell for ever before. It stops
-    /// [`FLOOR_UNDER_TERRAIN_M`] under that lowest point, said as any other.
-    fn floor_under(&self) -> f64 {
-        // The range once a ground: never read per body or per tick.
-        match self.floor_of_terrain {
-            Some(floor) => FALL_FLOOR_M.min(floor),
-            None => FALL_FLOOR_M,
+    /// Writes a body's pose that is a finite place in the world ([`Sim::settle_rigids`]).
+    fn settle_pose(&mut self, id: EntityId, pose: Pose) {
+        if in_the_world(&pose) && self.written.get(&id) != Some(&pose) {
+            self.write_pose(id, pose);
+            self.poses_written = self.poses_written.saturating_add(1);
+        }
+    }
+
+    /// The floor under a body at `at`, a function of the ground as it is now (nothing of it is
+    /// remembered, so a tool that digs and a ground command that digs give the same answer,
+    /// and no hot path reads the whole field): the ground is the terrain's height at the
+    /// point nearest to `at` in x and z, clamped into its square, one sample; `FALL_FLOOR_M`
+    /// without a terrain. That ground above `FALL_FLOOR_M`: the floor is `FALL_FLOOR_M`, as in
+    /// every ordinary world and as for a character. Else it is the ground less
+    /// [`FLOOR_UNDER_TERRAIN_M`]: a terrain may lie anywhere down to 1,000,000 m, and a crate
+    /// that sank under one it is above in x and z fell for ever before.
+    fn floor_under(&self, at: [f64; 3]) -> f64 {
+        // Asked only for a middle at or under FALL_FLOOR_M, so nothing is read in an
+        // ordinary world. One sample: the ground nearest to the middle, clamped into the
+        // terrain's square.
+        let Some(field) = self.heights.as_deref() else {
+            return FALL_FLOOR_M;
+        };
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        let (x, z) = (at[0].clamp(x0, x1), at[2].clamp(z0, z1));
+        let Some(ground) = field.height_at(x, z) else {
+            return FALL_FLOOR_M;
+        };
+        if ground > FALL_FLOOR_M {
+            FALL_FLOOR_M
+        } else {
+            ground - FLOOR_UNDER_TERRAIN_M
         }
     }
 

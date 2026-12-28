@@ -423,11 +423,17 @@ minutes, two bodies awake, 217 µs a tick, its people still in their seats, neve
   same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`).
 - **The floor is where there is no ground.** A terrain may lie anywhere down to 1,000,000 m:
   on a flat terrain at −1,200 m a crate lies there, a body as any other, and is not said to
-  come to the floor. The floor under a world with a terrain is the lower of `FALL_FLOOR_M` and
-  its lowest point less 1,000 m (`FLOOR_UNDER_TERRAIN_M`, read once a ground): a crate pushed
-  over the edge of that terrain stops there, and one that sank under a terrain it is above in
-  x and z (it fell for ever before) stops there too. Without a terrain the floor is
-  `FALL_FLOOR_M`.
+  come to the floor. The floor is a function of the ground as it is now, nothing of it
+  remembered (so a tool that digs and a ground command that digs give the same answer, and no
+  hot path reads the whole field):
+  1. it is asked only for a middle at or under `FALL_FLOOR_M`; nothing is read otherwise;
+  2. the ground is the terrain's height at the point nearest to the middle in x and z, clamped
+     into the terrain's square: one sample; without a terrain it is `FALL_FLOOR_M`;
+  3. that ground above `FALL_FLOOR_M`: the floor is `FALL_FLOOR_M`, as in every ordinary world
+     and as for a character (a terrain at 0 with a pit of 5 m stops its crate at −1,000 m).
+     Else it is the ground less `FLOOR_UNDER_TERRAIN_M` (1,000 m): a crate pushed over the
+     edge of a terrain at −1,200 m stops at −2,200 m, and one that sank under a terrain it is
+     above in x and z (it fell for ever before) stops there too.
 - **A command that puts the thing back makes it move again as before**: `entity.set` of its
   place, `body.teleport`, a game master's hand. The body is built again where the world puts
   it, with the ground and the fixed colliders a world keeps while it has a dynamic body, which
