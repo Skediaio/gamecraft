@@ -16299,3 +16299,21 @@ Why: rule 3 (a replay that ends on another hash is a bug: the replay read anothe
 the run, or none), rule 2 (what a run read cannot be derived from the document), rule 12 (the
 refusal is a sentence), and the privacy of the player's records: a save holds what the run
 read and nothing more.
+
+### 2026-12-28: A take-over to a world without a terrain takes the ground away
+
+- **Chosen.** `Sim::replace_world` and `Sim::replace_world_whole` to a world without a
+  terrain take the ground with it: the height fields, the ruts the wheels pressed into that
+  ground and the soil they packed; the water that lay on it is read again all over and
+  spilled, as there is no ground to stand on. A character, a loose thing, a vehicle and a
+  corpse on that ground fall from the next tick, each as it does off the edge of the world,
+  and a terrain after none is ground again, built as a start builds it.
+- **Found** by the floor tests of 2026-12-27 (`edge_things.rs`), which said it as it was: the
+  rebuild of a world without a terrain read as "keep the current ground", so the simulation
+  walked on a ground the document did not have, and the floor followed it.
+- **Said no more:** a vehicle or a jointed thing lying at the floor of the world is out of the
+  physics on purpose, and a take-over no longer says its vehicle or its joint was not made.
+  It is made at the take-over after a command moves it.
+
+Why: rule 2 (the document is the source of truth: a ground the document does not have is not
+simulated), rule 12 (a sentence, never a fault of the world that is none).

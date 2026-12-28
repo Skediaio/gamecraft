@@ -439,8 +439,18 @@ minutes, two bodies awake, 217 µs a tick, its people still in their seats, neve
   it, with the ground and the fixed colliders a world keeps while it has a dynamic body, which
   went when the last one stopped at the floor. A whole take-over (another terrain, other
   measured assets) that puts the entity elsewhere builds it again too; one that kept the
-  entity leaves it at the floor. A thing that is removed, or whose `body` is taken off, leaves
-  the list (and the hash) at the next take-over.
+  entity leaves it at the floor, and says no more (since 2026-12-28) that its vehicle or its
+  joint was not made: a thing at the floor is out of the physics on purpose, and both are
+  made at the take-over after a command moves it. A thing that is removed, or whose `body` is
+  taken off, leaves the list (and the hash) at the next take-over.
+- **A world without a terrain has no ground** (2026-12-28). A take-over (`Sim::replace_world`,
+  `replace_world_whole`) to a world without a terrain takes the ground away with it: the height
+  fields, the ruts pressed into it and the soil its wheels packed; the water that lay on it is
+  read again all over and spilled. What stood on it falls from the next tick, each as it does
+  off the edge of the world (a character leaves the ground in that tick and moves from the one
+  after; a corpse rests where its own rule says), and a terrain after none is ground again, as
+  a start builds it. Until then the take-over kept the ground it had, and the simulation walked
+  on a ground the document did not have (`edge_things.rs`).
 - **Said once in a play.** A save made after the stop loads on the same hashes and says the
   floor no more in the ticks after the load (the load replays the journal from tick 0, and that
   replay says it once, as the play it repeats did). A kept world started again (`sim.stop
