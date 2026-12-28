@@ -38,6 +38,7 @@ mod cover_lines;
 mod cover_load;
 mod cover_plants;
 mod cover_work;
+mod dead_driver;
 mod decomposed;
 mod determinism;
 mod dive;

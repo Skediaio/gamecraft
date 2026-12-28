@@ -316,6 +316,11 @@ impl Sim {
             let Some(seated) = body.seated else {
                 continue;
             };
+            // The seat of one that is down asks nothing of its controls
+            // ([`Sim::seats_of_the_down_let_go`]).
+            if self.world.entity(*who).is_some_and(Entity::is_down) {
+                continue;
+            }
             let Some((_, seat)) = self.seat_of(seated) else {
                 continue;
             };

@@ -3,7 +3,8 @@
 //! it. The seats of a vehicle, how far a seat is entered from and what the prompt says are
 //! data of the `vehicle` component ([`gamecraft_world::Vehicle`]); this module is the running
 //! world's side of it: who sits where, where the seat puts a character each tick, the ground
-//! it leaves onto, and what the drivers ask of their vehicles.
+//! it leaves onto, and what the drivers ask of their vehicles. From the tick the one in a
+//! seat is down, its seat asks nothing ([`Sim::seats_of_the_down_let_go`]).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -992,6 +993,38 @@ impl Sim {
         }
     }
 
+    /// The seats of the characters that are down let go, at the start of each tick: what the
+    /// one in the seat held is let go as a player who presses nothing asks
+    /// ([`Input::released`]: the pedals, the buttons, the look's holds, the actions of its
+    /// seat's controls), and the presses it made between two ticks are dropped. Its order to
+    /// drive ends in [`Sim::drive_all`], with its reason. From the tick a driver, a gunner or
+    /// an operator is down, dead or down and alive, its seat asks nothing, as an empty seat
+    /// asks: no throttle, no steering, no brake and no parking brake, and the vehicle goes on
+    /// as the engine's drag and the ground take it. A record given while it is down does not
+    /// stay either, so who comes round again holds the wheel by a new input. A character that
+    /// is up is not touched, and neither is its record.
+    pub(crate) fn seats_of_the_down_let_go(&mut self) {
+        let down: Vec<EntityId> = self
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.seated.is_some())
+            .map(|(id, _)| *id)
+            .filter(|id| self.world.entity(*id).is_some_and(Entity::is_down))
+            .collect();
+        for id in down {
+            self.presses.remove(&id);
+            let released = self
+                .inputs
+                .get(&id)
+                .map(|held| (held.clone(), held.released()));
+            if let Some((held, released)) = released
+                && released != held
+            {
+                self.inputs.insert(id, released);
+            }
+        }
+    }
+
     /// Every seated character follows its seat: where the vehicle's pose puts it, facing the
     /// vehicle's way, with the vehicle's velocity. A character whose vehicle or seat is gone
     /// stands where it was. After the vehicles moved ([`Sim::step_rigids`]).
@@ -1061,6 +1094,12 @@ impl Sim {
         for vehicle in vehicles {
             let mut sum = VehicleInput::ZERO;
             for driver in self.drivers_of(vehicle) {
+                // A driver that is down asks nothing: its record was let go
+                // ([`Sim::seats_of_the_down_let_go`]), and nothing given while it is down is
+                // its vehicle's.
+                if self.world.entity(driver).is_some_and(Entity::is_down) {
+                    continue;
+                }
                 if let Some(ask) = self.inputs.get(&driver).map(asked)
                     && ask != VehicleInput::ZERO
                 {

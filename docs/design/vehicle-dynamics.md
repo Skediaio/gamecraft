@@ -926,7 +926,9 @@ turned 5.7 degrees; under a house of 400 kg swinging on a ring over it, 3 to 20 
   goes when the vehicle's input asks throttle, either way, or works the handbrake, whoever asks:
   the seated driver, the vehicle's own input (`sim.input` with the vehicle's id), a press. And
   `vehicle.park` sets it either way. A driver who gets out at speed leaves the vehicle rolling as
-  it did: the brake is for a vehicle that was parked, not a way to stop one. A vehicle nobody
+  it did: the brake is for a vehicle that was parked, not a way to stop one. A driver that goes
+  down puts it on neither (2026-12-28; `physics.md`, *Seats*): from that tick its seat asks
+  nothing, as an empty seat, and no brake comes for it. A vehicle nobody
   ever drove starts without it (see *Not built*).
 - **The hold.** While it is on, the input the wheels take has its brake and its handbrake at
   full, and the vehicle stands on its tyres, as one with a foot on the brake does (*A braked

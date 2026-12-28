@@ -434,6 +434,79 @@ fn an_order_that_drives_bring_the_car_to_its_point_and_is_reported() {
     assert!(drive(&mut s).is_null());
 }
 
+/// A driver that goes down at the wheel lets go of it (`design/physics.md`, *Seats*): from
+/// the next tick its seat asks nothing, what it held is let go, its order ends with a reason
+/// among the step's `problems`, and `ai.drive` is refused for it by name.
+#[test]
+fn a_driver_that_goes_down_lets_go_of_the_wheel_and_its_order_ends_with_a_reason() {
+    let mut s = car_world();
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 30})).unwrap();
+    s.run(
+        "vehicle.enter",
+        &json!({"entity": "Driver", "vehicle": "Car", "seat": "driver"}),
+    )
+    .unwrap();
+    let speed = |s: &mut Session| {
+        s.run("sim.state", &json!({"hash": false})).unwrap()["vehicles"][0]["speed_mps"]
+            .as_f64()
+            .unwrap()
+    };
+    let throttle = |s: &mut Session| seated(s, "Driver")["throttle"].as_f64().unwrap();
+    s.run(
+        "ai.drive",
+        &json!({"entity": "Driver", "to": [0, 0], "speed_mps": 6.0}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 90})).unwrap();
+    let driving = speed(&mut s);
+    assert!(driving > 2.0, "the order drives the car: {driving}");
+    assert!(throttle(&mut s) > 0.0);
+    // A command takes the driver's health between two ticks: it is dead in its seat.
+    s.run(
+        "entity.set_component",
+        &json!({"id": "Driver", "component": {"type": "health", "max": 100, "current": 0}}),
+    )
+    .unwrap();
+    // No order for a driver that is down: refused, by name, with the way out.
+    refuse(
+        &mut s,
+        "ai.drive",
+        json!({"entity": "Driver", "to": [0, 0]}),
+        &["is down", "revive"],
+    );
+    let step = s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let problems = step["problems"].as_array().unwrap().clone();
+    assert!(
+        problems.iter().any(|why| {
+            let why = why.as_str().unwrap();
+            why.contains("order to drive") && why.contains("is down")
+        }),
+        "the order ended, and says why: {problems:?}"
+    );
+    let drive = |s: &mut Session| {
+        s.run("ai.inspect", &json!({"entity": "Driver"})).unwrap()["drive"].clone()
+    };
+    assert!(drive(&mut s).is_null(), "the order is gone");
+    assert_eq!(throttle(&mut s), 0.0, "what it held is let go");
+    let block = seated(&mut s, "Driver");
+    assert_eq!(block["throttle"], 0.0, "{block}");
+    assert_eq!(block["brake"], 0.0, "{block}");
+    // Nothing brakes the car and nothing drives it: it coasts.
+    let last = s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let coasting = speed(&mut s);
+    assert!(coasting < driving, "{driving} then {coasting}");
+    assert_eq!(throttle(&mut s), 0.0);
+    // The journal replays it to the same hash at every entry: the letting go is the tick's
+    // own, not the host's.
+    let journal = s.journal().expect("a journal while playing");
+    let end = last["hash"].as_str().unwrap();
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hashes_checked, journal.entries.len() + 1);
+    assert_eq!(replay.hash, end);
+}
+
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
     s.run(command, &params)
         .unwrap_or_else(|e| panic!("{command} {params}: {e}"))

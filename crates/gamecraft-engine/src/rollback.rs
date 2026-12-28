@@ -3316,7 +3316,8 @@ fn write_inputs(
 mod tests {
     use super::*;
     use gamecraft_world::{
-        Character, Component, EntityDraft, Script, ScriptWhen, TickEvent, VarValue,
+        Body, Character, Component, EntityDraft, Health, Script, ScriptWhen, Seat, SeatTaken,
+        Shape, ShapeKind, Terrain, TerrainSource, TickEvent, VarValue, Vehicle, Wheel,
     };
     use serde_json::Value;
 
@@ -5106,6 +5107,203 @@ mod tests {
             "peer a, which stepped its ticks again"
         );
         assert_eq!(hash_of(&mut p.b), hash, "peer b");
+    }
+
+    /// A world with a car on flat ground and the two characters of a session of two: the
+    /// driver, seated in it from the start (a kept seat), and `Walker` beside the road. A
+    /// script takes the driver's health in the tick `at` and every `at` ticks on, inside the
+    /// tick as every peer runs it: a driver that is shot at the wheel.
+    fn dead_driver_world(at: u64) -> World {
+        let mut world = World::new("the dead driver's road", 7);
+        world.terrain = Some(Terrain {
+            size_m: 2048.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        world.environment.wind_speed_mps = 0.0;
+        let mut driver_seat = Seat::at("driver", [-0.4, 0.0, -0.5], [-1.6, 0.0, -0.5]);
+        driver_seat.role = "driver".to_owned();
+        let car = world
+            .add_entity(EntityDraft {
+                name: "Car".to_owned(),
+                position: [0.0, 0.65, 0.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [1.8, 0.6, 4.0],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(1200.0)),
+                    Component::Vehicle(Vehicle {
+                        wheels: vec![
+                            Wheel {
+                                steer: true,
+                                ..Wheel::at([-0.8, 0.0, -1.3])
+                            },
+                            Wheel {
+                                steer: true,
+                                ..Wheel::at([0.8, 0.0, -1.3])
+                            },
+                            Wheel {
+                                drive: true,
+                                ..Wheel::at([-0.8, 0.0, 1.3])
+                            },
+                            Wheel {
+                                drive: true,
+                                ..Wheel::at([0.8, 0.0, 1.3])
+                            },
+                        ],
+                        seats: vec![driver_seat],
+                        ..Vehicle::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world
+            .add_entity(EntityDraft {
+                name: "Driver".to_owned(),
+                position: [-0.4, 0.65, -0.5],
+                components: vec![
+                    Component::Character(Character {
+                        seated: Some(SeatTaken {
+                            vehicle: car,
+                            seat: "driver".to_owned(),
+                        }),
+                        ..Character::default()
+                    }),
+                    Component::Health(Health {
+                        max: 100.0,
+                        current: 100.0,
+                        ..Health::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world
+            .add_entity(EntityDraft {
+                name: "Walker".to_owned(),
+                position: [6.0, 0.0, 6.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world.scripts.push(Script {
+            id: "down_the_driver".to_owned(),
+            when: ScriptWhen::Tick {
+                event: TickEvent::Tick,
+                period_ticks: at,
+            },
+            source: "emit(\"entity.set_component\", #{id: \"Driver\", component: #{type: \
+                     \"health\", max: 100.0, current: 0.0}});"
+                .to_owned(),
+        });
+        world.validate().unwrap();
+        world
+    }
+
+    /// The car of `session`: its id, how fast it goes, and the most any of its wheels is
+    /// driven.
+    fn car_of(session: &Session) -> (EntityId, f64, f64) {
+        let sim = session.live().unwrap();
+        let car = sim
+            .world()
+            .entities()
+            .find(|entity| entity.name == "Car")
+            .map(|entity| entity.id)
+            .expect("the car");
+        let state = sim.vehicle(car).expect("a vehicle");
+        let driven = state
+            .wheels
+            .iter()
+            .map(|wheel| wheel.drive_torque_nm.abs())
+            .fold(0.0, f64::max);
+        (car, state.speed_mps, driven)
+    }
+
+    /// A driver that goes down while the session plays lets go of the wheel on every peer,
+    /// and the replay of the log steps the same: the driver's peer gave its record once (the
+    /// throttle held) and nothing after; a script takes the driver's health in tick 120,
+    /// inside the tick; from the next tick its seat asks nothing on both peers, the car
+    /// coasts, and both end on the hash of one session that played both with the same
+    /// records, whose car goes at the same speed at every tick. (Until 2026-12-28 the dead
+    /// driver's held record kept driving the car on every peer alike: the hashes agreed on a
+    /// car nobody drove.)
+    #[test]
+    fn a_driver_that_goes_down_in_a_session_lets_go_on_every_peer_and_in_the_replay() {
+        let (frames, down_at) = (200u64, 120u64);
+        let world = dead_driver_world(down_at);
+        let mut p = peers_in(world.clone(), settings(2));
+        // The session alone that plays the driver's record, stepped a frame at a time as the
+        // peers are: its record is stored at frame `at + delay`, as a peer's input delay
+        // makes its peers step it ([`reference_in`]). The walker's peer gives nothing: an
+        // empty record is what its character would do anyway, and is kept nowhere.
+        let mut expected = Session::new(world);
+        expected.run("sim.start", &Value::Null).unwrap();
+        let ids = characters(expected.live().unwrap().world());
+        let driver = p.scout;
+        let mut driving = None;
+        for at in 1..=frames {
+            // The driver's peer gives its record once, the throttle held; the walker stands.
+            let a = (at == 1).then(|| json!({"throttle": 1.0}));
+            frame(&mut p, a, None).unwrap();
+            if at == 1 + 2 {
+                expected
+                    .run("sim.input", &with_entity(json!({"throttle": 1.0}), ids[0]))
+                    .unwrap();
+            }
+            expected.run("sim.step", &json!({"ticks": 1})).unwrap();
+            // Step by step, the car of both peers goes as the one session's does.
+            let (_, mine, _) = car_of(&p.a);
+            let (_, theirs, _) = car_of(&p.b);
+            let (_, alone, _) = car_of(&expected);
+            assert!(
+                (mine - alone).abs() < 1e-9 && (theirs - alone).abs() < 1e-9,
+                "tick {at}: the car goes {mine} and {theirs} on the peers, {alone} alone"
+            );
+            if at == down_at - 1 {
+                let (_, speed, driven) = car_of(&p.a);
+                assert!(driven > 0.0 && speed > 3.0, "the car goes: {speed}");
+                assert_eq!(p.a.live().unwrap().input(driver).unwrap().throttle, 1.0);
+                driving = Some(speed);
+            }
+            if at == down_at {
+                // The tick of the down: the script ran inside it, after its step's physics.
+                assert!(p.a.live().unwrap().is_dead(driver), "the driver is dead");
+                assert!(
+                    p.a.live().unwrap().input(driver).unwrap().throttle == 1.0,
+                    "the tick it went down in stepped its record as it was"
+                );
+            }
+        }
+        let driving = driving.expect("the tick before the down was stepped");
+        let check = |who: &str, session: &Session| {
+            let sim = session.live().unwrap();
+            assert!(sim.is_dead(driver), "{who}: the driver is dead");
+            let held = sim.input(driver).expect("the record is kept");
+            assert!(
+                held.is_idle(),
+                "{who}: what the seat held is let go: {held:?}"
+            );
+            let (_, speed, driven) = car_of(session);
+            assert_eq!(driven, 0.0, "{who}: nothing drives the car");
+            assert!(speed < driving, "{who}: it coasts, {driving} then {speed}");
+        };
+        check("peer a", &p.a);
+        check("peer b", &p.b);
+        check("the replay", &expected);
+        for s in [&p.a, &p.b] {
+            assert!(s.rollback().unwrap().desync().is_none());
+            assert_eq!(counted(s, "rollbacks"), 0, "nothing was predicted wrong");
+        }
+        assert_eq!(hash_of(&mut p.a), hash_of(&mut p.b), "the peers agree");
+        assert_eq!(
+            hash_of(&mut p.a),
+            hash_of(&mut expected),
+            "as one session that played both"
+        );
     }
 
     /// What [`Session::nested`] does, on its own: a command run inside it is a tick's. In a

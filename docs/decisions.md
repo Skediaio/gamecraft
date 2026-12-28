@@ -16452,3 +16452,32 @@ read and nothing more.
 
 Why: rule 2 (the document is the source of truth: a ground the document does not have is not
 simulated), rule 12 (a sentence, never a fault of the world that is none).
+
+### 2026-12-28: Who goes down at the wheel lets go of it
+
+- **Chosen.** From the tick the one in a seat is down, dead or down and alive, its seat asks
+  nothing, as an empty seat asks: no throttle, no steering, no brake, no handbrake, no clutch and
+  no button reaches the vehicle, no actuator moves through the seat's `controls`, and a gunner's
+  presses are not its mount's. The engine's drag and the ground slow the vehicle; no brake and no
+  parking brake come on for it. At the start of each tick the seats of the characters that are
+  down let go of what they held: the record becomes the released one, and the presses made between
+  two ticks are dropped. A record given while the character is down does not stay either, so who
+  comes round again holds the wheel by a new input only. An order that drives ends with its reason
+  among the simulation's problems (`sim.step`'s `problems`), and `ai.drive` is refused, by name,
+  for a driver that is down.
+- **Found.** The lying-and-rest audit of 2026-12-26 (row V4): a driver shot at the wheel with the
+  throttle held drove on, and its `ai.drive` order stayed. The seat's readers took the stored
+  record of anybody seated, whatever his health; mounts alone checked `is_down()`.
+- **Not chosen.** Only reading nothing while down and keeping the record: a revived driver would
+  drive off on the record it held before it fell. Putting the parking brake on, or the order's
+  brake: that brakes a vehicle at speed for a body that asked nothing, and the parking brake is
+  for a driver who gets out of one that stands still. Unseating the body: where a body down in a
+  seat lies, is hit and is seen is a decision of its own (the same audit's row V5, still open).
+- **A world where nobody in a seat goes down is not touched**: its records, its orders and every
+  hash are as they were. One where a driver goes down while holding something, or on an order,
+  hashes otherwise from the tick after: the vehicle no longer drives itself.
+- **Left as it is.** On foot a character that is down keeps its record, and walks again after a
+  revive with the one it held; the same letting go could be applied there, and is not asked for.
+
+Why: rule 4 (the reason is a sentence an agent can read), rule 6 (a seat's input is the run's
+state, and the run lets it go), rule 3 (every peer and a replay step the letting go alike).
