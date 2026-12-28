@@ -950,7 +950,7 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
     assert_eq!(join["title"], "Join a game");
     assert_eq!(
         ids_of(&join["columns"][0]),
-        ["join1", "name", "address", "join"]
+        ["join1", "name", "address", "join", "join_again"]
     );
     assert_eq!(element(&join, "name")["max_chars"], 16);
     assert_eq!(element(&join, "address")["max_chars"], 64);
@@ -965,6 +965,13 @@ fn the_host_and_join_screens_pass_the_typed_names_to_the_relay_commands() {
         json!({"op": "command", "command": "net.join", "params": {
             "url": {"bind": "field.address"}, "seat": 1, "peers": 2,
             "name": {"bind": "field.name"}, "entities": ["Senne"]}})
+    );
+    // Join again names neither the address nor the seat: it comes back on the seat this window
+    // last held, with the token of its welcome.
+    assert_eq!(
+        element(&join, "join_again")["act"],
+        json!({"op": "command", "command": "net.join", "params": {
+            "peers": 2, "name": {"bind": "field.name"}, "entities": ["Senne"]}})
     );
     assert_eq!(ids(&join, "foot"), ["back", "quit"]);
     // The other player's name and the relay another machine runs, as the joiner types them.
