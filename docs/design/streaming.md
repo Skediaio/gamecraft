@@ -687,6 +687,43 @@ window did both on the frame that first showed it. Now its frames do neither.
   the frame of a window that waits for every file and reads every model itself; a read
   ahead made from other bytes, or before its file was there, is not used
   (`apps/gamecraft`: `asset_reader`, `tests`, `offscreen`; `gamecraft-render`: `models`).
+- **A dressed body's variants are read on the thread too** (2026-12-28). A character whose
+  model wears gear is drawn from variants of its body: the body without the nodes the gear
+  hides, the body without the triangles of the regions the gear covers, each worn item
+  without the triangles the layers over it cover. Until this date a build read the model
+  again for each of them, on the frame: a tenth of a second and more a read with a game's
+  models, five of them in a cold start. Now **what is hidden and what is cut is a function
+  of the files** of the body and its gear (`gamecraft_render::dressed_of`: a gear model's
+  file says whether it is worn on the skeleton and what it hides, whoever reads it), so the
+  answer does not depend on which gear happens to be resident. The window's reader lists each
+  **outfit** once (`makes_of`: the body, what is mounted on it and the worn list decide its
+  reads, not an entity's place, scale or distances, so 200 soldiers in one outfit are one)
+  and reads its variants in a job of their own (`Make::Variants`), **after the files' jobs,
+  whose files say what is hidden**: `read_dressed_ahead` reads the gear for what it
+  declares, then the body once without the hidden nodes and each covered item once, and
+  cuts each set of regions' triangles from the read (`cut_of`: the same
+  `triangle_regions` the build used). The renderer keeps what came by (asset, hidden) with
+  its cuts by regions (`VariantsAhead`), takes a read **by its content**, as a model's
+  read ahead, and only uploads (`WorldRenderer::provide_variants_ahead`;
+  `build_variant`). The room for the variant's meshes is asked of the read once, before the
+  uploads. The reads wait in the one budget, counted in bytes once made (a read's cost is
+  not known before), are let go of at the end of the second finished build after they came,
+  and a file's new version forgets what saw its last. **While a variant is not there** (the
+  browser, where the reader has no threads; a read that had no room; one that saw other
+  bytes) the build reads it on the frame, as before the date, and keeps that read for the
+  cuts that follow of it: the same rule as for a model's read ahead, and the picture is the
+  same — never a body through its clothes, never a body missing that was there. In the
+  browser the build reads fewer than before the date: one read of the body serves both its
+  variants (three reads for a vest over a coat before, two now), in a step of the loading
+  that is one upload long (`Upload::Worn`, however long its read is: the plants' slice of
+  12 ms does not bound it; 42 to 50 ms for that outfit on a software adapter, counted in
+  the renderer's `dressed_ahead`).
+  Hostile gear is as before: a name the body has not hides nothing, the root hides all below
+  it, two pieces on one node name it once, a gear file that cannot be read leaves the body
+  drawn whole and the reason said once. Counted: `WorldRenderer::variant_reads` (reads taken
+  from one made ahead, reads a build made itself); the window's `dressed_ahead` opens ten
+  dressed characters and reads none on the frame, the renderer's that the pictures are the
+  same to the pixel.
 
 - **A page fetches what comes late** (2026-12-23). It loads what its world names, its prefabs'
   included, before its first frame. From then on each frame looks at the world as the native

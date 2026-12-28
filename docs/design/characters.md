@@ -475,7 +475,11 @@ and no hash moves.
   built once per set of nodes and regions at the sync that needs it, kept with the model, as
   the variants that leave nodes out are; a rigid part stays whole, a set that could not be
   built is said and drawn. The level of detail, the palette per instance and the culling are
-  as for the model as it is.
+  as for the model as it is. What is hidden and what is cut is a function of the body's and
+  the gear's files (`gamecraft_render::dressed_of`), and since 2026-12-28 the native
+  window's reader reads the variants and cuts their triangles on its threads ahead of the
+  build, which only uploads them (`design/streaming.md`, *Reading off the frame*); in the
+  browser the build reads them itself, once per set of nodes.
 - **Nothing hidden** (rule 4): `entity.get` of a character answers `gear` with, per worn item,
   its layer, the regions it hides, the regions of it a higher layer hides and by which items,
   the union and the problems of the list; `view.render`'s `stats.models` rows carry
