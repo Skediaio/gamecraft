@@ -321,62 +321,42 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   edge as the layer does.
 - **On a slope** the water stands as deep as the rain's kinematic wave says, whatever the
   cell: `h(X, t) = min(r t, (r X n / (C sqrt(S)))^(2/3))`, the depth growing with the distance
-  `X` below the top until the flow carries what falls, then the rain's own depth. The width of
-  a cell is not in it: a step moves `q = cell (C/n) h^1.5 sqrt(dh / cell)`, so per metre of
-  width `(C/n) h^1.5 sqrt(S)`. Measured on a 5 % plane with `n` 0.016 after 600 s of 72 mm/h
-  (`tests/it/runoff_sheet.rs`, the mean over bands a sixteenth of the slope wide): the wave
-  stands at 12 mm from 448 m down; the layer on 4 m over 512 m keeps 2.0 mm at 100 m and 8.7
-  at 484 m (20 % under the wave, the film of 2 mm below which nothing flows holding the upper
-  slope), the sheet on 16 m over 2 km 3.9 mm at 144 m, 7.8 at 400, 11.7 at 784 and 11.9 at
-  1.9 km (2 % under it from 1.7 km down), the sheet on 64 m over 8 km 10.2 mm at 576 m and
-  11.90 mm from 1.1 to 7.2 km (99 % of it). No stripe crosses the slope proper: within a row
-  the cells stand within a visit's depth of one another (11.98 to 12.03 mm on 2 km).
+  `X` below the top until the flow carries what falls, then the rain's own depth; `n` is the
+  ground's own (asphalt 0.012). The width of a cell is not in it: a step moves `q = cell (C/n)
+  h^1.5 sqrt(dh / cell)`, so per metre of width `(C/n) h^1.5 sqrt(S)`; the length of the slope
+  is. Measured on a 5 % plane after 600 s of 72 mm/h (`tests/it/runoff_sheet.rs`, the mean over
+  bands of rows spread over the slope, over the middle quarter of the columns), against the
+  wave at the band's own middle: the layer on 4 m over 512 m stands 3.68, 5.87 and 7.71 mm at
+  128, 256 and 384 m against the wave's 3.71, 5.90 and 7.73; the sheet on 16 m over 2 km 3.04,
+  4.28, 5.87, 9.33, 12.00 and 12.00 at 96 to 1,536 m against 3.07, 4.31, 5.90, 9.36, 12.00 and
+  12.00; the sheet on 64 m over 8 km 7.56, 11.76 and 12.00 at 384, 1,024 and 2,048 m against
+  7.73, 12.00 and 12.00. **Within 2.2 % everywhere, layer and sheet alike, two-sided.** Two
+  places stand off, and both are the form's own: at the top of the slope, where the wave is
+  under 2.5 mm, the film ([`RUNOFF_FILM_M`], below which a cell gives nothing) holds the row at
+  2.0 mm over the wave's 1.2 to 1.7; and at the form's kink, where `r t` meets the equilibrium
+  (743 m after 600 s), a grid rounds it off (8 km: −6.8 % at 640 m on 64 m cells). Over an hour
+  on 2 km every row but the last two stands within 2.0 % of the closed form at ten minutes,
+  1.6 % at twenty, 0.6 % at sixty, and within 4.3 % at the kink. The measure is the middle
+  quarter of the columns: the form is for a plane of endless width, and the map's outer
+  columns spill over its side edges, drawing the column beside them in (one column, 64 m on
+  2 km, after an hour). Within a row the cells stand within a visit's depth (11.98 to 12.03 mm
+  on 2 km).
 - **The lip's ripple** (`lipripple`, mended on the sheet): with the mean of both depths in
   the flux the last rows before the terrain's edge alternated deep and shallow, a standing
   wave two cells long (20.5 and 3.2 mm over 2 km after 600 s, 41 beside 4 after twenty
   minutes, reaching 440 m inland): the flow over a face went with the sum of the two cells'
   depths, so "every cell alike" and "two cells alternating" carried the same flux, and the
-  film ([`RUNOFF_FILM_M`], 2 mm, below which a cell gives nothing) held the alternating state
-  fast. The sheet now takes the giver's depth in its flux ([`gamecraft_sim::runoff`]'s
-  `Grid::upstream`]), a deep cell giving more than a shallow one; the steady depth of the
-  closed form is the same. Measured: every row within 1 % of the closed form at its own `X`
-  over an hour of rain, neighbouring rows within 0.2 %, the deepest cell 12.04 mm after 600 s.
-  The layer of 4 m keeps the mean (its pins) and the ripple, damped: 10.0 and 7.6 mm over 512
-  m.
-- **Not in this card: the join**, the sheet's water going into fine cells at a hollow. Placed
-  water, pumps, a burst dam: the layer, as now. `depth_at` is the fine cell's where held, else
-  the sheet's.
-- **Mass**: fallen = soaked + percolated + dried + standing (the layer's and the sheet's) + run
-  off + refused, within the roundings of a cell's volume over the steps (6e-5 m³ on 50,000 m³
-  after 4,200 steps on 2 km).
-- **The picture**: the sheet's film is drawn by what draws the layer's, interpolated between
-  its cells so that no square shows (`gamecraft-render`, `runoff`). **A film is draped**: a
-  cell of the sheet whose water is less than the ground's relief within it (the most less the
-  least of the terrain's own samples over an 8 by 8 grid through the cell, [`relief_m`]) is a
-  film, and its surface at every sample is the real ground there plus the depth there (the
-  depth interpolated between the cells around the sample), so no bank shows dry where the
-  depth is a film's and no hollow is hidden under a level that is not there (measured on the
-  valley of the stills: 4.2 million vertices within 2e-6 m of the ground plus 12 mm, 115,000 of
-  them on the banks). Only the fine layer's cells, and water of the sheet deeper than the
-  relief within its cell, lie level as before; the layer keeps its shore.
-- **What a frame of it costs** (`tests/rain_sheet.rs`, counted): the film takes the terrain's
-  own level of detail ([`film_divisions`]: read at the terrain's samples, nowhere finer; the
-  terrain has one mesh a chunk of its samples and no distance levels, so the film takes that
-  same level at every distance and cannot sink into the ground), and a film under 5 mm makes
-  no mesh ([`DRAW_AT_M`]). A picture from a standing eye on 2 km draws 119,296 triangles of
-  terrain in view and 42,008 of film (35 % of the terrain's); from 200 m up 157,824 and
-  62,680 (40 %); on 8 km from the eye 813,184 and 217,688 (27 %), from above 881,792 and
-  217,688 (25 %). A tile is made again only when a cell of it moved by more than
-  [`REDRAW_DEPTH_M`] or 2 % of its depth from what the tile was drawn with: 600 s of rain
-  from dry on 2 km make 1,526 tiles (the sheet's 64, each again some 24 times as the film
-  grows from 5 to 12 mm) and upload 3.25 million triangles in all, none while the layer
-  rests, none in the ten seconds after the rain stops.
-- **The film's waves**: until card `filmwater` (`docs/decisions.md`, 2026-12-28) a film is
-  drawn with deep water's waves: the layer is VisionCraft's flat water, whose surface has the
-  wind's waves whatever its depth, so a centimetre of rain over a large map looks like a sea
-  from a standing eye, with a band of specks where the waves pass under a pixel. The measure
-  is taken (`tests/rain_sheet.rs`: neighbouring pixels' spread of brightness under the
-  horizon 9.3 wet against 1.0 dry on a slope); the cure is the renderer's, in VisionCraft.
+  film held the alternating state fast where the lower cell sat at it. The sheet now takes
+  the giver's depth in its flux (`Grid::upstream`), a deep cell giving more than a shallow
+  one; the steady depth of the closed form is the same. The layer of 4 m keeps the mean and
+  the ripple, damped (10.0 and 7.6 mm over 512 m).
+- **The edge**: the last row before the foot stands deeper than the slope behind it, 16.9 mm
+  against 11.85 on 8 km (5 mm on a cell of 64 m), 10.8 against 11.7 on 2 km: the edge drops
+  [`LIP_DROP_M`] (1 m) over the cell's width, on 64 m a grade of a fifty-sixth where the slope
+  is a twentieth, so the last cell gives less per millimetre than the slope brings and piles
+  until it does. The outermost columns give out over the side edges as well and stand at 4.1 mm
+  against 12 (8 km), 2.0 (2 km, the film). A player sees it at the map's rim only, as a slight
+  swell of the film along the edge. `edgepile`, open.
 
 ## Lakes, rivers and the sea
 

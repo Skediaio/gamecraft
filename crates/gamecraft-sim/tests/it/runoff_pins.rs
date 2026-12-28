@@ -442,7 +442,11 @@ fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() 
             // pass is still weighed over the films a kept run left (a film under 5 mm beside
             // held ground): counted, and bounded by what the full layer of before weighed.
             assert_eq!(most.cells, gamecraft_sim::Runoff::cap());
-            assert_eq!(most.edges, 130_912, "the layer's faces, as before");
+            // The layer's faces for the films a kept run left: 130,960 exactly. The full
+            // square of 32,768 cells has 130,912 (4 a cell, less the map's edge);
+            // `common::kept_films` spreads its 32,768 cells with holes between them, and
+            // every hole shows the faces of the cells around it: 48 more.
+            assert_eq!(most.edges, 130_960, "the layer's faces over the kept films");
             assert_eq!(most_sheet.cells, 16_384);
             assert!(
                 films_weighed <= gamecraft_sim::Runoff::cap(),

@@ -37,21 +37,29 @@ finer layer was not the answer: 4 million cells on 8 km is a cost the step may n
 the rain that ponds over a whole map needs no fine cell to run off it. The sheet costs less
 than the full layer did: 16,384 cells gone through once, 33,024 faces under full rain against
 32,768 cells and 130,912 faces, and nothing is weighed for the give-way rule. The measure of
-a slope is the closed form for rain on an impervious plane (the kinematic wave), `h(X, t) = min(r t, (r X n
-/ (C sqrt(S)))^(2/3))`: the width of a cell is not what makes a slope deeper (it drops out of
-the flow law), the length below the top is. On a 5 % plane with `n` 0.016 after 600 s the wave
-stands at 12 mm, the rain's own depth, from 448 m down; the sheet on 8 km stands at 11.90 mm
-(99 % of it) over 7 km, the sheet on 2 km within 2 % from 1.7 km down and 20 to 37 % under it
-nearer the top, and the layer on 4 m on 512 m 20 % under it from 2 mm at 100 m, the film below
-which nothing flows. Near the terrain's edge the rows alternated deep and shallow, a standing
-wave two cells long (with the mean of both depths in the flux "every cell alike" and "two
-cells alternating" carry the same flow, and the film of 2 mm holds the alternating state fast
-where the lower cell sits at it: 41 mm beside 4 after twenty minutes, reaching 440 m inland).
-The sheet takes the giver's depth in its flux (`Grid::upstream`), the textbook mend: a deep
-cell gives more than a shallow one, the alternation dies out, and the steady depth of the
-closed form is the same. Measured over an hour: every row within 1 % of the closed form at
-its own `X`, neighbouring rows within 0.2 %. The layer of 4 m keeps the mean and its pins,
-and the ripple, damped (10.0 and 7.6 mm over 512 m): `lipripple`, in `design/run-water.md`.
+a slope is the closed form for rain on an impervious plane (the kinematic wave), `h(X, t) = min(r
+t, (r X n / (C sqrt(S)))^(2/3))`, with `n` the ground's own (asphalt 0.012): the width of a cell
+is not what makes a slope deeper (it drops out of the flow law), the length below the top is.
+Measured on a 5 % plane after 600 s of 72 mm/h, the layer on 4 m over 512 m and the sheet on
+16 and 64 m over 2 and 8 km stand within 2.2 % of the form at every band of the slope,
+two-sided, but where the wave is under 2.5 mm at the top (the film of 2 mm holds the row) and
+at the form's kink, which a grid rounds off; over an hour on 2 km within 2.0 % at ten minutes,
+1.6 at twenty, 0.6 at sixty. The measure is the middle quarter of the columns: the map's outer
+columns spill over its side edges, which the form, for a plane of endless width, does not
+know. The oracle was wrong twice on the way (a Manning's `n` beside the world's own; bands
+labelled with another row's X than the one they measured), and the law was right both times.
+
+Near the terrain's edge the rows alternated deep and shallow, a standing wave two cells long
+(with the mean of both depths in the flux "every cell alike" and "two cells alternating" carry
+the same flow, and the film of 2 mm holds the alternating state fast where the lower cell sits
+at it: 41 mm beside 4 after twenty minutes, reaching 440 m inland). The sheet takes the giver's
+depth in its flux (`Grid::upstream`), the textbook mend: a deep cell gives more than a shallow
+one, the alternation dies out, and the steady depth of the closed form is the same. The layer
+of 4 m keeps the mean and its pins, and the ripple, damped (10.0 and 7.6 mm over 512 m):
+`lipripple`, in `design/run-water.md`. The last row before the foot still stands deeper than
+the slope behind it (16.9 mm against 11.85 on 8 km): the edge's drop of 1 m over a 64 m cell
+is a flatter grade than the slope, so the last cell gives less per millimetre and piles until
+it does (`edgepile`, open, at the map's rim only).
 
 The sheet's film is draped: where a cell's water is less than the ground's relief within the
 cell, its surface is the real ground at every sample plus the depth there, so a bank shows
@@ -61,13 +69,6 @@ samples and nowhere finer (the terrain has no distance levels; the film takes th
 at every distance): a frame from a standing eye draws 42,008 triangles of film over 119,296
 of terrain in view on 2 km (35 %), 217,688 over 813,184 on 8 km (27 %), and a tile is made
 again only when a cell moved by more than a millimetre or 2 % of its depth.
-
-**The picture of a film** is not this decision's: the layer is drawn as VisionCraft's flat
-water, with the wind's waves whatever the depth, and on a map the sheet keeps wet that shows
-(a centimetre of rain looks like a sea). It goes into VisionCraft as card `filmwater`
-(AGENTS.md rule 13: a renderer feature the game needs is built there), for the same release:
-the waves' tilt goes with the depth, none under some 20 mm, and the detail goes out where a
-pixel covers more than half its wavelength.
 
 **Options set aside.** (a) A finer layer on large maps: 4 million cells, out of the question.
 (b) Giving every visit of the fine sweep to the sheet's cell it lands in: even, but each sheet
