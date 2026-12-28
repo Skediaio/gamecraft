@@ -119,8 +119,10 @@ pub(crate) struct Net {
     /// cleared only when a warning went off, and stayed set over a session that ended with its
     /// warning on).
     pub(super) peer_warning_told: Rc<Cell<bool>>,
-    /// The tokens that return this window to the seats it held, by seat.
-    tokens: Rc<RefCell<BTreeMap<u32, u64>>>,
+    /// The seats this window held at a relay, by seat: the relay's address and the token of
+    /// the welcome, which bring the window back on the seat (`net.join` with no `url` and no
+    /// `seat`). The token is shown nowhere.
+    held_seats: Rc<RefCell<BTreeMap<u32, HeldSeat>>>,
     /// Whether a window that serves plays a character of its own meanwhile; `false` when it
     /// only serves and watches (`net.host {play: false}`), and then every character is the
     /// seats' and it sends no input.
@@ -207,7 +209,7 @@ impl Net {
             now: Rc::default(),
             peer_now: Rc::default(),
             peer_warning_told: Rc::default(),
-            tokens: Rc::default(),
+            held_seats: Rc::default(),
             watching: Rc::default(),
             returning: Rc::default(),
             plan: Rc::default(),
@@ -323,7 +325,23 @@ impl Net {
     }
 }
 
+/// A seat this window held: the relay it met, and the token of its welcome.
+#[derive(Clone)]
+pub(super) struct HeldSeat {
+    url: String,
+    token: u64,
+}
+
 impl NetBackend for Net {
+    /// The seat this window held last at a relay, with the relay's address and the token of
+    /// its welcome: what `net.join` with no `url` and no `seat` comes back on. The newest
+    /// seat held; `None` when the window held none at a relay.
+    fn seat_held(&mut self) -> Option<(String, u32, u64)> {
+        let held = self.held_seats.borrow();
+        let (seat, held) = held.iter().next_back()?;
+        (!held.url.is_empty()).then(|| (held.url.clone(), *seat, held.token))
+    }
+
     fn state(&mut self) -> Result<Value, String> {
         match &mut *self.state.borrow_mut() {
             State::Idle => Err(
@@ -429,7 +447,7 @@ impl NetBackend for Net {
 
     fn join(&mut self, url: &str, seat: Option<u32>, document: &World) -> Result<Value, String> {
         let token = seat
-            .and_then(|seat| self.tokens.borrow().get(&seat).copied())
+            .and_then(|seat| self.held_seats.borrow().get(&seat).map(|held| held.token))
             .unwrap_or(0);
         let hello = Hello {
             fingerprint: fingerprint(document),
@@ -482,10 +500,10 @@ impl NetBackend for Net {
         let token = if token != 0 {
             token
         } else {
-            self.tokens
+            self.held_seats
                 .borrow()
                 .get(&u32::from(seat))
-                .copied()
+                .map(|held| held.token)
                 .unwrap_or(0)
         };
         // The connection is the window's ([`open_link`]): a socket natively, the page's
@@ -1308,10 +1326,13 @@ impl Game {
                     // The token of the seat's welcome is kept for the seat, and shown nowhere:
                     // it is what brings the window back.
                     if let Some(token) = peer.token() {
-                        self.net
-                            .tokens
-                            .borrow_mut()
-                            .insert(u32::from(peer.seat()), token);
+                        let mut held = self.net.held_seats.borrow_mut();
+                        held.entry(u32::from(peer.seat()))
+                            .and_modify(|kept| kept.token = token)
+                            .or_insert_with(|| HeldSeat {
+                                url: peer.url().to_string(),
+                                token,
+                            });
                     }
                     events
                 }
@@ -1776,7 +1797,15 @@ impl Game {
             // server let it go reads its welcome and the close in one frame, and its token
             // is in that welcome.
             if let Some((seat, token)) = joined.token() {
-                self.net.tokens.borrow_mut().insert(seat, token);
+                // A server's client returns to its seat by it; there is no relay address.
+                self.net
+                    .held_seats
+                    .borrow_mut()
+                    .entry(seat)
+                    .or_insert(HeldSeat {
+                        url: String::new(),
+                        token,
+                    });
             }
             // The seat's character is the window's player; without one (not seated yet, or
             // the server took it away) it is whoever the window would follow here.
@@ -1851,7 +1880,7 @@ impl Game {
                 return false;
             };
             // The seat it held last: a window holds one at a time.
-            let Some(seat) = self.net.tokens.borrow().keys().next_back().copied() else {
+            let Some(seat) = self.net.held_seats.borrow().keys().next_back().copied() else {
                 return false;
             };
             if !back.after(why) {

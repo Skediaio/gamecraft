@@ -698,6 +698,38 @@ impl Game {
                 return Err(why);
             }
         }
+        // A button that opens or joins a session of peers while the world played ticks on its
+        // own (the menu opened over a game after net.leave, or a session that ended) starts
+        // the world over from tick 0 first, as [`Game::join_peers`] does: every peer starts
+        // from tick 0 of the same world, and the engine refuses net.open and net.join at
+        // another tick. Until 2026-12-28 such a button was refused after a game, "the
+        // simulation is at tick N".
+        if opens_peers(act) {
+            let played = self.session().live().map_or(0, |sim| sim.tick());
+            if played > 0 {
+                let stopped = self.session_mut().run("sim.stop", &json!({})).map_err(|e| {
+                    format!(
+                        "the world played {played} ticks and cannot start over to join the \
+                                 session of peers: {e}"
+                    )
+                });
+                match stopped {
+                    Ok(_) => {
+                        if let Some(why) = self.start() {
+                            return Err(why);
+                        }
+                        self.told.push(format!(
+                            "The world played {played} ticks on its own; it starts over from tick 0 to \
+                             join the session of peers"
+                        ));
+                    }
+                    Err(why) => {
+                        self.session_mut().menu_refusal(Some(why.clone()));
+                        return Err(why);
+                    }
+                }
+            }
+        }
         // A press of a declared action for the character this window plays: in its next
         // record, as a tap of the action's key is (the host's own `sim.input` would be
         // replaced by that record before the tick). For another character, or an action the

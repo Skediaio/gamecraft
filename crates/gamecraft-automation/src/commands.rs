@@ -530,7 +530,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              With `url` and `peers` the url is a relay's (net.open's `relay`): the peers meet \
              there over this host's socket, and a session that runs already is joined late, by \
              replaying the records of its confirmed ticks to the others' hash; on the seat \
-             this peer left, with the `token` of its welcome. A host that \
+             this peer left, with the `token` of its welcome. With no `url` and no `seat`: \
+             back on the seat this host held last at a relay, which is still its player's \
+             (the window keeps the relay's address and the token; a host that keeps none \
+             refuses, naming both parameters). A host that \
              serves or joined already refuses it: net.leave first. The answer is the first \
              net.state; net.profile shows what the link counted. The world here does not \
              change.",
@@ -539,7 +542,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "url",
                     T::String,
                     "The server's address, ws://HOST:PORT/; with `peers`, the relay's. Left \
-                     out: a session of peers is joined at `seat`.",
+                     out: a session of peers is joined at `seat`; left out with `seat` too: \
+                     back on the seat this host held last (the window's).",
                 ),
                 param(
                     "seat",
@@ -1894,6 +1898,24 @@ impl Host {
                 }
             }
             "net.join" => match (p.raw("url"), p.raw("peers")) {
+                // With neither `url` nor `seat`: back on the seat the host held last, which is
+                // still its player's (the relay keeps the token of its welcome, and the host
+                // that keeps it hands it over). A host that keeps no seat refuses, naming
+                // both parameters.
+                _ if p.raw("url").is_none() && p.raw("seat").is_none() => {
+                    let held = self
+                        .net
+                        .as_mut()
+                        .ok_or_else(|| NO_SOCKET.to_string())?
+                        .seat_held();
+                    let (url, seat, token) = held.ok_or_else(|| {
+                        "`url` and `seat` are missing and this host holds no seat to come back on: give the relay's `url` and `peers`, and a `seat` (1 or more), or net.open a session"
+                            .to_string()
+                    })?;
+                    let name = self.peer_name(p)?;
+                    let (state, settings, entities) = self.net_open(p, u64::from(seat))?;
+                    self.net_peers(state, &url, &settings, seat as u8, entities, &name, token)
+                }
                 // Without a server's address, a session of peers is joined at a seat.
                 (None, _) => {
                     let seat = p

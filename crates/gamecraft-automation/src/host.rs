@@ -1474,6 +1474,14 @@ pub trait NetBackend {
     /// on a client, its seat, the server's clock, its inputs and what it holds.
     fn state(&mut self) -> Result<Value, String>;
 
+    /// The seat the host held last at a relay, with the relay's address and the token of the
+    /// seat's welcome: what `net.join` with no `url` and no `seat` comes back on (the window
+    /// keeps it; a host that keeps nothing says `None`, and the command names both
+    /// parameters).
+    fn seat_held(&mut self) -> Option<(String, u32, u64)> {
+        None
+    }
+
     /// Gives a seat of the server a role (`net.role`): `player`, `spectator` or
     /// `game_master`. A client's session, and a host that serves none, refuses it.
     fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {

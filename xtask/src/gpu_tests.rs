@@ -483,6 +483,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft", "control_socket"),
     ("gamecraft", "gm"),
     ("gamecraft", "hearthward_pages"),
+    ("gamecraft", "join_again"),
     ("gamecraft", "kindle_isle_peers"),
     ("gamecraft", "kindle_late"),
     ("gamecraft", "late_model"),

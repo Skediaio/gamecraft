@@ -367,6 +367,26 @@
                   ]
                 }
               }
+            },
+            {
+              "kind": "button",
+              "id": "join_again",
+              "text": {
+                "key": "kindle_isle.join_again"
+              },
+              "act": {
+                "op": "command",
+                "command": "net.join",
+                "params": {
+                  "peers": 2,
+                  "name": {
+                    "bind": "field.name"
+                  },
+                  "entities": [
+                    "Senne"
+                  ]
+                }
+              }
             }
           ]
         }

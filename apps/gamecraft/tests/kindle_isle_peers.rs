@@ -479,6 +479,80 @@ fn the_start_menus_buttons_make_two_windows_peers_at_a_relay_that_play_their_own
             "{who} checked the other's hashes: {state}"
         );
     }
+
+    // The guest drops out (net.leave: the world goes on here as it stands), opens the menu
+    // (Escape does) and comes back with the *Join again* button on the join screen: it names
+    // no address and no seat, and the window knows both, and the token of its welcome. The
+    // world played ticks meanwhile, so the button starts it over from tick 0 first.
+    let line = json!({"id": 1, "method": "engine.execute", "params": {"command": "net.leave", "params": {}}})
+        .to_string();
+    let reply: Value =
+        serde_json::from_str(&guest.control(&line).expect("net.leave answers")).expect("JSON");
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    for _ in 0..40 {
+        now += 1;
+        relay.pump(now);
+        host.frame(DT);
+        guest.frame(DT);
+    }
+    assert_eq!(guest.net_role(), None, "the guest left the session");
+    assert!(
+        guest.session().is_playing() && guest.session().live().is_some_and(|sim| sim.tick() > 0),
+        "the world goes on here as it stands"
+    );
+    guest
+        .session_mut()
+        .ui_open_menu("start", Some("join"))
+        .expect("the menu opens on its join screen");
+    assert_eq!(guest.session().open_menu(), Some(("start", "join")));
+    type_into(&mut guest, "name", "Sander");
+    let pressed = press(&mut guest, "join", "join_again");
+    assert_eq!(pressed["sent"][0]["command"], "net.join", "{pressed}");
+    assert!(
+        pressed["sent"][0]["params"].get("url").is_none()
+            && pressed["sent"][0]["params"].get("seat").is_none(),
+        "the button names neither: {pressed}"
+    );
+    assert_eq!(pressed["refusal"], Value::Null, "{pressed}");
+    assert_eq!(guest.net_role(), Some("peer"));
+    assert!(!guest.menu_open());
+    let mut back = false;
+    for _ in 0..SETTLE_FRAMES {
+        now += 1;
+        relay.pump(now);
+        host.frame(DT);
+        guest.frame(DT);
+        let state = net_state(&mut guest);
+        assert!(
+            state["phase"] != "refused" && state["phase"] != "failed",
+            "the returning guest was refused: {state}"
+        );
+        if state["phase"] == "running" && tick(&guest) >= 20 {
+            back = true;
+            break;
+        }
+    }
+    assert!(
+        back,
+        "the guest never played again: {:?}",
+        net_state(&mut guest)
+    );
+    let state = net_state(&mut guest);
+    assert_eq!(state["seat"], json!(1), "back on its seat: {state}");
+    assert_eq!(
+        relay.state_json()["peers"][1]["held"]["takings"],
+        json!(2),
+        "the seat was taken again by its holder: {}",
+        relay.state_json()
+    );
+    for who in ["host", "guest"] {
+        let state = net_state(if who == "host" { &mut host } else { &mut guest });
+        assert_eq!(
+            state["desync"],
+            Value::Null,
+            "{who} after the return: {state}"
+        );
+    }
 }
 
 fn follows_began(host: &Game, guest: &Game) -> bool {
