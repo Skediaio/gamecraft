@@ -1558,20 +1558,9 @@ fn again_end() -> u64 {
 /// its line is cut without a word: the end is dropped, the relay sees the connection end),
 /// `a` goes on alone, and `b`'s player joins again at the same seat with the token. The relay
 /// seats it as a late joiner on the seat that was used before; both end on one hash. The
-/// token is in nothing a host shows. `cut`: the line dropped; else the peer left cleanly.
 fn comes_back(cut: bool) -> String {
-    comes_back_from(cut)
-}
-
-/// [`comes_back`] over a link that loses nothing. The loss of `Again`'s link is drawn from
-/// the relay's own randomness, and would move the hash between two runs whatever the tokens;
-/// two lossless runs are not bit-alike either on a loaded machine (the sockets' threads and
-/// the peers' frames interleave another way), so a token's independence is shown where nothing
-/// interleaves: `relay.rs`'s unit test, the token in nowhere but the welcome.
-fn comes_back_from(cut: bool) -> String {
     let world = walkers();
     let mut again = Again::new(world, 2);
-    again.relay.faults(Profile::default());
     let mut a = again.end(0, "ana", 1, two(), 0);
     let mut b = again.end(1, "ben", 2, two(), 0);
     again.until(&mut [&mut a, &mut b], |_, ends| {
