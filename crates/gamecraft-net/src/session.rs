@@ -29,7 +29,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use gamecraft_math::Rng;
 use gamecraft_project::cells::Cell;
 use gamecraft_project::streaming::{
     DEFAULT_BAND_M, DEFAULT_RADIUS_M, MAX_BAND_M, MAX_RADIUS_M, Residency, StreamingSettings,
@@ -91,6 +90,12 @@ const RECORDS_PER_MESSAGE: usize = 256;
 /// The most falls in one message of the reliable channel ([`RECORDS_PER_MESSAGE`]).
 const FALLS_PER_MESSAGE: usize = 64;
 
+/// How many hellos a connection may have refused before it is let go: a token that is no
+/// seat's, a full server, a world that differs. Five is enough to correct a typo in a name,
+/// and few enough that nobody tries tokens by the handful on one connection (the tokens come
+/// from the system's randomness since 2026-12-28, so there is nothing to find anyway).
+pub const MAX_REFUSED_HELLOS: u32 = 5;
+
 /// How the session runs. Every number is data (AGENTS.md rule 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
@@ -98,8 +103,11 @@ pub struct SessionConfig {
     pub fingerprint: u64,
     /// The engine version the server runs: a client with another is refused.
     pub engine: String,
-    /// The seed of the tokens.
-    pub seed: u64,
+    /// The seed of the tokens, for tests only: `Some(seed)` draws them from the engine's
+    /// seeded generator (the same tokens twice); `None`, the default, from the system's
+    /// randomness (`token.rs`), which a host gets unless it gives a source. The generator runs
+    /// backwards, so a seed is no secret: never `Some` in a host.
+    pub seed: Option<u64>,
     /// A seat not heard from for this many ticks goes absent. 1 to 2,160,000 (ten hours at
     /// sixty ticks); default 600, ten seconds.
     pub timeout_ticks: u64,
@@ -250,7 +258,7 @@ impl Default for SessionConfig {
         SessionConfig {
             fingerprint: 0,
             engine: String::new(),
-            seed: 1,
+            seed: None,
             timeout_ticks: 600,
             input_target_ticks: 2,
             max_input_ahead_ticks: 120,
@@ -730,7 +738,10 @@ pub struct NetServer {
     /// Every open connection, with its seat once it has one.
     conns: BTreeMap<ClientId, Option<u32>>,
     next_seat: u32,
-    rng: Rng,
+    /// Where the tokens of the seats come from ([`crate::token`]): the system's randomness
+    /// unless the configuration names a seed (tests only), or the host gives a source
+    /// ([`NetServer::with_tokens`]).
+    tokens: crate::token::Tokens,
     /// The document a client starts from: what the fingerprint promises.
     base: World,
     /// The document as the stream last described it.
@@ -756,6 +767,12 @@ pub struct NetServer {
     /// Before, the server forgot the connection and left the socket open, and a client blocked
     /// in a long frame went on sending into nothing.
     let_go: Vec<(ClientId, String)>,
+    /// How many hellos each connection had refused since it connected: a hello that is not
+    /// taken (a token that is no seat's, a full server, a world that differs) is answered
+    /// with its sentence, and the connection stays for a better one; after
+    /// [`MAX_REFUSED_HELLOS`] the connection is let go ([`Self::take_let_go`]), so nobody
+    /// tries tokens by the handful. Until 2026-12-28 nothing counted them.
+    refused_hellos: BTreeMap<ClientId, u32>,
     /// The exact states of the characters seats play, with the tick they are of
     /// ([`NetServer::note_owners`]).
     owner_states: BTreeMap<EntityId, (u64, Exact)>,
@@ -814,7 +831,10 @@ impl NetServer {
         };
         let unplaced = Self::checked(residency)?;
         check_agreement(&replication, &residency)?;
-        let rng = Rng::new(config.seed);
+        let mut tokens = crate::token::Tokens::system();
+        if let Some(seed) = config.seed {
+            tokens = crate::token::Tokens::seeded_for_tests(seed);
+        }
         let movers = moving(world);
         let standing = Standing::of(world, &movers, residency.cell_m);
         Ok(NetServer {
@@ -825,7 +845,7 @@ impl NetServer {
             kept: BTreeSet::new(),
             conns: BTreeMap::new(),
             next_seat: 1,
-            rng,
+            tokens,
             base: world.clone(),
             shown: world.clone(),
             terrain_shown: world.terrain.clone(),
@@ -847,6 +867,7 @@ impl NetServer {
             next_input_tick: 0,
             events: Vec::new(),
             let_go: Vec::new(),
+            refused_hellos: BTreeMap::new(),
             direct: Vec::new(),
             stats: SessionStats::default(),
         })
@@ -863,6 +884,12 @@ impl NetServer {
 
     pub fn config(&self) -> &SessionConfig {
         &self.config
+    }
+
+    /// Where the tokens of the seats come from: a `u64` that is never 0, one draw a token.
+    /// A host that gives nothing gets the system's randomness ([`crate::token`]).
+    pub fn with_tokens(&mut self, source: crate::token::TokenSource) {
+        self.tokens = crate::token::Tokens::from(source);
     }
 
     /// The rule of the seats' resident cells (`docs/design/streaming.md`, *A client's
@@ -912,6 +939,7 @@ impl NetServer {
             });
         }
         self.conns.insert(conn, None);
+        self.refused_hellos.remove(&conn);
         Ok(())
     }
 
@@ -1036,10 +1064,24 @@ impl NetServer {
         result
     }
 
-    /// Refuses a hello with `reason`.
+    /// Refuses a hello with `reason`; the connection stays for a better hello, until it had
+    /// [`MAX_REFUSED_HELLOS`] refused: then it is let go too, and the host closes its socket.
     fn refuse(&mut self, conn: ClientId, reason: String) {
         count(&mut self.stats.refused, 1);
+        let refused = self.refused_hellos.entry(conn).or_default();
+        *refused = refused.saturating_add(1);
+        let refused = *refused;
         self.direct.push((conn, Refusal { reason }.encode()));
+        if refused >= MAX_REFUSED_HELLOS {
+            let _ = self.refused_hellos.remove(&conn);
+            self.conns.remove(&conn);
+            self.let_go.push((
+                conn,
+                format!(
+                    "{MAX_REFUSED_HELLOS} hellos were refused on this connection; it is closed"
+                ),
+            ));
+        }
     }
 
     /// The first entity in id order with a `character` component, standing on its own, that
@@ -1183,7 +1225,7 @@ impl NetServer {
                 return Ok(());
             }
             self.next_seat = seat_id.saturating_add(1);
-            let token = self.rng.next_u64() | 1;
+            let token = self.tokens.draw();
             self.seats.insert(
                 seat_id,
                 Seat {
@@ -4432,6 +4474,102 @@ impl NetClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server's tokens come from the system's randomness, so two servers give other
+    /// tokens and a server's second seat's token does not follow from its first by the
+    /// engine's generator; a configuration that names a seed (tests only) gets the seeded
+    /// source (2026-12-28: until then every server drew seed 1's first token).
+    #[test]
+    fn two_servers_give_other_tokens_and_a_seed_is_for_tests_only() {
+        let world = World::new("tokens", 1);
+        let config = SessionConfig::default();
+        assert_eq!(config.seed, None, "no host seeds its tokens");
+        let mut one = NetServer::new(config.clone(), ServerConfig::default(), &world).unwrap();
+        let mut two = NetServer::new(config, ServerConfig::default(), &world).unwrap();
+        let first = one.tokens.draw();
+        let second = one.tokens.draw();
+        let other = two.tokens.draw();
+        assert_ne!(first, 0);
+        assert_ne!(first, second, "a server's two seats");
+        assert_ne!(first, other, "two servers' first seats");
+        let mut rng = gamecraft_math::Rng::new(1);
+        let mut follows = false;
+        for _ in 0..1_000 {
+            if rng.next_u64() | 1 == second {
+                follows = true;
+            }
+        }
+        assert!(!follows, "the second seat's token is the generator's");
+        let seeded = SessionConfig {
+            seed: Some(5),
+            ..SessionConfig::default()
+        };
+        let mut server = NetServer::new(seeded, ServerConfig::default(), &world).unwrap();
+        let mut expected = gamecraft_math::Rng::new(5);
+        assert_eq!(server.tokens.draw(), expected.next_u64() | 1);
+        server.with_tokens(crate::token::system_tokens());
+        assert_ne!(server.tokens.draw(), expected.next_u64() | 1);
+    }
+
+    /// A connection whose hellos are refused stays for a better one until its fifth: then it
+    /// is let go, and the host closes its socket. Until 2026-12-28 nothing counted them, and
+    /// a connection could try tokens for as long as it liked.
+    #[test]
+    fn a_connection_is_let_go_after_five_hellos_refused() {
+        let world = World::new("tokens", 1);
+        let config = SessionConfig::default();
+        let mut server = NetServer::new(config.clone(), ServerConfig::default(), &world).unwrap();
+        let refused_hello = Hello {
+            fingerprint: config.fingerprint,
+            engine: config.engine.clone(),
+            target: "native".into(),
+            name: "x".into(),
+            role: Role::Player,
+            // No absent seat has this token: refused.
+            token: 7,
+        }
+        .encode()
+        .expect("a hello encodes");
+        let conn = ClientId(1);
+        server.connect(conn).unwrap();
+        for refused in 1..MAX_REFUSED_HELLOS {
+            server
+                .receive(1, conn, &refused_hello, &world)
+                .expect("the hello is a packet");
+            server.send(1, &world, &BTreeMap::new());
+            assert!(
+                server.take_let_go().is_empty(),
+                "the connection stays until the fifth: {refused}"
+            );
+        }
+        server
+            .receive(1, conn, &refused_hello, &world)
+            .expect("the hello is a packet");
+        server.send(1, &world, &BTreeMap::new());
+        let let_go = server.take_let_go();
+        assert_eq!(
+            let_go.len(),
+            1,
+            "{let_go:?}; refused {}, direct {:?}, conns {:?}",
+            server.stats().refused,
+            server.direct.len(),
+            server.conns.len()
+        );
+        assert_eq!(let_go[0].0, conn);
+        assert!(let_go[0].1.contains("hellos were refused"), "{let_go:?}");
+        assert!(server.take_let_go().is_empty(), "once");
+        // The connection is gone; a new one counts from nothing.
+        assert!(server.disconnect(conn).is_err(), "the connection is gone");
+        server.connect(conn).unwrap();
+        server
+            .receive(1, conn, &refused_hello, &world)
+            .expect("the hello is a packet");
+        server.send(1, &world, &BTreeMap::new());
+        assert!(
+            server.take_let_go().is_empty(),
+            "a new connection counts anew"
+        );
+    }
 
     #[test]
     fn a_client_seat_follows_the_server_s_word_and_no_other_seat_s() {

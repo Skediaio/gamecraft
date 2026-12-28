@@ -67,8 +67,6 @@ use crate::link::{Link, Loopback, Profile};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::socket::{Listener, SocketLink};
 use crate::{MAX_PACKET_BYTES, NetError};
-#[cfg(not(target_arch = "wasm32"))]
-use gamecraft_math::Rng;
 
 /// How many ticks of the relay's host pass after the first hello before the session starts
 /// with the seats that are there: ten seconds at sixty ticks a second.
@@ -80,11 +78,6 @@ pub const HELLO_WAIT_TICKS: u64 = 300;
 /// The most characters of a peer's name.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_NAME_CHARS: usize = 64;
-
-/// The seed of the tokens unless the host says another ([`Relay::seed`]): the server's
-/// sessions' default (`SessionConfig::seed`).
-#[cfg(not(target_arch = "wasm32"))]
-const DEFAULT_TOKEN_SEED: u64 = 1;
 
 /// One peer as the relay seats it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,7 +382,9 @@ pub struct Relay {
     /// may carry; forgotten with the seat.
     last_said: BTreeMap<u8, BTreeMap<u8, PeerPacket>>,
     /// Draws the tokens of the seats ([`Relay::seed`]).
-    rng: Rng,
+    /// Where the tokens of the seats come from: the system's randomness unless a host gives
+    /// another ([`Relay::with_tokens`]); the seeded one is for tests only ([`Relay::seed`]).
+    tokens: crate::token::Tokens,
     session: Option<Card>,
     /// The tick of the host the session started at, once it did.
     started: Option<u64>,
@@ -447,7 +442,7 @@ impl Relay {
             peers: BTreeMap::new(),
             held: BTreeMap::new(),
             last_said: BTreeMap::new(),
-            rng: Rng::new(DEFAULT_TOKEN_SEED),
+            tokens: crate::token::Tokens::system(),
             session: None,
             started: None,
             first_hello: None,
@@ -474,12 +469,17 @@ impl Relay {
         self.start_wait = ticks;
     }
 
-    /// Where the tokens of the seats follow from: the same form and length as a server's
-    /// sessions give their seats (`session.rs`: a `u64` that is never 0, from a seeded
-    /// generator), from this seed. A host that wants tokens nobody can guess says a seed
-    /// nobody can guess; the default is the server's.
+    /// The tokens of the seats from the engine's seeded generator, from `seed`: for tests
+    /// only, which need the same tokens twice. A host gives [`crate::token::system_tokens`],
+    /// or gives nothing and gets it; the generator runs backwards, so a seed is no secret.
     pub fn seed(&mut self, seed: u64) {
-        self.rng = Rng::new(seed);
+        self.tokens = crate::token::Tokens::seeded_for_tests(seed);
+    }
+
+    /// Where the tokens of the seats come from: a `u64` that is never 0, one draw a token.
+    /// A host that gives nothing gets the system's randomness ([`crate::token`]).
+    pub fn with_tokens(&mut self, source: crate::token::TokenSource) {
+        self.tokens = crate::token::Tokens::from(source);
     }
 
     /// The token of `seat`'s holder, once the seat was taken: what its holder comes back
@@ -835,7 +835,7 @@ impl Relay {
                 held.takings
             }
             None => {
-                let token = self.rng.next_u64() | 1;
+                let token = self.tokens.draw();
                 self.held.insert(seat, Held { token, takings: 1 });
                 1
             }
@@ -1513,37 +1513,58 @@ mod tests {
             .expect("the world's peer");
     }
 
+    /// Two relays give other tokens, and a relay's second seat's token does not follow from
+    /// its first by the engine's generator: a token is a draw from the system's randomness,
+    /// not a number of a seeded source (2026-12-28: until then every relay drew the same
+    /// first token, and the second followed from the first).
+    #[test]
+    fn two_relays_give_other_tokens_and_a_second_seat_s_follows_from_no_first() {
+        let world = World::new("relay-unit", 7);
+        let mut one = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        let mut two = Relay::bind("127.0.0.1:0", 3, &world).expect("another relay");
+        let first = one.tokens.draw();
+        let second = one.tokens.draw();
+        let other = two.tokens.draw();
+        assert_ne!(first, 0);
+        assert_ne!(first, second, "a relay's two seats");
+        assert_ne!(first, other, "two relays' first seats");
+        assert_ne!(second, other);
+        let mut rng = gamecraft_math::Rng::new(1);
+        let mut follows = false;
+        for _ in 0..1_000 {
+            if rng.next_u64() | 1 == second {
+                follows = true;
+            }
+        }
+        assert!(!follows, "the second seat's token is the generator's");
+        // A host that gives a source gets its tokens; the seeded one is for tests only.
+        let mut given = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        given.with_tokens(crate::token::seeded_tokens_for_tests(5));
+        let mut expected = gamecraft_math::Rng::new(5);
+        assert_eq!(given.tokens.draw(), expected.next_u64() | 1);
+    }
+
     /// A seat is its holder's: the token of its welcome, and only that, seats a peer on it
-    /// again once it left; the token goes in no sentence.
+    /// again once it left; the token goes in no sentence. The token is drawn when the seat is
+    /// taken (`seat`, over a socket: `tests/relay.rs`, *a player who left comes back on its
+    /// seat with its token*); here `held` is what a first taking left.
     #[test]
     fn a_seat_that_was_taken_is_its_holder_s_by_the_token_of_its_welcome() {
         let world = World::new("relay-unit", 7);
         let fingerprint = crate::fingerprint(&world);
         let mut relay = Relay::bind("127.0.0.1:0", 2, &world).expect("a relay");
+        relay.seed(9);
+        // The first taking: `check_hello` lets a hello without a token through.
         relay
             .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", 0)
             .expect("the first taking needs no token");
-        let token = relay.token_of(1).expect("the seat has a token");
+        let token = relay.tokens.draw();
+        relay.held.insert(1, Held { token, takings: 1 });
         assert_ne!(token, 0);
         assert!(!relay.state_json().to_string().contains(&token.to_string()));
-        // The seat still held: its holder is let through, another is refused as taken.
-        relay
-            .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", token)
-            .expect("the holder comes back on a held seat");
-        let taken = relay
-            .check_hello(
-                1,
-                2,
-                2,
-                fingerprint,
-                "gamecraft 0.1.0",
-                "x",
-                token.wrapping_add(2),
-            )
-            .expect_err("another player on a held seat");
-        assert!(taken.contains("is taken, by"), "{taken}");
-        // The seat left: without the token, or with another, it is another player's.
-        relay.peers.remove(&1);
+        // The seat left (its holder's connection is gone: `peers` holds it no more; a seat
+        // the relay still holds is `tests/relay.rs`' *taken again by its holder*): without
+        // the token, or with another, it is another player's.
         for wrong in [0, token.wrapping_add(2)] {
             let why = relay
                 .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "x", wrong)

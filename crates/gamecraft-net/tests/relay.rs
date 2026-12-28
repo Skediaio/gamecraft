@@ -1534,9 +1534,18 @@ fn again_end() -> u64 {
 /// `a` goes on alone, and `b`'s player joins again at the same seat with the token. The relay
 /// seats it as a late joiner on the seat that was used before; both end on one hash. The
 /// token is in nothing a host shows. `cut`: the line dropped; else the peer left cleanly.
-fn comes_back(cut: bool) -> u64 {
+fn comes_back(cut: bool) -> String {
+    comes_back_from(cut, None)
+}
+
+/// [`comes_back`] with the tokens of the relay drawn from `seed` (a test's seeded source;
+/// `None`: the system's randomness). Returns the hash the two end on.
+fn comes_back_from(cut: bool, seed: Option<u64>) -> String {
     let world = walkers();
     let mut again = Again::new(world, 2);
+    if let Some(seed) = seed {
+        again.relay.seed(seed);
+    }
     let mut a = again.end(0, "ana", 1, two(), 0);
     let mut b = again.end(1, "ben", 2, two(), 0);
     again.until(&mut [&mut a, &mut b], |_, ends| {
@@ -1626,7 +1635,7 @@ fn comes_back(cut: bool) -> u64 {
     assert_eq!(again.relay.stats().superseded, 0);
     assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 2);
     again.token_in_nothing(&[&mut a, &mut b], token);
-    token
+    Again::hash_at_end(&mut a, again_end())
 }
 
 #[test]
@@ -1637,6 +1646,18 @@ fn a_player_who_left_comes_back_on_its_seat_with_its_token_and_all_end_on_one_ha
 #[test]
 fn a_player_whose_line_was_cut_without_a_word_comes_back_on_its_seat_and_all_end_on_one_hash() {
     comes_back(true);
+}
+
+/// Neither a state hash nor a replay depends on a token: the same session twice, with tokens
+/// from two other sources, ends on the same hash (2026-12-28, when the tokens became draws
+/// from the system's randomness instead of numbers of a seeded generator).
+#[test]
+fn two_runs_with_other_tokens_end_on_the_same_hash() {
+    let first = comes_back_from(false, Some(11));
+    let second = comes_back_from(false, Some(12));
+    let system = comes_back_from(false, None);
+    assert_eq!(first, second, "other tokens, one hash");
+    assert_eq!(first, system, "the system's tokens, the same hash");
 }
 
 /// A holder that runs when it drops out comes back after two hundred ticks: its character
