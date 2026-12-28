@@ -752,8 +752,12 @@ impl Runoff {
         let half = terrain_half(world);
         let mut layer = Runoff::with(settings.clone(), half);
         layer.settings = settings;
-        // The sheet, where the map has more cells than the layer may hold.
-        layer.sheet_fit(world, heights);
+        // The sheet, where the map has more cells than the layer may hold. `of` runs once at
+        // the start of a play and is no command on a running world, so it may walk the world
+        // for its waters here, as the layer's own reading of the ground below does: a cell of
+        // the sheet under a pond, a lake or the sea is not held.
+        let areas = gamecraft_world::water_areas(world);
+        layer.sheet_fit(world, heights, &areas);
         // With the ground known the document's cells are the layer's at once; without it
         // they wait for the take-over that knows it (the simulation's first).
         if heights.is_some() {
@@ -838,14 +842,14 @@ impl Runoff {
         self.terrain_cells = self.cells_of_the_terrain();
         self.evaporation_mps = self.settings.evaporation();
         self.store_m = self.settings.store_m();
-        self.sheet_fit(world, heights);
+        self.sheet_fit(world, heights, areas);
         self.take_the_document(world, heights, areas);
         if refresh {
             self.refresh(world, heights, areas);
-            self.sheet_refresh(world, heights);
+            self.sheet_refresh(world, heights, areas);
         } else {
             self.ground_moved(world, heights, areas, moved);
-            self.sheet_ground_moved(world, heights, moved);
+            self.sheet_ground_moved(world, heights, areas, moved);
         }
         match since {
             Some(ids) => self.sources_since(world, ids),
@@ -1058,7 +1062,7 @@ impl Runoff {
     /// ground is not known or the map has no more cells than the cap. Nothing done where
     /// the sheet is the terrain's already: the ground under its cells is read again by
     /// [`Self::refresh`] or [`Self::ground_moved`], as the layer's is.
-    fn sheet_fit(&mut self, world: &World, heights: Option<&HeightField>) {
+    fn sheet_fit(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
         let shape = heights
             .filter(|_| self.terrain_cells > RUNOFF_CELLS_MAX as f64)
             .map(|_| sheet_shape(self.half_m, self.cell_m));
@@ -1107,7 +1111,7 @@ impl Runoff {
             upstream: true,
             ..Grid::default()
         });
-        let spilt = self.sheet_read_the_ground(world, heights, &landed);
+        let spilt = self.sheet_read_the_ground(world, heights, areas, &landed);
         self.ledger.spilled_m3 += spilt;
         self.rereads = self.rereads.saturating_add(
             self.sheet
@@ -1125,6 +1129,7 @@ impl Runoff {
         &mut self,
         world: &World,
         heights: Option<&HeightField>,
+        areas: &[WaterArea],
         landed: &BTreeMap<[i64; 2], (f64, f64, u32)>,
     ) -> f64 {
         let Some(heights) = heights else {
@@ -1133,7 +1138,6 @@ impl Runoff {
         let Some(shape) = self.sheet.as_ref().and_then(|sheet| sheet.span) else {
             return 0.0;
         };
-        let areas = gamecraft_world::water_areas(world);
         let sheet_m = shape.k as f64 * self.cell_m;
         let mut cells = BTreeMap::new();
         let mut spilt = 0.0;
@@ -1145,7 +1149,7 @@ impl Runoff {
                 let carried = landed.get(&cell).copied();
                 let Some(ground) = mean_ground(heights, cell, sheet_m)
                     .filter(|_| self.on_square(cx, cz))
-                    .filter(|ground| !under_water(&areas, cx, cz, *ground))
+                    .filter(|ground| !under_water(areas, cx, cz, *ground))
                 else {
                     if let Some((volume, _, _)) = carried {
                         spilt += volume;
@@ -1182,7 +1186,7 @@ impl Runoff {
     /// The ground under the sheet read again after a change of the terrain, its layers, its
     /// surfaces or its waters ([`Self::refresh`]): every cell of it, as the layer's, carrying
     /// what each held.
-    fn sheet_refresh(&mut self, world: &World, heights: Option<&HeightField>) {
+    fn sheet_refresh(&mut self, world: &World, heights: Option<&HeightField>, areas: &[WaterArea]) {
         if self.sheet.is_none() {
             return;
         }
@@ -1194,7 +1198,7 @@ impl Runoff {
                 }
             }
         }
-        let spilt = self.sheet_read_the_ground(world, heights, &landed);
+        let spilt = self.sheet_read_the_ground(world, heights, areas, &landed);
         self.ledger.spilled_m3 += spilt;
         self.rereads = self.rereads.saturating_add(
             self.sheet
@@ -1213,6 +1217,7 @@ impl Runoff {
         &mut self,
         world: &World,
         heights: Option<&HeightField>,
+        areas: &[WaterArea],
         moved: &[MovedRect],
     ) {
         let Some(heights) = heights else {
@@ -1225,7 +1230,6 @@ impl Runoff {
         else {
             return;
         };
-        let areas = gamecraft_world::water_areas(world);
         let end = span_end(shape);
         let mut read = 0u64;
         let mut spilt = 0.0;
@@ -1251,7 +1255,7 @@ impl Runoff {
                     };
                     let ground = mean_ground(heights, cell, sheet_m)
                         .filter(|_| on)
-                        .filter(|ground| !under_water(&areas, cx, cz, *ground));
+                        .filter(|ground| !under_water(areas, cx, cz, *ground));
                     let Some(ground) = ground else {
                         if let Some(live) = sheet.cells.remove(&cell) {
                             spilt += live.volume_m3;

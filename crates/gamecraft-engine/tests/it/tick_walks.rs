@@ -558,7 +558,10 @@ fn a_world_command_on_a_running_world_costs_what_it_changed() {
 /// the command's own look for what it names). The places that walk are named, by command.
 #[test]
 fn a_world_command_on_a_running_world_walks_no_entity() {
-    let (world, walkers) = town(3_000, 1_000, 50);
+    let (mut world, walkers) = town(3_000, 1_000, 50);
+    // Under rain: on 8 km the map has more cells than the layer holds, so the rain stands on
+    // the sheet, and the sheet holds water from the first ticks.
+    world.environment.rain = 1.0;
     let mut s = Session::new(world);
     s.run("sim.start", &json!({})).unwrap();
     run(&mut s, &walkers);
@@ -603,6 +606,27 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         &mut s,
         "entity.remove",
         json!({"id": added["id"].as_u64().unwrap()}),
+    );
+    // With a sheet of rain water under the world (8 km: more cells than the layer holds, so
+    // the rain stands on the sheet) a command that sculpts the terrain and one that moves an
+    // entity walk nothing of it: the sheet reads the ground under the cells the edit touched
+    // and the waters the simulation already keeps, not the world's entities again.
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let sheet_cells = state["runoff"]["sheet_cells"].as_u64().unwrap_or(0);
+    assert!(
+        sheet_cells > 0,
+        "the world has a sheet holding water: {sheet_cells} cells; the state says {}",
+        state["runoff"]
+    );
+    command(
+        &mut s,
+        "terrain.sculpt",
+        json!({"op": "raise", "center": [10.0, -20.0], "radius_m": 80.0, "strength_m": 2.0}),
+    );
+    command(
+        &mut s,
+        "entity.set",
+        json!({"id": block.0, "position": [-3000.0, 0.0, -600.0]}),
     );
     // The session's own places, and the simulation's: none.
     const WORLD: &str = "crates/gamecraft-world/src/world.rs";
