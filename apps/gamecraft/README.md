@@ -283,11 +283,24 @@ the page; with `memory=0` it checks that the page streams no cells.
 
 It serves the build, opens it in headless Chromium on WebGPU (`--enable-unsafe-webgpu
 --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`, and flags that keep a
-background page's frames running), waits for 60 frames, holds W for two seconds, and fails on
-console errors, WebGPU validation messages, a panic, the page's error card, a canvas that is
-not the window's size, or a walk that changes nothing. A file the page asked for and the build
+background page's frames running), waits until the page says it drew the world and then for
+60 frames of it, holds W for two seconds, and fails on console errors, WebGPU validation
+messages, a panic, the page's error card, a world that is never drawn, a canvas that is not the
+window's size, or a walk that changes nothing. A file the page asked for and the build
 has not is a console error too (a 404), and the check names the file. It writes
 `out/window-browser.png` and `out/window-browser-walked.png`.
+
+**What is waited for is what the page says** (`browser-smoke/page-wait.mjs`, one module for
+every script here; `node --test apps/gamecraft/browser-smoke/page-wait.test.mjs`). The page
+presents frames while it still loads: its card while it fetches its files, then the loading
+screen and the steps of the build, minutes of them where a software adapter compiles the
+pipelines. So no script takes a number of frames for the world being there: the wait is for the
+console line the page writes when it first drew the world (`GameCraft: the first frame ...`),
+and the world's frames are counted from there. Every wait has a limit and ends at once when the
+page failed; when the limit comes the check says what the page was doing (its card and how many
+files came, its frames, its line of keys, the last it said). After Play on a bundled game's own
+start menu the wait is for the page's line of keys at the foot, shown once no menu is open and
+nothing loads: Play may begin a loading screen of its own.
 
 `--software-gpu` is for a machine without a GPU, as in CI (the `page` job of
 `.github/workflows/release.yml`): Chromium then draws everything with SwiftShader, a frame every
@@ -296,7 +309,7 @@ a GPU Chrome offers WebGPU on SwiftShader only, never on lavapipe, and it shows 
 only when compositing and GL run on SwiftShader too; but it needs one Vulkan device to start
 with, which CI gives it through `mesa-vulkan-drivers`.
 
-Two more smoke checks play the page in a network session, with the same flags:
+Three more smoke checks play the page in a network session, with the same flags:
 
 - `net-smoke.mjs` (`--cli target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft`):
   a page with `?world=` and `?net=` joins a served world, is given a seat and walks its
@@ -309,10 +322,16 @@ Two more smoke checks play the page in a network session, with the same flags:
   `out/relay-page/`: run that test first. The native peer runs with `--pace 2`: a peer that is
   behind the present by more than two ticks gives no input, and a software adapter draws a
   frame every two seconds. The page joins at its twelfth frame and the seesaw's 180 ticks
-  take some minutes: `--timeout 900`. For the late join the page joins at its thirtieth frame
-  (`?join-at=30`) and the native peer starts at its twenty-sixth.
+  take some minutes: `--timeout 900`. For the late join the native peer starts the session
+  alone and the page, opened once the relay seated it, joins at its fifteenth frame
+  (`?join-at=15`).
+- `hearthward-smoke.mjs` (`--dist <an exported web bundle of the game> --cli
+  target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft --plans examples/hearthward/plans`):
+  two pages, each in its own browser, play the example's round against a served world
+  (`docs/design/networking.md`, *As built: the example in two pages and a window*); its pictures
+  are `out/hearthward-pages-*.png`.
 
-Both write their pictures as `out/window-browser-*.png`.
+The first two write their pictures as `out/window-browser-*.png`, once the world is drawn.
 
 ## Tests
 
