@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser smoke check of the GameCraft window: serves a Trunk build, opens it in headless
-// Chromium on WebGPU, waits for frames, holds W, and fails on console errors, WebGPU validation
+// Chromium on WebGPU, waits for the world, holds W, and fails on console errors, WebGPU validation
 // messages, panics, the page's error card, a world that is never drawn, a canvas that is not the window's size (a uniform
 // picture), a walk that changes nothing. Node 22 or later (built-in WebSocket and fetch), no
 // packages. Adapted from VisionCraft's apps/visioncraft/browser-smoke/smoke.mjs (MIT).
@@ -10,7 +10,9 @@
 //     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240] [--title "GameCraft: "]
 //
 // A bundled game that opens with a start menu of its own is started first as a player starts it,
-// with the keys (Tab to the menu's first entry, Enter), and then checked like any other.
+// with the keys (Tab to the menu's first entry, Enter), and then checked like any other. What is
+// waited for is what the page says (page-wait.mjs, beside this script): the line it writes when it
+// first drew the world, and after Play its line of keys, shown once the game plays.
 //
 // With `--query "memory=<MiB>"` the page streams its cells within that memory budget
 // (`window.__gcStream`); `memory=0` streams none.
@@ -24,6 +26,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { sleep, waitFor, waitForFrames, waitForKeys, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -52,7 +55,6 @@ fs.mkdirSync(OUT, { recursive: true });
 // check names the file, which the console's line does not.
 const missing = [];
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...m);
 
@@ -164,33 +166,26 @@ const screenshot = async name => {
   return data;
 };
 const frames = () => evaluate('window.__gcFrames');
-// The page says when it first drew the world itself (app.rs). The loading screen presents frames
-// too, minutes of them where a software adapter compiles the pipelines, and the page streams its
-// cells before that: neither a count of frames nor `window.__gcStream` says the world is there.
-const FIRST_FRAME = 'GameCraft: the first frame ';
-const worldDrawn = () => consoleLines.some(l => l.text.startsWith(FIRST_FRAME));
 
 log('opening', PAGE);
 await cdp('Page.navigate', { url: PAGE });
-let state = { frames: 0, failed: false };
-// The frames presented when the world was first seen to be drawn: those before are the loading
-// screen's.
-let loadingFrames = null;
-// By the clock as well as by count: each answer from the page waits for a frame, 20 s on a software adapter.
-const deadline = Date.now() + LOAD_TIMEOUT_S * 1000;
-for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
-  await sleep(250);
-  try {
-    state = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })');
-  } catch { continue; }
-  if (loadingFrames === null && worldDrawn()) loadingFrames = state.frames;
-  if (state.failed || (loadingFrames !== null && state.frames >= loadingFrames + FRAMES)) break;
-}
-check('the page shows no error card', !state.failed,
-  state.failed ? await evaluate("document.getElementById('gc-card').innerText") : '');
-check('the world was drawn', loadingFrames !== null, `${loadingFrames ?? state.frames} frames until then`);
-const worldFrames = loadingFrames === null ? 0 : state.frames - loadingFrames;
-check(`at least ${FRAMES} frames of the world were presented`, worldFrames >= FRAMES, `${worldFrames} frames`);
+// What the page says is waited for (page-wait.mjs): the loading screen presents frames too,
+// minutes of them where a software adapter compiles the pipelines, and the page streams its
+// cells before that. The frames presented when the world was first seen drawn are the loading
+// screen's: the world's are counted from there. Each answer from the page waits for a frame,
+// 20 s on a software adapter: the limit is by the clock.
+const world = await waitForWorld({ evaluate, consoleLines, seconds: LOAD_TIMEOUT_S });
+check('the page shows no error card', !world.failed,
+  world.failed ? await evaluate("document.getElementById('gc-card').innerText") : '');
+check('the world was drawn', world.drawn, world.drawn
+  ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
+  : `not in ${LOAD_TIMEOUT_S} s: ${world.stage}`);
+const more = world.drawn
+  ? await waitForFrames({ evaluate, from: world.at, count: FRAMES, seconds: Math.max(1, LOAD_TIMEOUT_S - world.ms / 1000) })
+  : { ok: false, frames: world.at ?? 0, stage: 'the world was not drawn' };
+const worldFrames = world.drawn ? more.frames - world.at : 0;
+check(`at least ${FRAMES} frames of the world were presented`, more.ok,
+  more.ok ? `${worldFrames} frames` : `${worldFrames} frames in the time: ${more.stage}`);
 const title = await evaluate('document.title');
 check('the title names the game', title.startsWith(TITLE), JSON.stringify(title));
 // The page streams its cells within a memory budget (docs/design/streaming.md, The browser):
@@ -235,7 +230,12 @@ const pressKey = async (name, virtualKeyCode) => {
 // A game's own start menu: `?play=1` skips the engine's, but a menu of the bundle that `opens`
 // by a rule of the game holds it paused at its first tick until its start entry is pressed. The
 // keys start on the first row that can be pressed, which is that entry in every game with one.
-// Pressing it must do something: the paused picture under the ring changes.
+// Pressing it must do something: the paused picture under the ring changes. What is waited for
+// is what the page says: after Tab the menu's frames (five more of the page's), and after Enter
+// its line of keys at the foot, shown once no menu is open and nothing loads
+// (`Game::keys_line_shows`): Play may begin a loading screen of its own (docs/design/hud.md,
+// Start), whose frames are nobody's, so the game's frames are counted from where the page
+// says it plays.
 const ownStartMenu = () => {
   const read = file => JSON.parse(fs.readFileSync(path.join(DIST, file), 'utf8'));
   if (!fs.existsSync(path.join(DIST, 'game.gamecraft.json'))) return false;
@@ -243,17 +243,21 @@ const ownStartMenu = () => {
   return menus.includes('start') && 'opens' in read('menus/start.json');
 };
 if (ownStartMenu()) {
-  const later = async n => {
-    const from = await frames();
-    for (let i = 0; i < 240 && (await frames()) < from + n; i++) await sleep(250);
-  };
   await pressKey('Tab', 9);
-  await later(5);
-  const menu = await screenshot('window-browser-menu.png');
+  const menuFrames = await waitForFrames({ evaluate, from: await frames(), count: 5, seconds: LOAD_TIMEOUT_S });
+  if (!menuFrames.ok) log('the menu did not answer Tab in time:', menuFrames.stage);
+  const menuShot = await screenshot('window-browser-menu.png');
   await pressKey('Enter', 13);
-  await later(20);
+  const playing = await waitForKeys({ evaluate, consoleLines, seconds: LOAD_TIMEOUT_S });
+  check('the game plays after its start entry (the page shows its line of keys)', playing.shown, playing.shown
+    ? `${Math.round(playing.ms / 1000)} s after Enter, the page at ${playing.frames} frames`
+    : `not in ${LOAD_TIMEOUT_S} s after Enter: ${playing.stage}`);
+  const started = playing.shown
+    ? await waitForFrames({ evaluate, from: playing.frames, count: 20, seconds: LOAD_TIMEOUT_S })
+    : { ok: false, frames: playing.frames, stage: playing.stage };
+  if (!started.ok) log('the game did not present its frames after Play in time:', started.stage);
   first = await screenshot('window-browser-started.png');
-  check('the start menu starts the game', first !== menu);
+  check('the start menu starts the game', first !== menuShot);
 }
 
 const before = await frames();
@@ -278,18 +282,8 @@ const saveSlot = () => evaluate(`(() => {
   const {gamecraft_save: version, tick, hash} = JSON.parse(localStorage.getItem(key));
   return {key, version, tick, hash};
 })()`);
-const waitFor = async (probe, seconds = 30) => {
-  const deadline = Date.now() + seconds * 1000;
-  let found;
-  while (Date.now() < deadline) {
-    found = await probe();
-    if (found) return found;
-    await sleep(250);
-  }
-  return found;
-};
 await pressKey('F5', 116);
-const slot = await waitFor(saveSlot);
+const slot = await waitFor(saveSlot, 30);
 const saved = !!slot && /^gamecraft\.saves\.[0-9a-f]{16}\.quick$/.test(slot.key)
   && slot.version === 1 && Number.isSafeInteger(slot.tick) && slot.tick > 0
   && /^[0-9a-f]{16}$/.test(slot.hash);
@@ -297,12 +291,12 @@ check('F5 creates a world-scoped checkpoint in local storage', saved, JSON.strin
 if (saved) {
   // Put more frames between the checkpoint and F9, so loading actually rewinds play.
   const atSave = await frames();
-  const advanced = await waitFor(async () => (await frames()) >= atSave + 3);
+  const advanced = await waitFor(async () => (await frames()) >= atSave + 3, 30);
   check('the game keeps stepping after saving', !!advanced);
   const from = consoleLines.length;
   await pressKey('F9', 120);
   const loaded = await waitFor(() => consoleLines.slice(from)
-    .some(line => line.text === `Loaded at tick ${slot.tick}`));
+    .some(line => line.text === `Loaded at tick ${slot.tick}`), 30);
   check('F9 loads the saved tick', !!loaded, `tick ${slot.tick}`);
   if (loaded) await screenshot('window-browser-loaded.png');
 }
