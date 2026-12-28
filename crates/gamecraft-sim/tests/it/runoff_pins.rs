@@ -18,6 +18,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::common;
 use gamecraft_sim::{Sim, Work};
 use gamecraft_world::soil::{Amount, Footprint};
 use gamecraft_world::{
@@ -308,17 +309,28 @@ fn a_snapshot_put_back_goes_the_way_the_run_went() {
 }
 
 /// The count gate (AGENTS.md rule 18), on worlds under full rain on ground that takes none of
-/// it. On 8 km the layer holds no cell of the rain since the sheet (`docs/design/run-water.md`,
-/// *The sheet*): the rain stands on the sheet, whose 16,384 cells a step goes through once, and
-/// the step asks the layer's map of cells for the rain's visits only and the sheet's for the
-/// cells the visits gave to; the ground at the faces is known; and with no lump deep enough to
-/// be drawn beside ground the layer holds no cell of, nothing is weighed for the give-way rule.
-/// On a map the layer can hold whole (720 m: 32,400 cells of 4 m, under the cap by 368) the
-/// rain still fills it as before the sheet, and a step of the full layer asks its map for the
-/// visits only.
+/// it. Three maps, and what a step of the layer does in each, counted (`Work`):
+///
+/// - **8 km, the sheet alone**: the layer holds no cell of the rain since the sheet
+///   (`docs/design/run-water.md`, *The sheet*); the step asks its map of cells for nothing,
+///   and the sheet's for the cells the visits gave to, at most the visits; the sheet is gone
+///   through once; the ground at the faces is known; nothing is weighed for the give-way rule.
+/// - **720 m, the layer alone**: 32,400 cells of 4 m, under the cap by 368, so the rain fills
+///   it as before the sheet, and every held cell takes the rain of its own area each step; a
+///   step asks the map for the visits and for the cells they give to: at most twice the visits.
+/// - **8 km, the full layer and the sheet**: 32,768 films as a kept run left them
+///   (`common::kept_films`) and the sheet over the whole map, rain on every held cell. This is
+///   the dearest step there is now: the layer's faces and flows as before the sheet, the
+///   sheet's beside them, and no give-way pass (a film under 5 mm beside ground the layer
+///   holds is not weighed). Its cost is said against the full layer of before, which was
+///   32,768 cells, 130,912 faces and a give-way pass over some 30,000 films a step.
 #[test]
 fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() {
-    for (size_m, whole) in [(8192.0, false), (720.0, true)] {
+    for (size_m, whole, films) in [
+        (8192.0, false, false),
+        (720.0, true, false),
+        (8192.0, false, true),
+    ] {
         let mut world = World::new("wide", 1);
         world.terrain = Some(Terrain {
             size_m,
@@ -329,6 +341,12 @@ fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() 
         });
         world.materials.insert("asphalt".to_owned(), material());
         world.environment.rain = 1.0;
+        if films {
+            world.runoff = Some(gamecraft_world::Runoff {
+                cells: common::kept_films(&[]),
+                ..gamecraft_world::Runoff::default()
+            });
+        }
         let mut sim = Sim::new(world).unwrap();
         sim.step(600);
         let held = sim.runoff().len();
@@ -340,44 +358,71 @@ fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() 
                 "under the cap: {held}"
             );
             assert_eq!(sheet, 0, "a map the layer holds whole has no sheet");
+        } else if films {
+            assert_eq!(
+                held,
+                gamecraft_sim::Runoff::cap(),
+                "the layer is at its cap"
+            );
+            assert_eq!(
+                sheet, 16_384,
+                "and the sheet holds every cell of the terrain"
+            );
         } else {
             assert_eq!(held, 0, "the rain stands on the sheet, not on the layer");
             assert_eq!(sheet, 16_384, "the sheet holds every cell of the terrain");
         }
         let (mut most, mut most_sheet) = (Work::default(), Work::default());
+        let mut films_weighed = 0;
         for _ in 0..30 {
             sim.step(1);
             let work = sim.runoff().work();
+            most.cells = most.cells.max(work.cells);
             most.lookups = most.lookups.max(work.lookups);
             most.probes = most.probes.max(work.probes);
             most.edges = most.edges.max(work.edges);
-            most.films = most.films.max(work.films);
+            most.flowed = most.flowed.max(work.flowed);
+            most.passes = most.passes.max(work.passes);
+            most.visits = most.visits.max(work.visits);
+            most_sheet.cells = most_sheet.cells.max(work.sheet_cells);
             most_sheet.passes = most_sheet.passes.max(work.sheet_passed);
             most_sheet.lookups = most_sheet.lookups.max(work.sheet_lookups);
             most_sheet.edges = most_sheet.edges.max(work.sheet_edges);
+            most_sheet.flowed = most_sheet.flowed.max(work.sheet_flowed);
+            films_weighed = films_weighed.max(work.films);
         }
         println!(
-            "COUNT a step under rain on {size_m} m: the layer {held} cells and {faces} faces, \
-             at most {lookups} lookups in its map, {probes} probes of the ground, {films} \
-             films weighed for the give-way rule; the sheet {sheet} cells, passed over \
-             {passed}, {sheet_faces} faces, {sheet_lookups} lookups",
-            faces = most.edges,
-            lookups = most.lookups,
-            probes = most.probes,
-            films = most.films,
-            passed = most_sheet.passes,
-            sheet_faces = most_sheet.edges,
-            sheet_lookups = most_sheet.lookups,
+            "COUNT a step under rain on {size_m} m{}: the layer {held} cells and {} faces, {} \
+             flowed, at most {} lookups in its map, {} probes of the ground, {} films weighed \
+             for the give-way rule; the sheet {sheet} cells, passed over {}, {} faces, {} \
+             flowed, {} lookups; {} visits",
+            if films {
+                ", the full layer beside it"
+            } else {
+                ""
+            },
+            most.edges,
+            most.flowed,
+            most.lookups,
+            most.probes,
+            films_weighed,
+            most_sheet.passes,
+            most_sheet.edges,
+            most_sheet.flowed,
+            most_sheet.lookups,
+            most.visits,
         );
-        // A full layer of a map the layer holds whole takes the visits' rain on held cells,
-        // each a lookup, and reads the ground under the new ones: at most twice the visits.
+        let visits = gamecraft_sim::RAIN_VISITS_PER_STEP;
+        // The layer's map is asked for the rain's visits only, and for the cells they give
+        // to where it holds the map whole (720 m: 512, measured) or films the visits land on
+        // (8 km: 256, the films are one cell in 128).
         assert!(
-            most.lookups <= 2 * gamecraft_sim::RAIN_VISITS_PER_STEP,
+            most.lookups <= if whole { 2 * visits } else { visits },
             "a step asks the layer for what is new only: {}",
             most.lookups
         );
         assert!(
-            most_sheet.lookups <= gamecraft_sim::RAIN_VISITS_PER_STEP,
+            most_sheet.lookups <= visits,
             "and the sheet for the cells the visits gave to: {}",
             most_sheet.lookups
         );
@@ -387,7 +432,23 @@ fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() 
             most_sheet.passes
         );
         assert_eq!(most.probes, 0, "the ground at the faces is known");
-        assert_eq!(most.films, 0, "nothing is weighed for the give-way rule");
+        assert_eq!(films_weighed, 0, "nothing is weighed for the give-way rule");
+        if films {
+            // The full layer of before: 32,768 cells, 130,912 faces, 32,768 flowed a step at
+            // rest under rain, and the give-way pass. The dearest step now is that layer and
+            // the sheet's 16,384 cells, 33,024 faces and 16,384 flows beside it.
+            assert_eq!(most.cells, gamecraft_sim::Runoff::cap());
+            assert_eq!(most.edges, 130_912, "the layer's faces, as before");
+            assert_eq!(most_sheet.cells, 16_384);
+            println!(
+                "COUNT the dearest step, against the full layer of before: cells {} against \
+                 32,768 (+50 %), faces {} against 130,912 (+25 %), flowed {} against \
+                 32,768 (+50 %), the give-way pass 0 against some 30,000",
+                most.cells + most_sheet.cells,
+                most.edges + most_sheet.edges,
+                most.flowed + most_sheet.flowed,
+            );
+        }
     }
 }
 

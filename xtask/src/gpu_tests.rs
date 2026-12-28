@@ -218,6 +218,10 @@ const GPU: &[Gpu] = &[
     // adapter (2026-12-25), where `runoff` takes 80 against its 60.
     gpu("gamecraft-render", "rain_cost", 240),
     gpu("gamecraft-render", "runoff", 60),
+    // Four maps of 2 and 8 km through 600 s of rain (the 8 km ones some 40 s a step-run on
+    // the build server), sixteen pictures of 960x540 in eight renderers of stills: an
+    // estimate until its first gate reports.
+    gpu("gamecraft-render", "rain_sheet", 600),
     // A bowl of 400 x 400 twice, from above: about 20 s on a software adapter (2026-12-20).
     gpu("gamecraft-render", "shoreline", 20),
     gpu("gamecraft-render", "shadow_in_the_air", 55),

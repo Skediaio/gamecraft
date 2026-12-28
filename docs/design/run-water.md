@@ -318,13 +318,30 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   its cap and whether its empty cells leave being the grid's data (`gamecraft_sim::runoff`).
   The sheet flows over its faces by the flow law, soaks and dries by the rules of a cell, with
   a weather of its own (a wider cell evaporates and stores more), and runs off the terrain's
-  edge as the layer does. A coarser cell carries the same flow at a greater depth (the flow
-  over a face goes with the depth to the power 1.5 and a cell gives at most half of what would
-  level it in a step), so a slope keeps a thicker film on a sheet than on the layer at 4 m:
-  on a 5 % plane under 72 mm/h the layer at 4 m keeps 2 mm, at 16 m 3 mm, at 64 m 7 mm, and
-  at the foot, where the lip takes the whole slope's inflow, 9, 12 and 31 mm. The reference
-  for a slope is the layer on cells of the sheet's size, which keeps the same (12.6 mm on
-  64 m cells against the sheet's 21 on 8 km, within the twice the test allows).
+  edge as the layer does.
+- **On a slope** the water stands as deep as the rain's kinematic wave says, whatever the
+  cell: `h(X, t) = min(r t, (r X n / (C sqrt(S)))^(2/3))`, the depth growing with the distance
+  `X` below the top until the flow carries what falls, then the rain's own depth. The width of
+  a cell is not in it: a step moves `q = cell (C/n) h^1.5 sqrt(dh / cell)`, so per metre of
+  width `(C/n) h^1.5 sqrt(S)`. Measured on a 5 % plane with `n` 0.016 after 600 s of 72 mm/h
+  (`tests/it/runoff_sheet.rs`, the mean over bands a sixteenth of the slope wide): the wave
+  stands at 12 mm from 448 m down; the layer on 4 m over 512 m keeps 2.0 mm at 100 m and 8.7
+  at 484 m (20 % under the wave, the film of 2 mm below which nothing flows holding the upper
+  slope), the sheet on 16 m over 2 km 3.9 mm at 144 m, 7.8 at 400, 11.7 at 784 and 11.9 at
+  1.9 km (2 % under it from 1.7 km down), the sheet on 64 m over 8 km 10.2 mm at 576 m and
+  11.90 mm from 1.1 to 7.2 km (99 % of it). No stripe crosses the slope proper: within a row
+  the cells stand within a visit's depth of one another (11.98 to 12.03 mm on 2 km).
+- **The lip's ripple** (`lipripple`, open): the last rows before the terrain's edge alternate
+  deep and shallow, a standing wave two cells long: 10.0 and 7.6 mm on the layer of 4 m over
+  512 m (an 8 m wave), 20.5 and 3.2 mm on the sheet over 2 km (32 m), 22.5 and 4.3 over 8 km
+  (128 m), after 600 s. It is the flow law's, not the sheet's: the flow over a face goes with
+  the sum of the two cells' depths, so "every cell alike" and "two cells alternating" carry
+  the same flux, and the alternating state is held fast when the lower cell of each pair sits
+  at the film ([`RUNOFF_FILM_M`], 2 mm, below which a cell gives nothing). On the layer a visit
+  of the rain brings every cell over the film every 64 steps and damps it; on the sheet a visit
+  is a twentieth of a millimetre and the wave stands whole. The law is shared and pinned, so
+  it is not changed by this card; the last cell still piles up (22 mm on 2 km, 32 on 8 km, the
+  layer 10.9 on 512 m): the lip takes the whole slope's inflow.
 - **Not in this card: the join**, the sheet's water going into fine cells at a hollow. Placed
   water, pumps, a burst dam: the layer, as now. `depth_at` is the fine cell's where held, else
   the sheet's.

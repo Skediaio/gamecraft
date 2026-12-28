@@ -3405,8 +3405,10 @@ Later examples, each for what the first five do not test (the order follows the 
        rained on every step, the sweep goes over the sheet's cells and no visit gives a lump;
        after 600 s the same rain stands 11.5 mm over 2 km and 11.8 mm over 8 km where 1.5 and
        0.08 mm stood, nothing refused, a step of it at most half as much again as the full
-       layer's and no give-way pass. Not yet of it: the join into fine cells at a hollow
-       (`rainpools`).
+       layer's and no give-way pass; on a slope the water stands as deep as the rain's
+       kinematic wave says (99 % of it over 7 km of a 5 % plane on 8 km), with no stripe
+       across it. Not yet of it: the join into fine cells at a hollow (`rainpools`), and the
+       pile before the terrain's edge, which the layer has too.
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
        breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
        body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into

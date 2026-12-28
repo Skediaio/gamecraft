@@ -36,11 +36,19 @@ refused 99 % of the rain from then on. After 600 s of the same rain 10.6 mm stoo
 finer layer was not the answer: 4 million cells on 8 km is a cost the step may not carry, and
 the rain that ponds over a whole map needs no fine cell to run off it. The sheet costs less
 than the full layer did: 16,384 cells gone through once, 33,024 faces under full rain against
-32,768 cells and 130,912 faces, and nothing is weighed for the give-way rule. A coarser cell
-keeps a thicker film on a slope (the flow over a face goes with the depth to the power 1.5): on
-a 5 % plane under 72 mm/h the layer at 4 m keeps 2 mm on the slope and 8.6 mm at the foot, the
-sheet on 8 km 7 mm and 31 mm; the layer on 64 m cells keeps the same, so the measure of a
-slope is the layer on the sheet's cell size.
+32,768 cells and 130,912 faces, and nothing is weighed for the give-way rule. The measure of
+a slope is the closed form for rain on an impervious plane (the kinematic wave), `h(X, t) = min(r t, (r X n
+/ (C sqrt(S)))^(2/3))`: the width of a cell is not what makes a slope deeper (it drops out of
+the flow law), the length below the top is. On a 5 % plane with `n` 0.016 after 600 s the wave
+stands at 12 mm, the rain's own depth, from 448 m down; the sheet on 8 km stands at 11.90 mm
+(99 % of it) over 7 km, the sheet on 2 km within 2 % from 1.7 km down and 20 to 37 % under it
+nearer the top, and the layer on 4 m on 512 m 20 % under it from 2 mm at 100 m, the film below
+which nothing flows. The last rows before the terrain's edge alternate deep and shallow, a
+standing wave two cells long (10.0 and 7.6 mm on the layer over 512 m, 20.5 and 3.2 on the
+sheet over 2 km, 22.5 and 4.3 over 8 km): the flux over a face goes with the sum of the two
+depths, so the alternating state carries what the level one does, and the film of 2 mm holds
+it fast where the lower cell sits at it. The law is the layer's own and pinned; the ripple is
+left as it is and named (`lipripple`, `design/run-water.md`, *The lip's ripple*).
 
 **Options set aside.** (a) A finer layer on large maps: 4 million cells, out of the question.
 (b) Giving every visit of the fine sweep to the sheet's cell it lands in: even, but each sheet
