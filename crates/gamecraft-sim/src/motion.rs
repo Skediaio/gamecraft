@@ -30,10 +30,13 @@
 //! world ([`crate::FALL_FLOOR_M`]) where it fell: until this rule the terrain counted however
 //! far over the feet it was, and the people of a vehicle that stopped at the floor under the
 //! rim were put on the ground a kilometre over them in one tick, and their bodies lay at the
-//! rim. A character in the air that is not beneath the ground steps as it ever did (into a
-//! steep bank it is lifted onto the surface, as before): only what it lands on is another
-//! when it falls past the ground. A character that stands on the ground rises with it, as
-//! ever, and a body in the water over it is as it was.
+//! rim. It is asked once a tick, for where the body is at the start of the tick, clamped
+//! into the square: who was over the ground then lands on the ground, whatever the tick's
+//! way did. A character that falls fast into a steep bank is lifted onto the surface and
+//! takes the fall's damage there, as before; only what was under the ground at the start of
+//! the tick falls on. The near and the fast count for one in the air only: a character that
+//! stands within 5 m over the floor rises with the ground raised under it. A character that
+//! stands on the ground rises with it, as ever, and a body in the water over it is as it was.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -411,21 +414,34 @@ impl Surroundings<'_> {
         self.terrain(x, z).is_some_and(|h| h > feet + STEP_HEIGHT_M)
     }
 
-    /// Whether a character in the air with its feet at `feet` at (`x`, `z`), going down at
-    /// `down_mps`, is beneath the ground it would read: the terrain there is more than a step
-    /// over its feet, and either its feet are near the floor of the world
-    /// ([`Self::NEAR_THE_FLOOR_M`]) or it falls faster than [`Self::FELL_PAST_MPS`]. What is
-    /// *put* under the ground comes up: at rest or at a walk's pace it reads the surface, as
-    /// it ever did, and a character that stands on the ground rises with the ground that
-    /// rises under it, whatever it stands on (rule 7 of `Sim`'s docs). What *falls past* the
-    /// ground falls on: it reads [`Self::ground`] only, so the terrain over it is nothing to
-    /// it, here and ahead, and it is in no water that lies over that terrain. So a fall
+    /// Whether a character with its feet at `feet` at (`x`, `z`) at the start of a tick, going
+    /// down at `down_mps`, `grounded` or in the air, is beneath the ground it would read: the
+    /// terrain there is more than a step over its feet, and either its feet are at the floor
+    /// of the world, or it is in the air and its feet are near that floor
+    /// ([`Self::NEAR_THE_FLOOR_M`]) or it falls faster than [`Self::FELL_PAST_MPS`]. The
+    /// near and the fast count for one in the air only: a character that stands on a terrain
+    /// within 5 m over the floor rises with the ground that is raised under it (rule 7 of
+    /// `Sim`'s docs), as one anywhere else does. (`x`, `z`) are clamped into the terrain
+    /// square: one that is beyond the edge reads the rim. What is *put* under the ground comes
+    /// up: at rest or at a walk's pace it reads the surface, as it ever did. What *falls past*
+    /// the ground falls on: it reads [`Self::ground`] only, so the terrain over it is nothing
+    /// to it, here and ahead, and it is in no water that lies over that terrain. So a fall
     /// beyond the edge of the world lands on the floor where it fell, and lies there.
-    pub(crate) fn beneath(&self, x: f64, z: f64, feet: f64, down_mps: f64) -> bool {
+    ///
+    /// Asked once, at the start of the tick, where the body was: a fact of the tick, not of
+    /// the place the tick's way brought it to. A character that falls faster than
+    /// `FELL_PAST_MPS` and moves into a steep bank was taken, at the bank, for one that fell
+    /// past the ground, and fell through the hill (review 2); main lifts it on the surface,
+    /// and it takes the fall's damage there.
+    pub(crate) fn beneath(&self, x: f64, z: f64, feet: f64, down_mps: f64, grounded: bool) -> bool {
+        let (x, z) = self.clamp_horizontal(x, z);
         self.under_the_terrain(x, z, feet)
             && (self.at_the_floor(x, z, feet)
-                || feet <= floor_of_the_world(self.heights, [x, feet, z]) + Self::NEAR_THE_FLOOR_M
-                || down_mps > Self::FELL_PAST_MPS)
+                || (!grounded
+                    && (feet
+                        <= floor_of_the_world(self.heights, [x, feet, z])
+                            + Self::NEAR_THE_FLOOR_M
+                        || down_mps > Self::FELL_PAST_MPS)))
     }
 
     /// Pushes a character's circle at `start` out of the solids around it, exactly as a walk
@@ -1209,7 +1225,8 @@ impl Surroundings<'_> {
         // the floor of the world or falling fast. The terrain over such a body is nothing to
         // it, and neither is the water that lies over that terrain: it reads [`Self::ground`]
         // only, and lands on the floor where it fell. A body under water is never beneath.
-        let beneath = self.beneath(x0, z0, y0, -state.body.velocity[1]);
+        // Asked here, once, for where the body is at the start of the tick.
+        let beneath = self.beneath(x0, z0, y0, -state.body.velocity[1], state.body.grounded);
         let floating = float_depth_m
             .filter(|_| !self.water.is_empty())
             .filter(|_| !beneath)
@@ -1465,9 +1482,6 @@ impl Surroundings<'_> {
         // top its circle still rests on into what would push it below. A character beneath
         // the ground ([`Surroundings::beneath`]) reads the ground within reach of it only:
         // what it lands on is the floor of the world, and it is in no water over the terrain.
-        // Asked with the feet it had and the feet it has: a body that comes down more than a
-        // step under a bed in one tick is not taken for one that is under the ground.
-        let beneath = beneath || self.beneath(x, z, y0.max(y), -vy);
         let reach_y = y0.max(y) + STEP_HEIGHT_M;
         let read = |px: f64, pz: f64| {
             if beneath {
