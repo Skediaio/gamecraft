@@ -23,8 +23,9 @@
     clippy::indexing_slicing
 )]
 
+use gamecraft_math::{Portable, deg_to_rad, rad_to_deg};
 use gamecraft_sim::collapse::FallStage;
-use gamecraft_sim::{EventKind, FALL_FLOOR_M, Input, Sim, VehicleInput};
+use gamecraft_sim::{EventKind, FALL_FLOOR_M, Input, STEP_HEIGHT_M, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Swim, Terrain,
     TerrainEdit, TerrainSource, Water, World,
@@ -1058,6 +1059,368 @@ fn a_body_at_the_floor_near_the_rim_stays_inside_and_lies_on_the_floor() {
         assert!(sim.problems().is_empty(), "{:?}", sim.problems());
     }
 }
+
+/// Land 256 m across, cells of 2 m, flat at 0 west of x = 0: to the east a plane at `deg`,
+/// or a vertical step of 20 m (one cell: 84 degrees).
+fn bank(deg: Option<f64>) -> World {
+    let mut world = World::new("bank", 7);
+    let nodes = 129_u32;
+    let mut heights = Vec::with_capacity((nodes * nodes) as usize);
+    for _ in 0..nodes {
+        for c in 0..nodes {
+            let x = -128.0 + 2.0 * c as f64;
+            let h = match deg {
+                Some(deg) => x.max(0.0) * deg_to_rad(deg).ptan(),
+                None if x > 0.0 => 20.0,
+                None => 0.0,
+            };
+            heights.push(h);
+        }
+    }
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Grid {
+            cols: nodes,
+            rows: nodes,
+            heights: heights.into(),
+        },
+        ..Terrain::default()
+    });
+    world
+}
+
+/// A character thrown sideways at 20 m/s that falls into a steep bank lands on the surface
+/// and takes the fall's damage there, as in main: it is not taken, at the bank, for a body
+/// that fell past the ground (review 2: it fell through the hill). Whether it is beneath the
+/// ground is asked once, at the start of the tick, where the body was. Falls at 12 and at
+/// 40 m/s (73 and 245 ticks of fall) into planes of 50, 60 and 80 degrees and into a step of
+/// 20 m, from every phase of the last 0.6 m above the bank (30 starts each): each lands on
+/// the bank within the tick, on its surface (a standing body's circle rests on a slope with
+/// its centre up to a body's width above the surface at that centre, as in main); the one at
+/// 12 m/s lives (health to spare) and stands on the bank, the one at 40 m/s dies there, as
+/// any fall of 16 m/s and more does, and its body settles on the bank (down a plane of 80
+/// degrees it slides to the foot); the eight group hashes are main's. With the question
+/// asked again after the move, the fast ones went into the hill and down to the floor.
+#[test]
+fn a_fast_fall_into_a_steep_bank_lands_on_the_surface_as_before() {
+    const ARRIVAL_X: f64 = 1.0;
+    let mut groups: Vec<u64> = Vec::new();
+    for (fall_ticks, speed) in [(73_u64, "12 m/s"), (245, "40 m/s")] {
+        let n = fall_ticks as f64;
+        let (g, dt) = (9.81 / 60.0, 1.0 / 60.0);
+        let dropped = g * dt * n * (n + 1.0) / 2.0;
+        let travelled = 20.0 * dt * n;
+        for deg in [Some(50.0), Some(60.0), Some(80.0), None] {
+            let name = deg.map_or_else(|| "a step of 20 m".to_string(), |d| format!("{d} degrees"));
+            let mut group = 0x1234_5678_9abc_def0_u64;
+            for phase in 0..30 {
+                let over = 0.02 * phase as f64;
+                let mut world = bank(deg);
+                let ground = world
+                    .terrain
+                    .as_ref()
+                    .unwrap()
+                    .build()
+                    .unwrap()
+                    .height_at(ARRIVAL_X, 0.0)
+                    .unwrap();
+                let mut health = common::health(1000.0);
+                health.max = 1000.0;
+                let who = world
+                    .add_entity(EntityDraft {
+                        name: "thrown".into(),
+                        position: [ARRIVAL_X - travelled, ground + over + dropped, 0.0],
+                        components: vec![
+                            Component::Character(Character {
+                                run_speed_mps: 20.0,
+                                ..Character::falling()
+                            }),
+                            Component::Health(health),
+                        ],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+                let mut sim = Sim::new(world).unwrap();
+                sim.set_input(
+                    who,
+                    Input {
+                        forward: 1.0,
+                        yaw_deg: 270.0,
+                        run: true,
+                        ..Input::default()
+                    },
+                )
+                .unwrap();
+                let field = sim.world().terrain.as_ref().unwrap().build().unwrap();
+                let mut landing = None;
+                for tick in 1..=fall_ticks + 90 {
+                    sim.step(1);
+                    let at = common::pos(&sim, who);
+                    if landing.is_none() {
+                        for event in sim.take_events() {
+                            if let EventKind::Fall {
+                                who: w, speed_mps, ..
+                            } = event.kind
+                                && w == who
+                            {
+                                landing = Some((tick, speed_mps, at));
+                            }
+                        }
+                    }
+                }
+                let at = common::pos(&sim, who);
+                let alive = !sim.world().entity(who).unwrap().is_down();
+                let grounded = sim.body(who).unwrap().grounded;
+                let landed = landing.expect("it lands");
+                let surface = field.height_at(landed.2[0], 0.0).unwrap();
+                println!(
+                    "  into {name} at {speed}, {over:.2} over the bank: lands at tick {} with \
+                     {:.1} m/s at {:?}, 90 ticks later at {at:?}, alive {alive}, grounded {grounded}",
+                    landed.0, landed.1, landed.2
+                );
+                assert!(
+                    landed.2[0] > 0.0 && landed.2[0] < 3.0,
+                    "{:?}: it lands on the bank",
+                    landed.2
+                );
+                assert!(
+                    landed.2[1] >= surface - 0.5 && landed.2[1] <= surface + 5.0,
+                    "{:?}: on the bank's surface {surface}, within the tick",
+                    landed.2
+                );
+                // 90 ticks on: on the surface where it is (a corpse slides down a plane of
+                // 80 degrees to the foot of the bank, on main as here), never in the hill.
+                let surface_now = field.height_at(at[0], at[2]).unwrap();
+                assert!(
+                    at[1] >= surface_now - 1.0 && at[1] <= surface_now + 5.0,
+                    "{at:?}: on the surface, the ground {surface_now}"
+                );
+                if fall_ticks == 73 {
+                    assert!(
+                        alive && grounded,
+                        "{at:?}: health to spare, it lives and stands"
+                    );
+                } else {
+                    let body = sim.fallen(who).unwrap();
+                    assert!(
+                        !alive && matches!(body.stage, FallStage::Settling | FallStage::Resting),
+                        "{at:?}: dead on the bank, its body settles there, {:?}",
+                        body.stage
+                    );
+                }
+                group = (group ^ sim.state_hash())
+                    .rotate_left(17)
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            println!("  into {name} at {speed}: group hash {group:016x}");
+            groups.push(group);
+        }
+    }
+    assert_eq!(
+        groups,
+        [
+            BANK_50_AT_12,
+            BANK_60_AT_12,
+            BANK_80_AT_12,
+            STEP_AT_12,
+            BANK_50_AT_40,
+            BANK_60_AT_40,
+            BANK_80_AT_40,
+            STEP_AT_40
+        ],
+        "the eight groups hash as in main"
+    );
+}
+
+const BANK_50_AT_12: u64 = 0xd915_0a91_0532_6455;
+const BANK_60_AT_12: u64 = 0xfa25_8d0d_5aea_0b06;
+const BANK_80_AT_12: u64 = 0xcbbc_2934_2895_85fe;
+const STEP_AT_12: u64 = 0x8939_b78b_09ee_886e;
+const BANK_50_AT_40: u64 = 0xfc9b_d583_38e0_0dc4;
+const BANK_60_AT_40: u64 = 0x0b8c_7bd8_736d_2581;
+const BANK_80_AT_40: u64 = 0xa414_004c_000b_857a;
+const STEP_AT_40: u64 = 0x65a8_a458_4196_a934;
+
+/// A small seeded generator for the sweep: the numbers only need to be the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.unit()
+    }
+}
+
+/// Two thousand seeded falls over rough land: a speed aside (0 to 12 m/s), a way, a place
+/// chosen for the slope of the ground there (up to 50 degrees and more), and a height (1 to
+/// 60 m). None may end under the ground: in the hill, falling, or at the floor of the world
+/// (a standing body on a steep slope has its centre under the surface there, as its circle
+/// rests on the slope: three of the two thousand on main, grounded, half a metre under).
+/// Each group of two hundred hashes as main does (the numbers were read on main, not its
+/// code). Whether a body is beneath the ground is asked at the start of the tick only, so a
+/// fall that comes down fast into a steep place lands on the surface as in main; with the
+/// question asked again after the move, five more of the two thousand went into the hill.
+#[test]
+fn two_thousand_seeded_falls_over_rough_land_end_on_the_ground_and_hash_as_main() {
+    let field = common::noise_world(2026_1228, 80.0, 30.0)
+        .terrain
+        .unwrap()
+        .build()
+        .unwrap();
+    let slope_at = |x: f64, z: f64| -> f64 {
+        let (dx, dz) = (
+            (field.height_at(x + 2.0, z).unwrap() - field.height_at(x - 2.0, z).unwrap()) / 4.0,
+            (field.height_at(x, z + 2.0).unwrap() - field.height_at(x, z - 2.0).unwrap()) / 4.0,
+        );
+        rad_to_deg((dx * dx + dz * dz).sqrt().patan())
+    };
+    let mut rng = Rng(0x5eed_1228);
+    let mut groups = [0x8f3a_1c2d_4e5f_6071_u64; 10];
+    let mut under: Vec<(usize, [f64; 3], f64, bool)> = Vec::new();
+    let (mut steepest, mut fastest) = (0.0_f64, 0.0_f64);
+    for fall in 0..2000 {
+        let wanted = rng.between(0.0, 50.0);
+        let (x, z, slope) = (0..60)
+            .map(|_| {
+                let x = rng.between(-90.0, 90.0);
+                let z = rng.between(-90.0, 90.0);
+                (x, z, slope_at(x, z))
+            })
+            .find(|(_, _, slope)| *slope >= wanted)
+            .unwrap_or((0.0, 0.0, slope_at(0.0, 0.0)));
+        steepest = steepest.max(slope);
+        let (speed, yaw, height) = (
+            rng.between(0.0, 12.0),
+            rng.between(0.0, 360.0),
+            rng.between(1.0, 60.0),
+        );
+        fastest = fastest.max(speed);
+        let mut world = common::noise_world(2026_1228, 80.0, 30.0);
+        let who = world
+            .add_entity(EntityDraft {
+                name: "faller".into(),
+                position: [x, field.height_at(x, z).unwrap() + height, z],
+                components: vec![
+                    Component::Character(Character {
+                        run_speed_mps: speed,
+                        ..Character::falling()
+                    }),
+                    Component::Health(common::health(100.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut sim = Sim::new(world).unwrap();
+        sim.set_input(
+            who,
+            Input {
+                forward: 1.0,
+                yaw_deg: yaw,
+                run: true,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        sim.step(240);
+        let at = common::pos(&sim, who);
+        let ground = field.height_at(at[0], at[2]).unwrap_or(f64::NAN);
+        let grounded = sim.body(who).unwrap().grounded;
+        let in_the_hill = at[1] < ground - STEP_HEIGHT_M - 1e-6 && !grounded;
+        if in_the_hill || at[1] < ground - 5.0 || at[1] <= FALL_FLOOR_M + 0.01 {
+            under.push((fall, at, ground, grounded));
+        }
+        groups[fall / 200] = (groups[fall / 200] ^ sim.state_hash())
+            .rotate_left(17)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    println!(
+        "  the steepest place fallen on {steepest:.1} degrees, the fastest aside {fastest:.1} m/s; \
+         under the ground at the end: {} of 2,000",
+        under.len()
+    );
+    for u in under.iter().take(10) {
+        println!(
+            "    fall {} at {:?}, the ground {}, grounded {}",
+            u.0, u.1, u.2, u.3
+        );
+    }
+    for (i, g) in groups.iter().enumerate() {
+        println!("  group {}: {g:016x}", i + 1);
+    }
+    assert!(
+        under.is_empty(),
+        "{} falls ended under the ground",
+        under.len()
+    );
+    assert_eq!(
+        groups,
+        [
+            SWEEP_1, SWEEP_2, SWEEP_3, SWEEP_4, SWEEP_5, SWEEP_6, SWEEP_7, SWEEP_8, SWEEP_9,
+            SWEEP_10
+        ],
+        "the ten groups hash as in main"
+    );
+}
+
+const SWEEP_1: u64 = 0xa070_9425_5775_f84c;
+const SWEEP_2: u64 = 0xa10e_e128_2764_39be;
+const SWEEP_3: u64 = 0x67ee_831d_6e8f_3996;
+const SWEEP_4: u64 = 0x989c_ad33_ec4a_ca6e;
+const SWEEP_5: u64 = 0xeeda_5677_397c_b239;
+const SWEEP_6: u64 = 0x61ed_cb41_7016_21d8;
+const SWEEP_7: u64 = 0xaa31_401c_bef0_352b;
+const SWEEP_8: u64 = 0x4b06_0279_7d39_b7e6;
+const SWEEP_9: u64 = 0x2b45_aad3_0e9b_0370;
+const SWEEP_10: u64 = 0x46f7_a69b_64af_3838;
+
+/// A character that stands on a terrain within 5 m over the floor of the world (ground at
+/// −996 m) rises with the ground when it is raised under it, as one anywhere else does: the
+/// 5 m count for one in the air only (review 2). The scene hashes as in main.
+#[test]
+fn a_character_standing_within_5_m_over_the_floor_rises_with_the_ground_raised_under_it() {
+    let mut world = ground_at(-996.0);
+    let who = a_man(&mut world, "standing", [0.0, -996.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(60);
+    assert!((common::pos(&sim, who)[1] + 996.0).abs() < 1e-9);
+    let mut next = sim.world().clone();
+    next.terrain = Some(Terrain {
+        size_m: SIZE_M,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: -986.0 },
+        ..Terrain::default()
+    });
+    sim.replace_world(next).unwrap();
+    sim.step(1);
+    let at = common::pos(&sim, who);
+    let health = sim.world().entity(who).unwrap().health().unwrap().current;
+    println!(
+        "  standing at −996, the ground raised to −986: after one tick at {at:?}, health {health}"
+    );
+    assert!(
+        (at[1] + 986.0).abs() < 1e-9 && (health - 100.0).abs() < 1e-9,
+        "{at:?}: it rose with the ground, unhurt"
+    );
+    assert!(sim.body(who).unwrap().grounded);
+    sim.step(60);
+    let hash = sim.state_hash();
+    println!("  after one more second: hash {hash:016x}");
+    assert_eq!(hash, RAISED_NEAR_THE_FLOOR, "the scene hashes as in main");
+}
+
+const RAISED_NEAR_THE_FLOOR: u64 = 0x5f6d_69ef_9b04_1db4;
 
 /// The scenes where nobody leaves the terrain, each run for its ticks: its hash. The numbers
 /// were read before the rule (624b5f4) and must not move.
