@@ -1455,6 +1455,7 @@ dependencies = [
  "gamecraft-sim",
  "gamecraft-world",
  "gilrs",
+ "glam 0.30.10",
  "js-sys",
  "lewton",
  "pollster",
