@@ -7279,6 +7279,131 @@ mod tests {
         assert!(record.input.is_idle(), "{record:?}");
     }
 
+    /// The let-go record is the same on two survivors that stand ten ticks apart. A player
+    /// whose records keep no look of their own (`look_follows`: where the character looks is
+    /// its facing when the tick steps) is silent for longer than the ring holds, so one
+    /// survivor's link still keeps its acknowledged record and the other's does not: the one
+    /// releases that record, the other what the simulation stored. Both must be the same
+    /// record, or the two part at the let-go tick: one hash for three hundred ticks, equal
+    /// logs, and the character stands still looking where it looked, on both.
+    #[test]
+    fn the_let_go_record_is_the_same_on_two_survivors_ten_ticks_apart() {
+        let settings = again_settings();
+        let mut t = three(settings, true);
+        // `c` walks twenty ticks with no look of its own, then stands still for forty with
+        // the same record, a released one, given again each frame: the host that gives the
+        // same record says nothing new, so every record is acknowledged and the ring (eight
+        // ticks) no longer holds the last one that changed.
+        let still = json!({"forward": 0, "right": 0});
+        for _ in 1..=40 {
+            let (ticks_c, _) = host_step(&t.c, t.c.rollback().unwrap().tick() + 1, u64::MAX);
+            let (ticks_a, plays_a) = host_step(&t.a, t.a.rollback().unwrap().tick() + 1, u64::MAX);
+            let (ticks_b, plays_b) = host_step(&t.b, t.b.rollback().unwrap().tick() + 1, u64::MAX);
+            t.c.run("sim.input", &with_entity(still.clone(), t.cara))
+                .unwrap();
+            t.inputs
+                .push((t.c.rollback().unwrap().tick() + 1, 'c', still.clone()));
+            for (which, ticks, plays) in [('a', ticks_a, plays_a), ('b', ticks_b, plays_b)] {
+                if !plays || ticks == 0 {
+                    continue;
+                }
+                let own: &mut Session = if which == 'a' { &mut t.a } else { &mut t.b };
+                let at = own.rollback().unwrap().tick() + 1;
+                let (given, id) = if which == 'a' {
+                    (Some(records(at).0), t.scout)
+                } else {
+                    (records(at).1, t.walker)
+                };
+                if let Some(given) = given {
+                    own.run("sim.input", &with_entity(given.clone(), id))
+                        .unwrap();
+                    t.inputs.push((at, which, given));
+                }
+            }
+            stepped!(t, a, ticks_a.min(1));
+            stepped!(t, b, ticks_b.min(1));
+            stepped!(t, c, ticks_c.min(1));
+        }
+        let cara = t.cara;
+        let looked = |own: &Session| {
+            own.live()
+                .and_then(|sim| sim.character_state(cara))
+                .map_or(0.0, |kept| kept.rotation_y_deg)
+        };
+        let (looked_a, looked_b) = (looked(&t.a), looked(&t.b));
+        assert!(
+            (looked_a - looked_b).abs() < 1e-9,
+            "the character looked the same way on both before the leave: {looked_a} {looked_b}"
+        );
+        // The leave with a word that carries nothing of the character (all was
+        // acknowledged), as a relay says it to both: the same word, on the same frame.
+        let word = {
+            let at = t.a.rollback().unwrap().tick();
+            said(at, at + 2, 100, false, Vec::new())
+        };
+        for s in [&mut t.a, &mut t.b] {
+            s.rollback_peer_left_with(2, Some(word.clone())).unwrap();
+        }
+        t.c_plays = false;
+        // What the reference steps from the let-go tick on: the character lets go, looking
+        // where it faces (the record keeps no look of its own), as the word says.
+        t.inputs.push((
+            word.final_tick + 1 - 2,
+            'c',
+            json!({"forward": 0, "right": 0}),
+        ));
+        // `a` is ten ahead of `b`: both step until each stands at 300, `b` catching up on
+        // the records it was given.
+        run_three_to(&mut t, 300);
+        for s in [&mut t.a, &mut t.b] {
+            assert_eq!(s.rollback().unwrap().tick(), 300, "both stand at 300");
+        }
+        let hash = hash_of(&mut reference_three(&t.inputs, 300, 2));
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b)] {
+            assert_eq!(hash_of(s), hash, "peer {who}: one hash, the reference's");
+        }
+        let (looked_a, looked_b) = (looked(&t.a), looked(&t.b));
+        assert!(
+            (looked_a - looked_b).abs() < 1e-9,
+            "the character looks the same way on both: {looked_a} {looked_b}"
+        );
+        // The let-go record, in both logs, the same one: `look_follows` and all.
+        let let_go = word.final_tick + 1;
+        let record = |own: &Session| -> Option<EntityInput> {
+            own.rollback()
+                .unwrap()
+                .log_since(let_go)
+                .into_iter()
+                .find(|kept| kept.tick == let_go)
+                .and_then(|kept| {
+                    kept.records
+                        .into_iter()
+                        .find(|record| record.entity == cara)
+                })
+        };
+        let (record_a, record_b) = (record(&t.a), record(&t.b));
+        assert!(
+            record_a.is_some() && record_b.is_some(),
+            "the let-go tick is logged on both"
+        );
+        assert_eq!(record_a, record_b, "the same let-go record on both");
+        let log_a = t.a.rollback().unwrap().log_since(0);
+        let log_b = t.b.rollback().unwrap().log_since(0);
+        assert_eq!(
+            log_a.len(),
+            log_b.len(),
+            "equal logs: {} {}",
+            log_a.len(),
+            log_b.len()
+        );
+        for (kept_a, kept_b) in log_a.iter().zip(log_b.iter()) {
+            assert_eq!(
+                (kept_a.tick, kept_a.records.len()),
+                (kept_b.tick, kept_b.records.len())
+            );
+        }
+    }
+
     fn again_settings() -> RollbackSettings {
         RollbackSettings {
             peers: 3,

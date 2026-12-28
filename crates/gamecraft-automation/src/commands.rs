@@ -1903,15 +1903,19 @@ impl Host {
                 // that keeps it hands it over). A host that keeps no seat refuses, naming
                 // both parameters.
                 _ if p.raw("url").is_none() && p.raw("seat").is_none() => {
+                    let missing = || {
+                        "`url` and `seat` are missing and this host holds no seat to come back on: give the relay's `url` and `peers`, and a `seat` (1 or more), or net.open a session"
+                            .to_string()
+                    };
+                    // A host without a socket keeps no seat: the sentence names both
+                    // parameters, as one that keeps none does.
                     let held = self
                         .net
                         .as_mut()
-                        .ok_or_else(|| NO_SOCKET.to_string())?
-                        .seat_held();
-                    let (url, seat, token) = held.ok_or_else(|| {
-                        "`url` and `seat` are missing and this host holds no seat to come back on: give the relay's `url` and `peers`, and a `seat` (1 or more), or net.open a session"
-                            .to_string()
-                    })?;
+                        .ok_or_else(missing)?
+                        .seat_held()
+                        .ok_or_else(missing)?;
+                    let (url, seat, token) = held;
                     let name = self.peer_name(p)?;
                     let (state, settings, entities) = self.net_open(p, u64::from(seat))?;
                     self.net_peers(state, &url, &settings, seat as u8, entities, &name, token)

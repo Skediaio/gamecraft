@@ -979,8 +979,17 @@ the session: the records of its former holder were still in the others' rings, a
 newcomer's first packets were taken as its former holder's.
 
 **The card.** A seat is its holder's. The relay draws a token for a seat at its first taking
-(`Rng::next_u64() | 1`, seeded), keeps it for the seat for as long as it runs, and says it in
-the `Welcome` and nowhere else: in no event, no state (`net.state` of the relay says only how
+(a `u64` that is never 0, one draw a token, from the system's randomness: `token.rs`,
+`RandomState`'s hasher over a counter, keyed with the system's own randomness and not to be
+run backwards; `Relay::seed` and `SessionConfig::seed` name the engine's seeded generator for
+tests only, and a host that gives none gets the real one), keeps it for the seat for as long
+as it runs, and says it in the `Welcome` and nowhere else. Until 2026-12-28 both the relay and
+the server's sessions drew from the engine's `Rng` with seed 1: the same first token on every
+relay in the world, and as the generator runs backwards, who held one token could compute
+everybody else's. Neither a state hash nor a replay depends on a token
+(`two_runs_with_other_tokens_end_on_the_same_hash`). A hello whose token is no seat's is
+refused; the relay closes the connection with its refusal, the server's session counts five
+and lets the connection go (`MAX_REFUSED_HELLOS`). The token: in no event, no state (`net.state` of the relay says only how
 many times the seat was taken, `held.takings`), no line and no error. A `Hello` carries the
 token (0: holds none). A hello on a seat that was taken before, with no token or another, is
 refused: *seat N is another player's: it was taken before, and only its holder comes back on
