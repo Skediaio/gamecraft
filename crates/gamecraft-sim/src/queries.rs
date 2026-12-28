@@ -94,11 +94,17 @@ pub struct Contact {
 
 /// A character's capsule as the queries see it ([`CharacterCapsule::of`]): over its feet (the
 /// entity's position in the running world) as its posture has it, and on its side when it is
-/// down; `None` for an entity that is not a character the simulation has a body for, or at a
-/// place that is not finite.
+/// down, but in a seat the seated capsule, up or down ([`crate::seats::place_of`], 2026-12-28);
+/// `None` for an entity that is not a character the simulation has a body for, or at a place
+/// that is not finite.
 fn capsule_of(sim: &Sim, id: EntityId) -> Option<CharacterCapsule> {
     let entity = sim.world().entity(id)?;
-    CharacterCapsule::met(entity, entity.character()?, &sim.body(id)?.posture)
+    CharacterCapsule::met(
+        entity,
+        entity.character()?,
+        &sim.body(id)?.posture,
+        crate::seats::place_of(sim.world(), &sim.bodies, id),
+    )
 }
 
 /// The box a query looks in, as the index wants it: a centre on the ground plane and the

@@ -46,6 +46,7 @@ use crate::Posture;
 use crate::ballistics::{Flight, SUBSTEP_S};
 use crate::behaviour::{aim_pitch_deg, yaw_towards};
 use crate::combat::{aim_direction, substep};
+use crate::seats::BodyPlace;
 
 /// A solution passes this close to the target, metres.
 pub const AIM_TOLERANCE_M: f64 = 0.02;
@@ -274,11 +275,18 @@ pub fn aim_point(entity: &Entity) -> [f64; 3] {
 
 /// [`aim_point`] for a character in the posture `posture`: its chest where its body is in the
 /// world ([`Posture::body_chest`]: lower crouched or prone, shifted with a lean, where it lies
-/// when it is down).
+/// when it is down), as of one on foot: a caller that knows a running world asks
+/// [`aim_point_in`] of it ([`crate::Sim::aim_point`]), which knows a seat.
 pub fn aim_point_at(entity: &Entity, posture: &Posture) -> [f64; 3] {
+    aim_point_in(entity, posture, BodyPlace::on_foot(entity.is_down()))
+}
+
+/// [`aim_point_at`] for a character whose body is where `place` has it
+/// ([`crate::seats::place_of`]): in a seat, the chest of the one in it, lower while it slumps.
+pub fn aim_point_in(entity: &Entity, posture: &Posture, place: BodyPlace) -> [f64; 3] {
     let [x, y, z] = entity.position;
     if let Some(c) = entity.character() {
-        return posture.body_chest(entity.position, entity.rotation_y_deg, c, entity.is_down());
+        return posture.body_chest(entity.position, entity.rotation_y_deg, c, place);
     }
     let up = entity
         .shape()

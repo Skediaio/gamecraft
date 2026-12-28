@@ -394,6 +394,26 @@ fn site_of(zone: &gamecraft_world::HitZone) -> TreatSite {
     }
 }
 
+/// The distance from `eye` to the nearest point of the axis of the capsule `(a, b, _)`, metres;
+/// not a number where the eye is none.
+fn capsule_distance((a, b, _): ([f64; 3], [f64; 3], f64), eye: Option<[f64; 3]>) -> f64 {
+    let Some(eye) = eye else {
+        return f64::NAN;
+    };
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let e = [eye[0] - a[0], eye[1] - a[1], eye[2] - a[2]];
+    let length2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let k = if length2 > 0.0 {
+        ((e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((e[0] - d[0] * k) * (e[0] - d[0] * k)
+        + (e[1] - d[1] * k) * (e[1] - d[1] * k)
+        + (e[2] - d[2] * k) * (e[2] - d[2] * k))
+        .sqrt()
+}
+
 impl Sim {
     /// Why `treater` cannot start `treat` now, if it cannot, changing nothing: every refusal
     /// [`Sim::treat`] gives, for a host that applies other changes of the same command only
@@ -1028,14 +1048,18 @@ impl Sim {
     /// The distance from the eye of `from` to the nearest point of the body of `to`: of a body
     /// that stands, as [`World::reach_distance_m`] measures it; of one that lies (down on the
     /// ground, or prone by will) the nearest point of where it lies, along its whole length,
-    /// and never farther than the body standing at its feet was (2026-12-28). A treater that
-    /// lies itself reaches from where its eye is ([`crate::Posture::body_eye`]).
+    /// and never farther than the body standing at its feet was (2026-12-28); of one in a
+    /// seat, the nearest point of its seated capsule, where it slumps (2026-12-28: until then
+    /// a body down in a seat was reached where it lay on its side, through the wall of the
+    /// car). A treater that lies itself reaches from where its eye is
+    /// ([`crate::Posture::body_eye`]).
     fn reach_distance(&self, from: &Entity, to: &Entity) -> f64 {
         let Some(character) = to.character() else {
             return World::reach_distance_m(from, to);
         };
         let posture = self.posture_or_default(to.id);
-        let down = to.is_down();
+        let place = crate::seats::place_of(&self.world, &self.bodies, to.id);
+        let down = place.is_down();
         // Of a body that fell (a `collapse` block that laid it in its box), the nearest point
         // of the box it lies in, as before, whatever says it is down.
         if posture.laid.is_some() {
@@ -1049,28 +1073,20 @@ impl Sim {
             let eye = self.treater_eye(from).unwrap_or(standing_eye);
             return crate::collapse::reach_to(&posture, to.position, eye).unwrap_or(f64::NAN);
         }
-        // A body that stands: the upright extent at its feet, as before, to the bit.
-        if !down && posture.reach(character) <= 0.0 {
+        // A body that stands on foot: the upright extent at its feet, as before, to the bit.
+        let seated = matches!(place, crate::seats::BodyPlace::Seated(_));
+        if !down && !seated && posture.reach(character) <= 0.0 {
             return World::reach_distance_m(from, to);
         }
-        // Down without a box, or prone by will: the nearest point of where it lies, along its
-        // whole length.
         let Some(eye) = self.treater_eye(from) else {
             return World::reach_distance_m(from, to);
         };
-        let (a, b, _) = posture.body_capsule(to.position, to.rotation_y_deg, character, down);
-        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let e = [eye[0] - a[0], eye[1] - a[1], eye[2] - a[2]];
-        let length2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        let k = if length2 > 0.0 {
-            ((e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / length2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let far = ((e[0] - d[0] * k) * (e[0] - d[0] * k)
-            + (e[1] - d[1] * k) * (e[1] - d[1] * k)
-            + (e[2] - d[2] * k) * (e[2] - d[2] * k))
-            .sqrt();
+        // Down without a box, prone by will, or in a seat: the nearest point of its capsule as
+        // it is met there, along its whole length.
+        let far = capsule_distance(
+            posture.body_capsule(to.position, to.rotation_y_deg, character, place),
+            Some(eye),
+        );
         // Never farther than the body standing at its feet was (`World::reach_distance_m`):
         // a body that lies is lower than one that stands, and the length it adds is what
         // counts, not a shorter reach.
@@ -1085,12 +1101,16 @@ impl Sim {
     }
 
     /// The eye the treater `from` reaches from: over its feet as it stands, and where its head
-    /// is when it lies ([`crate::Posture::body_eye`]). `None` for what is no character.
+    /// is when it lies ([`crate::Posture::body_eye`]); in a seat, the eye the seat gives it,
+    /// lower while it slumps. `None` for what is no character.
     fn treater_eye(&self, from: &Entity) -> Option<[f64; 3]> {
         let medic = from.character()?;
         let posture = self.posture_or_default(from.id);
-        Some(if from.is_down() || posture.reach(medic) > 0.0 {
-            posture.body_eye(from.position, from.rotation_y_deg, medic, from.is_down())
+        let place = crate::seats::place_of(&self.world, &self.bodies, from.id);
+        Some(if let crate::seats::BodyPlace::Seated(_) = place {
+            posture.body_eye(from.position, from.rotation_y_deg, medic, place)
+        } else if from.is_down() || posture.reach(medic) > 0.0 {
+            posture.body_eye(from.position, from.rotation_y_deg, medic, place)
         } else {
             [
                 from.position[0],

@@ -2494,6 +2494,7 @@ impl Session {
             unseen,
             |id| sim.world().entity(id),
             |id| sim.posture(id),
+            |id| sim.seated_place(id),
             sim.tick(),
         )
     }

@@ -15,8 +15,9 @@
 //!   when that is another capsule. Each is in each cell of a uniform grid over the ground
 //!   plane (cells of [`CELL_M`]) that the ground footprint of the capsule touches, grown by
 //!   [`MARGIN_M`]. A character that is down when the tick's rounds set out is in it as it lies
-//!   on its side ([`Posture::body_capsule`]); one that a round downs in the tick stands to the
-//!   end of it ([`crate::combat::Field::down`]).
+//!   on its side ([`Posture::body_capsule`]), but for one in a seat, which is in it where the
+//!   seat has it ([`crate::seats::place_of`]); one that a round downs in the tick stands to
+//!   the end of it ([`crate::combat::Field::down`]).
 //! - **A segment visits only the cells its ground projection crosses**
 //!   ([`CharacterCells::near`]): a grid walk, first to last. A point of a capsule lies within
 //!   its footprint, so a hit lies in a cell the segment crosses. Each capsule also knows the
@@ -35,6 +36,7 @@ use std::collections::BTreeMap;
 
 use gamecraft_world::{Character, Entity, EntityId, World};
 
+use crate::seats::{BodyPlace, place_of};
 use crate::{Body, Posture};
 
 /// The side of a cell, metres. A substep of a projectile is at most 6.25 m long (the fastest
@@ -72,13 +74,15 @@ pub(crate) struct Capsule {
 
 impl Capsule {
     /// The capsule of the character `entity` as `posture` puts it where it stands, or lies.
-    fn of(id: EntityId, entity: &Entity, posture: Posture, character: &Character) -> Capsule {
-        let (a, b, radius) = posture.body_capsule(
-            entity.position,
-            entity.rotation_y_deg,
-            character,
-            entity.is_down(),
-        );
+    fn of(
+        id: EntityId,
+        entity: &Entity,
+        posture: Posture,
+        character: &Character,
+        place: BodyPlace,
+    ) -> Capsule {
+        let (a, b, radius) =
+            posture.body_capsule(entity.position, entity.rotation_y_deg, character, place);
         Capsule { id, a, b, radius }
     }
 
@@ -186,9 +190,11 @@ impl CharacterCells {
                 continue;
             };
             let posture = bodies.get(&id).map_or_else(Posture::default, |b| b.posture);
-            let standing = Capsule::of(id, entity, posture, character);
+            let place = place_of(world, bodies, id);
+            let standing = Capsule::of(id, entity, posture, character, place);
             let dropped = posture.dropped();
-            let fallen = (dropped != posture).then(|| Capsule::of(id, entity, dropped, character));
+            let fallen =
+                (dropped != posture).then(|| Capsule::of(id, entity, dropped, character, place));
             // Two capsules at most, and a world holds at most a million entities: both
             // indices fit; a list that cannot hold them ends there.
             let count = 1 + usize::from(fallen.is_some());
@@ -467,10 +473,15 @@ mod tests {
                 let posture = bodies
                     .get(&entity.id)
                     .map_or_else(Posture::default, |body| body.posture);
-                let standing = Capsule::of(entity.id, entity, posture, character);
+                let place = place_of(world, bodies, entity.id);
+                let standing = Capsule::of(entity.id, entity, posture, character, place);
                 let dropped = posture.dropped();
-                let lying = (dropped != posture)
-                    .then(|| (Capsule::of(entity.id, entity, dropped, character), true));
+                let lying = (dropped != posture).then(|| {
+                    (
+                        Capsule::of(entity.id, entity, dropped, character, place),
+                        true,
+                    )
+                });
                 Some(std::iter::once((standing, false)).chain(lying))
             })
             .flatten()

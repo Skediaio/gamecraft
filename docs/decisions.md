@@ -16518,3 +16518,35 @@ standing body is read to the bit as before), rule 18 (the cost counted, not time
 (red before, green after, in `tests/it/lying_rest.rs` and `healing.rs`). Not in this card, by
 the owner's word: item transfers at the sole (2026-12-25), the prone kinematic collider, and
 what the table's cards R2, R3, R5, T1, Z2, C2, C5, V6 and N1–N7 name.
+
+### 2026-12-28: Who goes down in a seat slumps in it
+
+A body that went down in a seat was hit and drawn as one that fell on its side from the seat's
+base: through the wall of the cab, most of it outside the car, while its eye and the chest an
+enemy aimed at stayed over the seat. The owner chose (review 1 of the dead driver): the body
+stays in the seat, the game decides who takes it out. The engine does not take bodies out of
+cars.
+
+- **One place decides that a body is in a seat** (`seats::place_of`, `BodyPlace`), and
+  `Posture::body_capsule`, `body_eye` and `body_chest` take it where they took a `down` flag.
+  Every reader asks it: rounds and their cells, the queries, the hit zones, the eye, the chest,
+  the ear, a medic's reach, a door, the avoidance and a mark on the body.
+- **The seated capsule, up or down**: upright over the seat's base along the vehicle's up, to
+  0.2 m over the eyes of a body that sits, to the standing height of one that stands in its
+  seat. This moves what a *living* body in a seat is hit as: until now a body standing on the
+  seat, to its full height. No test was bent for it: the suite was run whole, and only the two
+  cover tests of the seat's eye moved, on a fault of this change (below), not of theirs.
+- **The head of a slump** is `SLUMPED_HEAD_DROP_M`, 0.35 m, under the eyes of one that sits
+  up: a torso folded over a wheel or against a door, its head hanging. One number, with its
+  reason. The chest goes down by half of it (the chest is the middle of the torso). A seat's
+  own `eye` is kept for a living body.
+- **A behaviour's memory is a standing body's chest** (`last_known`), as `eye_rise` expects:
+  the rise takes it to the enemy's eyes, seated or slumped. The first run had the memory read
+  through the seat too, and the threat saw from 0.89 m under the eyes: a fault of this change,
+  mended; the test stood as it was.
+- **No hash moves**: a capsule is read where a body is, never kept. The pinned scenes hash as
+  they did (`hash_pins`), and on foot every reader gets the flag it always had.
+
+Why: rule 4 (the picture, a round and an enemy must agree on where a body is), rule 3, rule 7
+(a seat is a stable reference). Not in this card: a ragdoll, carrying a body out of a car
+(`throw.rs` refuses a body that is down today, as one that is not a thing it takes: a card).

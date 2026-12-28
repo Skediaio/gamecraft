@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gamecraft_world::{Character, Entity, EntityId, World};
 
 use crate::motion::wanted_velocity;
+use crate::seats::BodyPlace;
 use crate::{Body, DT, Input, Posture};
 
 /// How far ahead, seconds, a character that walks the mesh foresees a conflict with another.
@@ -175,21 +176,25 @@ impl Crowd {
 }
 
 /// The ground footprint of the body of a character as its capsule is posed, for the avoidance:
-/// `None` for a body that stands (or whose capsule is not a number): it is the disc at its
+/// `None` for a body that stands (or whose capsule is not a number), and for one in a seat,
+/// whose body stands up in the seat down or not ([`BodyPlace::Seated`]): it is the disc at its
 /// feet. A body that is down lies on its side or in the box of its fall; one prone by will
-/// lies along its facing: both from [`Posture::body_capsule`] (the flag is `is_down`), turned
-/// with the step it is about to take.
+/// lies along its facing: both from [`Posture::body_capsule`], turned with the step it is
+/// about to take.
 fn lying_of(
     entity: &Entity,
     character: &Character,
     posture: &Posture,
+    place: BodyPlace,
     step: [f64; 2],
 ) -> Option<Lying> {
-    let down = entity.is_down();
+    let BodyPlace::OnFoot { down } = place else {
+        return None;
+    };
     if !down && posture.reach(character) <= 0.0 {
         return None;
     }
-    let (a, b, _) = posture.body_capsule(entity.position, entity.rotation_y_deg, character, down);
+    let (a, b, _) = posture.body_capsule(entity.position, entity.rotation_y_deg, character, place);
     let lying = Lying {
         ax: a[0],
         az: a[2],
@@ -576,7 +581,13 @@ impl Crowd {
                     feet: y,
                     top: y + posture.collider_height(character),
                     radius: character.radius_m,
-                    lying: lying_of(entity, character, &posture, [vx * DT, vz * DT]),
+                    lying: lying_of(
+                        entity,
+                        character,
+                        &posture,
+                        crate::seats::place_of(world, bodies, id),
+                        [vx * DT, vz * DT],
+                    ),
                 },
                 vx,
                 vz,

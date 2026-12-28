@@ -190,12 +190,13 @@ impl ImpactMark {
         &self,
         entity: impl Fn(EntityId) -> Option<&'a Entity>,
         posture: impl Fn(EntityId) -> Option<&'a Posture>,
+        seated: impl Fn(EntityId) -> Option<gamecraft_sim::SeatedPlace>,
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
                 let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
-                on.on(e, e.position, e.rotation_y_deg, posture(e.id))
+                on.on(e, e.position, e.rotation_y_deg, posture(e.id), seated(e.id))
             }
             None => placed(self.point, self.normal, self.along),
         }
@@ -209,14 +210,21 @@ impl ImpactMark {
         &self,
         entity: impl Fn(EntityId) -> Option<&'a Entity>,
         pose: impl Fn(EntityId) -> Option<Shown>,
+        seated: impl Fn(EntityId) -> Option<gamecraft_sim::SeatedPlace>,
     ) -> Option<Placed> {
         match &self.on {
             Some(on) => {
                 let on = on.after_felling(&entity)?;
                 let e = entity(on.entity())?;
                 match pose(e.id) {
-                    Some(shown) => on.on(e, shown.position, shown.yaw_deg, shown.posture.as_ref()),
-                    None => on.on(e, e.position, e.rotation_y_deg, None),
+                    Some(shown) => on.on(
+                        e,
+                        shown.position,
+                        shown.yaw_deg,
+                        shown.posture.as_ref(),
+                        seated(e.id),
+                    ),
+                    None => on.on(e, e.position, e.rotation_y_deg, None, seated(e.id)),
                 }
             }
             None => placed(self.point, self.normal, self.along),
@@ -282,14 +290,17 @@ impl Anchor {
 
     /// Where the mark is now ([`Placed`]) on `e`, the entity as the world that is drawn has
     /// it, shown with its base at `position` and turned `yaw_deg` (its own when no pose says
-    /// otherwise), and for a body with how `posture` puts it (`None`: standing tall). `None`
-    /// when a body cannot be measured, or a number is not finite or a way has no direction.
+    /// otherwise), and for a body with how `posture` puts it (`None`: standing tall), or in a
+    /// seat, where `seated` has it ([`gamecraft_sim::SeatedPlace`], as the simulation gives it;
+    /// its base is `position` here). `None` when a body cannot be measured, or a number is not
+    /// finite or a way has no direction.
     pub fn on(
         &self,
         e: &Entity,
         position: [f64; 3],
         yaw_deg: f64,
         posture: Option<&Posture>,
+        seated: Option<gamecraft_sim::SeatedPlace>,
     ) -> Option<Placed> {
         match *self {
             Anchor::Entity {
@@ -317,7 +328,17 @@ impl Anchor {
                 let character = e.character()?;
                 let standing = Posture::default();
                 let posture = posture.unwrap_or(&standing);
-                let frame = Frame::of_body(position, yaw_deg, character, posture, e.is_down())?;
+                // A body in a seat is read where the seat has it, up or down; one on foot lies
+                // when it is down.
+                let place = match seated {
+                    Some(seat) => gamecraft_sim::BodyPlace::Seated(gamecraft_sim::SeatedPlace {
+                        base: position,
+                        down: e.is_down(),
+                        ..seat
+                    }),
+                    None => gamecraft_sim::BodyPlace::on_foot(e.is_down()),
+                };
+                let frame = Frame::of_body(position, yaw_deg, character, posture, place)?;
                 let (point, normal) = frame.place(&spot)?;
                 let along = along.map(|way| frame.to_world(way));
                 if along.is_some_and(|way| way.is_none()) {
@@ -375,8 +396,10 @@ pub fn anchored(
         let now = sim.posture(target).copied().unwrap_or_default();
         // A character that went down in the tick stood for every round of it.
         let down = e.is_down() && !fell;
+        // In a seat the body is read where the seat has it, up or down.
+        let place = sim.body_place_as(target, down);
         let frame_of = |posture: &Posture| {
-            Frame::of_body(e.position, e.rotation_y_deg, character, posture, down)
+            Frame::of_body(e.position, e.rotation_y_deg, character, posture, place)
         };
         let standing = frame_of(&now);
         let earlier = before(target).and_then(|posture| frame_of(&posture));
@@ -435,13 +458,14 @@ impl MarkRing {
         unseen: Option<EntityId>,
         entity: impl Fn(EntityId) -> Option<&'a Entity>,
         posture: impl Fn(EntityId) -> Option<&'a Posture>,
+        seated: impl Fn(EntityId) -> Option<gamecraft_sim::SeatedPlace>,
         now: u64,
     ) -> Vec<PlacedMark> {
         self.marks
             .iter()
             .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
-                m.in_world(&entity, &posture)
+                m.in_world(&entity, &posture, &seated)
                     .map(|placed| m.picture(placed, now))
             })
             .collect()
@@ -702,7 +726,7 @@ mod tests {
 
     /// Where an anchor is on `e` as the world has it, in the posture `posture` gives it.
     fn at(anchor: &Anchor, e: &Entity, posture: Option<&Posture>) -> Option<Placed> {
-        anchor.on(e, e.position, e.rotation_y_deg, posture)
+        anchor.on(e, e.position, e.rotation_y_deg, posture, None)
     }
 
     /// A mark that stays on `anchor` (what else it says does not matter to where it is).
@@ -721,7 +745,9 @@ mod tests {
 
     /// Whether a mark on an anchor is nowhere: the entity it stays on gone from the world.
     fn gone(anchor: &Anchor) -> bool {
-        marked(anchor).in_world(|_| None, |_| None).is_none()
+        marked(anchor)
+            .in_world(|_| None, |_| None, |_| None)
+            .is_none()
     }
 
     /// A flat world with one soldier standing at the origin, in a running simulation.
@@ -1408,7 +1434,7 @@ mod tests {
             on: None,
         };
         assert_eq!(
-            ground.in_world(|_| None, |_| None),
+            ground.in_world(|_| None, |_| None, |_| None),
             Some(Placed {
                 point: [1.0, 0.0, 2.0],
                 normal: [0.0, 1.0, 0.0],
@@ -1428,7 +1454,9 @@ mod tests {
             ..ground.clone()
         };
         assert_eq!(
-            scuff.in_world(|_| None, |_| None).and_then(|p| p.along),
+            scuff
+                .in_world(|_| None, |_| None, |_| None)
+                .and_then(|p| p.along),
             Some([0.0, 0.0, 1.0])
         );
         assert!(scuff.is_scuff() && !scuff.on_body());

@@ -109,8 +109,12 @@ fn marks_now(s: &Session) -> Vec<(gamecraft_engine::Placed, bool)> {
         .marks()
         .map(|m| {
             (
-                m.in_world(|id| sim.world().entity(id), |id| sim.posture(id))
-                    .expect("on what is in the world"),
+                m.in_world(
+                    |id| sim.world().entity(id),
+                    |id| sim.posture(id),
+                    |id| sim.seated_place(id),
+                )
+                .expect("on what is in the world"),
                 m.on_body(),
             )
         })

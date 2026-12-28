@@ -324,14 +324,15 @@ impl Sim {
             let posture = self.posture_or_default(id);
             // A body that fell is met along the box it lies in; one that lies without a
             // record (down without a `collapse` block, prone by will) along its capsule as
-            // posed, on the ground it lies on (2026-12-28); one that stands, as the disc at
-            // its feet.
+            // posed, on the ground it lies on (2026-12-28); one in a seat, as the disc at its
+            // seat's base (its body stands up in the seat, down or not); one that stands, as
+            // the disc at its feet.
             let discs = self.fallen_discs(id).unwrap_or_else(|| {
                 let (a, b, radius) = posture.body_capsule(
                     entity.position,
                     entity.rotation_y_deg,
                     character,
-                    entity.is_down(),
+                    crate::seats::place_of(&self.world, &self.bodies, id),
                 );
                 match lying_discs(a, b, radius, entity.position[1]) {
                     Some(discs) => discs,

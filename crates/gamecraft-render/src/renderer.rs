@@ -18482,7 +18482,12 @@ mod tests {
             let drawn = lying(at, yaw_deg, character.radius_m, 1.0);
             // The body as it is posed, before the item's transform: at the origin, facing north.
             let (a, b, _) = posture.capsule([0.0; 3], 0.0, &character);
-            let (met_a, met_b, _) = posture.body_capsule(at, yaw_deg, &character, true);
+            let (met_a, met_b, _) = posture.body_capsule(
+                at,
+                yaw_deg,
+                &character,
+                gamecraft_sim::BodyPlace::on_foot(true),
+            );
             for (posed, met) in [(a, met_a), (b, met_b)] {
                 let seen = drawn.transform_point3(DVec3::from_array(posed).as_vec3());
                 let met = DVec3::from_array(met).as_vec3();

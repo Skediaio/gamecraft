@@ -4,7 +4,8 @@
 //! data of the `vehicle` component ([`gamecraft_world::Vehicle`]); this module is the running
 //! world's side of it: who sits where, where the seat puts a character each tick, the ground
 //! it leaves onto, and what the drivers ask of their vehicles. From the tick the one in a
-//! seat is down, its seat asks nothing ([`Sim::seats_of_the_down_let_go`]).
+//! seat is down, its seat asks nothing ([`Sim::seats_of_the_down_let_go`]) and its body stays
+//! where the seat has it ([`BodyPlace`]): it slumps in the seat, and nothing takes it out.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +25,28 @@ pub const EXIT_DROP_MAX_M: f64 = 3.0;
 pub const EXIT_SEARCH_MAX_M: f64 = 2.5;
 /// The step between the rings of that search, metres.
 const EXIT_SEARCH_STEP_M: f64 = 0.5;
+
+/// How far the capsule of a body that sits in a seat reaches over its eyes, metres: the crown
+/// of a head is about that over its eyes (the engine's mannequin sits with its eyes 1.19 m
+/// and the top of its head 1.37 m over its base). A round meets the body of the one in a
+/// seat from its seat's base to here, up or down ([`SeatedPlace::capsule`]).
+pub const SEATED_CAPSULE_OVER_EYE_M: f64 = 0.2;
+/// How far the head of a body that slumps in its seat is under the eyes of one that sits up
+/// in it, metres: a torso folded over a wheel or against a door, its head hanging, drops the
+/// eyes by about a third of a metre. The eye of the one in the seat and the view of a player
+/// down in a seat go down by it ([`SeatedPlace::eye`]); its chest by [`SLUMPED_CHEST_SHARE`]
+/// of it.
+pub const SLUMPED_HEAD_DROP_M: f64 = 0.35;
+/// How far the chest of a body that slumps in its seat goes down, as a share of the head's
+/// way ([`SLUMPED_HEAD_DROP_M`]): the chest is the middle of the torso, which folds about the
+/// hips, and goes half the way of what stands on its top ([`SeatedPlace::chest`]).
+pub const SLUMPED_CHEST_SHARE: f64 = 0.5;
+/// The most the capsule of a body in a seat reaches over its base, as a multiple of the
+/// character's standing height: a seat whose `eye` is further than that over its base names
+/// nonsense (a periscope's eye is 2.6 m, under three heights of a crouching man), and the body
+/// is still a body at the seat, never a capsule a kilometre long that every round and every
+/// query would meet.
+pub const SEATED_CAPSULE_MAX_HEIGHTS: f64 = 3.0;
 
 /// The seats in use in the state hash: written only while anybody sits in one.
 pub const HASH_MARK_SEATS: u64 = 0x5EA7_5EA7_0000_0001;
@@ -259,8 +282,117 @@ pub struct SeatedBody {
     /// Its eyes: where [`Sim::eye`] puts them.
     pub eye: [f64; 3],
     /// Its chest: as far from its eyes as a standing body's chest is from its eyes (the torso
-    /// is rigid), so it goes where the eyes go.
+    /// is rigid), so it goes where the eyes go; of a body that slumps, lower by its share of
+    /// the head's way ([`SLUMPED_CHEST_SHARE`]).
     pub chest: [f64; 3],
+}
+
+/// Where a character's body is, as every reader in the simulation takes it: the one answer to
+/// "is this body in a seat" ([`place_of`]), given to [`Posture::body_capsule`],
+/// [`Posture::body_eye`] and [`Posture::body_chest`] in place of a bare `down`. Every reader
+/// of a body asks it (`docs/design/physics.md`, *Seats*, *A body in a seat*): a round and the
+/// cells it is found by, the queries, a hit zone, the eye, the chest others aim at, the ear,
+/// a medic's reach, a closing door and a walker's avoidance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BodyPlace {
+    /// On foot: its body as its posture has it, on its side where it is `down`.
+    OnFoot {
+        /// The character is down (dead, or down and alive): its body lies.
+        down: bool,
+    },
+    /// In a seat of a vehicle: it stays in the seat, up or down ([`SeatedPlace`]).
+    Seated(SeatedPlace),
+}
+
+impl BodyPlace {
+    /// A character on foot that is `down` or not.
+    pub fn on_foot(down: bool) -> BodyPlace {
+        BodyPlace::OnFoot { down }
+    }
+
+    /// Whether the body is down, in a seat or on foot.
+    pub fn is_down(&self) -> bool {
+        match self {
+            BodyPlace::OnFoot { down } => *down,
+            BodyPlace::Seated(seat) => seat.down,
+        }
+    }
+}
+
+/// The body of a character in a seat, as every reader takes it (`docs/design/physics.md`,
+/// *Seats*, *A body in a seat*; 2026-12-28): upright over the seat's base, as long as the seat
+/// makes it, its eyes where the seat puts them. One that is down slumps in the seat: its head
+/// is [`SLUMPED_HEAD_DROP_M`] lower, and nothing takes it out ([`Sim::exit`] or a pack's
+/// trigger does); its capsule stays the seated one, so a round meets it where the picture has
+/// it, inside the car.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeatedPlace {
+    /// The seat's base in the world: where the seat puts the seated character (its position).
+    pub base: [f64; 3],
+    /// The way up of the seat: the vehicle's own up, a unit vector.
+    pub up: [f64; 3],
+    /// The eyes of a body that is up: where the seat puts them ([`seat_eye_of`]).
+    pub eye: [f64; 3],
+    /// The chest of a body that is up: as far from its eyes as a standing body's chest is from
+    /// its eyes (the torso is rigid).
+    pub chest: [f64; 3],
+    /// How far the capsule of the body reaches over its base along `up`, metres: a body that
+    /// sits to a little over its eyes ([`SEATED_CAPSULE_OVER_EYE_M`]); one that stands in its
+    /// seat to its standing height.
+    pub reach: f64,
+    /// The body is down (dead, or down and alive): it slumps in the seat.
+    pub down: bool,
+}
+
+impl SeatedPlace {
+    /// The capsule a round, a query and a medic's reach meet of the body: from its base along
+    /// the seat's up to its `reach`, as wide as the character (as thin as half its reach where
+    /// that is less). A reach or a radius that is no size gives a capsule that meets nothing.
+    pub fn capsule(&self, character: &Character) -> ([f64; 3], [f64; 3], f64) {
+        let reach = positive(self.reach);
+        let radius = positive(character.radius_m).min(0.5 * reach);
+        let along = |metres: f64| {
+            [
+                self.base[0] + self.up[0] * metres,
+                self.base[1] + self.up[1] * metres,
+                self.base[2] + self.up[2] * metres,
+            ]
+        };
+        (along(radius), along(reach - radius), radius)
+    }
+
+    /// The eye of the body in the seat: the seat's for one that is up; for one that slumps,
+    /// that lower by [`SLUMPED_HEAD_DROP_M`] along the seat's up.
+    pub fn eye(&self) -> [f64; 3] {
+        self.under(self.eye, SLUMPED_HEAD_DROP_M)
+    }
+
+    /// The chest of the body in the seat: the seated chest for one that is up; for one that
+    /// slumps, that lower by [`SLUMPED_CHEST_SHARE`] of the head's way.
+    pub fn chest(&self) -> [f64; 3] {
+        self.under(self.chest, SLUMPED_CHEST_SHARE * SLUMPED_HEAD_DROP_M)
+    }
+
+    /// `point` of a body that is up, lower by `drop` along the seat's up while it is down.
+    fn under(&self, point: [f64; 3], drop: f64) -> [f64; 3] {
+        if !self.down {
+            return point;
+        }
+        [
+            point[0] - self.up[0] * drop,
+            point[1] - self.up[1] * drop,
+            point[2] - self.up[2] * drop,
+        ]
+    }
+}
+
+/// The value if it is a size (a finite number above 0), else 0.
+fn positive(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
 }
 
 /// The posture of the character `id` in a running world held as the `bodies` of its
@@ -282,6 +414,133 @@ fn seat_in<'a>(
     let vehicle = world.entity(seated.vehicle)?;
     let seat = vehicle.vehicle()?.seats.get(seated.index)?;
     Some((vehicle, seat))
+}
+
+/// The one place that says whether the body of the character `id` is in a seat, and where it
+/// is ([`BodyPlace`]), in a running world held as its `world` and the `bodies` of its
+/// characters: every reader of a body asks it. A character whose vehicle or seat is gone is on
+/// foot where it stands (it is stood there from the next tick, [`Sim::seat_riders`]).
+pub(crate) fn place_of(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+) -> BodyPlace {
+    place_of_down(
+        world,
+        bodies,
+        id,
+        world.entity(id).is_some_and(Entity::is_down),
+    )
+}
+
+/// [`place_of`] with the word of the caller on whether the body is down: a round that downs
+/// a character in a tick leaves it standing to the other rounds of that tick
+/// ([`crate::combat::Field::down`]).
+pub(crate) fn place_of_down(
+    world: &World,
+    bodies: &BTreeMap<EntityId, Body>,
+    id: EntityId,
+    down: bool,
+) -> BodyPlace {
+    let Some(entity) = world.entity(id) else {
+        return BodyPlace::on_foot(false);
+    };
+    let Some((vehicle, seat)) = seat_in(world, bodies, id) else {
+        return BodyPlace::on_foot(down);
+    };
+    let Some(character) = entity.character() else {
+        return BodyPlace::on_foot(down);
+    };
+    BodyPlace::Seated(seated_place(
+        entity,
+        character,
+        &posture_of(bodies, id),
+        vehicle,
+        seat,
+        down,
+    ))
+}
+
+/// The body of a character in the seat `seat` of `vehicle`, up or down ([`SeatedPlace`]).
+fn seated_place(
+    entity: &Entity,
+    character: &Character,
+    posture: &Posture,
+    vehicle: &Entity,
+    seat: &Seat,
+    down: bool,
+) -> SeatedPlace {
+    let base = entity.position;
+    let up = up_of(vehicle);
+    // A standing body's eyes and chest over the base, as its posture has them.
+    let over_base = posture.eye(base, entity.rotation_y_deg, character);
+    let chest_over_base = posture.chest(base, entity.rotation_y_deg, character);
+    let over_base_along = base[0] * up[0] + base[1] * up[1] + base[2] * up[2];
+    let (eye, reach) = match seat.seated_eye(character.height_m, character.eye_height_m) {
+        // The seat says where its eyes are: as far over the base as they are, and a little
+        // more.
+        Some(eye) => {
+            let eye = in_world(vehicle, eye);
+            let rise = eye[0] * up[0] + eye[1] * up[1] + eye[2] * up[2] - over_base_along;
+            (eye, rise + SEATED_CAPSULE_OVER_EYE_M)
+        }
+        // It names neither: a standing body's eyes over the base, along the seat's up. A body
+        // that sits reaches a little over them; one that stands in its seat, its standing
+        // height.
+        None => {
+            let rise = posture.eye_height(character);
+            let reach = if seat.stands() {
+                posture.collider_height(character)
+            } else {
+                rise + SEATED_CAPSULE_OVER_EYE_M
+            };
+            (
+                [
+                    base[0] + up[0] * rise,
+                    base[1] + up[1] * rise,
+                    base[2] + up[2] * rise,
+                ],
+                reach,
+            )
+        }
+    };
+    // A capsule that is no size (a seat whose numbers put its eyes under its base) is a
+    // standing body's over the base, and one that is nonsense (a seat whose `eye` is at the
+    // world's edge) no longer than [`SEATED_CAPSULE_MAX_HEIGHTS`] standing heights: a body at
+    // the seat, something to meet, never a panic and never a capsule that fills the world.
+    let stand = positive(posture.collider_height(character));
+    let reach = if positive(reach) > 0.0 { reach } else { stand };
+    let reach = if stand > 0.0 {
+        reach.min(SEATED_CAPSULE_MAX_HEIGHTS * character.height_m.max(character.eye_height_m))
+    } else {
+        reach
+    };
+    // The torso is rigid: the chest goes where the eyes go.
+    let chest = [
+        chest_over_base[0] + eye[0] - over_base[0],
+        chest_over_base[1] + eye[1] - over_base[1],
+        chest_over_base[2] + eye[2] - over_base[2],
+    ];
+    SeatedPlace {
+        base,
+        up,
+        eye,
+        chest,
+        reach,
+        down,
+    }
+}
+
+/// The way up of the vehicle `entity`: its own up in the world, a unit vector; the world's up
+/// where the entity's is no direction.
+fn up_of(entity: &Entity) -> [f64; 3] {
+    let up = entity.orientation().turn([0.0, 1.0, 0.0]);
+    let length = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2]).sqrt();
+    if length.is_finite() && length > 1e-9 {
+        [up[0] / length, up[1] / length, up[2] / length]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
 }
 
 /// Where the eyes of the character `id` seated in a seat with an `eye` or a `cushion` are
@@ -316,7 +575,10 @@ pub(crate) fn fitted_seat_eye_of(
 
 /// Where the eyes of the character `id` are ([`Sim::eye`]), in a running world held as its
 /// `world` and the `bodies` of its characters: the one place every reader of a character's
-/// eyes asks, in the simulation and in what a behaviour decides.
+/// eyes asks, in the simulation and in what a behaviour decides. Of one in a seat, where the
+/// seat puts them, lower when it is down ([`SeatedPlace::eye`]; 2026-12-28: until then a body
+/// down in a seat without an `eye` or a `cushion` had its eyes turned on to its side, through
+/// the wall of the car).
 pub(crate) fn eye_of(
     world: &World,
     bodies: &BTreeMap<EntityId, Body>,
@@ -324,38 +586,30 @@ pub(crate) fn eye_of(
 ) -> Option<[f64; 3]> {
     let entity = world.entity(id)?;
     let character = entity.character()?;
-    if let Some(at) = seat_eye_of(world, bodies, id) {
-        return Some(at);
-    }
     Some(posture_of(bodies, id).body_eye(
         entity.position,
         entity.rotation_y_deg,
         character,
-        entity.is_down(),
+        place_of(world, bodies, id),
     ))
 }
 
 /// The body of the character `id` where it sits ([`Sim::seated_body`]), in a running world
-/// held as its `world` and the `bodies` of its characters.
+/// held as its `world` and the `bodies` of its characters: only in a seat that says where its
+/// eyes are; in any other the body is read where the seat has it all the same
+/// ([`place_of`]), and this says nothing of it, as ever.
 pub(crate) fn seated_body_of(
     world: &World,
     bodies: &BTreeMap<EntityId, Body>,
     id: EntityId,
 ) -> Option<SeatedBody> {
-    let entity = world.entity(id)?;
-    let character = entity.character()?;
-    let posture = posture_of(bodies, id);
-    let over_base = posture.eye(entity.position, entity.rotation_y_deg, character);
-    let eye = seat_eye_of(world, bodies, id)?;
-    let chest = posture.chest(entity.position, entity.rotation_y_deg, character);
-    // The torso is rigid: the chest goes where the eyes go.
+    seat_eye_of(world, bodies, id)?;
+    let BodyPlace::Seated(seat) = place_of(world, bodies, id) else {
+        return None;
+    };
     Some(SeatedBody {
-        eye,
-        chest: [
-            chest[0] + eye[0] - over_base[0],
-            chest[1] + eye[1] - over_base[1],
-            chest[2] + eye[2] - over_base[2],
-        ],
+        eye: seat.eye(),
+        chest: seat.chest(),
     })
 }
 

@@ -127,6 +127,7 @@ mod settings_and_care;
 mod sides;
 mod sight_load;
 mod sight_water;
+mod slumped;
 mod soft_ground;
 mod soil_collider;
 mod solids;

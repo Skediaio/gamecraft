@@ -206,7 +206,11 @@ fn look_at(
             .world()
             .entity(id)
             .ok_or_else(|| failed(format!("no entity {id}")))?;
-        aim_point_at(entity, &posture_of(session, id))
+        // The running world knows a seat: the chest of the one in it is lower while it slumps.
+        session.live().map_or_else(
+            || aim_point_at(entity, &posture_of(session, id)),
+            |sim| sim.aim_point(entity),
+        )
     };
     let at = sim.mount_of_seat(vehicle, seat).map_err(why)?;
     let muzzle = sim

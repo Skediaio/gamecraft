@@ -5306,6 +5306,115 @@ mod tests {
         );
     }
 
+    /// A world with the car of the dead driver and a third character for the joiner's seat:
+    /// the driver, seated from the start, `Walker` and `Cara`. A script takes the driver's
+    /// health in tick 40 and every 40 ticks on: the driver goes down in its seat while three
+    /// peers play. (A script cannot fire a gun: `triggers.rs` lets a rule run world commands
+    /// and a few of play, not `sim.fire`. The round through the door is the sim's `slumped`
+    /// test's; here a ray stands in for it, on every peer and in the replay.)
+    fn slumped_driver_world() -> World {
+        let mut world = dead_driver_world(40);
+        world
+            .add_entity(EntityDraft {
+                name: "Cara".to_owned(),
+                position: [8.0, 0.0, 8.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world.validate().unwrap();
+        world
+    }
+
+    /// Where the car of the dead driver settles, and the seat's place over its origin.
+    const SEAT_X: f64 = -0.4;
+    const SEAT_Z: f64 = -0.5;
+    /// The height of the chest of the driver once it slumps in its seat, world metres: the
+    /// car's body settles at 0.568 m, the chest of a standing body of its height is 0.65 of
+    /// 1.8 m over its base, and the slump takes it down by half of `SLUMPED_HEAD_DROP_M`.
+    const SLUMPED_CHEST_Y: f64 = 0.568 + 0.65 * 1.8 - 0.5 * gamecraft_sim::SLUMPED_HEAD_DROP_M;
+    /// Where a body lying on its side from the seat's base stuck out of the car (1.3 m west of
+    /// the seat, on the ground), as the picture drew it until 2026-12-28.
+    const LYING_WEST_X: f64 = SEAT_X - 1.3;
+
+    /// The entity a ray meets from `from` along `dir` for `max_m` in `session`, as
+    /// `query.raycast` says it: the character's id, or none.
+    fn ray_meets(session: &mut Session, from: [f64; 3], dir: [f64; 3], max_m: f64) -> Value {
+        session
+            .run(
+                "query.raycast",
+                &json!({"origin": from, "direction": dir, "max_m": max_m}),
+            )
+            .unwrap()
+    }
+
+    /// The character a ray's answer names, when it is an entity or a character.
+    fn ray_entity(r: &Value) -> Option<u64> {
+        r.get("kind")
+            .and_then(|k| k.as_str())
+            .is_some_and(|k| k == "entity" || k == "character")
+            .then(|| r.get("entity").and_then(|v| v.as_u64()))
+            .flatten()
+    }
+
+    /// A driver that goes down in its seat slumps there on two peers, on a joiner that comes
+    /// late, and in the replay: a ray through the door at the height of the seated chest meets
+    /// the dead driver on every one of them, and a ray where the lying body stuck out of the
+    /// car meets nobody; all end on the hash of one session that stepped the log, none
+    /// desynced.
+    #[test]
+    fn a_driver_down_in_its_seat_is_met_there_on_two_peers_on_a_late_joiner_and_in_the_replay() {
+        // Nobody's record drives: the car stands, and the script downs the driver inside its
+        // tick on every peer and in the replay of the log (the oracle replays movement only).
+        let mut t = late_join_over_slow_link(slumped_driver_world(), |_, _| None);
+        let driver = characters(&t.world)[0];
+        let through_the_door = ([SEAT_X - 10.0, SLUMPED_CHEST_Y, SEAT_Z], [1.0, 0.0, 0.0]);
+        let where_it_lay = ([LYING_WEST_X, 0.3, SEAT_Z], [0.0, -1.0, 0.0]);
+        let replay = {
+            let log = t.a.rollback().unwrap().log_since(1);
+            let ticks = t.a.rollback().unwrap().tick();
+            reference_of_log_in(t.world.clone(), &log, ticks)
+        };
+        let mut replay = replay;
+        let hash = hash_of(&mut replay);
+        let mut others: Vec<(&str, &mut Session)> = vec![
+            ("a", &mut t.a),
+            ("b", &mut t.b),
+            ("c", &mut t.c),
+            ("the replay", &mut replay),
+        ];
+        for (who, s) in others.iter_mut() {
+            let sim = s.live().unwrap();
+            assert!(sim.is_dead(driver), "{who}: the driver is dead");
+            assert!(sim.seated(driver).is_some(), "{who}: in its seat still");
+            assert!(
+                sim.body_place(driver).is_some_and(|p| p.is_down()),
+                "{who}: the engine has it down in its seat"
+            );
+            let body = sim.seated_body(driver);
+            let ray = ray_meets(s, through_the_door.0, through_the_door.1, 20.0);
+            assert_eq!(
+                ray_entity(&ray),
+                Some(driver.0),
+                "{who}: a ray through the door at {SLUMPED_CHEST_Y} meets the driver; the ray \
+                 says {ray}; its body {body:?}"
+            );
+            let ray = ray_meets(s, where_it_lay.0, where_it_lay.1, 3.0);
+            assert!(
+                ray_entity(&ray) != Some(driver.0),
+                "{who}: nothing of the driver lies where the body on its side stuck out: {ray}"
+            );
+        }
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
+            assert_eq!(hash_of(s), hash, "peer {who}");
+            assert!(
+                s.rollback().unwrap().desync().is_none(),
+                "peer {who}: {:?}",
+                s.rollback().unwrap().desync()
+            );
+        }
+    }
+
     /// What [`Session::nested`] does, on its own: a command run inside it is a tick's. In a
     /// session of peers the gate refuses the same command sent from outside, and the journal
     /// keeps what passes from outside only.
@@ -5593,7 +5702,10 @@ mod tests {
 
     /// Three seats over a link of [`LINK_FRAMES`]; `a` and `b` play thirty frames, `c`
     /// joins late on the head they confirmed and goes on behind them.
-    fn late_join_over_slow_link(world: World, record: impl Fn(char, u64) -> Option<Value>) {
+    fn late_join_over_slow_link(
+        world: World,
+        record: impl Fn(char, u64) -> Option<Value>,
+    ) -> Three {
         let settings = RollbackSettings {
             peers: 3,
             input_delay_ticks: 2,
@@ -5700,6 +5812,7 @@ mod tests {
             );
         }
         assert!(counted(&t.c, "catch_up_ticks") >= head.tick);
+        t
     }
 
     #[test]

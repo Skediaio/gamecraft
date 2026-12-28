@@ -143,6 +143,7 @@ use crate::chain::{self, Felt, Freedom};
 use crate::drivetrain::DrivetrainTick;
 use crate::runoff::Runoff;
 use crate::ruts::Ruts;
+use crate::seats::BodyPlace;
 use crate::stance::Posture;
 use crate::vehicle_damage::{
     FLAT_DRAG_SHARE, FLAT_GRIP_SHARE, FLAT_RADIUS_SHARE, VehicleDamage, ZoneCard, ZoneHealth,
@@ -8374,53 +8375,78 @@ impl CharacterCapsule {
     /// The capsule of the character `entity` as `posture` has its body: upright over its feet,
     /// as tall as the posture makes it (the radius shrinks when that is too low to hold it);
     /// and of a character that is down its body where it lies on its side
-    /// ([`Posture::body_capsule`]). `None` for a place that is not finite, or no capsule.
+    /// ([`Posture::body_capsule`]); of one in a seat the seated capsule
+    /// ([`CharacterCapsule::in_place`]). `None` for a place that is not finite, or no capsule.
     pub fn of(
         entity: &Entity,
         character: &Character,
         posture: &Posture,
     ) -> Option<CharacterCapsule> {
-        if entity.is_down() {
-            let (a, b, radius) =
-                posture.body_capsule(entity.position, entity.rotation_y_deg, character, true);
-            let middle = |i: usize| Some(0.5 * (a.get(i)? + b.get(i)?));
-            let way = |i: usize| Some(0.5 * (b.get(i)? - a.get(i)?));
-            return CharacterCapsule {
-                centre: [middle(0)?, middle(1)?, middle(2)?],
-                half: [way(0)?, way(1)?, way(2)?],
-                radius,
-            }
-            .sound();
-        }
-        CharacterCapsule::standing(
-            entity.position,
-            character.radius_m,
-            posture.collider_height(character),
+        Self::in_place(
+            entity,
+            character,
+            posture,
+            BodyPlace::on_foot(entity.is_down()),
         )
     }
 
     /// The capsule the queries and a round meet of a character: [`CharacterCapsule::of`] for a
     /// body that stands or is down, and of one prone by will its capsule where it lies along
     /// its facing ([`crate::Posture::body_capsule`], 2026-12-28): what was the upright capsule
-    /// at its feet before. `None` where `of` is.
+    /// at its feet before. In a seat ([`BodyPlace::Seated`]), the seated capsule, up or down
+    /// (2026-12-28: until then a body in a seat was met as one standing on it, and one down in
+    /// a seat as one lying on its side from the seat, through the wall of the car). `None`
+    /// where `of` is.
     pub fn met(
         entity: &gamecraft_world::Entity,
         character: &Character,
         posture: &Posture,
+        place: BodyPlace,
     ) -> Option<CharacterCapsule> {
-        if !entity.is_down() && posture.reach(character) > 0.0 {
-            let (a, b, radius) =
-                posture.body_capsule(entity.position, entity.rotation_y_deg, character, false);
-            let middle = |i: usize| Some(0.5 * (a.get(i)? + b.get(i)?));
-            let way = |i: usize| Some(0.5 * (b.get(i)? - a.get(i)?));
-            return CharacterCapsule {
-                centre: [middle(0)?, middle(1)?, middle(2)?],
-                half: [way(0)?, way(1)?, way(2)?],
-                radius,
-            }
-            .sound();
+        match place {
+            BodyPlace::Seated(seat) => Self::of_ends(seat.capsule(character)),
+            BodyPlace::OnFoot { down: false } if posture.reach(character) > 0.0 => Self::of_ends(
+                posture.body_capsule(entity.position, entity.rotation_y_deg, character, place),
+            ),
+            BodyPlace::OnFoot { .. } => Self::in_place(entity, character, posture, place),
         }
-        Self::of(entity, character, posture)
+    }
+
+    /// The capsule of the character `entity` where `place` has its body: [`CharacterCapsule::met`]
+    /// with a body on foot that is not prone by will (the physics' own: a seated character
+    /// gets no collider, [`Sim::place_character_colliders`]).
+    pub fn in_place(
+        entity: &Entity,
+        character: &Character,
+        posture: &Posture,
+        place: BodyPlace,
+    ) -> Option<CharacterCapsule> {
+        match place {
+            BodyPlace::Seated(seat) => Self::of_ends(seat.capsule(character)),
+            BodyPlace::OnFoot { down: true } => Self::of_ends(posture.body_capsule(
+                entity.position,
+                entity.rotation_y_deg,
+                character,
+                place,
+            )),
+            BodyPlace::OnFoot { down: false } => CharacterCapsule::standing(
+                entity.position,
+                character.radius_m,
+                posture.collider_height(character),
+            ),
+        }
+    }
+
+    /// The capsule between the centres `a` and `b` of its end spheres, `radius` wide.
+    fn of_ends((a, b, radius): ([f64; 3], [f64; 3], f64)) -> Option<CharacterCapsule> {
+        let middle = |i: usize| Some(0.5 * (a.get(i)? + b.get(i)?));
+        let way = |i: usize| Some(0.5 * (b.get(i)? - a.get(i)?));
+        CharacterCapsule {
+            centre: [middle(0)?, middle(1)?, middle(2)?],
+            half: [way(0)?, way(1)?, way(2)?],
+            radius,
+        }
+        .sound()
     }
 
     /// The capsule that stands with its feet at `feet`, `radius` wide and `height` tall.
