@@ -18,15 +18,22 @@
 //! deep water floats at the surface ([`dive::DROWNED_FLOAT_DEPTH_M`]), block or none, and rises
 //! to that level as a body without an input does.
 //!
-//! **The ground is a ground for a body only within reach of it** (2026-12-28): a character in
-//! the air lands on what is at most a step ([`crate::STEP_HEIGHT_M`]) over it, as a walker
-//! steps up; the terrain above that is not its ground, here or ahead, and a body under the
-//! ground falls to the floor of the world ([`crate::FALL_FLOOR_M`]) and lies there. Until then
-//! the terrain counted however far over the feet it was: the people of a vehicle that stopped
-//! at the floor under the rim were put on the ground a kilometre over them in the tick, and
-//! their bodies lay at the rim. A face of the ground more than a step over the feet is a wall
-//! to a character that is not under the ground already. A character that stands on the ground
-//! rises with it, as ever, and a body in the water over it is as it was.
+//! **What is put under the ground comes up; what falls past the ground falls on**
+//! (2026-12-28). A character under the terrain in the air is *beneath* the ground
+//! ([`Surroundings::beneath`]) only when its feet are near the floor of the world
+//! ([`Surroundings::NEAR_THE_FLOOR_M`]) or it falls faster than
+//! [`Surroundings::FELL_PAST_MPS`]. What is put under the ground at rest (`y = 0` on a hill,
+//! a level, a tool that raises the ground over a character in a jump) reads the surface and
+//! comes up on the ground, as it ever did. What falls past the ground reads
+//! [`Surroundings::ground`], the ground within reach of it (the terrain, like the solids,
+//! at most a step ([`crate::STEP_HEIGHT_M`]) over its feet), and lands on the floor of the
+//! world ([`crate::FALL_FLOOR_M`]) where it fell: until this rule the terrain counted however
+//! far over the feet it was, and the people of a vehicle that stopped at the floor under the
+//! rim were put on the ground a kilometre over them in one tick, and their bodies lay at the
+//! rim. A character in the air that is not beneath the ground steps as it ever did (into a
+//! steep bank it is lifted onto the surface, as before): only what it lands on is another
+//! when it falls past the ground. A character that stands on the ground rises with it, as
+//! ever, and a body in the water over it is as it was.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -384,22 +391,41 @@ impl Surroundings<'_> {
         feet <= FALL_FLOOR_M && feet <= floor_of_the_world(self.heights, [x, feet, z])
     }
 
+    /// How far over the floor of the world the feet of a character in the air under the
+    /// ground are still held to be at it, metres: the people of a vehicle that stops at the
+    /// floor are left a few metres over it, by their seats (measured: 1.92 m), and must land
+    /// on the floor and not on the ground a kilometre over them.
+    pub(crate) const NEAR_THE_FLOOR_M: f64 = 5.0;
+    /// Faster than this, metres per second downwards, a character in the air under the
+    /// ground has fallen past the ground: it falls on, and lands on the floor of the world.
+    /// A character is put under the ground at rest or at a walk's pace (`y = 0` on a hill, a
+    /// level, a sculpting tool that raises the ground over a character in a jump): it comes
+    /// up on the ground, as it ever did. The fastest fall of a jump is its own speed back
+    /// (4.5 m/s for the engine's character); who gets out of a vehicle that fell 20 m already
+    /// has 19.8 m/s; 10 m/s is the fall from 5.1 m, between them (2026-12-28).
+    pub(crate) const FELL_PAST_MPS: f64 = 10.0;
+
     /// Whether the terrain at (`x`, `z`) is more than a step ([`STEP_HEIGHT_M`]) over `feet`:
     /// a body there is under the ground.
     pub(crate) fn under_the_terrain(&self, x: f64, z: f64, feet: f64) -> bool {
         self.terrain(x, z).is_some_and(|h| h > feet + STEP_HEIGHT_M)
     }
 
-    /// Whether a character with its feet at `feet` at (`x`, `z`) is beneath the ground it
-    /// would read: the terrain there is more than a step over its feet, and it is not a
-    /// character that stood on that ground. One that is grounded and not on the floor of the
-    /// world rises with the ground that rises under it, whatever it stands on (rule 7 of
-    /// `Sim`'s docs), and reads the surface as it ever did. One in the air, or on the floor
-    /// of the world, reads [`Self::ground`] only: the terrain over it is nothing to it, here
-    /// and ahead, and it is in no water that lies over that terrain. So a fall beyond the
-    /// edge of the world lands on the floor where it fell, and lies there.
-    pub(crate) fn beneath(&self, x: f64, z: f64, feet: f64, grounded: bool) -> bool {
-        self.under_the_terrain(x, z, feet) && (!grounded || self.at_the_floor(x, z, feet))
+    /// Whether a character in the air with its feet at `feet` at (`x`, `z`), going down at
+    /// `down_mps`, is beneath the ground it would read: the terrain there is more than a step
+    /// over its feet, and either its feet are near the floor of the world
+    /// ([`Self::NEAR_THE_FLOOR_M`]) or it falls faster than [`Self::FELL_PAST_MPS`]. What is
+    /// *put* under the ground comes up: at rest or at a walk's pace it reads the surface, as
+    /// it ever did, and a character that stands on the ground rises with the ground that
+    /// rises under it, whatever it stands on (rule 7 of `Sim`'s docs). What *falls past* the
+    /// ground falls on: it reads [`Self::ground`] only, so the terrain over it is nothing to
+    /// it, here and ahead, and it is in no water that lies over that terrain. So a fall
+    /// beyond the edge of the world lands on the floor where it fell, and lies there.
+    pub(crate) fn beneath(&self, x: f64, z: f64, feet: f64, down_mps: f64) -> bool {
+        self.under_the_terrain(x, z, feet)
+            && (self.at_the_floor(x, z, feet)
+                || feet <= floor_of_the_world(self.heights, [x, feet, z]) + Self::NEAR_THE_FLOOR_M
+                || down_mps > Self::FELL_PAST_MPS)
     }
 
     /// Pushes a character's circle at `start` out of the solids around it, exactly as a walk
@@ -1179,11 +1205,11 @@ impl Surroundings<'_> {
         } else {
             swim.map(|s| s.float_depth_m)
         };
-        // Beneath the ground ([`Surroundings::beneath`]): in the air under the terrain, or on
-        // the floor of the world under it. The terrain over such a body is nothing to it, and
-        // neither is the water that lies over that terrain: it reads [`Self::ground`] only,
-        // and lands on the floor where it fell. A body under water is never beneath.
-        let beneath = self.beneath(x0, z0, y0, state.body.grounded);
+        // Beneath the ground ([`Surroundings::beneath`]): in the air under the terrain, near
+        // the floor of the world or falling fast. The terrain over such a body is nothing to
+        // it, and neither is the water that lies over that terrain: it reads [`Self::ground`]
+        // only, and lands on the floor where it fell. A body under water is never beneath.
+        let beneath = self.beneath(x0, z0, y0, -state.body.velocity[1]);
         let floating = float_depth_m
             .filter(|_| !self.water.is_empty())
             .filter(|_| !beneath)
@@ -1372,28 +1398,15 @@ impl Surroundings<'_> {
             y = y0 + vy * DT;
         }
 
-        // Horizontal: the wanted step, a face of the ground, deep water, the slope limit, the
-        // solids, a step up onto what the circle meets when a solid holds the character back,
-        // the edge of the world. A face of the ground more than a step over its feet is a wall
-        // to a character that is not under the ground already ([`Surroundings::beneath`]): it
-        // is not put on top of it, as it was until 2026-12-28 (then it stepped up onto any
-        // height from the air, and a body under the ground fell to the floor of the world as
-        // soon as it moved). The edge of the world is no face: beyond it the clamp has it.
-        let step_to = [x0 + vx * DT, z0 + vz * DT];
-        let mut refused = !beneath && self.under_the_terrain(step_to[0], step_to[1], y0.max(y));
-        let (mut x, mut z) = if refused {
-            (x0, z0)
-        } else {
-            self.clamp_horizontal(step_to[0], step_to[1])
-        };
-        if !beneath
-            && !refused
-            && self.deep_water([x0, y0, z0], [x, y, z], swim, floating.is_some())
-        {
-            refused = true;
+        // Horizontal: the wanted step, deep water, the slope limit, the solids, a step up onto
+        // what the circle meets when a solid holds the character back, the edge of the world,
+        // as ever. Deep water ahead is not refused to a body beneath the ground: the water
+        // over the terrain is nothing to it.
+        let (mut x, mut z) = self.clamp_horizontal(x0 + vx * DT, z0 + vz * DT);
+        if !beneath && self.deep_water([x0, y0, z0], [x, y, z], swim, floating.is_some()) {
             (x, z) = (x0, z0);
         }
-        if grounded && !refused && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {
+        if grounded && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {
             (x, z) = (x0, z0);
         }
         let wanted = [x, z];
@@ -1452,7 +1465,9 @@ impl Surroundings<'_> {
         // top its circle still rests on into what would push it below. A character beneath
         // the ground ([`Surroundings::beneath`]) reads the ground within reach of it only:
         // what it lands on is the floor of the world, and it is in no water over the terrain.
-        let beneath = self.beneath(x, z, y, grounded);
+        // Asked with the feet it had and the feet it has: a body that comes down more than a
+        // step under a bed in one tick is not taken for one that is under the ground.
+        let beneath = beneath || self.beneath(x, z, y0.max(y), -vy);
         let reach_y = y0.max(y) + STEP_HEIGHT_M;
         let read = |px: f64, pz: f64| {
             if beneath {

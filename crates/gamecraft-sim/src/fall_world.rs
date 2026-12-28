@@ -54,8 +54,10 @@ const WALL_BIT: u64 = 1 << 60;
 /// world (the walls at the borders are 0 to 3).
 const DEEP_WALL_FIRST: u64 = 4;
 const FLOOR_NUMBER: u64 = 8;
-/// How thick the floor of the world is, metres: its top is the floor.
-const FLOOR_THICK_M: f64 = 1.0;
+/// How thick the floor of the world is, metres: its top is the floor. Thick enough that a
+/// body let go in the air above it (one that died falling) cannot pass through it in a
+/// substep: the fastest fall, 134 m/s, is 0.56 m a substep.
+const FLOOR_THICK_M: f64 = 100.0;
 /// How thick a wall at a border is, metres: it stands just outside the ground.
 const WALL_THICK_M: f64 = 0.1;
 /// How far a wall reaches over the highest sample of the terrain, metres: more than a body

@@ -190,8 +190,9 @@
 //!    circle still rests on (a box's or a cylinder's top at its feet) when a solid would push
 //!    it at the lower level: it stays on that edge until its circle leaves it or the ground
 //!    under its centre comes up to it.
-//!    A ground is a ground for a body in the air only within reach of it, a step up: what is
-//!    under the ground falls on to the floor of the world (`motion.rs` docs, 2026-12-28).
+//!    What is put under the ground comes up on it; what falls past the ground (near the floor
+//!    of the world, or faster than 10 m/s) reads the ground within reach of it only and
+//!    lands on the floor of the world (`motion.rs` docs, 2026-12-28).
 //! 8. **The edge of the world.** With a terrain, the centre stays inside the terrain square.
 //!    Without any ground within reach beneath, a character falls to [`FALL_FLOOR_M`] (the
 //!    floor under a terrain that lies lower) and rests there, and the terrain over it is
@@ -553,9 +554,9 @@ pub const STEP_HEIGHT_M: f64 = 0.35;
 /// Most rounds of pushing a character out of solid shapes per tick.
 pub const MAX_PUSH_ITERATIONS: u32 = 4;
 /// Without any ground within reach beneath it, a character falls until here and is put to
-/// rest, metres: beyond the edge of a terrain, without one, or under it (the terrain over a
-/// body is no ground to it; a terrain that lies lower than this has its floor 1,000 m under
-/// its ground, `floor_of_the_world`).
+/// rest, metres: beyond the edge of a terrain, without one, or under it for a body that fell
+/// past the ground (a terrain that lies lower than this has its floor 1,000 m under its
+/// ground, `floor_of_the_world`).
 pub const FALL_FLOOR_M: f64 = -1000.0;
 /// Most events kept until [`Sim::take_events`], with the sounds on their way to an ear; later
 /// ones are dropped and counted ([`Sim::dropped_events`]).

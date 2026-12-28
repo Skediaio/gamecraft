@@ -1706,8 +1706,15 @@ impl Sim {
             turn: DQuat::from_array(pose.rotation),
             size: record.size,
         };
-        if !now.is_finite() || now.centre.y <= FALL_FLOOR_M {
+        if !now.is_finite() {
             // Out of the world: it stays where it last was in it.
+            self.rest(room, fall_world, id, record, groups);
+            return;
+        }
+        if at_the_floor(self.heights.as_deref(), DVec3::from_array(now.feet())) {
+            // On the floor of the world: it rests where it is, on the floor. (Until 2026-12-28
+            // a body whose middle was under FALL_FLOOR_M rested where it was, in the air too,
+            // on a terrain lower than that.)
             self.rest(room, fall_world, id, record, groups);
             return;
         }
