@@ -325,3 +325,102 @@ fn a_trigger_on_came_to_floor_counts_once_for_the_crate() {
     println!("the trigger counted {counted:?}; said {said:?}");
     assert_eq!(counted, gamecraft_world::VarValue::Number(1.0));
 }
+
+/// Saved with the crate at the floor, loaded, it goes on with the same hashes and says the
+/// floor no more. A kept world started again: the crate is a body of the document at its place
+/// above the floor, so it falls the few metres and is said to come to the floor once more.
+#[test]
+fn a_save_made_after_the_stop_loads_on_the_same_hashes_and_says_no_more() {
+    let mut through = the_edge();
+    ok(&mut through, "sim.start", json!({}));
+    ok(&mut through, "sim.step", json!({"ticks": 5}));
+    push(&mut through);
+    let mut said = 0;
+    for _ in 0..60 * 60 {
+        let step = ok(&mut through, "sim.step", json!({"ticks": 1}));
+        said += step["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "came_to_floor")
+            .count();
+        if said == 1 {
+            break;
+        }
+    }
+    assert_eq!(said, 1, "said once while it fell");
+    assert!(at_the_floor(at(&through)[1]));
+    ok(&mut through, "sim.step", json!({"ticks": 30}));
+    let save = ok(&mut through, "sim.save", json!({}));
+    let stopped = at(&through);
+    // The hash moves with the clock every tick; what must not move is the crate.
+    let expected = hashes(&mut through, 120);
+
+    // A load is a replay of the journal from tick 0: the crate stops again in the replay,
+    // and that play says it once more, as a new play does. After it, no more.
+    let mut loaded = Session::new(World::new("The edge", 7));
+    ok(&mut loaded, "sim.load", json!({"save": save}));
+    let mut again = 0;
+    let mut got = Vec::new();
+    for _ in 0..120 {
+        let step = ok(&mut loaded, "sim.step", json!({"ticks": 1}));
+        again += step["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "came_to_floor")
+            .count();
+        got.push(hash(&loaded));
+    }
+    assert_eq!(got, expected, "the same 120 hashes after the load");
+    assert_eq!(at(&loaded), stopped);
+    let state = ok(&mut loaded, "gm.overview", json!({}));
+    let in_recent = state["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "came_to_floor")
+        .count();
+    println!(
+        "saved at {stopped:?}; after the load said {again} in its 120 ticks, {in_recent} in the \
+         recent ones (the replay's); hash {}",
+        got[0]
+    );
+    assert_eq!(again, 0, "said no more after the load");
+    assert_eq!(
+        in_recent, 1,
+        "the replay said it once, as the play it repeats"
+    );
+
+    // A kept world, started again: the document has the crate where it stopped, a body
+    // without the list, so it falls its box's height and is said once more.
+    ok(&mut through, "sim.stop", json!({"keep": true}));
+    ok(&mut through, "sim.start", json!({}));
+    let mut said_again = 0;
+    let mut lowest = f64::INFINITY;
+    for _ in 0..600 {
+        let step = ok(&mut through, "sim.step", json!({"ticks": 1}));
+        said_again += step["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event"] == "came_to_floor")
+            .count();
+        let y = at(&through)[1];
+        lowest = lowest.min(y);
+        if said_again > 0 {
+            break;
+        }
+    }
+    let place = at(&through);
+    println!(
+        "started again from the kept world: said {said_again} more, at {place:?} (its lowest \
+         {lowest:?})"
+    );
+    assert_eq!(said_again, 1, "a new play says it once more");
+    assert!(at_the_floor(place[1]), "{place:?}");
+    assert!(
+        place[1] <= stopped[1] + 1e-9,
+        "{place:?} not above where it stopped: {stopped:?}"
+    );
+}

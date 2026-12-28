@@ -456,3 +456,193 @@ fn a_command_that_puts_a_thing_back_makes_it_move_again() {
         .count();
     assert_eq!(said, 0);
 }
+
+/// A flat terrain 64 m across at `height_m`, with the crate 3 m inside its east edge.
+fn ground_at(height_m: f64) -> World {
+    let mut world = World::new("the edge of the world", 2026_1227);
+    world.terrain = Some(Terrain {
+        size_m: SIZE_M,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m },
+        ..Terrain::default()
+    });
+    world
+}
+
+/// The crate pushed over the edge and stopped at the floor: the simulation, with every event
+/// taken on the way.
+fn crate_at_the_floor(height_m: f64) -> (Sim, EntityId) {
+    let mut world = ground_at(height_m);
+    let the_crate = a_crate(
+        &mut world,
+        "crate",
+        [EDGE_M - 3.0, height_m + 0.5, 0.0],
+        120.0,
+    );
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
+        .unwrap();
+    let (_, at) =
+        until_on_the_floor(&mut sim, the_crate, 60 * 60).expect("the crate stops at the floor");
+    assert!(
+        at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 2.0,
+        "{at:?}"
+    );
+    (sim, the_crate)
+}
+
+/// How many times the crate was said to have come to the floor since the last look.
+fn said_since(sim: &mut Sim, id: EntityId, ticks: u32) -> usize {
+    let mut said = 0;
+    for _ in 0..ticks {
+        sim.step(1);
+        said += sim
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e.kind, EventKind::CameToFloor { target, .. } if target == id))
+            .count();
+    }
+    said
+}
+
+/// A whole take-over (another terrain, so no list of changes) that puts the crate elsewhere
+/// makes it a body again there: it does not hang where the document puts it, out of the
+/// physics. With only the terrain changed it stays at the floor, and is not said again.
+#[test]
+fn a_whole_take_over_that_moves_a_thing_at_the_floor_makes_it_fall_again() {
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    // Another terrain, and the crate in the air over the origin.
+    let mut next = sim.world().clone();
+    next.terrain.as_mut().unwrap().cell_m = 2.0;
+    next.entity_mut(the_crate).unwrap().position = [0.0, 5.0, 0.0];
+    sim.replace_world(next).unwrap();
+    println!(
+        "after the take-over: dynamic {:?}, at {:?}",
+        sim.physics().is_dynamic(the_crate),
+        common::pos(&sim, the_crate)
+    );
+    assert_eq!(
+        sim.physics().is_dynamic(the_crate),
+        Some(true),
+        "a body again where the new world puts it"
+    );
+    sim.step(120);
+    let at = common::pos(&sim, the_crate);
+    println!("after the take-over: at {at:?}");
+    assert!(
+        at[1] > 0.0 && at[1] < 1.5,
+        "{at:?}: it fell and rests on the ground"
+    );
+
+    // Only the terrain changed: the crate stays at the floor, said no more.
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    let mut next = sim.world().clone();
+    next.terrain.as_mut().unwrap().cell_m = 2.0;
+    sim.replace_world(next).unwrap();
+    assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
+    assert_eq!(said_since(&mut sim, the_crate, 10), 0, "no second event");
+    let place = common::pos(&sim, the_crate);
+    assert!(place[1] >= FALL_FLOOR_M, "{place:?}: still at the floor");
+}
+
+/// A thing that is gone, or whose body was taken off, while at the floor leaves the list (and
+/// so the hash) at the next take-over; undo of the removal brings it back as it was.
+#[test]
+fn a_thing_that_is_gone_leaves_the_floor_list() {
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    let at_the_floor = sim.state_hash();
+    // Its body taken off: no longer a body at the floor.
+    let mut next = sim.world().clone();
+    next.entity_mut(the_crate).unwrap().remove_component("body");
+    sim.replace_world(next).unwrap();
+    let without_body = sim.state_hash();
+    println!("hash at the floor {at_the_floor:016x}, without its body {without_body:016x}");
+    // The mark is gone with the list: a simulation made from this world's document (the
+    // crate where it lies, without a body) and stepped as far has the same hash. It differs
+    // in nothing: the same world, the same ticks.
+    let document = sim.world().clone();
+    let mut plain = Sim::new(document).unwrap();
+    for _ in 0..sim.tick() {
+        plain.step(1);
+        plain.take_events();
+    }
+    println!(
+        "the run {:#018x}, one made from its document {:#018x}",
+        sim.state_hash(),
+        plain.state_hash()
+    );
+    assert_eq!(
+        sim.state_hash(),
+        plain.state_hash(),
+        "nothing of the floor left in the state"
+    );
+
+    // Removed: out of the list too.
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    let mut next = sim.world().clone();
+    next.remove_entity(the_crate);
+    sim.replace_world(next).unwrap();
+    sim.step(10);
+    assert!(sim.world().entity(the_crate).is_none());
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+/// A terrain under the floor is ground: a crate dropped on a flat terrain at −1,200 m rests
+/// on it and is not said to come to the floor (it did not). Pushed over that terrain's edge
+/// it stops too, at the lower of the floor and a bound under the terrain's lowest point.
+#[test]
+fn a_terrain_under_the_floor_is_ground() {
+    let mut world = ground_at(-1200.0);
+    let the_crate = a_crate(&mut world, "crate", [0.0, -1199.5, 0.0], 120.0);
+    let mut sim = Sim::new(world).unwrap();
+    let said = said_since(&mut sim, the_crate, 120);
+    let at = common::pos(&sim, the_crate);
+    println!("on the terrain at −1,200 m: at {at:?}, said {said}");
+    assert_eq!(said, 0, "it lies on the terrain, not at the floor");
+    assert!(
+        at[1] > -1200.1 && at[1] < -1199.9,
+        "{at:?}: resting on the terrain"
+    );
+    assert_eq!(
+        sim.physics().is_dynamic(the_crate),
+        Some(true),
+        "still a body"
+    );
+
+    // Over that terrain's edge.
+    sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
+        .unwrap();
+    let (tick, at) = until_on_the_floor(&mut sim, the_crate, 60 * 60)
+        .expect("over the edge of a terrain under the floor it stops too");
+    println!("over its edge: stopped at tick {tick} at {at:?}");
+    // The bound is the terrain's lowest point less 1,000 m; its middle is above it by its box.
+    assert!(
+        at[1] <= -2200.0 + 1.2 && at[1] > -2201.0,
+        "{at:?}: under the terrain, its underside on the bound"
+    );
+    assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
+}
+
+/// A save made after the stop, loaded, goes on with the same hashes and says the floor no
+/// more. (`sim.stop {keep: true}` and `sim.start` again is the engine's; see its test.)
+#[test]
+fn a_thing_at_the_floor_stays_there_and_is_not_said_again() {
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    let hash = sim.state_hash();
+    // A copy (a rollback's snapshot) hashes the same, and goes on the same.
+    let mut copy = sim.clone();
+    assert_eq!(copy.state_hash(), hash);
+    assert_eq!(said_since(&mut sim, the_crate, 120), 0, "said no more");
+    copy.step(120);
+    assert_eq!(sim.state_hash(), copy.state_hash());
+    let place = common::pos(&sim, the_crate);
+    println!(
+        "after 120 more ticks: hash {:016x}, at {place:?}",
+        sim.state_hash()
+    );
+    assert!(
+        place[1] >= FALL_FLOOR_M && place[1] <= FALL_FLOOR_M + 2.0,
+        "{place:?}"
+    );
+}
