@@ -395,6 +395,10 @@ mod session {
         fingerprint: u64,
         engine: String,
         phase: Phase,
+        /// The token of the seat's holder, from the welcome: what the peer comes back on the
+        /// seat with ([`PeerSession::token`]). 0 before the welcome said it. It goes in no
+        /// event, no state and no error.
+        token: u64,
         /// The tick of the host the phase began at, once the host said one.
         since: Option<u64>,
         /// The link says the hello itself as soon as the relay's card came ([`Transport::greet`]):
@@ -433,8 +437,10 @@ mod session {
         /// (seat 0 opens it, a joiner takes a seat from 1), playing `own` or the seat's
         /// character, named `name`, for the world `document` (whose fingerprint and engine
         /// build the hello states), over a socket ([`crate::SocketLink`]). The hello goes
-        /// once the relay's card came.
+        /// once the relay's card came. `token` is the token of the seat's holder when this
+        /// peer comes back on the seat it left ([`PeerSession::over`]).
         #[cfg(not(target_arch = "wasm32"))]
+        #[allow(clippy::too_many_arguments)]
         pub fn connect(
             url: &str,
             settings: RollbackSettings,
@@ -443,15 +449,30 @@ mod session {
             name: &str,
             document: &World,
             seed: u64,
+            token: u64,
         ) -> Result<PeerSession, NetError> {
             let link = crate::socket::SocketLink::connect(url, seed)?;
-            Self::over(Box::new(link), url, settings, seat, own, name, document)
+            Self::over(
+                Box::new(link),
+                url,
+                settings,
+                seat,
+                own,
+                name,
+                document,
+                token,
+            )
         }
 
         /// A peer's end over `link`, a connection the host made to the relay at `url` (a
         /// page's WebSocket, [`PeerSession::connect`]'s socket): as the peer `seat` of a
         /// session of `settings`, playing `own` or the seat's character, named `name`, for
-        /// the world `document`. The hello goes once the relay's card came.
+        /// the world `document`. The hello goes once the relay's card came. `token` is the
+        /// token the relay gave the seat's holder in its welcome ([`PeerSession::token`]): a
+        /// peer that comes back on the seat it left sends it, and the relay seats it there
+        /// again as a late joiner; 0 for a peer that holds none (refused for a seat that was
+        /// taken before: it is another player's).
+        #[allow(clippy::too_many_arguments)]
         pub fn over(
             link: Box<dyn Transport>,
             url: &str,
@@ -460,6 +481,7 @@ mod session {
             own: Option<Vec<EntityId>>,
             name: &str,
             document: &World,
+            token: u64,
         ) -> Result<PeerSession, NetError> {
             settings.validate().map_err(|detail| NetError::Config {
                 field: if detail.starts_with("`peers`") {
@@ -493,6 +515,7 @@ mod session {
                 input_delay_ticks: settings.input_delay_ticks,
                 entities: own.clone(),
                 name: name.to_string(),
+                token,
             };
             let greeted = hello.encode().is_ok_and(|frame| link.greet(frame));
             Ok(PeerSession {
@@ -505,6 +528,9 @@ mod session {
                 fingerprint,
                 engine,
                 phase: Phase::Connecting,
+                // The token this peer comes with: its seat's, from the welcome before; the
+                // welcome that comes says it again (the same for the holder).
+                token,
                 since: None,
                 greeted,
                 present: Vec::new(),
@@ -560,6 +586,13 @@ mod session {
         /// This peer's seat.
         pub fn seat(&self) -> u8 {
             self.seat
+        }
+
+        /// The token the relay gave this peer for its seat in its welcome: what it comes
+        /// back on the seat with ([`PeerSession::over`]). `None` before the welcome, and
+        /// after a refusal. The token is the host's to keep out of everything it shows.
+        pub fn token(&self) -> Option<u64> {
+            (self.token != 0).then_some(self.token)
         }
 
         /// Where the connection stands.
@@ -781,6 +814,7 @@ mod session {
                         input_delay_ticks: self.settings.input_delay_ticks,
                         entities: self.own.clone(),
                         name: self.name.clone(),
+                        token: self.token,
                     };
                     match hello.encode().and_then(|frame| self.link.send(now, frame)) {
                         Ok(()) => {
@@ -791,7 +825,12 @@ mod session {
                     }
                 }
                 Message::Welcome {
-                    seat, others, late, ..
+                    seat,
+                    others,
+                    late,
+                    token,
+                    epoch,
+                    ..
                 } if self.phase == Phase::Helloed => {
                     if seat != self.seat {
                         self.fail(
@@ -803,11 +842,19 @@ mod session {
                         );
                         return;
                     }
+                    // The seat is this peer's for as long as the relay runs: its token is
+                    // what brings it back. And it is the seat's `epoch`th holder: its packets
+                    // say so.
+                    self.token = token;
+                    session.rollback_at_epoch(epoch);
                     self.present = others.iter().map(|other| other.seat).collect();
                     for other in &others {
-                        if let Err(why) = session
+                        let joined = session
                             .rollback_peer_joined(usize::from(other.seat), other.entities.clone())
-                        {
+                            .and_then(|_| {
+                                session.rollback_peer_epoch(usize::from(other.seat), other.epoch)
+                            });
+                        if let Err(why) = joined {
                             self.fail(
                                 format!(
                                     "the relay says peer {} joined, and the session refuses it: {why}",
@@ -910,6 +957,7 @@ mod session {
                     seat,
                     entities,
                     tick,
+                    epoch,
                 } if matches!(self.phase, Phase::Running | Phase::Waiting) => {
                     // A peer the welcome listed is said to join again at the start: the
                     // same characters make it the same news, other ones a relay that lies.
@@ -928,6 +976,8 @@ mod session {
                             .rollback_peer_joined(usize::from(seat), entities)
                             .map(|_| ())
                     }
+                    // The relay counts the holders of the seat; the engine takes its count.
+                    .and_then(|_| session.rollback_peer_epoch(usize::from(seat), epoch))
                     .and_then(|_| {
                         if tick > 0 {
                             session.rollback_known_through(usize::from(seat), tick)
@@ -943,13 +993,15 @@ mod session {
                         ),
                     }
                 }
-                Message::Left { seat }
+                Message::Left { seat, last }
                     if matches!(
                         self.phase,
                         Phase::Running | Phase::Waiting | Phase::CatchingUp
                     ) =>
                 {
-                    let _ = session.rollback_peer_left(usize::from(seat));
+                    // With the seat's last word, as the relay made it: the survivors step
+                    // the seat's last ticks on the same records, whoever lost a frame.
+                    let _ = session.rollback_peer_left_with(usize::from(seat), last);
                     // `present` stays what the welcome said: the leaving is this event and
                     // the session's `rollback_peer_left`, not a rewriting of the card.
                     events.push(PeerEvent::Left { seat });
@@ -1081,6 +1133,7 @@ mod tests {
     fn packet() -> PeerPacket {
         PeerPacket {
             tick: 12,
+            epoch: 1,
             final_tick: 12,
             clock: 0,
             seen: None,
@@ -1257,6 +1310,7 @@ mod tests {
                 None,
                 "page",
                 &world,
+                0,
             )
             .expect("a peer's end");
             assert_eq!(peer.phase(), &session::Phase::Connecting);
@@ -1296,6 +1350,7 @@ mod tests {
             None,
             "page",
             &world,
+            0,
         )
         .expect("a peer's end");
         fake.borrow_mut().card(fingerprint ^ 1);
@@ -1331,6 +1386,7 @@ mod tests {
             None,
             "page",
             &world,
+            0,
         )
         .expect("a peer's end");
         fake.borrow_mut().card(fingerprint);
@@ -1342,8 +1398,11 @@ mod tests {
             others: vec![crate::relay::Other {
                 seat: 0,
                 entities: None,
+                epoch: 1,
             }],
             late: false,
+            token: 7,
+            epoch: 1,
         }
         .encode()
         .expect("the welcome is written");
@@ -1420,6 +1479,7 @@ mod tests {
         };
         let said = |tick: u64, final_tick: u64, frame: u64, inputs: Vec<TickInputs>| PeerPacket {
             tick,
+            epoch: 1,
             final_tick,
             frame,
             clock: frame,
@@ -1547,6 +1607,7 @@ mod tests {
             None,
             "page",
             &world,
+            0,
         )
         .expect("a peer's end");
         fake.borrow_mut().card(fingerprint);
@@ -1559,8 +1620,11 @@ mod tests {
             others: vec![crate::relay::Other {
                 seat: 0,
                 entities: None,
+                epoch: 1,
             }],
             late: false,
+            token: 7,
+            epoch: 1,
         }
         .encode()
         .expect("the welcome is written");
@@ -1573,9 +1637,12 @@ mod tests {
             }],
             "welcomed beside peer 0"
         );
-        let left = Message::Left { seat: 0 }
-            .encode()
-            .expect("the leaving is written");
+        let left = Message::Left {
+            seat: 0,
+            last: None,
+        }
+        .encode()
+        .expect("the leaving is written");
         fake.borrow_mut().inbox.push_back(left);
         let events = peer.before_tick(3, &mut host);
         assert!(

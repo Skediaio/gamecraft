@@ -177,6 +177,13 @@ impl Loopback {
         self.queue.len()
     }
 
+    /// Drops the frames on their way: they reach nobody. A relay uses it when a seat is
+    /// given again to its holder: the frames on their way to the seat were for the one before,
+    /// and are not the new holder's.
+    pub fn clear(&mut self) {
+        self.queue.clear();
+    }
+
     fn enqueue(&mut self, now: u64, frame: Vec<u8>) -> Result<(), NetError> {
         if self.queue.len() >= MAX_QUEUED_FRAMES {
             return Err(NetError::TooLarge {
