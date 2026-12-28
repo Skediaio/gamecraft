@@ -14498,6 +14498,16 @@ followed repeated the record, which was then no longer new, so nothing asked aga
   a late join keeps what it replayed as what those ticks stepped with (2026-12-27: it kept
   nothing, so every record the others sent again for a replayed tick was "beyond", and every
   late join said so while every hash matched).
+- **A peer that joined late may serve the next one** (2026-12-28). The relay asked the log
+  only of a peer that was there from the start, and refused every late join once none was
+  left, though a peer that joined late holds the whole log since 2026-12-27. Now it asks the
+  lowest peer from the start that caught up, then one that joined late and caught up; a peer
+  still catching up is never asked; without any, the refusal says no peer that holds the
+  session's log is left. The newcomer is told the seats nobody holds after its welcome (until
+  then it waited for an open seat for ever, and the others for it). And a tick's log entry is
+  what it stepped with the last time: one confirmed and then stepped again on a record that
+  came once its peer left kept its first entry, and the next joiner's replay ended on another
+  hash. The seat of a peer that left is still not given again: a card of its own (`seatagain`).
 - **A parting is said at once too.** `desync` was a field of `net.state` only; it is now the
   first thing `warning` says (naming the peer, the tick and both hashes), and a host is told
   of it once (`PeerEvent::Desync`, a line the window shows and the CLI prints). The session is
