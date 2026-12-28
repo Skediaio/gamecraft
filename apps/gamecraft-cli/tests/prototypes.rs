@@ -202,7 +202,14 @@ fn lantern_is_lost_by_standing_still() {
 /// standing by default), so the rounds of the player and of its enemies leave along other
 /// lines, and the player's run leaves a share of extra sway that is state. The player still
 /// clears the village and stays alive.
-const SKIRMISH_HASH: &str = "874045419b2b22f1";
+///
+/// Moved on 2026-12-28 from 874045419b2b22f1: the eye of a body that is down is where its
+/// head lies (`decisions.md`, that day). The hashes part at tick 1162: Patrol Alpha goes down
+/// at 1161 by the player's shot, and the player, whose input says `face_entity` Patrol Alpha,
+/// turns to the head where it lies from the next tick (its heading 335.66 degrees instead of
+/// 334.76), so the next rounds leave along other lines. The player still clears the village
+/// and stays alive.
+const SKIRMISH_HASH: &str = "3f2a0b92b7244177";
 
 #[test]
 fn skirmish_is_won_by_the_playthrough_and_replays_to_the_same_hash() {
