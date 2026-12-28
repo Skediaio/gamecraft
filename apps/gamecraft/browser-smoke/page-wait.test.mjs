@@ -103,6 +103,38 @@ test("the world's frames are counted from its first frame", async () => {
   assert.equal(none.frames, 0, 'the count it started from');
 });
 
+test('a page that fails while its frames are waited for ends that wait at once too, and its card is said', async () => {
+  const p = page({ card: false, cardText: null });
+  const ask = p.evaluate;
+  p.evaluate = async expression => {
+    const answer = await ask(expression);
+    p.state.failed = true;
+    p.state.card = true;
+    p.state.cardText = 'GameCraft: the render device was lost\nThe adapter is gone; the page is done.';
+    return answer;
+  };
+  const w = await waitForFrames({ evaluate: p.evaluate, from: 0, count: 5, seconds: 30, every: 250 });
+  assert.equal(w.ok, false, 'five frames never came');
+  assert.equal(w.failed, true, 'the wait saw the failure');
+  assert.ok(w.ms < 2000, `at once: ${w.ms} ms`);
+  assert.match(w.stage, /its error card is up: GameCraft: the render device was lost/);
+  assert.ok(p.asks.count <= 3, `${p.asks.count} asks`);
+});
+
+test("a frames wait that runs out says what the page said, with the lines it was given", async () => {
+  const p = page({ card: false, cardText: null, keys: false });
+  const lines = [{ level: 'log', text: `${FIRST_FRAME}1200 ms after the window started to open: drawn in 900 ms` },
+    { level: 'log', text: 'GameCraft: the pause menu is open' }];
+  const w = await waitForFrames({ evaluate: p.evaluate, consoleLines: lines, from: 1000, count: 5, seconds: 0.1, every: 5 });
+  assert.equal(w.ok, false);
+  assert.match(w.stage, /it said it drew the first frame of the world/, 'the world is drawn: the lines say so');
+  assert.doesNotMatch(w.stage, /did not say it drew the first frame/, 'and not the opposite');
+  assert.match(w.stage, /the last it said: .*the pause menu is open$/);
+  // Without the lines, as a menu's wait may be called: the sentence is the page's own, not a guess.
+  const bare = await waitForFrames({ evaluate: p.evaluate, from: 1000, count: 5, seconds: 0.1, every: 5 });
+  assert.match(bare.stage, /it did not say it drew the first frame of the world/);
+});
+
 test("Play on a game's own start menu: the wait is for the page's line of keys, and says what the page did without it", async () => {
   const p = page({ card: false, cardText: null });
   const ask = p.evaluate;

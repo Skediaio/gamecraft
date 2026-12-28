@@ -181,7 +181,7 @@ check('the world was drawn', world.drawn, world.drawn
   ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
   : `not in ${LOAD_TIMEOUT_S} s: ${world.stage}`);
 const more = world.drawn
-  ? await waitForFrames({ evaluate, from: world.at, count: FRAMES, seconds: Math.max(1, LOAD_TIMEOUT_S - world.ms / 1000) })
+  ? await waitForFrames({ evaluate, consoleLines, from: world.at, count: FRAMES, seconds: Math.max(1, LOAD_TIMEOUT_S - world.ms / 1000) })
   : { ok: false, frames: world.at ?? 0, stage: 'the world was not drawn' };
 const worldFrames = world.drawn ? more.frames - world.at : 0;
 check(`at least ${FRAMES} frames of the world were presented`, more.ok,
@@ -244,7 +244,7 @@ const ownStartMenu = () => {
 };
 if (ownStartMenu()) {
   await pressKey('Tab', 9);
-  const menuFrames = await waitForFrames({ evaluate, from: await frames(), count: 5, seconds: LOAD_TIMEOUT_S });
+  const menuFrames = await waitForFrames({ evaluate, consoleLines, from: await frames(), count: 5, seconds: LOAD_TIMEOUT_S });
   if (!menuFrames.ok) log('the menu did not answer Tab in time:', menuFrames.stage);
   const menuShot = await screenshot('window-browser-menu.png');
   await pressKey('Enter', 13);
@@ -253,7 +253,7 @@ if (ownStartMenu()) {
     ? `${Math.round(playing.ms / 1000)} s after Enter, the page at ${playing.frames} frames`
     : `not in ${LOAD_TIMEOUT_S} s after Enter: ${playing.stage}`);
   const started = playing.shown
-    ? await waitForFrames({ evaluate, from: playing.frames, count: 20, seconds: LOAD_TIMEOUT_S })
+    ? await waitForFrames({ evaluate, consoleLines, from: playing.frames, count: 20, seconds: LOAD_TIMEOUT_S })
     : { ok: false, frames: playing.frames, stage: playing.stage };
   if (!started.ok) log('the game did not present its frames after Play in time:', started.stage);
   first = await screenshot('window-browser-started.png');

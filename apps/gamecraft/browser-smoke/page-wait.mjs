@@ -133,26 +133,27 @@ export const waitForWorld = async ({ evaluate, consoleLines, seconds, say = null
   return { drawn, failed: !!state?.failed, frames: state?.frames ?? 0, at: drawn ? state.frames : null, ms, stage };
 };
 
-/// Waits for `count` frames more than `from` (the page's own count), at most `seconds`: gives
-/// `{ ok, frames, ms, stage }`, the stage said when they did not come.
-export const waitForFrames = async ({ evaluate, from, count, seconds, say = null, every = 250 }) => {
+/// Waits for `count` frames more than `from` (the page's own count), at most `seconds`, and
+/// ends at once when the page failed (as every wait here): gives `{ ok, failed, frames, ms,
+/// stage }`, the stage said when the frames did not come, from the `consoleLines` given.
+export const waitForFrames = async ({ evaluate, consoleLines = [], from, count, seconds, say = null, every = 250 }) => {
   const start = Date.now();
   const deadline = start + seconds * 1000;
   const until = from + count;
-  let frames = null;
+  let state = null;
   let lastSaid = 0;
   for (;;) {
-    frames = await evaluate('window.__gcFrames').catch(() => null);
-    if (frames !== null && frames >= until) break;
+    state = await evaluate(PAGE_FRAMES).catch(() => null);
+    if (state && (state.failed || state.frames >= until)) break;
     const left = deadline - Date.now();
     if (left <= 0) break;
     if (say && Date.now() - lastSaid >= 5000) { lastSaid = Date.now(); await say(); }
     await sleep(Math.min(every, left));
   }
   const ms = Date.now() - start;
-  const ok = frames !== null && frames >= until;
-  const stage = ok ? '' : await pageStage(evaluate);
-  return { ok, frames: frames ?? from, ms, stage };
+  const ok = !!state && !state.failed && state.frames >= until;
+  const stage = ok ? '' : await pageStage(evaluate, consoleLines);
+  return { ok, failed: !!state?.failed, frames: state?.frames ?? from, ms, stage };
 };
 
 /// Waits for the page to say the game plays: its line of keys ([`KEYS_SHOWN`]), shown once
