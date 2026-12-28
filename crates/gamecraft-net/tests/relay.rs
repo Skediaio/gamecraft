@@ -1231,12 +1231,20 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
         settle(now, &mut relay_now, &mut relay, &mut [&mut a], &mut said);
     }
     assert!(
-        a.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { seat: 0, late: false })),
+        a.events.iter().any(|event| matches!(
+            event,
+            PeerEvent::Welcomed {
+                seat: 0,
+                late: false
+            }
+        )),
         "{:?}",
         a.events
     );
     assert!(
-        !a.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+        !a.events
+            .iter()
+            .any(|event| matches!(event, PeerEvent::Left { .. })),
         "the first peer is told nobody left before the start: {:?}",
         a.events
     );
@@ -1256,12 +1264,16 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
     // (Who joined is told at the start too: in the waiting room a peer hears only welcomes.)
     for (who, end) in [("a", &a), ("b", &b)] {
         assert!(
-            end.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { .. })),
+            end.events
+                .iter()
+                .any(|event| matches!(event, PeerEvent::Welcomed { .. })),
             "{who}: {:?}",
             end.events
         );
         assert!(
-            !end.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+            !end.events
+                .iter()
+                .any(|event| matches!(event, PeerEvent::Left { .. })),
             "{who} is told nobody left before the start: {:?}",
             end.events
         );
@@ -1290,7 +1302,11 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
             "{who}: the start tells the absent seat: {:?}",
             end.events
         );
-        assert!(*end.peer.phase() == Phase::Running, "{who}: {:?}", end.peer.phase());
+        assert!(
+            *end.peer.phase() == Phase::Running,
+            "{who}: {:?}",
+            end.peer.phase()
+        );
     }
     a.refused_nothing("a");
     b.refused_nothing("b");
