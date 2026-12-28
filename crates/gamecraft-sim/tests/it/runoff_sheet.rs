@@ -229,6 +229,13 @@ fn a_slope_stands_as_deep_as_the_rain_s_kinematic_wave_says_whatever_the_cell() 
                 "{size_m} m at {x_m} m: {got} mm over the wave's {want}"
             );
             if at_the_kink {
+                // The form's kink, which a grid rounds off: within 10 % (measured 6.8 % on
+                // 64 m cells at 640 m).
+                assert!(
+                    got >= want * 0.9,
+                    "{size_m} m at the kink {x_m} m: {got} mm under the wave's {want} by more \
+                     than 10 %"
+                );
                 continue;
             }
             assert!(
@@ -337,9 +344,10 @@ fn over_an_hour_of_rain_the_rows_stand_as_the_closed_form_says_and_neighbours_ag
         // wave reaches it only at 31 m) to two cells short of the foot (the last cells run
         // off the edge). Every row within 3 % of the closed form at its own X.
         // The kink of the form: the X where the rain's own depth `r t` meets the equilibrium
-        // `h_eq` (about 1 km at n 0.012 after ten minutes, 2.4 km after twenty, none within
-        // the map after sixty). A grid rounds the kink off, so the rows within a cell's reach
-        // of it on either side get a bound of their own (6 %); every other row 3 %.
+        // `h_eq` (743 m at n 0.012 after ten minutes, 2,104 m after twenty, none within the
+        // map after sixty). A grid rounds the kink off, so the rows within four cells of it
+        // on either side get a bound of their own (6 %); every other row 3 %.
+
         let t_s = minute as f64 * 60.0;
         let rain_depth = rain_mps * t_s;
         let kink = (0..2000)
