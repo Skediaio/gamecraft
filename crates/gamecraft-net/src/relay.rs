@@ -758,17 +758,20 @@ impl Relay {
                 bad_packets: 0,
             },
         );
-        // The seats nobody holds are told to the newcomer, after its welcome, as the start
+        // The seats nobody holds are told to a late joiner after its welcome, as the start
         // tells them to the peers present then: a seat that was open from the start, or that
-        // left since, is not one to wait for. Until 2026-12-28 a late joiner was told only
-        // who was present, and in a session with an open seat it waited for that seat for
-        // ever, and the others for it.
-        let absent: Vec<u8> = (0..self.seats)
-            .filter(|absent| !self.peers.contains_key(absent))
-            .collect();
-        for absent in absent {
-            let told = Message::Left { seat: absent }.encode().unwrap_or_default();
-            self.send_to(seat, told);
+        // left since, is not one to wait for. Until 2026-12-28 a late joiner was told only who
+        // was present, and in a session with an open seat it waited for that seat for ever,
+        // and the others for it. A peer of the waiting room is told nothing: its fellows are
+        // still on their way, and the start tells the absent ones.
+        if joining {
+            let absent: Vec<u8> = (0..self.seats)
+                .filter(|absent| !self.peers.contains_key(absent))
+                .collect();
+            for absent in absent {
+                let told = Message::Left { seat: absent }.encode().unwrap_or_default();
+                self.send_to(seat, told);
+            }
         }
         if joining && let Some(from) = snapshot_from {
             self.stats.snapshots_asked = self.stats.snapshots_asked.saturating_add(1);

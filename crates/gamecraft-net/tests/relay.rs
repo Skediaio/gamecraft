@@ -1211,3 +1211,87 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
     }
     assert_eq!(relay.stats().refused, 0, "{said:#?}");
 }
+
+/// Before the start nobody is told a seat is left: the first peers of a waiting room are not
+/// told `Left` for the players still on their way. The start tells the absent ones. Until
+/// 2026-12-28 a newcomer was told the absent seats whatever the phase, and the first peer of a
+/// waiting room heard that every other seat had left.
+#[test]
+fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_ones() {
+    let world = walkers();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for _ in 0..20 {
+        now += 1;
+        a.frame(now);
+        settle(now, &mut relay_now, &mut relay, &mut [&mut a], &mut said);
+    }
+    assert!(
+        a.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { seat: 0, late: false })),
+        "{:?}",
+        a.events
+    );
+    assert!(
+        !a.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+        "the first peer is told nobody left before the start: {:?}",
+        a.events
+    );
+    let mut b = End::connect(&relay, &world, 1, "ben", 2);
+    for _ in 0..20 {
+        now += 1;
+        a.frame(now);
+        b.frame(now);
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+    }
+    // (Who joined is told at the start too: in the waiting room a peer hears only welcomes.)
+    for (who, end) in [("a", &a), ("b", &b)] {
+        assert!(
+            end.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { .. })),
+            "{who}: {:?}",
+            end.events
+        );
+        assert!(
+            !end.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+            "{who} is told nobody left before the start: {:?}",
+            end.events
+        );
+    }
+    // The start is let go: the absent seat is told then, and the session starts.
+    assert!(!relay.started().is_some(), "held until now");
+    relay.start_wait(0);
+    for _ in 0..40 {
+        now += 1;
+        a.frame(now);
+        b.frame(now);
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+    }
+    assert!(relay.started().is_some(), "{said:#?}");
+    for (who, end) in [("a", &a), ("b", &b)] {
+        assert!(
+            end.events
+                .iter()
+                .any(|event| matches!(event, PeerEvent::Left { seat: 2 })),
+            "{who}: the start tells the absent seat: {:?}",
+            end.events
+        );
+        assert!(*end.peer.phase() == Phase::Running, "{who}: {:?}", end.peer.phase());
+    }
+    a.refused_nothing("a");
+    b.refused_nothing("b");
+}
