@@ -1281,9 +1281,16 @@ impl Rollback {
             .saturating_add(u64::from(self.settings.input_delay_ticks));
         last.confirmed = None;
         // ... and it ends with letting go: the tick after the last one the holder's input is
-        // final for, each character on the released record of its newest one.
+        // final for, each character on the released record of its newest one. The word
+        // carries only what was not acknowledged, and a host that gives the same record again
+        // says nothing (no change): a player who changed nothing for a while has none in it.
+        // The newest record is the one the word says, else the newest this peer's link kept
+        // at or before the final tick (acknowledged by every peer, or the holder would have
+        // sent it again, to all), else what the simulation stored at the tick this peer
+        // stands, which every survivor stepped on the same records; only then the default.
+        // So the record is the same on every survivor.
         let let_go = last.final_tick.saturating_add(1);
-        let newest = |entity: EntityId| -> Option<EntityInput> {
+        let in_word = |entity: EntityId| -> Option<EntityInput> {
             last.inputs.iter().rev().find_map(|changes| {
                 changes
                     .records
@@ -1292,18 +1299,41 @@ impl Rollback {
                     .cloned()
             })
         };
+        let kept = |entity: EntityId| -> Option<EntityInput> {
+            link.changes
+                .range(..=last.final_tick)
+                .rev()
+                .find_map(|(_, records)| records.iter().find(|kept| kept.entity == entity))
+                .cloned()
+        };
+        let stored = |entity: EntityId| -> Option<EntityInput> {
+            self.snapshot(self.tick())
+                .and_then(|kept| kept.sim.input(entity).cloned())
+                .map(|input| EntityInput {
+                    entity,
+                    input,
+                    look_follows: false,
+                })
+        };
         let mut letting_go = TickInputs {
             tick: let_go,
             records: Vec::new(),
         };
         for entity in &link.entities {
-            let record = newest(*entity).unwrap_or_else(|| EntityInput {
-                entity: *entity,
-                input: Input::default(),
-                look_follows: false,
-            });
+            let record = in_word(*entity)
+                .or_else(|| kept(*entity))
+                .or_else(|| stored(*entity))
+                .unwrap_or_else(|| EntityInput {
+                    entity: *entity,
+                    input: Input::default(),
+                    look_follows: false,
+                });
             letting_go.records.push(record.released());
         }
+        letting_go.records.sort_by_key(|record| record.entity);
+        // A record of the word above the let-go tick would set the character going again
+        // after it let go: the seat said nothing after its final tick that counts.
+        last.inputs.retain(|changes| changes.tick < let_go);
         match last
             .inputs
             .binary_search_by_key(&let_go, |changes| changes.tick)
@@ -7111,6 +7141,142 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The word says nothing after the tick the seat lets go on: a record of it above that
+    /// tick (which would set the character going again) is dropped. The holder's last
+    /// packet can carry one, for the ticks to come (its own input delay), and those count
+    /// no more once the seat is gone.
+    #[test]
+    fn a_record_of_the_word_above_the_tick_the_seat_lets_go_on_is_dropped() {
+        let mut p = peers(settings(2));
+        for _ in 1..=20 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 1, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        let stood_before = stands(&p.a, p.walker);
+        let at = p.b.rollback().unwrap().tick();
+        // The word with a record for the tick after the let-go one: a stride, not released.
+        let word = said(
+            at,
+            at + 2,
+            100,
+            false,
+            vec![TickInputs {
+                tick: at + 4,
+                records: vec![EntityInput {
+                    entity: p.walker,
+                    input: Input {
+                        forward: 1.0,
+                        yaw_deg: 137.0,
+                        ..Input::default()
+                    },
+                    look_follows: false,
+                }],
+            }],
+        );
+        p.a.rollback_peer_left_with(1, Some(word)).unwrap();
+        for _ in 1..=30 {
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let after = stands(&p.a, p.walker);
+        let (dx, dz) = (after[0] - stood_before[0], after[2] - stood_before[2]);
+        let moved = (dx * dx + dz * dz).sqrt();
+        assert!(moved < 1.0, "the character went on walking: {moved}");
+        let beyond = at + 4;
+        assert!(
+            p.a.rollback()
+                .unwrap()
+                .log_since(beyond)
+                .iter()
+                .all(|kept| kept
+                    .records
+                    .iter()
+                    .all(|record| record.entity != p.walker || record.input.forward == 0.0)),
+            "the record above the let-go tick was taken"
+        );
+    }
+
+    /// A player who looks at 137 degrees, changes nothing for a hundred ticks (every record
+    /// acknowledged, so the seat's last word carries none), and drops out: the character
+    /// still looks there, standing still, on both survivors, and they end on one hash. The
+    /// let-go record is the newest the link kept at or before the word's final tick, which
+    /// every survivor holds since the holder's packets acknowledged it; else what the
+    /// simulation stored at that tick. Until 2026-12-28 a character the word said nothing of
+    /// let go on `Input::default()`: yaw 0, and who dropped out turned to the north at once.
+    #[test]
+    fn a_player_who_changed_nothing_for_a_while_drops_out_and_still_looks_where_it_looked() {
+        let mut p = peers(settings(2));
+        // Ten ticks walking and looking at 137 degrees, then a hundred ticks standing, still
+        // looking there: the same record, so the host samples nothing new and all is
+        // acknowledged.
+        for _ in 1..=10 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 1, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        for _ in 11..=110 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 0, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        let looked = |own: &Session| {
+            own.live()
+                .and_then(|sim| sim.character_state(p.walker))
+                .map_or(0.0, |kept| kept.rotation_y_deg)
+        };
+        let stood = |own: &Session| stands(own, p.walker);
+        assert!((looked(&p.a) - 137.0).abs() < 0.5, "{}", looked(&p.a));
+        assert_eq!(looked(&p.b), looked(&p.a));
+        let stood_before = stood(&p.a);
+        // The word: the holder's newest packet, which carries nothing, since all was
+        // acknowledged (a player who changed nothing for a while).
+        let at = p.b.rollback().unwrap().tick();
+        let word = said(at, at + 2, 100, false, Vec::new());
+        p.a.rollback_peer_left_with(1, Some(word)).unwrap();
+        for _ in 1..=30 {
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        assert!(
+            (looked(&p.a) - 137.0).abs() < 0.5,
+            "the character turned: {}",
+            looked(&p.a)
+        );
+        assert_eq!(stood(&p.a), stood_before, "the character moved");
+        assert!(
+            p.a.rollback().unwrap().desync().is_none(),
+            "{}",
+            p.a.rollback().unwrap().json()
+        );
+        // The let-go record is in the log as a peer's record is: the yaw it kept.
+        let let_go = at + 2 + 1;
+        let record =
+            p.a.rollback()
+                .unwrap()
+                .log_since(let_go)
+                .into_iter()
+                .find(|kept| kept.tick == let_go)
+                .and_then(|kept| {
+                    kept.records
+                        .into_iter()
+                        .find(|record| record.entity == p.walker)
+                })
+                .expect("the let-go record is logged");
+        assert!(
+            (record.input.yaw_deg - 137.0).abs() < 0.5,
+            "the let-go record's yaw: {record:?}"
+        );
+        assert!(record.input.is_idle(), "{record:?}");
     }
 
     fn again_settings() -> RollbackSettings {
