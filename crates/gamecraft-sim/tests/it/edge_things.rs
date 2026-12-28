@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use gamecraft_sim::{EventKind, FALL_FLOOR_M, Sim, VehicleInput};
 use gamecraft_world::{
-    Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainSource,
-    World,
+    Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Terrain, TerrainEdit,
+    TerrainSource, World,
 };
 use serde_json::{Value, json};
 
@@ -472,6 +472,13 @@ fn ground_at(height_m: f64) -> World {
 /// The crate pushed over the edge and stopped at the floor: the simulation, with every event
 /// taken on the way.
 fn crate_at_the_floor(height_m: f64) -> (Sim, EntityId) {
+    // The floor: the ground (the flat terrain's height) at or under FALL_FLOOR_M, less
+    // 1,000 m; above it, FALL_FLOOR_M.
+    let floor = if height_m > FALL_FLOOR_M {
+        FALL_FLOOR_M
+    } else {
+        height_m - 1000.0
+    };
     let mut world = ground_at(height_m);
     let the_crate = a_crate(
         &mut world,
@@ -486,8 +493,8 @@ fn crate_at_the_floor(height_m: f64) -> (Sim, EntityId) {
     let (_, at) =
         until_on_the_floor(&mut sim, the_crate, 60 * 60).expect("the crate stops at the floor");
     assert!(
-        at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 2.0,
-        "{at:?}"
+        at[1] >= floor && at[1] <= floor + 2.0,
+        "{at:?} over {floor}"
     );
     (sim, the_crate)
 }
@@ -626,7 +633,8 @@ fn a_terrain_under_the_floor_is_ground() {
     let (tick, at) = until_on_the_floor(&mut sim, the_crate, 60 * 60)
         .expect("over the edge of a terrain under the floor it stops too");
     println!("over its edge: stopped at tick {tick} at {at:?}");
-    // The bound is the terrain's lowest point less 1,000 m; its middle is above it by its box.
+    // The bound is the ground nearest to it, clamped into the square (−1,200 here), less
+    // 1,000 m; its middle is above it by its box.
     assert!(
         at[1] <= -2200.0 + 1.2 && at[1] > -2201.0,
         "{at:?}: under the terrain, its underside on the bound"
@@ -673,4 +681,61 @@ fn a_teleport_that_is_refused_leaves_the_thing_at_the_floor() {
     assert_eq!(sim.at_the_floor().collect::<Vec<_>>(), vec![the_crate]);
     assert_eq!(common::pos(&sim, the_crate), place);
     assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
+}
+
+/// The floor is a function of the ground as it is now, read at one point when a middle is at
+/// or under `FALL_FLOOR_M`: a flat terrain at 0 with a pit of 5 m has its floor at −1,000 m
+/// (the ground nearest to the crate, clamped into the square, is above the floor), and a
+/// terrain taken away leaves no trace of itself in it.
+#[test]
+fn the_floor_follows_the_ground_as_it_is_now() {
+    // A pit of 5 m at the origin of a flat terrain at 0: the crate pushed over the east
+    // edge stops at −1,000 m, not 5 m lower.
+    let mut world = ground_at(0.0);
+    world
+        .terrain
+        .as_mut()
+        .unwrap()
+        .edits
+        .push(TerrainEdit::Lower {
+            center: [0.0, 0.0],
+            radius_m: 3.0,
+            strength_m: 5.0,
+            falloff: 0.5,
+        });
+    let the_crate = a_crate(&mut world, "crate", [EDGE_M - 3.0, 0.5, 0.0], 120.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    sim.impulse_body(the_crate, [6000.0, 0.0, 0.0], [0.0; 3], None)
+        .unwrap();
+    let (tick, at) =
+        until_on_the_floor(&mut sim, the_crate, 60 * 60).expect("the crate stops at the floor");
+    println!("a terrain at 0 with a pit of 5 m: stopped at tick {tick} at {at:?}");
+    assert!(
+        at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 1.2,
+        "{at:?}: at the floor of the world, not under the pit"
+    );
+
+    // A terrain taken away by a whole take-over. The simulation keeps the ground it had (the
+    // rebuild of a world without a terrain is "keep the current ground": a take-over cannot
+    // take a terrain away today, found here), so the floor keeps following that ground; what
+    // the document says and what the physics holds are the matter of another change. Said as
+    // it is: the floor is a function of the ground the simulation has.
+    let (mut sim, the_crate) = crate_at_the_floor(-1200.0);
+    let mut next = sim.world().clone();
+    next.terrain = None;
+    next.entity_mut(the_crate).unwrap().position = [0.0, -999.0, 0.0];
+    sim.replace_world(next).unwrap();
+    let kept = sim.heights().is_some();
+    let (tick, at) = until_on_the_floor(&mut sim, the_crate, 60 * 60)
+        .expect("it falls and stops at the floor of the ground the simulation has");
+    println!(
+        "the terrain taken from the document: the simulation keeps its ground {kept}; the crate \
+         stopped at tick {tick} at {at:?}"
+    );
+    assert!(
+        kept,
+        "a take-over keeps the ground it had (not this card's to change)"
+    );
+    assert!(at[1] <= -2200.0 + 1.2 && at[1] > -2201.0, "{at:?}");
 }
