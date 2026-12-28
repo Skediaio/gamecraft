@@ -356,6 +356,16 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// The rigid body of an entity passed the floor of the world and stopped there
+    /// (`gamecraft_sim::FALL_FLOOR_M`, `docs/design/physics.md`, *The edge of the world*):
+    /// a loose thing, a vehicle, a trunk or a piece that went over the edge of the terrain.
+    /// Said once, in the tick it stopped. `target` is the entity; nobody acts in it, so
+    /// there is no `who`.
+    CameToFloor {
+        /// Only this entity, or entities with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// An entity broke into its pieces (`docs/design/physics.md`, *Felling and breaking*):
     /// it is gone and its pieces stand in its place. Said once, on the tick of the breaking.
     /// `target` is what broke, by its id or its name (the entity being gone, a tag cannot name
@@ -901,6 +911,7 @@ impl When {
             When::VehicleTyreFlat { .. } => "vehicle_tyre_flat",
             When::PlantFelled { .. } => "plant_felled",
             When::TrunkLanded { .. } => "trunk_landed",
+            When::CameToFloor { .. } => "came_to_floor",
             When::EntityBroken { .. } => "entity_broken",
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
@@ -1017,12 +1028,16 @@ impl When {
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
     /// An `action`, a `weapon`, a `clip_ended` or a `fall` event is about its character alone.
     pub fn has_target(&self) -> bool {
-        // `limb_lost` is about a character, `vehicle_tyre_flat` about a vehicle and
-        // `trunk_landed` about a felled plant, and nobody acts in any of the three: the ones
-        // with a `$target` and no `$who`.
+        // `limb_lost` is about a character, `vehicle_tyre_flat` about a vehicle,
+        // `trunk_landed` about a felled plant and `came_to_floor` about any body that passed
+        // the floor of the world, and nobody acts in any of the four: the ones with a
+        // `$target` and no `$who`.
         matches!(
             self,
-            When::LimbLost { .. } | When::VehicleTyreFlat { .. } | When::TrunkLanded { .. }
+            When::LimbLost { .. }
+                | When::VehicleTyreFlat { .. }
+                | When::TrunkLanded { .. }
+                | When::CameToFloor { .. }
         ) || (self.has_who()
             && !matches!(
                 self,
@@ -1094,7 +1109,8 @@ impl When {
             }
             When::LimbLost { target }
             | When::VehicleTyreFlat { target }
-            | When::TrunkLanded { target } => {
+            | When::TrunkLanded { target }
+            | When::CameToFloor { target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

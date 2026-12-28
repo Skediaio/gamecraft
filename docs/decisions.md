@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-27: What passes the floor of the world stops there, and is said
+
+A loose thing, a vehicle, a trunk or a piece that went over the edge of the terrain fell for
+ever: no ground, no floor, a step every tick, a position without bound (and with it the
+numbers in the state and on the wire), and nobody was told. Measured (`gamecraft-sim`,
+`tests/it/edge_things.rs`): a crate at −231,752 m after ten minutes, one body awake, 46 µs a
+tick; a dumper with a driver and a passenger at −194,686 m, two awake, 217 µs a tick, its
+people still in their seats at −194,684 m, never down.
+
+- **A floor under the world, as most engines have it, but nothing disappears in silence.**
+  What passes the floor stops there: out of the physics, an entity at rest at the floor
+  with its `body`, costing nothing, and `came_to_floor` says it once with the entity and the
+  place. A command that puts it back (`entity.set`, `body.teleport`) makes it a body again,
+  with the ground and the fixed colliders the world drops while it has no dynamic body. The
+  floor is only where there is no ground: a terrain may lie under `FALL_FLOOR_M`, and a crate
+  lies on one at −1,200 m as on any ground. The floor is a function of the ground as it is
+  now, nothing remembered: asked only for a middle at or under `FALL_FLOOR_M`, it is the
+  terrain's height at the point nearest to the middle (clamped into its square, one sample;
+  `FALL_FLOOR_M` without a terrain), and that ground above `FALL_FLOOR_M` gives `FALL_FLOOR_M`,
+  else the ground less 1,000 m. A remembered bound (the terrain's lowest point, read once a
+  ground) was rejected: a tool that digs never moved it, every rebuilt ground read every
+  sample, and a terrain at −5 m had its floor at −1,005 m where a character's is at −1,000 m.
+- **In the state, no derived clock.** The list of bodies at the floor is hashed under its own
+  mark, only while any is; the tick a body stopped at is nowhere, for nothing counts from it.
+  A save made while a crate falls, an undo of the push done again, and a late joiner's replay
+  end on the same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`); a save
+  made after the stop loads on the same hashes. The list holds only entities that still have a
+  body, and a whole take-over builds a body again whose entity it moved.
+- **No wall for them**: a car may drive off the world, that is the level's business. The
+  fall's walls are for the bodies of characters.
+- **The people in a vehicle** meet what a character at that floor meets today: out of their
+  seats when the vehicle stops, they fall the rest, land at 134 m/s, and the landing kills
+  them. Their body then lies where the collapse's swing puts it, which is at the rim when the
+  seat was over the edge: a fault of the swing, found here and left for `design/death.md`'s
+  next change (the swing reads the ground under the sole's x and z, and the terrain there is
+  1,000 m up).
+- **UNSURE**: a level's own kill plane as data (a thing that falls is taken away, or moved
+  somewhere) is not here; a trigger on `came_to_floor` does both today. Revisit when a level
+  asks for it.
+
 ### 2026-12-27: A body over the edge of the world stays inside it, as a character does, and a settling is bounded
 
 A corpse whose middle went beyond the last cell of the terrain had no floor under it and
@@ -35,7 +75,8 @@ settling that did not come to rest.
 - **UNSURE:** the character's rule with a terrain is a clamp on its centre, which lets a
   standing character's capsule hang over the edge; made a wall for a box it keeps the whole
   body inside, so a corpse cannot hang its head over the edge of the world. A crate and a
-  vehicle falling for ever beyond the edge is left as it is: another rule, for another change.
+  vehicle falling for ever beyond the edge is another rule, taken the same day: the next
+  decision.
 
 Why: the simulation's own answer beyond the edge is the character's, and a settling that
 never ends costs a physics step a tick for nothing; the bound is counted in ticks, not time.

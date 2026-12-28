@@ -1215,6 +1215,21 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityId>,
     },
+    /// The rigid body of `target`, a loose thing, a vehicle, a trunk or a piece, passed the
+    /// floor of the world ([`crate::FALL_FLOOR_M`], or a bound under a terrain that lies
+    /// lower still): there is no ground under it, so it stopped there, was taken out of the
+    /// physics and lies at rest, where it stays until a command moves it (`entity.set` of its
+    /// place, `body.teleport`). Said once, in the tick it stopped. Not for a character: one
+    /// that falls without ground lands on that floor as on any other, and its landing is a
+    /// `fall` event if it hurts. Nobody acts in it, so there is no `who`. A trigger waits for
+    /// it with `{"event": "came_to_floor", "target"?}`.
+    CameToFloor {
+        /// What stopped there (`$target`).
+        target: EntityId,
+        /// Where it stopped: the entity's place, its middle, world metres (its underside on
+        /// the floor).
+        position: [f64; 3],
+    },
 }
 
 /// What a round did at the armour of a zone of a vehicle.
@@ -1318,6 +1333,7 @@ impl EventKind {
             EventKind::PlantFelled { .. } => "plant_felled",
             EventKind::TrunkLanded { .. } => "trunk_landed",
             EventKind::EntityBroken { .. } => "entity_broken",
+            EventKind::CameToFloor { .. } => "came_to_floor",
         }
     }
 
@@ -1390,6 +1406,8 @@ impl EventKind {
             EventKind::TrunkLanded { .. } => None,
             // A plant cut or an entity broken: the character that did, when one did.
             EventKind::PlantFelled { who, .. } | EventKind::EntityBroken { who, .. } => *who,
+            // A body that passed the floor of the world: nobody's doing.
+            EventKind::CameToFloor { .. } => None,
         }
     }
 
@@ -1445,7 +1463,8 @@ impl EventKind {
             | EventKind::Exited { target, .. }
             | EventKind::PlantFelled { target, .. }
             | EventKind::TrunkLanded { target, .. }
-            | EventKind::EntityBroken { target, .. } => Some(*target),
+            | EventKind::EntityBroken { target, .. }
+            | EventKind::CameToFloor { target, .. } => Some(*target),
             EventKind::VehicleHit { target, .. }
             | EventKind::VehicleDisabled { target, .. }
             | EventKind::VehicleTyreFlat { target, .. } => Some(*target),

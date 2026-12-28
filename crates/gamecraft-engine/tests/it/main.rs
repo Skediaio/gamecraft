@@ -36,6 +36,7 @@ mod doors;
 mod down_after;
 mod drivetrain;
 mod edge_fall_save;
+mod edge_floor_state;
 mod edit_cmds;
 mod effects;
 mod endless_stock;

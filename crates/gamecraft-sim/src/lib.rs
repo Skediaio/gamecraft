@@ -727,6 +727,13 @@ const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 /// Marks the wetness of the ground in the state hash, written only while it differs from the
 /// rain.
 const HASH_MARK_WETNESS: u64 = 0x8EE7_8EE7_01D5_01D5;
+/// The mark of the bodies at the floor of the world, written only while any is, so every
+/// world where nothing fell off hashes as before.
+const HASH_MARK_AT_THE_FLOOR: u64 = 0xF100_F100_5A0F_5A0F;
+/// How far under a terrain's lowest point a body that sank under the terrain (it is above it
+/// in x and z) stops: the floor of the world is 1,000 m under the sea, and a terrain may lie
+/// lower than that, so a bound of its own, well under anything a level builds.
+const FLOOR_UNDER_TERRAIN_M: f64 = 1000.0;
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -1969,6 +1976,10 @@ pub struct Sim {
     physics: physics::Physics,
     /// The entities of the running world with a `body` component, in id order.
     rigids: Derived<Vec<EntityId>>,
+    /// The bodies that passed [`FALL_FLOOR_M`] and stopped there, in id order: out of the
+    /// physics, their entities at rest at the floor, until a command moves one
+    /// ([`Sim::settle_rigids`]).
+    at_the_floor: BTreeSet<EntityId>,
     /// The entities of the running world that have a parent, by parent: the children of
     /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
     /// touched, made again by a whole one.
@@ -2356,6 +2367,7 @@ impl Sim {
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Derived::default(),
+            at_the_floor: BTreeSet::new(),
             children: Derived::default(),
             carried_levels: Derived::default(),
             carries: BTreeMap::new(),
@@ -9158,6 +9170,16 @@ impl Sim {
     /// What could not be done since the start, as sentences an agent can act on: a body
     /// that could not be built, a solid the physics has no room for, a body that left the
     /// world. Each is kept once, at most [`MAX_PROBLEMS`] of them, in order.
+    /// The bodies that passed the floor of the world and stopped there, in id order: out of
+    /// the physics, their entities at rest at the floor, until a command moves them
+    /// ([`EventKind::CameToFloor`]; `docs/design/physics.md`, *The edge of the world*).
+    pub fn at_the_floor(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.at_the_floor.iter().copied()
+    }
+
+    /// What could not be done since the start, as sentences an agent can act on: a body
+    /// that could not be built, a solid the physics has no room for, a body that left the
+    /// world. Each is kept once, at most [`MAX_PROBLEMS`] of them, in order.
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
@@ -9248,6 +9270,22 @@ impl Sim {
             position,
             rotation: [q.x, q.y, q.z, q.w],
         };
+        // A body at the floor of the world is not in the physics: the teleport lifts it off
+        // the floor, and its body is built again where the world puts it, with the fixed
+        // colliders a world keeps while it has a dynamic body.
+        if self.at_the_floor.contains(&id) {
+            // The place is checked before anything is built, so a refused teleport leaves
+            // the thing at the floor as it was.
+            physics::check_pose(id, pose)?;
+            let before = self.world.clone();
+            self.build_body(id);
+            if self.physics.is_dynamic(id) != Some(true) {
+                // Its body could not be built: it stays at the floor, and the command says so.
+                return Err(SimError::NoBody(id));
+            }
+            self.at_the_floor.remove(&id);
+            self.ground_and_statics_again(&before, Some(std::slice::from_ref(&id)));
+        }
         self.physics.teleport_still(id, pose, still)?;
         // The entity gets the angles as they were given, not read back from the quaternion.
         if let Some(entity) = self.world.entity_mut(id) {
@@ -9259,6 +9297,42 @@ impl Sim {
         self.written.insert(id, pose);
         self.update_moving_body(id);
         Ok(())
+    }
+
+    /// Builds the rigid body of entity `id` again where the world puts it, as a change that
+    /// touched it does ([`Sim::sync_rigids`]): what takes a body off the floor of the world.
+    fn build_body(&mut self, id: EntityId) {
+        let Some(entity) = self.world.entity(id) else {
+            return;
+        };
+        let groups = self.groups_of(entity);
+        let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
+            self.physics
+                .add_dynamic_mounted(
+                    id,
+                    spec.pose,
+                    spec.shape,
+                    spec.at,
+                    Dynamic {
+                        mass_kg: spec.mass_kg,
+                        velocity: Velocity::ZERO,
+                    },
+                    spec.material,
+                    &spec.mounted,
+                )
+                .and_then(|()| {
+                    self.physics
+                        .shift_centre_of_mass(id, spec.centre_of_mass_offset_m)
+                })
+                .and_then(|()| self.physics.set_groups(id, groups))
+                .map(|()| spec.pose)
+        });
+        if let Ok(pose) = made {
+            self.written.insert(id, pose);
+            self.rigids.own().push(id);
+            self.rigids.own().sort_unstable();
+            self.item_layers(id);
+        }
     }
 
     /// The flow of the water carries every rigid body in it ([`water`] docs, *Flow*): a body
@@ -9554,13 +9628,21 @@ impl Sim {
 
     /// Writes every body's pose into its entity, and only when it changed since the one
     /// before (a body at rest keeps the document's own angles). A body whose pose is not a
-    /// finite place within the world is taken out; nothing of it is written.
+    /// finite place within the world is taken out; nothing of it is written. A body at or under
+    /// the floor under it stops there ([`Sim::stop_at_the_floor`]).
     fn settle_rigids(&mut self) {
         let ids: Vec<EntityId> = self.physics.dynamic_ids().collect();
         for id in ids {
             match self.physics.pose(id) {
+                // A finite place within the world first: a pose that is not, is a body that
+                // left the world, under the floor or not, and is taken out as it always was.
                 Ok(pose) if in_the_world(&pose) => {
-                    if self.written.get(&id) != Some(&pose) {
+                    if pose.position[1] <= FALL_FLOOR_M
+                        && pose.position[1] <= self.floor_under(pose.position)
+                    {
+                        let floor = self.floor_under(pose.position);
+                        self.stop_at_the_floor(id, floor, pose);
+                    } else if self.written.get(&id) != Some(&pose) {
                         self.write_pose(id, pose);
                         self.poses_written = self.poses_written.saturating_add(1);
                     }
@@ -9572,6 +9654,71 @@ impl Sim {
         if !self.physics.has_dynamic() {
             self.drop_statics();
         }
+    }
+
+    /// The floor under a body at `at`, a function of the ground as it is now (nothing of it is
+    /// remembered, so a tool that digs and a ground command that digs give the same answer,
+    /// and no hot path reads the whole field): the ground is the terrain's height at the
+    /// point nearest to `at` in x and z, clamped into its square, one sample; `FALL_FLOOR_M`
+    /// without a terrain. That ground above `FALL_FLOOR_M`: the floor is `FALL_FLOOR_M`, as in
+    /// every ordinary world and as for a character. Else it is the ground less
+    /// [`FLOOR_UNDER_TERRAIN_M`]: a terrain may lie anywhere down to 1,000,000 m, and a crate
+    /// that sank under one it is above in x and z fell for ever before.
+    fn floor_under(&self, at: [f64; 3]) -> f64 {
+        // Asked only for a middle at or under FALL_FLOOR_M, so nothing is read in an
+        // ordinary world. One sample: the ground nearest to the middle, clamped into the
+        // terrain's square.
+        let Some(field) = self.heights.as_deref() else {
+            return FALL_FLOOR_M;
+        };
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        let (x, z) = (at[0].clamp(x0, x1), at[2].clamp(z0, z1));
+        let Some(ground) = field.height_at(x, z) else {
+            return FALL_FLOOR_M;
+        };
+        if ground > FALL_FLOOR_M {
+            FALL_FLOOR_M
+        } else {
+            ground - FLOOR_UNDER_TERRAIN_M
+        }
+    }
+
+    /// What the edge of the world is for a thing ([`FALL_FLOOR_M`] docs; `docs/design/physics.md`,
+    /// *The edge of the world*): a body whose middle passed the floor has no ground under it
+    /// and stops there. It is put with its lowest point on the floor, taken out of the physics
+    /// and of the solids, and its entity lies there at rest with its `body`, as a character at
+    /// that floor does, until a command moves it: a change that touches its entity builds its
+    /// body again where the world puts it ([`Sim::sync_rigids`]). Said once, in this tick,
+    /// with the entity and where it stopped ([`EventKind::CameToFloor`]). Who sat in it
+    /// stands where they were, as when a vehicle's body goes for any reason, and meets the
+    /// floor as a character does: it lands there, and the landing is a `fall` if it hurts.
+    fn stop_at_the_floor(&mut self, id: EntityId, floor: f64, pose: Pose) {
+        // Its underside on the floor, as a character's feet are.
+        let under = self.physics.lowest_under(id).unwrap_or(0.0);
+        let pose = Pose {
+            position: [pose.position[0], floor + under, pose.position[2]],
+            rotation: pose.rotation,
+        };
+        self.write_pose(id, pose);
+        self.poses_written = self.poses_written.saturating_add(1);
+        self.physics.remove(id);
+        self.solids.remove_body(id);
+        self.at_the_floor.insert(id);
+        self.rigids.own().retain(|rigid| *rigid != id);
+        self.joints.own().retain(|joint| *joint != id);
+        self.joint_frames.remove(&id);
+        self.vehicle_inputs.remove(&id);
+        self.parking_brakes.remove(&id);
+        self.unseat_riders_of(id);
+        let position = pose.position;
+        self.push_event(
+            self.tick,
+            EventKind::CameToFloor {
+                target: id,
+                position,
+            },
+        );
     }
 
     /// The terrain for the queries in a world the physics holds no collider for: the shape the
@@ -9686,6 +9833,13 @@ impl Sim {
     /// in the same order for a change taken over as what it touched ([`touched`]) and for
     /// the whole world, so both give the same state to the bit.
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        // What no longer is an entity with a body is no body at the floor: the list and the
+        // hash forget it, and nothing builds it.
+        self.at_the_floor.retain(|id| {
+            self.world
+                .entity(*id)
+                .is_some_and(|entity| entity.body().is_some())
+        });
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
         self.sync_fellings(touched);
@@ -9708,6 +9862,18 @@ impl Sim {
             self.drop_statics();
             return;
         }
+        self.spare_terrain = None;
+        self.sync_terrain();
+        self.sync_walls();
+        self.sync_statics(before, touched);
+        self.sync_footing();
+    }
+
+    /// The ground and the fixed colliders of a world that has a dynamic body again after
+    /// it had none ([`Sim::drop_statics`]): what a body taken off the floor of the world
+    /// needs, as a change that gives the world its first body has them made
+    /// ([`Sim::sync_physics`]). `before` is the world as it was.
+    fn ground_and_statics_again(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.spare_terrain = None;
         self.sync_terrain();
         self.sync_walls();
@@ -9871,6 +10037,22 @@ impl Sim {
                 continue;
             };
             let built = self.physics.is_dynamic(id) == Some(true);
+            // A body at the floor of the world stays there until a command moves its entity:
+            // a change that touched it builds it again where the world puts it.
+            if self.at_the_floor.contains(&id) {
+                // A change that touched its entity, or a whole take-over that puts its entity
+                // elsewhere, builds it again where the world puts it; a whole take-over that
+                // kept its entity leaves it at the floor.
+                let moved = match touched {
+                    Some(touched) => sorted_has(touched, id),
+                    None => before.entity(id) != Some(entity),
+                };
+                if !moved {
+                    kept.push(id);
+                    continue;
+                }
+                self.at_the_floor.remove(&id);
+            }
             // A change that did not touch the entity leaves a body that was built alone: it
             // goes on flying.
             if let Some(touched) = touched
@@ -10640,6 +10822,14 @@ impl Sim {
                     hasher.write_bool(input.gear_down);
                     hasher.write_bool(input.diff_lock);
                 }
+            }
+        }
+        // The bodies at the floor of the world, only while any is, so a world where nothing
+        // fell off hashes as before: they are out of the physics, so no body's mark has them.
+        if !self.at_the_floor.is_empty() {
+            hasher.write_u64(HASH_MARK_AT_THE_FLOOR);
+            for id in &self.at_the_floor {
+                hasher.write_u64(id.0);
             }
         }
         // The vehicles on their parking brake, only while any is, so a world where none is

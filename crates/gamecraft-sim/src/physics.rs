@@ -6253,6 +6253,20 @@ impl Physics {
         Ok(pose_of(self.body(id)?))
     }
 
+    /// How far the lowest point of the dynamic body of entity `id` lies under its middle in
+    /// the world, metres (the box around its colliders, turned as the body is): what puts a
+    /// body's underside on a floor. `None` for a body that is not here.
+    pub fn lowest_under(&self, id: EntityId) -> Option<f64> {
+        let middle = self.pose(id).ok()?.position[1];
+        let mut lowest = f64::INFINITY;
+        for &handle in self.body(id).ok()?.colliders() {
+            let collider = self.world.colliders.get(handle)?;
+            let aabb = collider.shape().compute_aabb(&self.standing(collider));
+            lowest = lowest.min(aabb.mins.y);
+        }
+        lowest.is_finite().then_some(middle - lowest)
+    }
+
     /// Holds the world point `at` of the dynamic body of entity `id` back along `way`, over
     /// the next step alone ([`Physics::step`]), with at most `most_n` newtons: what a tool's
     /// edge meets in the ground (`crate::tools`). It is dry resistance: against the way the
@@ -9099,7 +9113,7 @@ fn check_joint(id: EntityId, spec: &JointSpec) -> Result<(), SimError> {
 
 /// The pose of `pose` when a body may start there: every number finite, the position within
 /// the world's coordinate limit, the rotation a unit quaternion.
-fn check_pose(id: EntityId, pose: Pose) -> Result<Pose, SimError> {
+pub(crate) fn check_pose(id: EntityId, pose: Pose) -> Result<Pose, SimError> {
     let position = within(
         id,
         "position",
