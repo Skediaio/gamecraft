@@ -174,12 +174,15 @@ impl End {
             let waiting = rollback
                 .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
             let catch_up = rollback.map_or(0, |rollback| rollback.catch_up_ticks());
+            let plays = rollback.is_some_and(|rollback| rollback.plays_now());
             let ticks = if waiting || at >= end_ticks() {
                 0
             } else {
                 1 + catch_up
             };
-            if ticks == 1 {
+            // A holder that a joined peer did not hear yet gives no input (it lets go): as
+            // a host that reads `plays_now` does.
+            if ticks == 1 && plays {
                 let input = json!({
                     "entity": self.own.0,
                     "forward": 1,
@@ -1634,6 +1637,103 @@ fn a_player_who_left_comes_back_on_its_seat_with_its_token_and_all_end_on_one_ha
 #[test]
 fn a_player_whose_line_was_cut_without_a_word_comes_back_on_its_seat_and_all_end_on_one_hash() {
     comes_back(true);
+}
+
+/// A holder that runs when it drops out comes back after two hundred ticks: its character
+/// stands still from the tick after its last word on every peer (who drops out while running
+/// no longer runs on for ever), nobody is told `beyond_window`, and all end on one hash with
+/// equal logs. Until 2026-12-28 the survivors stepped the character on its last record, and
+/// the one who came back said "every control let go" for the ticks it caught up in: that was
+/// news, and beyond the window.
+#[test]
+fn a_holder_that_runs_when_it_drops_out_comes_back_after_two_hundred_ticks_and_stands_still_from_its_word()
+ {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 100)
+    });
+    let ben = b.own;
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    b.peer.leave();
+    let left_at = again.now;
+    again.until(&mut [&mut a], |now, _| now == left_at + 40);
+    // The released tick: the last tick `a`'s log holds a record of the character, which is
+    // idle (the word ends with letting go), and after which it is never logged again. The
+    // character stands still from there: where it stood at the released tick is where it
+    // stands two hundred ticks on.
+    let released_at = {
+        let log = a.session.rollback().unwrap().log_since(0);
+        let (tick, record) = log
+            .iter()
+            .rev()
+            .find_map(|kept| {
+                kept.records
+                    .iter()
+                    .find(|record| record.entity == ben)
+                    .map(|record| (kept.tick, record.clone()))
+            })
+            .expect("the word is in the log");
+        assert!(
+            record.input.is_idle(),
+            "the last word ends with letting go: {record:?}"
+        );
+        tick
+    };
+    let stood = |end: &End| {
+        end.session
+            .live()
+            .and_then(|sim| sim.character_state(ben))
+            .expect("the character is simulated")
+            .position
+    };
+    again.until(&mut [&mut a], |now, _| now == left_at + 60);
+    let still = stood(&a);
+    again.until(&mut [&mut a], |now, _| now == left_at + 80);
+    assert_eq!(
+        stood(&a),
+        still,
+        "the character stands still on the survivor: {:?}",
+        a.state()["desync"]
+    );
+    let mut b = again.end(1, "ben", 31, two(), token);
+    // Two hundred ticks after it dropped out it is back and plays; the end is the harness's.
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running() && end.tick() >= (released_at + 200).min(end_ticks() - 10)
+        })
+    });
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.state()["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for (who, end) in [("a", &a), ("b", &b)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["beyond_window"], Value::Null, "{who}: {state}");
+        assert_eq!(end.tick(), again_end(), "{who}");
+        end.refused_nothing(who);
+    }
+    assert_eq!(
+        stood(&a),
+        stood(&b),
+        "the character stands where it stood on both"
+    );
+    let log_a = a.session.rollback().unwrap().log_since(0);
+    let log_b = b.session.rollback().unwrap().log_since(0);
+    assert_eq!(log_a, log_b, "the survivors keep one log");
+    assert!(
+        log_a.iter().any(|kept| kept.tick == released_at),
+        "the released tick is logged"
+    );
+    let hash = Again::hash_at_end(&mut a, again_end());
+    assert_eq!(hash, Again::hash_at_end(&mut b, again_end()), "b");
 }
 
 /// Twice: the player leaves and comes back, leaves and comes back again, the seat's third
