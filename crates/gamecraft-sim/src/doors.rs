@@ -39,7 +39,7 @@
 
 use gamecraft_math::Portable;
 use gamecraft_world::{
-    Door, DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
+    Disc, Door, DoorPose, DoorRefusal, DoorWant, EntityId, Panel, check_move, sweep_meets_from,
 };
 
 use crate::{EventKind, Sim, SimError, TICK_HZ};
@@ -322,13 +322,25 @@ impl Sim {
                 continue;
             };
             let posture = self.posture_or_default(id);
-            // A body that fell is met along the box it lies in.
+            // A body that fell is met along the box it lies in; one that lies without a
+            // record (down without a `collapse` block, prone by will) along its capsule as
+            // posed, on the ground it lies on (2026-12-28); one that stands, as the disc at
+            // its feet.
             let discs = self.fallen_discs(id).unwrap_or_else(|| {
-                vec![gamecraft_world::Disc {
-                    centre: entity.position,
-                    radius_m: character.radius_m,
-                    height_m: posture.collider_height(character),
-                }]
+                let (a, b, radius) = posture.body_capsule(
+                    entity.position,
+                    entity.rotation_y_deg,
+                    character,
+                    entity.is_down(),
+                );
+                match lying_discs(a, b, radius, entity.position[1]) {
+                    Some(discs) => discs,
+                    None => vec![gamecraft_world::Disc {
+                        centre: entity.position,
+                        radius_m: character.radius_m,
+                        height_m: posture.collider_height(character),
+                    }],
+                }
             });
             if discs.into_iter().any(|disc| {
                 sweep_meets_from(door, &mind.closed, &mind.panel, from_deg, to_deg, disc)
@@ -869,6 +881,35 @@ fn side_of(closed: &DoorPose, point: [f64; 3]) -> f64 {
 /// The error of a door that is none.
 fn not_a_door(door: EntityId) -> SimError {
     SimError::Door(format!("no entity {door} of the running world is a door"))
+}
+
+/// The sweep of a door meets a body that lies along the axis `a`-`b` of its capsule, `radius`
+/// wide, as it meets a standing one: as discs along the axis, each as tall as the capsule is
+/// thick, from the ground under it to its top. `None` for a body that stands (its axis is more
+/// up than along: the disc at its feet is what the sweep meets) or a capsule with no width.
+pub(crate) fn lying_discs(a: [f64; 3], b: [f64; 3], radius: f64, feet: f64) -> Option<Vec<Disc>> {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !(length.is_finite() && radius.is_finite() && radius > 0.0 && length > 0.0)
+        || d[1].abs() > 0.5 * length
+    {
+        return None;
+    }
+    // A disc every diameter: together they cover the capsule, however the panel comes at it.
+    let count = (length / (2.0 * radius)).ceil().clamp(1.0, 64.0) as usize;
+    let mut discs = Vec::with_capacity(count + 1);
+    for n in 0..=count {
+        let k = n as f64 / count as f64;
+        let at = [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k];
+        // The disc's feet are the ground under it, at most a radius below the axis.
+        let ground = at[1] - radius;
+        discs.push(Disc {
+            centre: [at[0], ground.max(feet), at[2]],
+            radius_m: radius,
+            height_m: at[1] + radius - ground.max(feet),
+        });
+    }
+    Some(discs)
 }
 
 /// The error of a refusal for a character's try.

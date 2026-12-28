@@ -1,7 +1,7 @@
 //! A lying body is where it lies, for everything that asks (`docs/decisions.md`, 2026-12-28).
 //! A man who is down sees from his head where it lies and is seen where his chest lies, and a
-//! shot is heard from the head of a body that lies, and walkers go round the whole of a body
-//! that lies and step over it where there is no room.
+//! shot is heard from the head of a body that lies, walkers go round the whole of a body that
+//! lies and step over it where there is no room, and a closing door stops at a body's length.
 //! The default character is 1.8 m tall and 0.3 m wide.
 
 #![allow(
@@ -18,8 +18,8 @@ use gamecraft_sim::aim::aim_point_at;
 use gamecraft_sim::walk::Stretch;
 use gamecraft_sim::{Event, EventKind, Input, Sim, SoundKind, Stance};
 use gamecraft_world::{
-    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Launcher, ShapeKind,
-    Sound, WalkStyle, World,
+    Behaviour, BehaviourMode, Character, Component, Door, EntityDraft, EntityId, Launcher, Shape,
+    ShapeKind, Sound, WalkStyle, World,
 };
 
 const TOUCH_EPSILON_M: f64 = 0.02;
@@ -521,4 +521,129 @@ fn patroller(route: &[[f64; 2]]) -> Behaviour {
         path: WalkStyle::Nav,
         ..Behaviour::default()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Doors (D1)
+
+/// A door standing across x at the origin (its panel along x, 0.9 m wide, 2 m high, 4 cm
+/// thick), facing -z, with a wall on each side of it: as `tests/it/doors.rs` has it.
+fn doorway(world: &mut World, door: Door) -> EntityId {
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Door".into(),
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [0.9, 2.0, 0.04],
+                    ..Shape::default()
+                }),
+                Component::Door(door),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    for x in [-3.45, 3.45] {
+        world
+            .add_entity(EntityDraft {
+                name: "Wall".into(),
+                position: [x, 0.0, 0.0],
+                components: vec![Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [6.0, 3.0, 0.3],
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    id
+}
+
+/// A body whose feet are clear of the sweep of the closing door but whose length lies in it:
+/// the door is said to be blocked by it, stops at it, and never moves it.
+fn closing_door_stops_at(
+    body: impl FnOnce(&mut World) -> EntityId,
+    put: impl FnOnce(&mut Sim, EntityId),
+) {
+    let mut world = flat_world(0.0);
+    let door = doorway(
+        &mut world,
+        Door {
+            open: true,
+            ..Door::new()
+        },
+    );
+    // The hero stands north of the doorway, within the 2 m reach of the door and out of the
+    // way of every body the tests lay.
+    let hero = add_character_with(&mut world, [-1.2, 0.0, 0.2], Character::default());
+    let body = body(&mut world);
+    let mut sim = Sim::new(world).unwrap();
+    settle(&mut sim);
+    put(&mut sim, body);
+    // The feet are clear of the sweep: a standing body there would not hold the door.
+    let entity = sim.world().entity(door).unwrap();
+    let (closed, panel, door_component) = (
+        gamecraft_world::Door::closed_of(entity),
+        gamecraft_world::Door::panel(entity).unwrap(),
+        *entity.door().unwrap(),
+    );
+    let feet = sim.world().entity(body).unwrap().position;
+    assert!(
+        !gamecraft_world::sweep_meets_from(
+            &door_component,
+            &closed,
+            &panel,
+            90.0,
+            0.0,
+            gamecraft_world::Disc {
+                centre: feet,
+                radius_m: 0.3,
+                height_m: 1.8,
+            },
+        ),
+        "the feet disc is in the sweep: the test proves nothing"
+    );
+    assert_eq!(
+        sim.door_blocked_by(door),
+        Some(body),
+        "the body lies in the sweep"
+    );
+    let before = pos(&sim, body);
+    sim.door_move(hero, door, gamecraft_world::DoorWant::Close)
+        .unwrap();
+    for _ in 0..120 {
+        sim.step(1);
+    }
+    let state = sim.door(door).unwrap();
+    assert_eq!(state.held_by, Some(body), "{state:?}");
+    assert!(state.angle_deg > 0.0 && state.angle_deg < 89.0, "{state:?}");
+    assert_eq!(pos(&sim, body), before, "the door moved the body");
+    assert!(
+        sim.take_events()
+            .iter()
+            .all(|e| !matches!(e.kind, EventKind::DoorClosed { .. })),
+        "the door closed through the body"
+    );
+}
+
+fn nothing(_: &mut Sim, _: EntityId) {}
+
+/// Facing east with its feet at (0.3, 0, 0.4), south-east of the hinge, a body lies to the
+/// north: from z = 0.4 to z = -1.4 at x = 0.3. Its feet are outside the sweep (the quarter
+/// circle from north to east about the hinge, 0.9 m), its torso is in it: the door closes from
+/// open and stops at its torso, before it is shut.
+#[test]
+fn a_closing_door_stops_at_a_body_that_is_down_and_not_only_at_its_feet() {
+    closing_door_stops_at(|w| dead_at(w, [0.3, 0.0, 0.4], 270.0), nothing);
+}
+
+/// The same of a body prone by will: facing north with its feet at (0.3, 0, 0.2), it lies
+/// from z = 0.2 to z = -1.0 at x = 0.3, its head end across the sweep.
+#[test]
+fn a_closing_door_stops_at_a_body_that_is_prone() {
+    closing_door_stops_at(
+        |w| prone_at(w, [0.3, 0.0, 0.2], 0.0),
+        |sim, id| lie_down(sim, id, 0.0),
+    );
 }
