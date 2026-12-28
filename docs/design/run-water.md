@@ -546,7 +546,15 @@ and a soaked rim a curved edge, not the squares of the layer's cells:
   does not invent water. The sheet lies [`LIFT_M`] over whichever is higher, the surface or
   the ground, so it clears the terrain's triangles; where the ground pokes through a quad the
   terrain hides the sheet. The pond's water material: translucent, smooth, the sky in it, the
-  ground seen through it. One mesh a tile.
+  ground seen through it. One mesh a tile. **The depth at every vertex:** each vertex of the
+  water's mesh carries the depth of the water over the ground under it, in metres, as its
+  texture coordinate's `x`, and the material says so (VisionCraft's
+  `Material::water_depth_in_u`). A film's is the depth there; level water's is its level less
+  the ground under the vertex; where the sheet meets the ground it is 0. So VisionCraft gives
+  a film (2 cm and less) no waves of its own and the ground is seen through it, from above as
+  from a standing eye; whole waves from 10 cm, smooth between; water from the whole depth on
+  is drawn as before. A pond or a river the document places (`water.rs`) carries no depth: its
+  picture stays (2026-12-28).
 - **Damp ground:** every cell whose ground is soaked from a tenth (a cell with water included)
   darkens the ground, in two bands: from a tenth light, from half dark. The soak is read over
   a cell as the water's level is (the mean of the soak of the cells the layer holds around
