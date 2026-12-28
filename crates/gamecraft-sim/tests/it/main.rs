@@ -102,6 +102,7 @@ mod relief_bound;
 mod reperfusion;
 mod reports;
 mod revive;
+mod rim_body;
 mod ring;
 mod ring_zones;
 mod river;
