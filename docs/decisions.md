@@ -16279,12 +16279,24 @@ shoulder_sag_deg}`). The state hash and the simulation do not move.
 
 ### 2026-12-28: What a run read of a record is part of the run; a save gives it back
 
-- **Chosen.** Every read a trigger or a script makes of the player's records (`record`,
+- **Chosen.** A read a trigger or a script makes of the player's records (`record`,
   `has_record`) is kept in the journal with the entry it was made in (`reads`, and
-  `start_reads` for those that waited for the start): the name and the value, `null` when
-  there was none. A replay, and so a load, answers the scripts from those reads and never
-  from the store. The replay and the load go through the one path they always did
-  (`Journal::replay_entries`), which hands each entry its reads.
+  `start_reads` for those that waited for the start) **only when it says something new**: the
+  first of a record, and each later one whose value differs from what the run last read or
+  wrote of it. The name and the value are kept, `null` when there was none, and `after`, how
+  many reads of the record came before it in the entry, so the change applies at the right
+  read also when a host changed the record in the middle of an entry. A replay, and so a
+  load, answers the scripts from those reads and never from the store. The replay and the
+  load go through the one path they always did (`Journal::replay_entries`), which hands each
+  entry its reads. A rule reading the same record every tick for half an hour keeps one read:
+  measured with four such rules, before the rule 108,000 reads and a save of 21 MB, after it
+  one read and 10 KB.
+- **A write of the run needs no read kept**: a trigger's or a script's `record.set` is made
+  again by the replay and moves what the run last read of it. A `record.set` from outside is
+  not journaled, so the first read after it is kept.
+- **A cap**, `MAX_JOURNAL_READS` (100,000): what reaches it is a record changed from outside
+  the run again and again. Past it the journal is cut short as past its entries, `cut_short`
+  says why, and the run cannot be saved.
 - **Not chosen.** Keeping the whole store at the start of a run, or a copy of it per entry:
   it holds records the run never read, which is the player's and nobody else's, and a record
   changed from outside the run between two reads would still come out wrong.

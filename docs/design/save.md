@@ -171,14 +171,16 @@ are not saves: a host keeps the store of them in its own file beside the saves o
 again. A load does not change that store, and the ticks after a load read it as it is then.
 
 **What a run read of a record is part of the run** (2026-12-28). A save holds, in its
-journal, every read its triggers and scripts made of the records, with the entry it was made
-in: the record's name and the value read, `null` when there was none, and nothing else (a
-record the run never read is not in the save, nor anything a record does not hold). The load
-replays the journal as ever and gives the scripts what they read then, not what the store says
-now: a run whose script read a record at the start and again in the middle, after the record
-changed, loads with the two values it read; and so does one whose record another session
-changed between the save and the load. Before, such a run could not be loaded: the replay
-read no record at all, and the state hash diverged at the first entry that read one.
+journal, what its triggers and scripts read of the records that said something new, with the
+entry it was made in: the record's name, the value read (`null` when there was none) and where
+in the entry a change applies (`after`), and nothing else (a record the run never read is not
+in the save, nor anything a record does not hold). A rule that reads the same record every tick
+keeps one read, so a save of half an hour's play is 10 KB and not 21 MB. The load replays the
+journal as ever and gives the scripts what they read then, not what the store says now: a run
+whose script read a record at the start and again in the middle, after the record changed,
+loads with the two values it read; and so does one whose record another session changed
+between the save and the load. Before, such a run could not be loaded: the replay read no
+record at all, and the state hash diverged at the first entry that read one.
 
 A save written before 2026-12-28 holds no reads. It loads as far as it did: its scripts read
 no record, or none that was there. When they read one that was there, `sim.load` refuses it

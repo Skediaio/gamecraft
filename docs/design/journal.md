@@ -18,9 +18,10 @@ changes the running world or the simulation:
 Each entry is `{tick, command, params, end_tick?, hash, reads?}`: the tick at which it took
 effect (for `sim.step` the tick it started from), the command and its parameters exactly as
 sent, for a step the tick it ended on, the state hash after it, and `reads` (since 2026-12-28)
-the records its triggers and scripts read meanwhile, `[{name, value}]` with `null` for one that
-was not there, in their order, written only when there was one. Only a command that succeeded is
-recorded; a failed command changes nothing.
+the records its triggers and scripts read meanwhile that said something new, `[{name, value,
+after?}]` with `null` for a record that was not there and `after` for a read that applies past
+the first of its record in the entry, in their order, written only when there was one. Only a
+command that succeeded is recorded; a failed command changes nothing.
 
 Not recorded: queries (they change nothing), `sim.start` and `sim.stop` (the journal begins and
 ends with them), and the commands of triggers. Those run inside a step or inside another command
@@ -91,8 +92,9 @@ rather than replaying a shot without its round. `presets`, `markings` and `graph
 effect presets, kinds of road marking and state machines) are written the same way, each on a line
 of its own; a graph is `{"id", "pack", "machine"}`, its document checked as a pack's file is.
 `start_reads` (since 2026-12-28) are the records the triggers and scripts that waited for the
-start read, `[{"name", "value"}]`, and `reads` on an entry those of that entry; written only
-when there is something in them.
+start read, `[{"name", "value", "after"?}]`, and `reads` on an entry those of that entry;
+written only when there is something in them. `cut_short` (since 2026-12-28) says why a journal
+was cut short, `"entries"` or `"reads"`, and is written only on one that was.
 
 ### Replay
 
@@ -134,12 +136,23 @@ save of a pack whose `ammo.json` was laid out over several lines replayed from).
 Kept since 2026-12-28: what the run's scripts read of the player's records (`records.md`,
 *A save*). A script that writes what `record` or `has_record` answers into the world made a
 run that a replay could not repeat: the replay had no records, or the store of another day.
-Every read is now kept with the entry it was made in (`reads`, and `start_reads` on the journal
-for the triggers and scripts that waited for the start), and before an entry runs the replay is
-handed its reads: the scripts get what the run read then, in order, and never the store. A read
-the replay makes that the run did not, or one the run made that the replay does not, goes with
-the divergence when one is found; alone it is none, so a journal written before reads were kept
-replays as it did, from no records at all.
+Every read that says something new is now kept with the entry it was made in (`reads`, and
+`start_reads` on the journal for the triggers and scripts that waited for the start): the first
+of a record, and each later one whose value differs from what the run last read or wrote of
+it (`records.md`, *A save*). A kept read carries `after`, how many reads of its record came
+before it in the entry, and before an entry runs the replay is handed its reads: each read of a
+record gets what the run last read of it, and a kept change applies at the read it was kept
+at. The scripts never ask the store. Measured before the rule (`tests/it/record_reads.rs`):
+four rules reading a record every tick kept 108,000 reads and a save of 21 MB in half an hour;
+now one read and 10 KB. A cap, `MAX_JOURNAL_READS`, cuts a journal short past 100,000 kept
+reads, as `MAX_JOURNAL_ENTRIES` does past its entries.
+
+A read the replay makes of a record the run never read, or a kept read of the run the replay
+never comes to, goes with the divergence when one is found; alone it is none, so a journal
+written before reads were kept replays as it did, from no records at all. What the hint no
+longer sees: a read the run made of a value it had read before, which is not kept, cannot be
+missed, and a replay that reads a record fewer times than the run before a change is not told:
+the change applies at the read the run kept it at, whatever the replay read before it.
 
 Still the host's to hand again: the measured models and sockets (`Session::set_model_nodes`),
 which are not embedded. A play that depends on them (the hit zones of a measured model, where a

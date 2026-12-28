@@ -44,17 +44,31 @@ again. What a script *reads* is kept (*A save*, below).
 
 **What a run read of a record is part of the run** (2026-12-28). A trigger's `if`, a
 parameter given as an expression and a script read `record` and `has_record` through the
-session, and the journal keeps every such read with the entry it was made in: the record's
-name and the value read, `null` when there was none, in their order (`design/journal.md`). A
-replay of the journal, and so a load of a save (`design/save.md`), runs the same entries
-through the one path (`Journal::replay_entries`) and answers the scripts from those reads,
-never from the store: the load gives the script what it read then, not what the store says
-now, whether the record changed in the run, from outside it, or in another session between
-the save and the load.
+session, and the journal keeps those reads with the entry they were made in: the record's
+name and the value read, `null` when there was none (`design/journal.md`). A replay of the
+journal, and so a load of a save (`design/save.md`), runs the same entries through the one
+path (`Journal::replay_entries`) and answers the scripts from those reads, never from the
+store: the load gives the script what it read then, not what the store says now, whether the
+record changed in the run, from outside it, or in another session between the save and the
+load.
 
+- **A read is kept only when it says something new**: the first of a record in the run, and
+  each later one whose value differs from what the run last read or wrote of it. A rule that
+  reads the same record every tick for half an hour keeps one read (before this rule, four
+  such rules kept 108,000 reads and a save of 21 MB; now one of 10 KB). A kept read says at
+  which read of its entry it applies (`after`: how many reads of the record came before it
+  there), so a record a host changed from outside in the middle of an entry replays right.
 - Only the reads a script made are kept, name and value, and nothing else: a record the run
   never read is in no journal and in no save, and neither is anything a record does not hold
   (a record is a number with a name).
+- **A write of the run itself needs no read kept**: a trigger's or a script's `record.set` is
+  made again by the replay, and the reads after it say nothing new. A `record.set` sent from
+  outside is not journaled, so the first read after it is kept, whatever the write said.
+- **A cap** (`MAX_JOURNAL_READS`, 100,000 kept reads in a journal, its start's and its
+  entries' together): what reaches it is a record changed from outside the run again and
+  again. Past it the journal is cut short as past its entries (`journal.get` says
+  `truncated: true` and `cut_short: "reads"`), the run can no longer be saved, and the
+  sentence of `sim.save` says why.
 - The reads of the ticks after a load are of the store as it is then, and what the run writes
   (`record.set`, `record.remove`) goes to the store as in any run. A load does not change the
   store.
