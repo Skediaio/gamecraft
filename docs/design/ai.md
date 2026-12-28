@@ -973,14 +973,18 @@ natively and in wasm):
 
 The order is kept per driver (hashed under a mark of its own, only while one has one) and ends
 when the driver gets out or gives an input of its own (`sim.input` with `throttle`, `steer` or
-`brake`), when the vehicle or its seat goes, and when `ai.drive` comes with `to` left out or
-null. `ai.inspect` shows it (`drive`: `to`, `speed_mps`, `arrived`, `gave_up`, `since_tick`,
-`distance_m`, `vehicle`, `seat`). A character that sits in no driver's seat is refused, by name,
-with the way out (`vehicle.enter`). No road network and no navigation mesh for vehicles: the
-order drives straight across the ground the physics gives it, and a wall is not gone around
-(*What is not here yet*).
+`brake`), when the driver goes down (since 2026-12-28: from the tick a driver is down its seat
+asks nothing, as an empty seat, and nothing brakes the vehicle; the order ends with its reason
+among the simulation's problems, and `ai.drive` is refused for a driver that is down until it
+is up again; `physics.md`, *Seats*), when the vehicle or its seat goes, and when `ai.drive`
+comes with `to` left out or null. `ai.inspect` shows it (`drive`: `to`, `speed_mps`, `arrived`,
+`gave_up`, `since_tick`, `distance_m`, `vehicle`, `seat`). A character that sits in no driver's
+seat is refused, by name, with the way out (`vehicle.enter`). No road network and no navigation
+mesh for vehicles: the order drives straight across the ground the physics gives it, and a wall
+is not gone around (*What is not here yet*).
 
 Proven by: the sim's controller reaching a point 20 m off within its tolerance to the tick, the
+order of a driver that goes down ending without a brake (the sim's `dead_driver` tests), the
 engine's `ai.drive` and `ai.inspect` and their refusals, and the `vehicle-seats` scene of
 `gamecraft-wasmcheck` (50 m north, natively and in wasm).
 

@@ -2000,7 +2000,21 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   each share clamped to its range) and added to the vehicle's own input, clamped again; one
   driver's throttle is bit-identical to the vehicle's own (a test). A passenger's is refused, by
   name. The three go when the character gets out, and an input of the driver's own ends an order
-  that drives it (`ai.md`, *Driving*).
+  that drives it (`ai.md`, *Driving*). **A driver that is down asks nothing (2026-12-28).**
+  From the tick the one in a seat is down, dead or down and alive, its seat asks nothing, as
+  an empty seat asks: no throttle, no steering, no brake, no handbrake, no clutch and no
+  button reaches the vehicle, no actuator moves through the seat's `controls`, and a gunner's
+  presses are not its mount's; the engine's drag and the ground slow the vehicle, no brake and
+  no parking brake come on for it (the parking brake is for a driver who gets out of a vehicle
+  that stands still). At the start of each tick the seats of the characters that are down let
+  go of what they held (`Sim::seats_of_the_down_let_go`): the record becomes the released one
+  (`Input::released`, every control off), and the presses made between two ticks are dropped;
+  a record given while the character is down does not stay either, so who comes round again
+  holds the wheel by a new input only. An order that drives ends with its reason among the
+  simulation's problems (`sim.step`'s `problems`), and `ai.drive` is refused, by name, for a
+  driver that is down. Found by the lying-and-rest audit of 2026-12-26 (row V4): a driver
+  shot at the wheel with the throttle held drove on. A world where nobody in a seat goes down
+  is not touched: its records, its orders and its hashes are as they were.
 - **Events.** `entered {who, target, seat}` and `exited {who, target, seat, at}` for triggers
   (`scenario.md`): the same as the commands say.
 - **Proven by.** The sim's `seats` tests: the nearest free seat and a named one, out of reach
@@ -2040,7 +2054,18 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   The scene `vehicle-seats` of `gamecraft-wasmcheck` (both
   getting in, three seconds of the driver's throttle at the speed the forces predict, an order
   that brings the car 50 m north within its tolerance, the driver out at its exit point) is the
-  oracle that seats give the same bits natively and in wasm.
+  oracle that seats give the same bits natively and in wasm. Since 2026-12-28 the sim's
+  `dead_driver` tests: a driver shot dead in its seat at 15 m/s with the throttle held lets go
+  and its car coasts at the speed of one whose driver's record was let go, to the bit; one
+  down and alive holds nothing, drives nothing of a record given while it is down, and drives
+  again by a new input once a medic brings it round; an order that drives ends with its
+  reason and no brake, and is refused afterwards; the same on a tracked vehicle and on the
+  4x4 with its drivetrain (the engine drags, no wheel is braked, no parking brake comes on,
+  a press while down is not the vehicle's); a tool's operator moves its actuator no more; a
+  gunner that is down asks nothing of its mount. The engine's `seats` tests: the refusal of
+  `ai.drive` by name and the reason among `sim.step`'s `problems`; its rollback tests: a
+  driver that goes down inside a tick of a session of peers lets go on every peer, and the
+  replay of the log ends on the same hash.
 - **Sitting (2026-12-08).** A seated character is drawn sitting, a pose the engine makes from
   its skeleton (`animation.md`, *Sitting*): the hands towards the wheel in a driver's seat, on
   the thighs in any other.
@@ -2172,7 +2197,9 @@ sentence naming `vehicle.seats[i].mount.<field>` and the nearest valid value.
   in most engines with mounted guns; its own weapon is lowered (`weapon_down.by` `"seat"`) and
   stays in its slot, and is up again the moment it leaves the seat. `sim.state` says which
   weapon acts (`seated.active_weapon`: `"mount"`). A gunner with a body in its hands fires
-  nothing. (Before 2026-12-22 a gunner with a weapon in its hands fired neither.)
+  nothing, and a gunner that is down asks nothing of its mount (since 2026-12-28 its presses
+  of `reload`, `fire_mode` and `zero_adjust` are not the mount's either; *Seats*). (Before
+  2026-12-22 a gunner with a weapon in its hands fired neither.)
 - **The recoil.** The cradle takes the kick: a mount's aim is never kicked, nothing sways, and
   **nothing of a shot moves the vehicle**: no impulse is given to its body. A mount's
   `launcher` has no `recoil`, `parts`, `ejects` or `drops` read for it: nothing is thrown.
