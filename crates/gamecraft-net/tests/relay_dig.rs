@@ -71,6 +71,7 @@ impl End {
             &format!("peer{seat}"),
             world,
             seed,
+            0,
         )
         .unwrap();
         End {

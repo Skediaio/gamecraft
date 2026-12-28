@@ -270,7 +270,7 @@ Usage: gamecraft-cli join ws://HOST:PORT/ --file FILE [--pack DIR] [--name NAME]
                        [--walk YAW | --plan FILE]
        gamecraft-cli join ws://RELAY:PORT/ --file FILE --peers N --seat S [--pack DIR]
                        [--name NAME] [--ticks N] [--settle N] [--pace N] [--walk YAW | --script FILE]
-                       [--log FILE]
+                       [--log FILE] [--token N]
 
 A headless client of a server started with `serve --net`: it opens the same world file (the
 server refuses another world or another engine build, saying so), takes a seat, plays for
@@ -304,6 +304,9 @@ Options:
                    (examples/hearthward/plans)
   --peers N        Of a peer at a relay: how many peers the session has, 2 to 4
   --seat S         Of a peer at a relay: its seat, 0 (the peer that opens the session) or more
+  --token N        Of a peer at a relay: the token its welcome gave the holder of the seat
+                   (net.state of the peer's first session does not show it; the window keeps
+                   it), to come back on the seat it left as a late joiner after a lost line
   --settle N       Of a peer: frames the link is pumped after the last tick (default 12)
   --pace N         Of a peer: how many ticks it may stand ahead of the peer furthest behind
                    before it steps nothing for a frame (the session's pace, default 2): beside a

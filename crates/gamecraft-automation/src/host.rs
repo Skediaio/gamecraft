@@ -1474,6 +1474,14 @@ pub trait NetBackend {
     /// on a client, its seat, the server's clock, its inputs and what it holds.
     fn state(&mut self) -> Result<Value, String>;
 
+    /// The seat the host held last at a relay, with the relay's address and the token of the
+    /// seat's welcome: what `net.join` with no `url` and no `seat` comes back on (the window
+    /// keeps it; a host that keeps nothing says `None`, and the command names both
+    /// parameters).
+    fn seat_held(&mut self) -> Option<(String, u32, u64)> {
+        None
+    }
+
     /// Gives a seat of the server a role (`net.role`): `player`, `spectator` or
     /// `game_master`. A client's session, and a host that serves none, refuses it.
     fn set_role(&mut self, seat: u32, role: &str) -> Result<Value, String> {
@@ -1532,9 +1540,12 @@ pub trait NetBackend {
     /// engine's session is opened already, as seat `seat` (0 of a session that opens, 1 or
     /// more of one that is joined) of `settings`, playing `own`; this is the transport from
     /// now on, and the hello goes from the host's first frame. `document` is the world the
-    /// host plays, whose fingerprint and engine build the hello states. The answer is the
-    /// connection's first state: `{role: "peer", mode: "relay", phase, url, seat}`. A host
-    /// without a socket refuses it: it carries the packets itself (net.send, net.receive).
+    /// host plays, whose fingerprint and engine build the hello states. `token` is the one
+    /// the relay gave the seat's holder in its welcome, when this peer comes back on the seat
+    /// it left; 0 for a peer that holds none. The answer is the connection's first state:
+    /// `{role: "peer", mode: "relay", phase, url, seat}`. A host without a socket refuses it:
+    /// it carries the packets itself (net.send, net.receive).
+    #[allow(clippy::too_many_arguments)]
     fn peers(
         &mut self,
         url: &str,
@@ -1543,8 +1554,9 @@ pub trait NetBackend {
         own: Option<Vec<EntityId>>,
         name: &str,
         document: &World,
+        token: u64,
     ) -> Result<Value, String> {
-        let _ = (url, settings, seat, own, name, document);
+        let _ = (url, settings, seat, own, name, document, token);
         Err(
             "this host has no socket: a session of peers is met at a relay through one \
              (gamecraft-cli serve --relay); without one the host carries the packets itself \

@@ -397,6 +397,7 @@ impl NetBackend for PeerHandle {
         own: Option<Vec<gamecraft_world::EntityId>>,
         name: &str,
         document: &World,
+        token: u64,
     ) -> Result<Value, String> {
         let mut slot = self
             .0
@@ -415,6 +416,7 @@ impl NetBackend for PeerHandle {
             name,
             document,
             u64::from(std::process::id()),
+            token,
         )
         .map_err(|e| format!("cannot reach the relay at {url}: {e}"))?;
         let answer = json!({
@@ -541,7 +543,7 @@ pub fn join(raw: &[String]) -> Res {
         raw,
         &[
             "--file", "--pack", "--name", "--role", "--ticks", "--walk", "--plan", "--peers",
-            "--seat", "--settle", "--wait", "--delay", "--script", "--pace", "--log",
+            "--seat", "--settle", "--wait", "--delay", "--script", "--pace", "--log", "--token",
         ],
         &[],
     )?;
@@ -807,6 +809,21 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     };
     let pace =
         pace.map(|pace| json!(pace.min(u64::from(gamecraft_engine::rollback::MAX_PACE_TICKS))));
+    // `--token N`: the token the relay's welcome gave the holder of the seat, when this peer
+    // comes back on the seat it left (`net.join {token}`); without it, a new peer.
+    let token = match a.value("--token")? {
+        None => None,
+        Some(text) => Some(
+            text.parse::<u64>()
+                .ok()
+                .filter(|token| *token != 0)
+                .ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "`--token {text}`: a seat's token is a whole number, not 0"
+                    ))
+                })?,
+        ),
+    };
     let wait = number("--wait", 1800)?.min(36_000);
     let script = match (a.value("--script")?, a.value("--walk")?) {
         (Some(path), None) => Some(script(path)?),
@@ -834,19 +851,23 @@ fn peer(url: &str, file: &str, a: &Args) -> Res {
     let (command, params) = if seat == 0 {
         (
             "net.open",
-            json!({"relay": url, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name}),
+            json!({"relay": url, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name, "token": token}),
         )
     } else {
         (
             "net.join",
-            json!({"url": url, "seat": seat, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name}),
+            json!({"url": url, "seat": seat, "peers": peers, "input_delay_ticks": delay, "pace": pace, "name": name, "token": token}),
         )
     };
-    // Without `--pace` the parameter is left out: the session's default.
+    // Without `--pace` the parameter is left out: the session's default. Without `--token`
+    // so is that: a new peer, which a seat that was taken before refuses.
     let params = match params {
         Value::Object(mut fields) => {
             if pace.is_none() {
                 fields.remove("pace");
+            }
+            if token.is_none() {
+                fields.remove("token");
             }
             Value::Object(fields)
         }

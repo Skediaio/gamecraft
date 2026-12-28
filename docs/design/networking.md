@@ -301,8 +301,14 @@ environment, and gives the client a seat and a character. From the first state p
 client is like any other: it has no baselines, so what is relevant comes whole, nearest first.
 Nothing is replayed, and the cost does not grow with the hours played.
 
-**A seat and its token.** The server gives each seat a random token; `net.join {token}`
-returns a player to its seat and its character.
+**A seat and its token.** The server gives each seat a token, a draw from the system's
+randomness (`gamecraft-net/src/token.rs`; since 2026-12-28: until then a number of the engine's
+seeded generator, seed 1, the same first token on every server and computable from any
+other); `net.join {token}` returns a player to its seat and its character. Neither a state
+hash nor a replay depends on a token. A hello that is refused (a token no seat has, a full
+server, another world) leaves the connection open for a better one until its fifth: then the
+connection is let go and the host closes it (`MAX_REFUSED_HELLOS`). Neither a state hash nor a
+replay depends on a token.
 
 **A player who drops.** No packet for `timeout_s` (10) makes the seat `absent`, and its
 character follows the document's `absent` rule: `neutral` (the default: a neutral input once,
@@ -465,7 +471,8 @@ the tick and the bytes, and the host runs what they ask on its own `Session`.
   sentence that names both ("open the same game, with the same packs, on both"). A player is
   given the first character, in id order, that stands on its own and nobody plays; a spectator
   and a game master are given none. The welcome carries the seat, a token drawn from the
-  session's seed, the server's tick and the entities.
+  system's randomness (`token.rs`; `SessionConfig::seed` names one for tests only), the
+  server's tick and the entities.
 - **The reliable channel** (`reliable`): messages cut into numbered units of at most 1000
   bytes, sent in a session packet within its budget, acknowledged by one cumulative number and
   sent again after `resend_ticks` (12). An inbox puts them back in order and hands each message

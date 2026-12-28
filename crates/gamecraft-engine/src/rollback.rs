@@ -269,6 +269,14 @@ pub struct ConfirmedHash {
 pub struct PeerPacket {
     /// The tick the sender has stepped to: every tick up to it is known, changed or not.
     pub tick: u64,
+    /// Which holder of its seat the sender is: 1 for the first, one more each time the seat
+    /// is given again to a peer that comes back ([`Rollback::epoch`]). A seat that is given
+    /// again is a late join on a seat that was used before, and the frames of its former
+    /// holder can still be under way when the new one is told joined: they say the same seat,
+    /// and are told apart by this ([`Rollback::take_packet`] refuses them). A packet of an
+    /// older build reads as its seat's first holder.
+    #[serde(default = "first_holder")]
+    pub epoch: u64,
     /// The newest tick the sender's inputs are final for: it stepped past it less its input
     /// delay, or sampled its input for it (`sim.input` of the frame). A peer that waits
     /// (a late joiner makes the others) samples nothing until it steps again, and what it
@@ -326,6 +334,11 @@ pub struct PeerPacket {
     pub inputs: Vec<TickInputs>,
     /// The sender's newest confirmed tick and the hash of it, once there is one.
     pub confirmed: Option<ConfirmedHash>,
+}
+
+/// The epoch a packet of an older build reads with: its seat's first holder.
+fn first_holder() -> u64 {
+    1
 }
 
 /// A difference found between two peers' hashes of one confirmed tick.
@@ -425,6 +438,10 @@ pub struct RollbackStats {
     /// the tick stepped with ([`BeyondWindow`]): the tick cannot be stepped again, and the
     /// peers part at it.
     pub records_beyond_window: u64,
+    /// The packets of a seat's former holder that came once the seat was given again: the
+    /// same seat said them, but not the peer that holds it now, so nothing of them was
+    /// taken ([`PeerPacket::epoch`]).
+    pub former_packets: u64,
 }
 
 /// What this peer knows of one other peer.
@@ -434,6 +451,14 @@ struct Link {
     /// Told by the host that the peer left: its characters keep their records and nothing
     /// waits for it.
     left: bool,
+    /// The seat left with its last word ([`Rollback::peer_left`]): a frame of it still under
+    /// way says nothing the word did not.
+    said_last: bool,
+    /// Which holder of the seat this peer knows: 1 from the first joining, one more each time
+    /// a seat that left is given again ([`Rollback::peer_joined`]), or what the host's
+    /// transport said the relay told ([`Rollback::peer_epoch`]). A packet of another epoch is
+    /// a former holder's, under way still ([`Rollback::take_packet`]).
+    epoch: u64,
     entities: Vec<EntityId>,
     /// The newest tick the peer stepped to, as its packets said (or the tick a late join
     /// replayed to, less the input delay).
@@ -483,6 +508,15 @@ struct Link {
     /// where the peer stands is known from its packets alone, not from what a relay's
     /// welcome said ([`Rollback::behind`]).
     heard: Option<u64>,
+    /// Whether a packet of the peer said it saw this peer's clock at or past
+    /// [`Rollback::since_clock`] (the clock this peer had when it became the seat's holder):
+    /// the peer heard this holder. True for a first holder from the start (its `since_clock`
+    /// is 0 and the first packet of a peer says it saw that); a peer that joined late, or
+    /// came back on its seat, starts with every link unanswered. Until every joined peer did,
+    /// this holder gives no input and lets go ([`Rollback::plays_now`]): the others step its
+    /// characters on the released record, and its first real record is no older than the
+    /// rollback window when it comes.
+    answered: bool,
     /// Whether the peer's newest packet said it waits the frame out ([`PeerPacket::held`]).
     held: bool,
     /// Whether the pace holds the peer, as its newest packet says ([`PeerPacket::paced`]).
@@ -502,6 +536,8 @@ impl Link {
         Link {
             joined: false,
             left: false,
+            said_last: false,
+            epoch: 0,
             entities: Vec::new(),
             known_tick: None,
             final_tick: None,
@@ -518,6 +554,7 @@ impl Link {
             rate: 1000,
             samples: VecDeque::new(),
             heard: None,
+            answered: true,
             repeats: 0,
         }
     }
@@ -591,6 +628,9 @@ struct Snapshot {
 pub struct Rollback {
     settings: RollbackSettings,
     seat: usize,
+    /// Which holder of its seat this peer is ([`PeerPacket::epoch`]): the first, until its
+    /// host's transport says the relay seated it again ([`Rollback::at_epoch`]).
+    epoch: u64,
     own: Vec<EntityId>,
     /// This peer's records by tick that differ from the tick before: what `sim.input` kept
     /// for tick *t + 1 + d*.
@@ -628,6 +668,10 @@ pub struct Rollback {
     /// packet of every other says where it stands, this peer is behind the present
     /// ([`Rollback::behind_present`]).
     joined_late: bool,
+    /// The clock of this peer when it became its seat's holder (a first holder: 0; a late
+    /// join: its clock when the replay ended). A peer's packet that says it saw this peer's
+    /// clock at or past it heard this holder ([`Link::answered`]).
+    since_clock: u64,
     /// The newest tick this peer sampled its input for (`sim.input`), changed or not: what
     /// its packets vouch for ([`PeerPacket::final_tick`]).
     sampled_through: Option<u64>,
@@ -642,11 +686,15 @@ pub struct Rollback {
     beyond_window: Option<BeyondWindow>,
 }
 
-/// Whether a packet was one a newer packet covered already.
+/// Whether a packet was one a newer packet covered already, or one of a seat's former holder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stale {
     No,
     Yes,
+    /// The packet says the seat, but not the epoch of its holder as this peer knows it
+    /// ([`PeerPacket::epoch`]): a former holder's, under way still once the seat was given
+    /// again. Nothing of it is taken.
+    Former,
 }
 
 impl Rollback {
@@ -697,6 +745,7 @@ impl Rollback {
         Ok(Rollback {
             settings,
             seat,
+            epoch: 1,
             own,
             own_changes: BTreeMap::new(),
             links,
@@ -715,6 +764,7 @@ impl Rollback {
             desync: None,
             last_rollback: None,
             joined_late: false,
+            since_clock: 0,
             sampled_through: None,
             vouched_through: 0,
             asked: None,
@@ -756,6 +806,35 @@ impl Rollback {
     /// This peer's seat.
     pub fn seat(&self) -> usize {
         self.seat
+    }
+
+    /// Which holder of its seat this peer is ([`PeerPacket::epoch`]): the first, until its
+    /// host's transport says the relay seated it again ([`Rollback::at_epoch`]).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Says this peer is the `epoch`th holder of its seat, as the relay's welcome did when it
+    /// seated it again: every packet it sends says so, and a peer takes only packets of the
+    /// epoch it was told ([`Rollback::peer_epoch`]). Below 1 is the first.
+    pub fn at_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch.max(1);
+    }
+
+    /// Says the seat `seat` is held by its `epoch`th holder, as the relay told it (a welcome
+    /// that lists the peer, or the news that it joined again): a packet of another epoch is a
+    /// former holder's, under way still, and is refused ([`PeerPacket::epoch`]). A host that
+    /// carries the packets itself says nothing of it, and the seat counts its joinings here
+    /// ([`Rollback::peer_joined`]).
+    pub fn peer_epoch(&mut self, seat: usize, epoch: u64) -> Result<(), String> {
+        let Some(link) = self.links.get_mut(seat) else {
+            return Err(format!(
+                "seat {seat} is no seat of a session of {} peers",
+                self.settings.peers
+            ));
+        };
+        link.epoch = epoch.max(1);
+        Ok(())
     }
 
     /// The characters this peer plays.
@@ -843,14 +922,58 @@ impl Rollback {
     /// Says the peer `seat`'s inputs are known through `tick` after a late join's replay: its
     /// records of every tick to there were stepped, so this peer acknowledges them, and they
     /// are final as far as that.
+    ///
+    /// A seat that was used before: the records its former holder sent for the ticks above
+    /// `tick` count no more. The new holder replayed to `tick` and steps the ticks above it on
+    /// the record its replay stored there, and has none of the former holder's: a tick this
+    /// peer stepped with one steps again without it, from the tick after the head (the
+    /// rollback is asked for as a late record's is, [`Rollback::asked`]), and a tick not yet
+    /// stepped simply steps without. Within the rollback window only: beyond it the ticks
+    /// stay as they stepped, and the state hashes of them say the parting in time
+    /// ([`Desync`]). What the ticks up to the head stepped with stays: the new holder
+    /// replayed exactly that.
     pub(crate) fn known_through(&mut self, seat: usize, tick: u64) -> Result<(), String> {
+        if seat == self.seat {
+            return Err("this peer's own seat is known through what it stepped".into());
+        }
+        let Some(link) = self.links.get(seat) else {
+            return Err(format!("seat {seat} is no seat of this session"));
+        };
+        // The former holder's records above the head, and whether a tick this peer stepped
+        // (it stands at `at`) was stepped with one.
+        let at = self.tick();
+        let above: Vec<u64> = link
+            .changes
+            .iter()
+            .filter(|(kept, records)| **kept > tick && !records.is_empty())
+            .map(|(kept, _)| *kept)
+            .collect();
+        let stepped_with_one = above.iter().any(|kept| *kept <= at);
+        if !above.is_empty()
+            && (!stepped_with_one || at.saturating_sub(tick.saturating_add(1)) < RESIM_BUDGET_TICKS)
+        {
+            let link = self
+                .links
+                .get_mut(seat)
+                .ok_or_else(|| format!("seat {seat} is no seat of this session"))?;
+            link.changes.retain(|kept, _| *kept <= tick);
+            link.sampled_at.retain(|kept, _| *kept <= tick);
+            if stepped_with_one {
+                // The earliest ask stands: a rollback to a tick before runs over these too,
+                // and the former holder's records are gone.
+                let asked = Asked {
+                    tick: tick.saturating_add(1),
+                    peer: seat,
+                };
+                self.asked = Some(self.asked.map_or(asked, |kept| {
+                    if kept.tick <= asked.tick { kept } else { asked }
+                }));
+            }
+        }
         let link = self
             .links
             .get_mut(seat)
             .ok_or_else(|| format!("seat {seat} is no seat of this session"))?;
-        if seat == self.seat {
-            return Err("this peer's own seat is known through what it stepped".into());
-        }
         let stepped_to = tick.saturating_sub(1 + u64::from(self.settings.input_delay_ticks));
         link.known_tick = Some(
             link.known_tick
@@ -859,6 +982,7 @@ impl Rollback {
         link.final_tick = Some(link.final_tick.map_or(tick, |kept| kept.max(tick)));
         link.joined = true;
         link.left = false;
+        link.said_last = false;
         // The joiner replays to `tick` without this peer's records of the ticks above it:
         // what this peer confirmed there was confirmed without them, and a hash a peer told
         // of them says a state that may still change. The confirmed tick is found again from
@@ -866,6 +990,11 @@ impl Rollback {
         if self.confirmed.is_some_and(|kept| kept.tick > tick) {
             self.confirmed = None;
         }
+        // The ticks above the head are stepped again ([`Asked`] above) or step for the first
+        // time, on other records than a hash of them may have been cached for
+        // ([`Rollback::hash_of`]): the cache of this peer's own hashes forgets them with the
+        // links' ([`Rollback::settle`] finds them again).
+        self.hashes.retain(|kept, _| *kept <= tick);
         for other in &mut self.links {
             other.hashes.retain(|kept, _| *kept <= tick);
             other.confirmed_tick = other.confirmed_tick.map(|kept| kept.min(tick));
@@ -876,6 +1005,12 @@ impl Rollback {
     /// The late join's replay ended on the hash it was told: the confirmed tick is the head's.
     fn caught_up(&mut self, head: ConfirmedHash) {
         self.joined_late = true;
+        // This peer is the seat's holder from now: a peer heard it once a packet of the peer
+        // says it saw this clock ([`Link::answered`]).
+        self.since_clock = self.clock();
+        for link in &mut self.links {
+            link.answered = false;
+        }
         // What the replayed ticks stepped with is the log this peer was given, kept as every
         // peer keeps it when a tick is confirmed ([`Rollback::settle`]): a record a peer sends
         // again for one of them is compared with it ([`Rollback::differs_from_log`]), and is
@@ -982,7 +1117,11 @@ impl Rollback {
 
     /// Another peer joined the session, as the host heard its handshake: seat `seat` plays
     /// `entities`, or else the seat-th character (the default every peer finds by itself);
-    /// the answer is what it plays.
+    /// the answer is what it plays. A seat that left is given again, to the same player or
+    /// to nobody else ([`Rollback::known_through`] says where the new holder stands): its
+    /// link begins anew as a late joiner's does, but for what the ring's ticks stepped with
+    /// (`changes`: a rollback into them steps them as they stepped), and it counts one holder
+    /// more ([`Link::epoch`]). A seat that is joined and did not left is refused.
     pub fn peer_joined(
         &mut self,
         seat: usize,
@@ -998,7 +1137,11 @@ impl Rollback {
         if seat == self.seat {
             return Err(format!("seat {seat} is this peer's own"));
         }
-        if link.joined {
+        // `joined` stays true after a `Left`: the last packets of a peer that left are taken
+        // as any of its packets (a tick stepped on a prediction of them steps again, and the
+        // log says so). What is refused is a seat that is joined and did not leave.
+        let again = link.joined && link.left;
+        if link.joined && !link.left {
             return Err(format!("seat {seat} joined already"));
         }
         let own = match entities {
@@ -1034,6 +1177,40 @@ impl Rollback {
         link.joined = true;
         link.left = false;
         link.entities = own;
+        // A holder that comes back is heard again: the word of the one before counts for
+        // its frames, never for the new holder's.
+        link.said_last = false;
+        if again {
+            // The new holder's link begins anew: its acknowledgement (a new peer's starts
+            // at 0), the hashes it told, where its packets said it stands and its clock, and
+            // its repeats. Kept: the records of the ticks the ring still holds, which a
+            // rollback into them steps with, as the ticks stepped. The host's transport
+            // then says how many holders the seat had ([`Rollback::peer_epoch`]); counted
+            // here until it does.
+            link.epoch = link.epoch.saturating_add(1);
+            link.known_tick = None;
+            link.final_tick = None;
+            link.acked_tick = None;
+            link.confirmed_tick = None;
+            link.hashes.clear();
+            link.known_clock = None;
+            link.seen = None;
+            link.rate = 1000;
+            link.samples.clear();
+            link.heard = None;
+            link.held = false;
+            link.paced = false;
+            link.frame = None;
+            link.repeats = 0;
+            // The new holder is not heard yet: this peer gives no input until a packet of
+            // it says it saw this one ([`Rollback::plays_now`]), as the new holder gives
+            // none until it heard this one.
+            link.answered = false;
+        } else {
+            // The seat's first holder, until the host's transport says the relay counts
+            // otherwise ([`Rollback::peer_epoch`]).
+            link.epoch = link.epoch.max(1);
+        }
         Ok(link.entities.clone())
     }
 
@@ -1045,17 +1222,142 @@ impl Rollback {
         (link.joined && !link.left).then_some(link.entities.as_slice())
     }
 
-    /// Another peer left the session, as the host heard it: its characters keep their records,
-    /// nothing more waits for it, and its seat is not given again.
-    pub fn peer_left(&mut self, seat: usize) -> Result<(), String> {
+    /// Another peer left the session, as the host heard it: nothing more waits for it, and
+    /// its characters stand still from the tick after its last word (below). Its seat stays
+    /// its holder's: given again to a peer that comes back on it ([`Rollback::peer_joined`]),
+    /// as a late join on a seat that was used before.
+    ///
+    /// `last` is the seat's last word, as a relay says it in its `Left`: the records of the
+    /// seat's newest packet to each receiver, as one packet of its holder (what it said last:
+    /// the tick it stepped to, the tick its input is final through, its frame), the same for
+    /// everybody. It goes through the very checks and the very path of a packet of the
+    /// seat's holder ([`Rollback::take_packet`]: the epoch included, and a tick stepped on
+    /// another prediction of a record steps again). From then on the link is left, and a
+    /// frame of the seat still under way is of no use: refused as a former holder's.
+    ///
+    /// The word ends with letting go: for every character of the seat, the record of the
+    /// tick after the word's `final_tick` is the released record of its newest one (the very
+    /// record a peer that catches up gives, [`Rollback::give_empty`]), and the character
+    /// stands still on every peer from there on. It comes from the same word on every
+    /// survivor, so it is the same tick and the same record everywhere, and it is in the log
+    /// as a peer's record is. It is what the server's default does with an absent seat, so
+    /// the two kinds of session agree. Until 2026-12-28 the characters kept their last
+    /// record: who dropped out while running ran on for ever, and the one who came back said
+    /// "every control let go" for the ticks it caught up in, which differed, and was old
+    /// news beyond the window.
+    ///
+    /// Without a relay a host says `None`: the last packets under way are taken as they were
+    /// before (a session of the engine's own loses nothing), and the characters keep their
+    /// records: a host alone cannot know the tick after which every peer would let go, since
+    /// the seat's `final_tick` is what its last packet said, and that packet need not have
+    /// reached everybody. Until 2026-12-28 a left peer's last frames were taken as they came,
+    /// each survivor on the last record it happened to hold: the two stepped the same tick on
+    /// different inputs, never compared it (a left seat's tick is confirmed without asking),
+    /// and a peer that came back on the seat desynced on the one it was not.
+    pub fn peer_left(&mut self, seat: usize, last: Option<PeerPacket>) -> Result<(), String> {
+        let Some(link) = self.links.get(seat) else {
+            return Err(format!("seat {seat} is no seat of this session"));
+        };
+        if seat == self.seat {
+            return Err("this peer's own seat leaves with net.leave".into());
+        }
+        let Some(mut last) = last else {
+            self.links
+                .get_mut(seat)
+                .ok_or_else(|| format!("seat {seat} is no seat of this session"))?
+                .left = true;
+            return Ok(());
+        };
+        if !link.joined {
+            return Err(format!(
+                "seat {seat} did not join, yet left with a last word"
+            ));
+        }
+        // The word is of the seat's holder as this peer knows it; what it acknowledges and
+        // confirms is nothing a left seat can say.
+        last.epoch = link.epoch;
+        last.ack = self
+            .tick()
+            .saturating_add(u64::from(self.settings.input_delay_ticks));
+        last.confirmed = None;
+        // ... and it ends with letting go: the tick after the last one the holder's input is
+        // final for, each character on the released record of its newest one. The word
+        // carries only what was not acknowledged, and a host that gives the same record again
+        // says nothing (no change): a player who changed nothing for a while has none in it.
+        // The newest record is the one the word says, else the newest this peer's link kept
+        // at or before the final tick (acknowledged by every peer, or the holder would have
+        // sent it again, to all), else what the simulation stored at the tick this peer
+        // stands, which every survivor stepped on the same records; only then the default.
+        // So the record is the same on every survivor.
+        let let_go = last.final_tick.saturating_add(1);
+        let in_word = |entity: EntityId| -> Option<EntityInput> {
+            last.inputs.iter().rev().find_map(|changes| {
+                changes
+                    .records
+                    .iter()
+                    .find(|kept| kept.entity == entity)
+                    .cloned()
+            })
+        };
+        let kept = |entity: EntityId| -> Option<EntityInput> {
+            link.changes
+                .range(..=last.final_tick)
+                .rev()
+                .find_map(|(_, records)| records.iter().find(|kept| kept.entity == entity))
+                .cloned()
+        };
+        let stored = |entity: EntityId| -> Option<EntityInput> {
+            self.snapshot(self.tick())
+                .and_then(|kept| kept.sim.input(entity).cloned())
+                .map(|input| EntityInput {
+                    entity,
+                    input,
+                    look_follows: false,
+                })
+        };
+        let mut letting_go = TickInputs {
+            tick: let_go,
+            records: Vec::new(),
+        };
+        for entity in &link.entities {
+            let record = in_word(*entity)
+                .or_else(|| kept(*entity))
+                .or_else(|| stored(*entity))
+                .unwrap_or_else(|| EntityInput {
+                    entity: *entity,
+                    input: Input::default(),
+                    look_follows: false,
+                });
+            letting_go.records.push(record.released());
+        }
+        letting_go.records.sort_by_key(|record| record.entity);
+        // A record of the word above the let-go tick would set the character going again
+        // after it let go: the seat said nothing after its final tick that counts.
+        last.inputs.retain(|changes| changes.tick < let_go);
+        match last
+            .inputs
+            .binary_search_by_key(&let_go, |changes| changes.tick)
+        {
+            Ok(at) => {
+                if let Some(kept) = last.inputs.get_mut(at) {
+                    *kept = letting_go;
+                }
+            }
+            Err(at) => last.inputs.insert(at, letting_go),
+        }
+        // A packet may carry the records up to its `tick` and the delay; the holder's last
+        // packet said its input was final through `final_tick`, so the word says it stood
+        // where that reaches. Nothing of a left seat's `tick` is read but this bound.
+        last.tick = last
+            .tick
+            .max(let_go.saturating_sub(1 + u64::from(self.settings.input_delay_ticks)));
+        self.take_packet(seat, last)?;
         let link = self
             .links
             .get_mut(seat)
             .ok_or_else(|| format!("seat {seat} is no seat of this session"))?;
-        if seat == self.seat {
-            return Err("this peer's own seat leaves with net.leave".into());
-        }
         link.left = true;
+        link.said_last = true;
         Ok(())
     }
 
@@ -1100,6 +1402,21 @@ impl Rollback {
                  {}, the tick it plays from",
                 CATCH_UP_TICKS_PER_FRAME,
                 self.tick().saturating_add(behind - plays_from)
+            ));
+        }
+        // A holder that a joined peer did not hear yet lets go until every one did: the
+        // others step its characters on the released record meanwhile, and its first real
+        // record comes to them within the window.
+        let unheard = self.unheard();
+        if !unheard.is_empty() {
+            let seats: Vec<String> = unheard.iter().map(ToString::to_string).collect();
+            return Err(format!(
+                "peer{} {} did not hear this holder of seat {} yet: its input is taken \
+                 again from the tick every joined peer said it saw (net.state's `rollback` \
+                 says who)",
+                if unheard.len() > 1 { "s" } else { "" },
+                seats.join(", "),
+                self.seat
             ));
         }
         self.sampled_through = Some(
@@ -1237,6 +1554,8 @@ impl Rollback {
                     "seat": seat,
                     "joined": link.joined,
                     "left": link.left,
+                    // Which holder of the seat this peer knows ([`PeerPacket::epoch`]).
+                    "epoch": link.epoch,
                     "entities": link.entities.iter().map(|id| id.0).collect::<Vec<u64>>(),
                     "known_tick": link.known_tick,
                     "acked_tick": link.acked_tick,
@@ -1244,6 +1563,7 @@ impl Rollback {
                     "frame": link.frame,
                     "seen": link.seen,
                     "heard": link.heard.is_some(),
+                    "heard_this": link.answered,
                     "held": link.held,
                     "paced": link.paced,
                     // Where it is taken to stand (`Rollback::stood`), how far behind this
@@ -1261,6 +1581,7 @@ impl Rollback {
         let pacing = self.pacing_for(tick.saturating_add(1));
         json!({
             "seat": self.seat,
+            "epoch": self.epoch,
             "peers": self.settings.peers,
             "input_delay_ticks": self.settings.input_delay_ticks,
             "pace_ticks": self.settings.pace_ticks,
@@ -1300,6 +1621,7 @@ impl Rollback {
                 "at_tick": beyond.at_tick,
             })),
             "records_beyond_window": self.stats.records_beyond_window,
+            "former_packets": self.stats.former_packets,
             // The rollback a late record asked for and that waits for the step that runs it.
             "asked": self.asked.map(|asked| json!({
                 "tick": asked.tick,
@@ -1437,6 +1759,9 @@ impl Rollback {
                 Ok(Stale::Yes) => {
                     self.stats.stale_packets = self.stats.stale_packets.saturating_add(1);
                 }
+                Ok(Stale::Former) => {
+                    self.stats.former_packets = self.stats.former_packets.saturating_add(1);
+                }
                 Ok(Stale::No) => {}
                 Err(_) => {
                     self.stats.bad_packets = self.stats.bad_packets.saturating_add(1);
@@ -1469,16 +1794,21 @@ impl Rollback {
         if !link.joined {
             return Err(format!("seat {peer} did not join, yet sent a packet"));
         }
+        // A packet of the seat's former holder: the seat was given again, and what the one
+        // before it sent is still under way (the relay forwards what it is given). It says
+        // the seat, and not the holder: nothing of it is taken, counted, or taken for the
+        // new one. The records of such a packet that came before the seat was given again
+        // were taken as a left peer's last ones are (the tick steps again on them, and the
+        // log says so), and the ticks the new holder replays to were stepped with them.
+        if packet.epoch != link.epoch || (link.left && link.said_last) {
+            return Ok(Stale::Former);
+        }
         // A packet of a tick a newer packet covered is stale: what it says of the sender
         // is older than what this peer holds. Its records are taken all the same: frames
         // that arrive out of order (a relay's jitter) make the older one carry ticks the
         // newer one does not repeat, and a tick stepped on a prediction of them is repaired
         // by the rollback it asks for, not left wrong.
-        let stale = if link.known_tick.is_some_and(|known| packet.tick <= known) {
-            Stale::Yes
-        } else {
-            Stale::No
-        };
+        let stale = link.known_tick.is_some_and(|known| packet.tick <= known);
         if packet.inputs.len() as u64 > MAX_INPUT_TICKS_PER_PACKET {
             return Err(format!(
                 "the packet carries {} ticks of input; at most {MAX_INPUT_TICKS_PER_PACKET}",
@@ -1723,7 +2053,7 @@ impl Rollback {
                 link.rate = i64::try_from(rate).unwrap_or(1000).min(1000);
             }
         }
-        if let Stale::No = stale {
+        if !stale {
             link.known_tick = Some(packet.tick);
             link.final_tick = Some(packet.final_tick);
             link.acked_tick = Some(packet.ack);
@@ -1743,24 +2073,26 @@ impl Rollback {
             link.paced = packet.paced;
             link.frame = Some(packet.frame);
         }
+        // The peer heard this holder: its packet says it saw this peer's clock at or past
+        // the one this peer had when it became the seat's holder.
+        if self.since_clock == 0 || packet.seen.is_some_and(|seen| seen >= self.since_clock) {
+            link.answered = true;
+        }
         if let Some(confirmed) = confirmed {
             // The newest packet's hash of a tick is the one that stands: a peer tells the
             // tick again after a rollback changed it. A stale packet's is older than one
             // that came, and fills a gap only.
             let hashes = &mut link.hashes;
-            match stale {
-                Stale::No => {
-                    hashes.insert(confirmed.tick, confirmed.hash);
-                }
-                Stale::Yes => {
-                    hashes.entry(confirmed.tick).or_insert(confirmed.hash);
-                }
+            if stale {
+                hashes.entry(confirmed.tick).or_insert(confirmed.hash);
+            } else {
+                hashes.insert(confirmed.tick, confirmed.hash);
             }
         }
         link.changes.retain(|kept, _| *kept > oldest);
         link.sampled_at.retain(|kept, _| *kept > oldest);
         link.hashes.retain(|kept, _| *kept >= hashes_from);
-        Ok(stale)
+        Ok(if stale { Stale::Yes } else { Stale::No })
     }
 
     /// A record came for `tick` when this peer stood at `at_tick`, the window past it, and it
@@ -1892,10 +2224,28 @@ impl Rollback {
     }
 
     /// Whether this peer gives input this frame: not while it is behind the present by more
-    /// than [`CATCH_UP_BEHIND_TICKS`], when it catches up first
-    /// ([`Rollback::queue_input`] refuses it there).
+    /// than [`CATCH_UP_BEHIND_TICKS`], when it catches up first ([`Rollback::queue_input`]
+    /// refuses it there); and not while a joined peer did not hear this holder yet
+    /// ([`Rollback::unheard`]): it lets go until then, so the others step its characters on
+    /// the released record, and its first real record is no older than the rollback window
+    /// when it comes.
     pub fn plays_now(&self) -> bool {
-        self.behind_present() <= self.plays_behind()
+        self.behind_present() <= self.plays_behind() && self.unheard().is_empty()
+    }
+
+    /// The joined peers that did not hear this holder yet: no packet of theirs said it saw
+    /// this peer's clock at or past the one it had when it became the seat's holder
+    /// ([`Link::answered`]). Until every one did, this holder plays no input
+    /// ([`Rollback::plays_now`], [`Rollback::queue_input`]): a peer that comes back on its
+    /// seat replays while the others step on, and a first record of its catch-up would come
+    /// to them beyond the window; letting go ([`Rollback::give_empty`]) says what they step.
+    pub fn unheard(&self) -> Vec<usize> {
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(seat, link)| *seat != self.seat && self.joined(*seat) && !link.answered)
+            .map(|(seat, _)| seat)
+            .collect()
     }
 
     /// How far behind the present this peer still gives its input
@@ -2448,6 +2798,7 @@ impl Rollback {
                 peer,
                 PeerPacket {
                     tick,
+                    epoch: self.epoch,
                     final_tick,
                     held,
                     paced,
@@ -3432,6 +3783,7 @@ mod tests {
     ) -> PeerPacket {
         PeerPacket {
             tick,
+            epoch: 1,
             final_tick,
             frame,
             clock: frame,
@@ -3945,6 +4297,7 @@ mod tests {
         };
         let packet = |tick, ack, inputs, confirmed| PeerPacket {
             tick,
+            epoch: 1,
             final_tick: tick,
             clock: 0,
             seen: None,
@@ -4020,6 +4373,7 @@ mod tests {
         }
         let packet = PeerPacket {
             tick: 1,
+            epoch: 1,
             final_tick: 1,
             clock: 0,
             seen: None,
@@ -4438,6 +4792,36 @@ mod tests {
             ('b', ticks_b, plays_b, t.walker),
             ('c', ticks_c, plays_c, t.cara),
         ] {
+            // A peer that steps without playing (a holder a joined peer did not hear yet)
+            // lets go: `give_empty` gives the released record of its newest one, and the
+            // reference steps the same. The frame of the reference is the tick it is at, plus
+            // one, and the record is for that tick and the delay.
+            if !plays && ticks > 0 {
+                let own: &Session = match which {
+                    'a' => &t.a,
+                    'b' => &t.b,
+                    _ => &t.c,
+                };
+                let at = own.rollback().unwrap().tick() + 1;
+                let newest = t
+                    .inputs
+                    .iter()
+                    .rev()
+                    .find(|(kept, who, _)| *who == which && *kept < at)
+                    .map(|(_, _, input)| input.clone());
+                let released = newest.map_or_else(
+                    || json!({"forward": 0, "right": 0}),
+                    |kept| {
+                        let mut kept = kept.clone();
+                        kept["forward"] = json!(0);
+                        kept["right"] = json!(0);
+                        kept["jump"] = json!(false);
+                        kept["run"] = json!(false);
+                        kept
+                    },
+                );
+                t.inputs.push((at, which, released));
+            }
             if !plays || ticks == 0 {
                 continue;
             }
@@ -5951,6 +6335,7 @@ mod tests {
             1,
             PeerPacket {
                 tick: tick - 1,
+                epoch: 1,
                 final_tick: tick - 1,
                 clock: p.a.rollback().unwrap().clock(),
                 seen: Some(p.a.rollback().unwrap().clock()),
@@ -5986,6 +6371,7 @@ mod tests {
             1,
             PeerPacket {
                 tick,
+                epoch: 1,
                 final_tick: tick,
                 clock: p.a.rollback().unwrap().clock(),
                 seen: Some(p.a.rollback().unwrap().clock()),
@@ -6056,6 +6442,7 @@ mod tests {
             1,
             PeerPacket {
                 tick: 1,
+                epoch: 1,
                 final_tick: 1,
                 clock: 0,
                 seen: Some(100),
@@ -6097,6 +6484,7 @@ mod tests {
     fn the_packet_round_trips_as_json() {
         let packet = PeerPacket {
             tick: 12,
+            epoch: 1,
             final_tick: 12,
             clock: 0,
             seen: Some(9),
@@ -6472,5 +6860,1002 @@ mod tests {
         fresh
             .rollback_catch_up(log, head)
             .expect("the log replays to the hash of the head");
+    }
+
+    /// What a relay says of a seat that leaves (the `last` of its `Left`): the seat's newest
+    /// packet, as it was, with the records of its newest packet to each receiver in the place
+    /// of its own (the records a seat sends are the same to every receiver; only the
+    /// acknowledged part differs, and where two say another record for one tick the later
+    /// sampled one counts, as [`Rollback::take_packet`] does). `None` when the seat said
+    /// nothing yet.
+    fn last_word(wire: &Wire, leaver: usize) -> Option<PeerPacket> {
+        let mut newest: Option<&PeerPacket> = None;
+        let mut records: BTreeMap<u64, (u64, Vec<EntityInput>)> = BTreeMap::new();
+        for (_, _, _, packet) in wire.iter().filter(|(_, from, _, _)| *from == leaver) {
+            if newest.is_none_or(|kept| packet.frame >= kept.frame) {
+                newest = Some(packet);
+            }
+            for changes in &packet.inputs {
+                let keep = records
+                    .get(&changes.tick)
+                    .is_none_or(|(frame, _)| packet.frame >= *frame);
+                if keep {
+                    records.insert(changes.tick, (packet.frame, changes.records.clone()));
+                }
+            }
+        }
+        let mut last = newest?.clone();
+        last.inputs = records
+            .into_iter()
+            .map(|(tick, (_, records))| TickInputs { tick, records })
+            .collect();
+        Some(last)
+    }
+
+    /// A peer leaves and its last frames reach the two survivors unevenly (one leg loses
+    /// a packet, the other does not): until 2026-12-28 each stepped on the last record it
+    /// happened to hold, and never heard it differed (a tick of a left peer is confirmed
+    /// without asking it, and a packet tells one hash). With the seat's last word, the same
+    /// for everybody, the survivors end on one hash and keep one log; a peer that comes
+    /// back on the seat replays that log and stays on it.
+    #[test]
+    fn the_survivors_of_a_peer_whose_last_frames_reach_them_unevenly_end_on_one_hash_with_its_last_word()
+     {
+        let settings = again_settings();
+        let mut t = three_in(three_characters(), settings, true);
+        let mut wire: Wire = Vec::new();
+        let mut frame = 0_u64;
+        let record = |who: char, at: u64| match who {
+            'a' => Some(records(at).0),
+            'b' => records(at).1,
+            'c' => Some(record_c(at)),
+            _ => panic!("no such peer"),
+        };
+        for _ in 1..=40 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, u64::MAX, &record);
+        }
+        let show = |inputs: &[EntityInput]| {
+            inputs
+                .iter()
+                .map(|kept| {
+                    let all = serde_json::to_value(&kept.input).unwrap_or(Value::Null);
+                    (
+                        kept.entity.0,
+                        all["forward"].clone(),
+                        all["right"].clone(),
+                        all["jump"].clone(),
+                        all["run"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        // The leaver's last word, as the relay makes it.
+        let last = last_word(&wire, 2).expect("the leaver said something");
+        // What the leaver's frames under way would tell each survivor (delivered in the
+        // frames to come): the test's case stands only if that is uneven, as a lossy link
+        // tells, and differs from the word for at least one. `Left` comes first, with the
+        // last word.
+        let told = |to: usize| -> BTreeMap<u64, Vec<EntityInput>> {
+            wire.iter()
+                .filter(|(_, from, seat, _)| *from == 2 && *seat == to)
+                .flat_map(|(.., packet)| packet.inputs.iter())
+                .map(|changes| (changes.tick, changes.records.clone()))
+                .collect()
+        };
+        let (told_a, told_b) = (told(0), told(1));
+        let word: BTreeMap<u64, Vec<EntityInput>> = last
+            .inputs
+            .iter()
+            .map(|changes| (changes.tick, changes.records.clone()))
+            .collect();
+        assert_ne!(
+            told_a, told_b,
+            "the link told the survivors evenly; a weaker case"
+        );
+        assert!(
+            told_a != word || told_b != word,
+            "the frames under way say what the word says; a weaker case"
+        );
+        goes_away(&mut t, &wire);
+        for _ in 41..=70 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
+        }
+        // Every frame due is delivered, and both read what came. Over a link that loses
+        // frames the two need not stand on the same tick (a lost packet makes one wait a
+        // frame, and the pace holds one tick behind as caught up): every tick both hold
+        // must have the same hash, and the logs must be the same.
+        deliver_wired(&mut t, &mut wire, frame + 10);
+        for own in [&mut t.a, &mut t.b] {
+            own.run("sim.step", &json!({"ticks": 0})).unwrap();
+        }
+        let ticks =
+            t.a.rollback()
+                .unwrap()
+                .tick()
+                .min(t.b.rollback().unwrap().tick());
+        let mut compared = 0_u64;
+        for at in 1..=ticks {
+            let (mine, theirs) = (
+                t.a.rollback().unwrap().hash_of_tick(at),
+                t.b.rollback().unwrap().hash_of_tick(at),
+            );
+            // A hash the cache forgot on one and keeps on the other is no parting: what
+            // both still hold must agree.
+            if let (Some(mine), Some(theirs)) = (mine, theirs) {
+                assert_eq!(
+                    mine,
+                    theirs,
+                    "tick {at}: the survivors part; a steps {:?}, b steps {:?}",
+                    show(&t.a.rollback().unwrap().inputs_for(at)),
+                    show(&t.b.rollback().unwrap().inputs_for(at)),
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared >= 30, "only {compared} ticks compared");
+        let log = |own: &Session| -> BTreeMap<u64, Vec<EntityInput>> {
+            own.rollback()
+                .unwrap()
+                .log_since(0)
+                .into_iter()
+                .map(|kept| (kept.tick, kept.records))
+                .collect()
+        };
+        let (log_a, log_b) = (log(&t.a), log(&t.b));
+        let logged = *log_a
+            .keys()
+            .max()
+            .unwrap_or(&0)
+            .min(log_b.keys().max().unwrap_or(&0));
+        for at in 1..=logged {
+            assert_eq!(
+                log_a.get(&at),
+                log_b.get(&at),
+                "tick {at}: the survivors log it differently"
+            );
+        }
+        assert!(t.a.rollback().unwrap().desync().is_none());
+        assert!(t.b.rollback().unwrap().desync().is_none());
+        // The seat is given again: the returning peer replays `a`'s log and stays on it.
+        let log = t.a.rollback().unwrap().log_since(0);
+        let mut back = Session::new(t.world.clone());
+        back.run("sim.start", &Value::Null).unwrap();
+        back.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        for seat in [0, 1] {
+            back.rollback_peer_joined(seat, None).unwrap();
+        }
+        let head = t.a.rollback().unwrap().confirmed().expect("a confirmed");
+        back.rollback_catch_up(log, head)
+            .expect("the log replays to the hash of the head");
+    }
+
+    /// The word at the longest lag the window allows: it comes to a survivor when that
+    /// stands `RESIM_BUDGET_TICKS - 1` ticks past the tick the seat lets go on, the last lag
+    /// at which the tick is still stepped again. Before `Left` such a tick cannot have been
+    /// confirmed (the seat's `final_tick` held it back), so the ring still holds it: the tick
+    /// steps again on the released record, the rollback is counted, and the survivor ends on
+    /// the hash of one that had the word at once. One tick later it is beyond the window, and
+    /// said so (`beyond_window`): the window's promise, kept to the tick.
+    #[test]
+    fn the_word_at_the_longest_lag_the_window_allows_still_lets_the_tick_step_again() {
+        for lag in [RESIM_BUDGET_TICKS - 1, RESIM_BUDGET_TICKS] {
+            let settings = again_settings();
+            let mut t = three(settings, true);
+            for _ in 1..=30 {
+                frame_three(&mut t, true);
+            }
+            let word = {
+                // The word as the relay makes it: `c`'s newest packet, with its records.
+                let at = t.c.rollback().unwrap().tick();
+                let records = (at.saturating_sub(3)..=at.saturating_add(2))
+                    .filter_map(|tick| {
+                        t.c.rollback()
+                            .unwrap()
+                            .log_since(tick)
+                            .into_iter()
+                            .find(|kept| kept.tick == tick)
+                            .map(|kept| TickInputs {
+                                tick,
+                                records: kept
+                                    .records
+                                    .iter()
+                                    .filter(|record| record.entity == t.cara)
+                                    .cloned()
+                                    .collect(),
+                            })
+                    })
+                    .filter(|kept| !kept.records.is_empty())
+                    .collect();
+                PeerPacket {
+                    tick: at,
+                    epoch: 1,
+                    final_tick: at + 2,
+                    frame: 100,
+                    clock: 100,
+                    seen: None,
+                    held: false,
+                    paced: false,
+                    waited: 0,
+                    ack: 0,
+                    inputs: records,
+                    confirmed: None,
+                }
+            };
+            let let_go = word.final_tick + 1;
+            // Both are told the seat left; `b` gets the word at once, `a` steps the released
+            // tick without it and `lag` ticks more: the word comes when `a` stands `lag` ticks
+            // past it (a relay's Left reaches the two on different legs).
+            t.b.rollback_peer_left_with(2, Some(word.clone())).unwrap();
+            t.a.rollback_peer_left(2).unwrap();
+            t.c_plays = false;
+            while t.a.rollback().unwrap().tick() < let_go {
+                stepped!(t, a, 1);
+                stepped!(t, b, 1);
+            }
+            let before = t.a.rollback().unwrap().hash_of_tick(let_go);
+            for _ in 1..=lag {
+                stepped!(t, a, 1);
+                stepped!(t, b, 1);
+            }
+            let rollbacks = counted(&t.a, "rollbacks");
+            assert_eq!(
+                t.a.rollback().unwrap().tick(),
+                let_go + lag,
+                "a stands `lag` ticks past the released tick"
+            );
+            t.a.rollback_peer_left_with(2, Some(word)).unwrap();
+            // The frame that reads the word asks for the rollback; the next step runs it.
+            stepped!(t, a, 0);
+            assert!(
+                before.is_some(),
+                "lag {lag}: the ring holds the released tick"
+            );
+            let late = counted(&t.a, "late_inputs");
+            let beyond = t.a.rollback().unwrap().beyond_window();
+            stepped!(t, a, 1);
+            let after = t.a.rollback().unwrap().hash_of_tick(let_go);
+            if lag < RESIM_BUDGET_TICKS {
+                assert!(
+                    counted(&t.a, "rollbacks") > rollbacks,
+                    "lag {lag}: the tick steps again: late {late} asked {:?}",
+                    t.a.rollback().unwrap().asked(),
+                );
+                assert!(
+                    late > 0,
+                    "lag {lag}: the released record was a late input: {}",
+                    t.a.rollback().unwrap().json()
+                );
+                assert_ne!(before, after, "lag {lag}: on the released record");
+                assert_eq!(
+                    after,
+                    t.b.rollback().unwrap().hash_of_tick(let_go),
+                    "lag {lag}: as `b` did"
+                );
+                assert!(beyond.is_none(), "lag {lag}: {beyond:?}");
+            } else {
+                assert!(
+                    beyond.is_some(),
+                    "lag {lag}: the tick is beyond the window, and said so"
+                );
+            }
+        }
+    }
+
+    /// The word says nothing after the tick the seat lets go on: a record of it above that
+    /// tick (which would set the character going again) is dropped. The holder's last
+    /// packet can carry one, for the ticks to come (its own input delay), and those count
+    /// no more once the seat is gone.
+    #[test]
+    fn a_record_of_the_word_above_the_tick_the_seat_lets_go_on_is_dropped() {
+        let mut p = peers(settings(2));
+        for _ in 1..=20 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 1, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        let stood_before = stands(&p.a, p.walker);
+        let at = p.b.rollback().unwrap().tick();
+        // The word with a record for the tick after the let-go one: a stride, not released.
+        let word = said(
+            at,
+            at + 2,
+            100,
+            false,
+            vec![TickInputs {
+                tick: at + 4,
+                records: vec![EntityInput {
+                    entity: p.walker,
+                    input: Input {
+                        forward: 1.0,
+                        yaw_deg: 137.0,
+                        ..Input::default()
+                    },
+                    look_follows: false,
+                }],
+            }],
+        );
+        p.a.rollback_peer_left_with(1, Some(word)).unwrap();
+        for _ in 1..=30 {
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let after = stands(&p.a, p.walker);
+        let (dx, dz) = (after[0] - stood_before[0], after[2] - stood_before[2]);
+        let moved = (dx * dx + dz * dz).sqrt();
+        assert!(moved < 1.0, "the character went on walking: {moved}");
+        let beyond = at + 4;
+        assert!(
+            p.a.rollback()
+                .unwrap()
+                .log_since(beyond)
+                .iter()
+                .all(|kept| kept
+                    .records
+                    .iter()
+                    .all(|record| record.entity != p.walker || record.input.forward == 0.0)),
+            "the record above the let-go tick was taken"
+        );
+    }
+
+    /// A player who looks at 137 degrees, changes nothing for a hundred ticks (every record
+    /// acknowledged, so the seat's last word carries none), and drops out: the character
+    /// still looks there, standing still, on both survivors, and they end on one hash. The
+    /// let-go record is the newest the link kept at or before the word's final tick, which
+    /// every survivor holds since the holder's packets acknowledged it; else what the
+    /// simulation stored at that tick. Until 2026-12-28 a character the word said nothing of
+    /// let go on `Input::default()`: yaw 0, and who dropped out turned to the north at once.
+    #[test]
+    fn a_player_who_changed_nothing_for_a_while_drops_out_and_still_looks_where_it_looked() {
+        let mut p = peers(settings(2));
+        // Ten ticks walking and looking at 137 degrees, then a hundred ticks standing, still
+        // looking there: the same record, so the host samples nothing new and all is
+        // acknowledged.
+        for _ in 1..=10 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 1, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        for _ in 11..=110 {
+            frame(
+                &mut p,
+                Some(json!({"forward": 1})),
+                Some(json!({"forward": 0, "yaw_deg": 137})),
+            )
+            .unwrap();
+        }
+        let looked = |own: &Session| {
+            own.live()
+                .and_then(|sim| sim.character_state(p.walker))
+                .map_or(0.0, |kept| kept.rotation_y_deg)
+        };
+        let stood = |own: &Session| stands(own, p.walker);
+        assert!((looked(&p.a) - 137.0).abs() < 0.5, "{}", looked(&p.a));
+        assert_eq!(looked(&p.b), looked(&p.a));
+        let stood_before = stood(&p.a);
+        // The word: the holder's newest packet, which carries nothing, since all was
+        // acknowledged (a player who changed nothing for a while).
+        let at = p.b.rollback().unwrap().tick();
+        let word = said(at, at + 2, 100, false, Vec::new());
+        p.a.rollback_peer_left_with(1, Some(word)).unwrap();
+        for _ in 1..=30 {
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        assert!(
+            (looked(&p.a) - 137.0).abs() < 0.5,
+            "the character turned: {}",
+            looked(&p.a)
+        );
+        assert_eq!(stood(&p.a), stood_before, "the character moved");
+        assert!(
+            p.a.rollback().unwrap().desync().is_none(),
+            "{}",
+            p.a.rollback().unwrap().json()
+        );
+        // The let-go record is in the log as a peer's record is: the yaw it kept.
+        let let_go = at + 2 + 1;
+        let record =
+            p.a.rollback()
+                .unwrap()
+                .log_since(let_go)
+                .into_iter()
+                .find(|kept| kept.tick == let_go)
+                .and_then(|kept| {
+                    kept.records
+                        .into_iter()
+                        .find(|record| record.entity == p.walker)
+                })
+                .expect("the let-go record is logged");
+        assert!(
+            (record.input.yaw_deg - 137.0).abs() < 0.5,
+            "the let-go record's yaw: {record:?}"
+        );
+        assert!(record.input.is_idle(), "{record:?}");
+    }
+
+    /// The let-go record is the same on two survivors that stand ten ticks apart. A player
+    /// whose records keep no look of their own (`look_follows`: where the character looks is
+    /// its facing when the tick steps) is silent for longer than the ring holds, so one
+    /// survivor's link still keeps its acknowledged record and the other's does not: the one
+    /// releases that record, the other what the simulation stored. Both must be the same
+    /// record, or the two part at the let-go tick: one hash for three hundred ticks, equal
+    /// logs, and the character stands still looking where it looked, on both.
+    #[test]
+    fn the_let_go_record_is_the_same_on_two_survivors_ten_ticks_apart() {
+        let settings = again_settings();
+        let mut t = three(settings, true);
+        // `c` walks twenty ticks with no look of its own, then stands still for forty with
+        // the same record, a released one, given again each frame: the host that gives the
+        // same record says nothing new, so every record is acknowledged and the ring (eight
+        // ticks) no longer holds the last one that changed.
+        let still = json!({"forward": 0, "right": 0});
+        for _ in 1..=40 {
+            let (ticks_c, _) = host_step(&t.c, t.c.rollback().unwrap().tick() + 1, u64::MAX);
+            let (ticks_a, plays_a) = host_step(&t.a, t.a.rollback().unwrap().tick() + 1, u64::MAX);
+            let (ticks_b, plays_b) = host_step(&t.b, t.b.rollback().unwrap().tick() + 1, u64::MAX);
+            t.c.run("sim.input", &with_entity(still.clone(), t.cara))
+                .unwrap();
+            t.inputs
+                .push((t.c.rollback().unwrap().tick() + 1, 'c', still.clone()));
+            for (which, ticks, plays) in [('a', ticks_a, plays_a), ('b', ticks_b, plays_b)] {
+                if !plays || ticks == 0 {
+                    continue;
+                }
+                let own: &mut Session = if which == 'a' { &mut t.a } else { &mut t.b };
+                let at = own.rollback().unwrap().tick() + 1;
+                let (given, id) = if which == 'a' {
+                    (Some(records(at).0), t.scout)
+                } else {
+                    (records(at).1, t.walker)
+                };
+                if let Some(given) = given {
+                    own.run("sim.input", &with_entity(given.clone(), id))
+                        .unwrap();
+                    t.inputs.push((at, which, given));
+                }
+            }
+            stepped!(t, a, ticks_a.min(1));
+            stepped!(t, b, ticks_b.min(1));
+            stepped!(t, c, ticks_c.min(1));
+        }
+        let cara = t.cara;
+        let looked = |own: &Session| {
+            own.live()
+                .and_then(|sim| sim.character_state(cara))
+                .map_or(0.0, |kept| kept.rotation_y_deg)
+        };
+        let (looked_a, looked_b) = (looked(&t.a), looked(&t.b));
+        assert!(
+            (looked_a - looked_b).abs() < 1e-9,
+            "the character looked the same way on both before the leave: {looked_a} {looked_b}"
+        );
+        // The leave with a word that carries nothing of the character (all was
+        // acknowledged), as a relay says it to both: the same word, on the same frame.
+        let word = {
+            let at = t.a.rollback().unwrap().tick();
+            said(at, at + 2, 100, false, Vec::new())
+        };
+        for s in [&mut t.a, &mut t.b] {
+            s.rollback_peer_left_with(2, Some(word.clone())).unwrap();
+        }
+        t.c_plays = false;
+        // What the reference steps from the let-go tick on: the character lets go, looking
+        // where it faces (the record keeps no look of its own), as the word says.
+        t.inputs.push((
+            word.final_tick + 1 - 2,
+            'c',
+            json!({"forward": 0, "right": 0}),
+        ));
+        // `a` is ten ahead of `b`: both step until each stands at 300, `b` catching up on
+        // the records it was given.
+        run_three_to(&mut t, 300);
+        for s in [&mut t.a, &mut t.b] {
+            assert_eq!(s.rollback().unwrap().tick(), 300, "both stand at 300");
+        }
+        let hash = hash_of(&mut reference_three(&t.inputs, 300, 2));
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b)] {
+            assert_eq!(hash_of(s), hash, "peer {who}: one hash, the reference's");
+        }
+        let (looked_a, looked_b) = (looked(&t.a), looked(&t.b));
+        assert!(
+            (looked_a - looked_b).abs() < 1e-9,
+            "the character looks the same way on both: {looked_a} {looked_b}"
+        );
+        // The let-go record, in both logs, the same one: `look_follows` and all.
+        let let_go = word.final_tick + 1;
+        let record = |own: &Session| -> Option<EntityInput> {
+            own.rollback()
+                .unwrap()
+                .log_since(let_go)
+                .into_iter()
+                .find(|kept| kept.tick == let_go)
+                .and_then(|kept| {
+                    kept.records
+                        .into_iter()
+                        .find(|record| record.entity == cara)
+                })
+        };
+        let (record_a, record_b) = (record(&t.a), record(&t.b));
+        assert!(
+            record_a.is_some() && record_b.is_some(),
+            "the let-go tick is logged on both"
+        );
+        assert_eq!(record_a, record_b, "the same let-go record on both");
+        let log_a = t.a.rollback().unwrap().log_since(0);
+        let log_b = t.b.rollback().unwrap().log_since(0);
+        assert_eq!(
+            log_a.len(),
+            log_b.len(),
+            "equal logs: {} {}",
+            log_a.len(),
+            log_b.len()
+        );
+        for (kept_a, kept_b) in log_a.iter().zip(log_b.iter()) {
+            assert_eq!(
+                (kept_a.tick, kept_a.records.len()),
+                (kept_b.tick, kept_b.records.len())
+            );
+        }
+    }
+
+    fn again_settings() -> RollbackSettings {
+        RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        }
+    }
+
+    /// The peer of seat 2 comes back on the seat it left, as a relay seats it again: a fresh
+    /// session at tick 0 replays `a`'s log to `a`'s confirmed tick (the head), told by its
+    /// welcome that it is the seat's `epoch`th holder; the others are told it joined again at
+    /// the head, with the epoch, and know its inputs through the head. The answer is the head.
+    fn comes_back(t: &mut Three, settings: RollbackSettings, epoch: u64) -> ConfirmedHash {
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        let mut c = Session::new(t.world.clone());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_peer_joined(1, None).unwrap();
+        c.rollback_catch_up(log, head)
+            .expect("the snapshot replays to its hash");
+        c.rollback_at_epoch(epoch);
+        assert_eq!(c.rollback().unwrap().epoch(), epoch);
+        for other in [&mut t.a, &mut t.b] {
+            other
+                .rollback_peer_joined(2, Some(vec![t.cara]))
+                .expect("the seat that left is given again to its holder");
+            other.rollback_peer_epoch(2, epoch).unwrap();
+            other.rollback_known_through(2, head.tick).unwrap();
+            let state = other.rollback().unwrap().json();
+            assert_eq!(state["links"][2]["epoch"], epoch, "{state}");
+            assert_eq!(state["links"][2]["joined"], true, "{state}");
+            assert_eq!(state["links"][2]["left"], false, "{state}");
+            assert_eq!(
+                state["links"][2]["acked_tick"],
+                Value::Null,
+                "the new holder's acknowledgement begins anew: {state}"
+            );
+        }
+        t.c = c;
+        t.c_plays = true;
+        head
+    }
+
+    /// The peer of seat 2 leaves, told as a host without a relay tells it: every frame was
+    /// delivered ([`frame_three`]'s links lose nothing), so there is no word to say.
+    fn goes_away_said(t: &mut Three) {
+        t.a.rollback_peer_left(2).unwrap();
+        t.b.rollback_peer_left(2).unwrap();
+        t.c_plays = false;
+    }
+
+    /// The peer of seat 2 leaves, as a relay tells it: the others hear its last word, the
+    /// same one ([`last_word`]), and it steps no more. The frames of it still on the wire
+    /// come as they come: a relay forwards them, and the engine refuses them as a left
+    /// seat's word beyond its last.
+    fn goes_away(t: &mut Three, wire: &Wire) {
+        let last = last_word(wire, 2);
+        t.a.rollback_peer_left_with(2, last.clone()).unwrap();
+        t.b.rollback_peer_left_with(2, last).unwrap();
+        t.c_plays = false;
+    }
+
+    fn all_three_on_one_hash(t: &mut Three, ticks: u64) {
+        let mut expected = reference_three(&t.inputs, ticks, 2);
+        let hash = hash_of(&mut expected);
+
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
+            assert_eq!(s.rollback().unwrap().tick(), ticks, "peer {who}");
+            assert_eq!(hash_of(s), hash, "peer {who}");
+            assert!(
+                s.rollback().unwrap().desync().is_none(),
+                "peer {who}: {:?}",
+                s.rollback().unwrap().desync()
+            );
+            assert!(
+                s.rollback().unwrap().beyond_window().is_none(),
+                "peer {who}: {:?}",
+                s.rollback().unwrap().beyond_window()
+            );
+            assert_eq!(
+                s.rollback().unwrap().confirmed_tick(),
+                Some(ticks),
+                "peer {who}"
+            );
+        }
+    }
+
+    /// A seat that left is given again to the same player, as a late joiner on a seat that
+    /// was used before: `c` plays thirty frames, leaves (told to the others, who go on
+    /// without it: its character keeps its record), and comes back on the head `a`
+    /// confirmed, as the seat's second holder. The three end on the hash of one session
+    /// that played the same records, 300 ticks after the start. Until 2026-12-28
+    /// `peer_joined` refused a seat that joined already, since `joined` stays true for ever
+    /// after a `Left`, and the design said the seat is not given again.
+    #[test]
+    fn a_seat_that_left_is_given_again_to_its_holder_as_a_late_joiner_and_all_end_on_one_hash() {
+        let settings = again_settings();
+        let mut t = three(settings, true);
+        for _ in 1..=30 {
+            frame_three(&mut t, true);
+        }
+        goes_away_said(&mut t);
+        run_three_to(&mut t, 60);
+        assert_eq!(counted(&t.a, "former_packets"), 0);
+        let head = comes_back(&mut t, settings, 2);
+        assert_eq!(
+            head.tick, 60,
+            "nobody else lags: the head is where `a` stands"
+        );
+        run_three_to(&mut t, 300);
+        all_three_on_one_hash(&mut t, 300);
+        assert_eq!(t.c.rollback().unwrap().epoch(), 2);
+    }
+
+    /// Twice: the holder leaves and comes back again, the seat's third holder.
+    #[test]
+    fn a_seat_is_given_again_twice_and_all_end_on_one_hash() {
+        let settings = again_settings();
+        let mut t = three(settings, true);
+        for _ in 1..=30 {
+            frame_three(&mut t, true);
+        }
+        goes_away_said(&mut t);
+        run_three_to(&mut t, 60);
+        comes_back(&mut t, settings, 2);
+        run_three_to(&mut t, 90);
+        goes_away_said(&mut t);
+        run_three_to(&mut t, 120);
+        comes_back(&mut t, settings, 3);
+        run_three_to(&mut t, 300);
+        all_three_on_one_hash(&mut t, 300);
+        assert_eq!(t.c.rollback().unwrap().epoch(), 3);
+    }
+
+    /// A packet of the seat's former holder that comes once the seat was given again says
+    /// the seat and not the holder: nothing of it is taken, and it is counted
+    /// (`former_packets`). The same packet of the new holder is taken. Until 2026-12-28 the
+    /// two were not told apart, and a last packet under way could give the new holder's
+    /// character the former one's record (or put an older sample back over a newer one).
+    #[test]
+    fn a_packet_of_a_former_holder_under_way_is_refused_and_counted_and_one_of_the_new_holder_is_taken()
+     {
+        let settings = again_settings();
+        let mut t = three(settings, true);
+        for _ in 1..=30 {
+            frame_three(&mut t, true);
+        }
+        goes_away_said(&mut t);
+        run_three_to(&mut t, 60);
+        comes_back(&mut t, settings, 2);
+        // The others go on a frame; the former holder's last packet would have come now.
+        run_three_to(&mut t, 62);
+        // What the last settle brought is read first, as a frame would.
+        stepped!(t, a, 0);
+        let at = t.a.rollback().unwrap().tick();
+        let packet = |epoch: u64| PeerPacket {
+            tick: at,
+            epoch,
+            final_tick: at,
+            clock: 0,
+            seen: None,
+            held: false,
+            paced: false,
+            frame: 500,
+            waited: 0,
+            ack: 0,
+            inputs: vec![TickInputs {
+                tick: at + 3,
+                records: vec![EntityInput {
+                    entity: t.cara,
+                    input: gamecraft_sim::Input {
+                        forward: 1.0,
+                        ..gamecraft_sim::Input::default()
+                    },
+                    look_follows: false,
+                }],
+            }],
+            confirmed: None,
+        };
+        let before = counted(&t.a, "former_packets");
+        let received = counted(&t.a, "packets_received");
+        let late = counted(&t.a, "late_inputs");
+        t.a.rollback_deliver(2, packet(1));
+        t.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert_eq!(counted(&t.a, "former_packets"), before + 1);
+        assert_eq!(counted(&t.a, "packets_received"), received + 1);
+        assert_eq!(
+            counted(&t.a, "late_inputs"),
+            late,
+            "nothing of it was taken"
+        );
+        assert_eq!(
+            counted(&t.a, "bad_packets"),
+            0,
+            "it was a packet, of another holder"
+        );
+        assert!(
+            t.a.rollback()
+                .unwrap()
+                .inputs_for(at + 3)
+                .iter()
+                .all(|kept| kept.entity != t.cara),
+            "the former holder's record is not the new one's"
+        );
+        // The same packet of the seat's second holder is the new holder's: taken.
+        t.a.rollback_deliver(2, packet(2));
+        t.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert_eq!(counted(&t.a, "former_packets"), before + 1);
+        assert!(
+            t.a.rollback()
+                .unwrap()
+                .inputs_for(at + 3)
+                .iter()
+                .any(|kept| kept.entity == t.cara),
+            "the new holder's record is taken"
+        );
+    }
+
+    /// What the former holder sent for ticks above the head the new holder replayed to
+    /// counts no more: the new holder steps those ticks on the record its replay stored at
+    /// the head, so the others step them again without the former holder's records. Here
+    /// `b`'s last packets are under way when it leaves, and come after the `Left` as a left
+    /// peer's last packets do (`a` steps the ticks again on them, and the log says so); the
+    /// head the returning peer replays to is 30, below the ticks `a` stepped with them, so
+    /// `a` asks a rollback to 31 and steps 31 to 33 on the record stored at 30, as `b`
+    /// does. Until 2026-12-28 the former holder's records above the head stayed, and the
+    /// two peers stepped those ticks on another record.
+    #[test]
+    fn the_former_holder_s_records_above_the_head_count_no_more_and_the_ticks_step_again_as_the_returning_peer_did()
+     {
+        let settings = settings(2);
+        let mut p = peers(settings);
+        // `b`'s packets from frame 28 on are under way: the test holds them. Its record
+        // changes each of those frames, so each is a record of a tick to come.
+        let mut under_way: Vec<PeerPacket> = Vec::new();
+        for at in 1..=30 {
+            let a = records(at).0;
+            let b = if at >= 28 {
+                Some(json!({"forward": 1.0, "right": 0.1 * at as f64}))
+            } else {
+                records(at).1
+            };
+            p.a.run("sim.input", &with_entity(a, p.scout)).unwrap();
+            if let Some(b) = b {
+                p.b.run("sim.input", &with_entity(b, p.walker)).unwrap();
+            }
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+            to_b(&mut p);
+            p.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+            let out = p.b.rollback_take_outbox();
+            if at >= 28 {
+                under_way.extend(out.into_iter().map(|(_, packet)| packet));
+            } else {
+                for (_, packet) in out {
+                    p.a.rollback_deliver(1, packet);
+                }
+            }
+        }
+        assert_eq!(under_way.len(), 3, "three packets under way");
+        // `b` leaves at 30: `a` is told, and goes on alone.
+        // `b`'s packets held from frame 28 make `a` wait for it by the pace for a frame, so
+        // `a` stands at 29 or 30; `b` sampled at frames 28 to 30 for the ticks 31 to 33.
+        let stood = p.a.rollback().unwrap().tick();
+        assert!(stood >= 29, "a stands at {stood}");
+        p.a.rollback_peer_left(1).unwrap();
+        for at in stood + 1..=stood + 3 {
+            let (a, _) = records(at);
+            p.a.run("sim.input", &with_entity(a, p.scout)).unwrap();
+            p.a.run("sim.step", &json!({"ticks": 1})).unwrap();
+            let _ = p.a.rollback_take_outbox();
+        }
+        assert_eq!(p.a.rollback().unwrap().tick(), stood + 3);
+        // `b`'s last packets come: the ticks 31 and 32 are within the window and stepped
+        // again on `b`'s records (as a left peer's last packets are), 33 gets `b`'s sample
+        // for it.
+        for packet in under_way {
+            p.a.rollback_deliver(1, packet);
+        }
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        // (The ask ran in that step: a frame of no tick steps the ticks a waiting ask is for.)
+        assert_eq!(
+            counted(&p.a, "rollbacks"),
+            1,
+            "{}",
+            p.a.rollback().unwrap().json()
+        );
+        assert!(
+            p.a.rollback().unwrap().json()["last_rollback"]["to_tick"]
+                .as_u64()
+                .is_some_and(|to| to <= 31),
+            "a steps the ticks again on the former holder's records: {}",
+            p.a.rollback().unwrap().json()
+        );
+        // The head the returning peer replays to is 30, where `a`'s confirmed tick stood
+        // when the relay asked (the link's delay keeps it behind `a`'s tick).
+        let head = ConfirmedHash {
+            tick: 30,
+            hash: p
+                .a
+                .rollback()
+                .unwrap()
+                .hash_of_tick(30)
+                .expect("the hash of 30 is kept"),
+        };
+        let log = p.a.rollback().unwrap().log_since(0);
+        let mut b = Session::new(two_characters());
+        b.run("sim.start", &Value::Null).unwrap();
+        b.join_rollback(settings, 1, None).unwrap();
+        b.rollback_peer_joined(0, None).unwrap();
+        b.rollback_catch_up(
+            log.into_iter().filter(|kept| kept.tick <= 30).collect(),
+            head,
+        )
+        .expect("the log replays to the hash of the head");
+        b.rollback_at_epoch(2);
+        // The returning peer is the peer of seat 1 now: the one before is gone.
+        p.b = b;
+        p.a.rollback_peer_joined(1, None)
+            .expect("the seat that left is given again to its holder");
+        p.a.rollback_peer_epoch(1, 2).unwrap();
+        p.a.rollback_known_through(1, 30).unwrap();
+        let asked = p.a.rollback().unwrap().asked();
+        assert_eq!(
+            asked,
+            Some(Asked { tick: 31, peer: 1 }),
+            "the ticks above the head step again without the former holder's records"
+        );
+        // `a` runs the rollback, and `b` steps 31 to 33 on the record stored at 30, with
+        // `a`'s records of those ticks as they come.
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        assert!(p.a.rollback().unwrap().asked().is_none());
+        for _ in 31..=stood + 4 {
+            for (_, packet) in p.a.rollback_take_outbox() {
+                p.b.rollback_deliver(0, packet);
+            }
+            p.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+            for (_, packet) in p.b.rollback_take_outbox() {
+                p.a.rollback_deliver(1, packet);
+            }
+            p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        }
+        for tick in 31..=stood + 3 {
+            let mine = p.a.rollback().unwrap().hash_of_tick(tick);
+            let theirs = p.b.rollback().unwrap().hash_of_tick(tick);
+            assert_eq!(mine, theirs, "tick {tick}: the returning peer and `a`");
+            assert!(mine.is_some(), "tick {tick} is kept");
+        }
+        assert!(p.a.rollback().unwrap().desync().is_none());
+        assert!(p.b.rollback().unwrap().desync().is_none());
+    }
+
+    /// Over a link of three frames with loss: `c` plays forty frames, leaves, and comes back
+    /// while the others roll back on late records. Its last packets under way come after the
+    /// seat was given again, and are refused; the three end on the hash of a session alone
+    /// replaying `a`'s log.
+    #[test]
+    fn a_peer_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
+        let settings = again_settings();
+        let mut t = three_in(three_characters(), settings, true);
+        let mut wire: Wire = Vec::new();
+        let mut frame = 0_u64;
+        let record = |who: char, at: u64| match who {
+            'a' => Some(records(at).0),
+            'b' => records(at).1,
+            'c' => Some(record_c(at)),
+            _ => panic!("no such peer"),
+        };
+        for _ in 1..=40 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, u64::MAX, &record);
+        }
+        goes_away(&mut t, &wire);
+        for _ in 41..=43 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
+        }
+        let rollbacks = counted(&t.a, "rollbacks");
+        comes_back(&mut t, settings, 2);
+        const UNTIL: u64 = 150;
+        let mut former_at_rejoin = 0;
+        // Bounded: a session in which nobody reaches `UNTIL` is stuck, and the test says who
+        // waits for whom.
+        let mut reached = false;
+        for _ in 0..600 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, UNTIL, &record);
+            if former_at_rejoin == 0 && counted(&t.a, "former_packets") > 0 {
+                former_at_rejoin = frame;
+            }
+            if t.a.rollback().unwrap().tick() >= UNTIL && t.c.rollback().unwrap().tick() >= UNTIL {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "the peers did not reach tick {UNTIL}: a [{}] b [{}] c [{}]",
+            t.a.rollback().unwrap().json(),
+            t.b.rollback().unwrap().json(),
+            t.c.rollback().unwrap().json()
+        );
+        for _ in 0..12 {
+            frame += 1;
+            for which in ['a', 'b', 'c'] {
+                let mut own = match which {
+                    'a' => std::mem::replace(&mut t.a, Session::new(three_characters())),
+                    'b' => std::mem::replace(&mut t.b, Session::new(three_characters())),
+                    _ => std::mem::replace(&mut t.c, Session::new(three_characters())),
+                };
+                own.run("sim.step", &json!({"ticks": 0})).unwrap();
+                let from = own.rollback().unwrap().seat();
+                for (seat, packet) in own.rollback_take_outbox() {
+                    push_wired(&mut wire, frame, from, seat, packet);
+                }
+                match which {
+                    'a' => t.a = own,
+                    'b' => t.b = own,
+                    _ => t.c = own,
+                }
+            }
+            deliver_wired(&mut t, &mut wire, frame);
+        }
+        let ticks = t.a.rollback().unwrap().tick();
+        assert_eq!(t.b.rollback().unwrap().tick(), ticks);
+        assert_eq!(t.c.rollback().unwrap().tick(), ticks);
+        let log = t.a.rollback().unwrap().log_since(1);
+        let mut expected = reference_of_log_in(t.world.clone(), &log, ticks);
+        let hash = hash_of(&mut expected);
+
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
+            assert_eq!(hash_of(s), hash, "peer {who}");
+            assert!(s.rollback().unwrap().desync().is_none(), "peer {who}");
+            assert!(
+                s.rollback().unwrap().beyond_window().is_none(),
+                "peer {who}"
+            );
+        }
+        assert!(
+            counted(&t.a, "rollbacks") > rollbacks,
+            "the others rolled back after the seat was given again"
+        );
+        assert!(
+            counted(&t.a, "former_packets") >= 1,
+            "the former holder's last packets under way came after the seat was given again: {}",
+            t.a.rollback().unwrap().json()
+        );
+        assert!(former_at_rejoin > 0);
     }
 }

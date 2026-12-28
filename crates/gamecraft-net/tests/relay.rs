@@ -106,10 +106,11 @@ impl End {
 
 impl End {
     fn connect(relay: &Relay, world: &World, seat: u8, own: &str, seed: u64) -> End {
-        End::connect_in(relay, world, seat, own, seed, settings())
+        End::connect_in(relay, world, seat, own, seed, settings(), 0)
     }
 
-    /// [`End::connect`] in a session of `settings` (`peers`), for one of more than three.
+    /// [`End::connect`] in a session of `settings` (`peers`), for one of more than three,
+    /// with the token of the seat's holder when it comes back (0: a new peer).
     fn connect_in(
         relay: &Relay,
         world: &World,
@@ -117,6 +118,7 @@ impl End {
         own: &str,
         seed: u64,
         settings: RollbackSettings,
+        token: u64,
     ) -> End {
         let own = entity(world, own);
         let mut session = playing(world);
@@ -135,6 +137,7 @@ impl End {
             &format!("peer{seat}"),
             world,
             seed,
+            token,
         )
         .unwrap();
         End {
@@ -171,12 +174,15 @@ impl End {
             let waiting = rollback
                 .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
             let catch_up = rollback.map_or(0, |rollback| rollback.catch_up_ticks());
+            let plays = rollback.is_some_and(|rollback| rollback.plays_now());
             let ticks = if waiting || at >= end_ticks() {
                 0
             } else {
                 1 + catch_up
             };
-            if ticks == 1 {
+            // A holder that a joined peer did not hear yet gives no input (it lets go): as
+            // a host that reads `plays_now` does.
+            if ticks == 1 && plays {
                 let input = json!({
                     "entity": self.own.0,
                     "forward": 1,
@@ -505,6 +511,7 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
                 input_delay_ticks: 2,
                 entities: None,
                 name: "rogue".into(),
+                token: 0,
             }
             .encode()
             .unwrap(),
@@ -654,6 +661,7 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
                 input_delay_ticks: 2,
                 entities: None,
                 name: "rogue".into(),
+                token: 0,
             }
             .encode()
             .unwrap(),
@@ -742,6 +750,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 input_delay_ticks: 2,
                 entities: Some(vec![ben]),
                 name: "rogue".into(),
+                token: 0,
             }
             .encode()
             .unwrap(),
@@ -754,6 +763,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
             seat: 0,
             packet: PeerPacket {
                 tick,
+                epoch: 1,
                 final_tick: tick,
                 clock: 0,
                 seen: Some(tick),
@@ -796,6 +806,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
             input_delay_ticks: 2,
             entities: Some(vec![ben]),
             name: "rogue".into(),
+            token: 0,
         }
         .encode()
         .unwrap(),
@@ -877,7 +888,7 @@ fn a_peer_whose_relay_is_a_server_is_told_so_and_ends() {
         .open_rollback(settings(), Some(vec![entity(&world, "ana")]))
         .unwrap();
     let mut peer =
-        PeerSession::connect(&serving.url(), settings(), 0, None, "ana", &world, 1).unwrap();
+        PeerSession::connect(&serving.url(), settings(), 0, None, "ana", &world, 1, 0).unwrap();
     let mut events = Vec::new();
     for now in 1..=gamecraft_net::HELLO_WAIT_TICKS + 2 {
         let _ = serving.before_tick(now, &mut session);
@@ -1008,8 +1019,8 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
     });
     // The session starts once both peers said hello, with its two other seats open.
     relay.start_wait(u64::MAX);
-    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four);
-    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
     let mut said = Vec::new();
     let mut relay_now = 0;
     let mut now = 0;
@@ -1087,7 +1098,7 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
         if let Some(started_at) = started_at
             && now == started_at + LATE_AFTER
         {
-            late = Some(End::connect_in(&relay, &world, 2, "cyd", 3, four));
+            late = Some(End::connect_in(&relay, &world, 2, "cyd", 3, four, 0));
         }
         // The originals leave once the late joiner caught up and played a while with them.
         if originals_left_at.is_none()
@@ -1103,7 +1114,7 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
         if let Some(left_at) = originals_left_at
             && now == left_at + 100
         {
-            fourth = Some(End::connect_in(&relay, &world, 3, "dee", 4, four));
+            fourth = Some(End::connect_in(&relay, &world, 3, "dee", 4, four, 0));
         }
         // A fourth that was refused counts no more: the relay closed its connection.
         if fourth
@@ -1225,7 +1236,21 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
     let mut said = Vec::new();
     let mut relay_now = 0;
     let mut now = 0;
-    for _ in 0..20 {
+    // Until the relay's welcome is read: the card comes over the socket once the relay took
+    // the connection, and on a loaded machine that takes more than twenty frames (bounded:
+    // the relay waits HELLO_WAIT_TICKS for a hello, and nothing goes on for 60 s in settle).
+    let mut rounds = 0;
+    while !a
+        .events
+        .iter()
+        .any(|event| matches!(event, PeerEvent::Welcomed { .. }))
+    {
+        rounds += 1;
+        assert!(
+            rounds < 2000,
+            "the first peer was not welcomed: {:#?}",
+            said
+        );
         now += 1;
         a.frame(now);
         settle(now, &mut relay_now, &mut relay, &mut [&mut a], &mut said);
@@ -1249,7 +1274,18 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
         a.events
     );
     let mut b = End::connect(&relay, &world, 1, "ben", 2);
-    for _ in 0..20 {
+    let mut rounds = 0;
+    while !b
+        .events
+        .iter()
+        .any(|event| matches!(event, PeerEvent::Welcomed { .. }))
+    {
+        rounds += 1;
+        assert!(
+            rounds < 2000,
+            "the second peer was not welcomed: {:#?}",
+            said
+        );
         now += 1;
         a.frame(now);
         b.frame(now);
@@ -1310,4 +1346,670 @@ fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_one
     }
     a.refused_nothing("a");
     b.refused_nothing("b");
+}
+
+/// A session at a relay, as the tests of a seat that is given again play it: the relay of
+/// `seats` seats with the faults of the first test, the ends by the order they came, and
+/// what the relay said. One [`Again::turn`] pumps the relay, frames every end that is there,
+/// and waits by counts until what was sent arrived.
+struct Again {
+    relay: Relay,
+    relay_now: u64,
+    now: u64,
+    said: Vec<String>,
+    world: World,
+}
+
+/// The settings of a session of two at the relay.
+fn two() -> RollbackSettings {
+    RollbackSettings {
+        peers: 2,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    }
+}
+
+impl Again {
+    fn new(world: World, seats: u8) -> Again {
+        let mut relay = Relay::bind("127.0.0.1:0", seats, &world).unwrap();
+        relay.faults(Profile {
+            latency_ticks: 2,
+            jitter_ticks: 1,
+            loss_per_mille: 50,
+            duplicate_per_mille: 10,
+        });
+        // The session starts once every end that is there said hello.
+        relay.start_wait(u64::MAX);
+        Again {
+            relay,
+            relay_now: 0,
+            now: 0,
+            said: Vec::new(),
+            world,
+        }
+    }
+
+    fn end(&self, seat: u8, own: &str, seed: u64, settings: RollbackSettings, token: u64) -> End {
+        End::connect_in(&self.relay, &self.world, seat, own, seed, settings, token)
+    }
+
+    /// One turn of the session over `ends`. The start is let go once every end waits for it.
+    fn turn(&mut self, ends: &mut [&mut End]) {
+        self.now += 1;
+        self.relay_now += 1;
+        for event in self.relay.pump(self.relay_now) {
+            self.said
+                .push(format!("now {}: {}", self.now, event.line()));
+        }
+        if !ends.is_empty() && ends.iter().all(|end| *end.peer.phase() == Phase::Waiting) {
+            self.relay.start_wait(0);
+        }
+        for end in ends.iter_mut() {
+            end.frame(self.now);
+        }
+        self.settled(ends);
+    }
+
+    /// Waits until what was sent arrived, by counts, as [`settle`] does, but says anew each
+    /// round which ends count: one the relay refused, superseded or let go (its phase says
+    /// so, or the relay has its seat absent) leaves the counts, since the relay forgot its
+    /// link. Bounded: ten seconds without progress, sixty in all.
+    fn settled(&mut self, ends: &mut [&mut End]) {
+        let whole = std::time::Instant::now();
+        let mut since = std::time::Instant::now();
+        let mut before = String::new();
+        loop {
+            assert!(
+                whole.elapsed() < std::time::Duration::from_secs(60),
+                "the frames kept coming for 60 s: {}",
+                self.relay.state_json()
+            );
+            self.relay_now += 1;
+            for event in self.relay.pump(self.relay_now) {
+                self.said
+                    .push(format!("now {}: {}", self.now, event.line()));
+            }
+            for end in ends.iter_mut() {
+                end.events
+                    .extend(end.peer.before_tick(self.now, &mut end.session));
+            }
+            let live = |end: &End| {
+                !matches!(end.peer.phase(), Phase::Refused(_))
+                    && self.relay.state_json()["peers"][usize::from(end.peer.seat())]["state"]
+                        != "absent"
+            };
+            let sent_to_relay: u64 = ends
+                .iter()
+                .filter(|end| live(end))
+                .map(|end| end.peer.counters().packets_sent)
+                .sum();
+            let read_by_relay = self.relay.counters().packets_received;
+            let sent_by_relay = self.relay.counters().packets_sent;
+            let read_by_peers: u64 = ends
+                .iter()
+                .filter(|end| live(end))
+                .map(|end| end.peer.counters().packets_received)
+                .sum();
+            if read_by_relay == sent_to_relay && read_by_peers == sent_by_relay {
+                break;
+            }
+            let seen = format!(
+                "{read_by_relay}/{sent_to_relay} {read_by_peers}/{sent_by_relay} {:?}",
+                ends.iter()
+                    .map(|end| (end.peer.seat(), end.peer.phase().name(), end.tick()))
+                    .collect::<Vec<_>>()
+            );
+            if seen != before {
+                before = seen;
+                since = std::time::Instant::now();
+            } else if since.elapsed() > std::time::Duration::from_secs(10) {
+                panic!("the frames did not arrive in 10 s without progress: {seen}");
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+
+    /// Turns until `done` (the turn's number and the ends), saying who waits for whom when
+    /// nobody steps for three thousand.
+    fn until(&mut self, ends: &mut [&mut End], mut done: impl FnMut(u64, &[&mut End]) -> bool) {
+        let mut progressed_at = 0;
+        let mut ticks_then: Vec<u64> = Vec::new();
+        loop {
+            self.turn(ends);
+            let ticks: Vec<u64> = ends.iter().map(|end| end.tick()).collect();
+            if ticks != ticks_then {
+                ticks_then = ticks;
+                progressed_at = self.now;
+            }
+            assert!(
+                self.now - progressed_at < 3000,
+                "nobody stepped for 3000 loops: {:?}; relay said: {said:#?}",
+                ends.iter()
+                    .map(|end| format!(
+                        "seat {} tick {} phase {:?} waiting {:?}",
+                        end.peer.seat(),
+                        end.tick(),
+                        end.peer.phase().name(),
+                        end.session
+                            .rollback()
+                            .map(|r| r.waiting_for(end.tick() + 1))
+                    ))
+                    .collect::<Vec<_>>(),
+                said = self.said
+            );
+            if done(self.now, ends) {
+                break;
+            }
+            assert!(
+                self.now < 20_000,
+                "the session did not end; relay said: {:#?}",
+                self.said
+            );
+        }
+    }
+
+    /// The hash of the last tick as each peer stepped it (`relay_dig` reads them so).
+    fn hash_at_end(end: &mut End, tick: u64) -> String {
+        let hash = end
+            .session
+            .rollback()
+            .and_then(|rollback| rollback.hash_of_tick(tick))
+            .expect("the hash of the last tick is kept");
+        format!("{hash:016x}")
+    }
+
+    /// The token is in nothing a host shows: no state of the relay or of a peer, no line the
+    /// relay said, no event a peer was told, no sentence of a refusal.
+    fn token_in_nothing(&self, ends: &[&mut End], token: u64) {
+        let token = token.to_string();
+        assert!(
+            !self.relay.state_json().to_string().contains(&token),
+            "the relay's state names the token: {}",
+            self.relay.state_json()
+        );
+        assert!(
+            !self.said.iter().any(|line| line.contains(&token)),
+            "the relay's lines name the token: {:#?}",
+            self.said
+        );
+        for end in ends {
+            let state = end.state();
+            assert!(
+                !state.to_string().contains(&token),
+                "a peer's state names the token: {state}"
+            );
+            let lines: Vec<String> = end.events.iter().map(|event| event.line()).collect();
+            assert!(
+                !lines.iter().any(|line| line.contains(&token)),
+                "a peer's events name the token: {lines:#?}"
+            );
+        }
+    }
+}
+
+/// The last tick the tests of a seat that is given again run to: the harness's end
+/// ([`end_ticks`]), which every peer holds at; the return comes about a hundred ticks after
+/// the start.
+fn again_end() -> u64 {
+    end_ticks()
+}
+
+/// A player comes back on the seat it left, with the token of its welcome: `b` leaves (or
+/// its line is cut without a word: the end is dropped, the relay sees the connection end),
+/// `a` goes on alone, and `b`'s player joins again at the same seat with the token. The relay
+/// seats it as a late joiner on the seat that was used before; both end on one hash. The
+fn comes_back(cut: bool) -> String {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 60)
+    });
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    assert_ne!(token, 0);
+    let left_at = again.now;
+    if cut {
+        drop(b);
+    } else {
+        b.peer.leave();
+    }
+    // The other goes on alone; the seat is the relay's to give again.
+    again.until(&mut [&mut a], |now, _| now == left_at + 40);
+    assert!(
+        again.relay.state_json()["peers"][1]["state"] == "absent",
+        "{}",
+        again.relay.state_json()
+    );
+    assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 1);
+    let mut b = again.end(1, "ben", 12, two(), token);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running()
+                && end.state()["confirmed_tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for (who, end) in [("a", &a), ("b", &b)] {
+        let state = end.state();
+        assert_eq!(state["phase"], "running", "{who}: {state}");
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["beyond_window"], Value::Null, "{who}: {state}");
+        assert_eq!(end.tick(), again_end(), "{who}");
+        end.refused_nothing(who);
+    }
+    assert_eq!(
+        Again::hash_at_end(&mut a, again_end()),
+        Again::hash_at_end(&mut b, again_end())
+    );
+    // The seat's second holder: the returning peer's packets say epoch 2, and `a` knows it.
+    assert_eq!(b.state()["epoch"], 2, "{}", b.state());
+    assert_eq!(a.state()["links"][1]["epoch"], 2, "{}", a.state());
+    assert!(
+        (90..=140).contains(&b.peer.start_tick()),
+        "the returning peer replayed to {}",
+        b.peer.start_tick()
+    );
+    assert!(
+        again
+            .said
+            .iter()
+            .any(|line| line.contains("Peer 1 joined late and stands at tick")),
+        "{:#?}",
+        again.said
+    );
+    let left = a
+        .events
+        .iter()
+        .rposition(|event| matches!(event, PeerEvent::Left { seat: 1 }))
+        .expect("a was told b left");
+    let joined = a
+        .events
+        .iter()
+        .rposition(|event| matches!(event, PeerEvent::Joined { seat: 1 }))
+        .expect("a was told b joined again");
+    assert!(
+        left < joined,
+        "told left, then joined again: {:?}",
+        a.events
+    );
+    assert!(
+        b.events.iter().any(|event| matches!(
+            event,
+            PeerEvent::Welcomed {
+                seat: 1,
+                late: true
+            }
+        )),
+        "{:?}",
+        b.events
+    );
+    assert_eq!(again.relay.stats().refused, 0, "{:#?}", again.said);
+    assert_eq!(again.relay.stats().superseded, 0);
+    assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 2);
+    again.token_in_nothing(&[&mut a, &mut b], token);
+    Again::hash_at_end(&mut a, again_end())
+}
+
+#[test]
+fn a_player_who_left_comes_back_on_its_seat_with_its_token_and_all_end_on_one_hash() {
+    comes_back(false);
+}
+
+#[test]
+fn a_player_whose_line_was_cut_without_a_word_comes_back_on_its_seat_and_all_end_on_one_hash() {
+    comes_back(true);
+}
+
+/// A holder that runs when it drops out comes back after two hundred ticks: its character
+/// stands still from the tick after its last word on every peer (who drops out while running
+/// no longer runs on for ever), nobody is told `beyond_window`, and all end on one hash with
+/// equal logs. Until 2026-12-28 the survivors stepped the character on its last record, and
+/// the one who came back said "every control let go" for the ticks it caught up in: that was
+/// news, and beyond the window.
+#[test]
+fn a_holder_that_runs_when_it_drops_out_comes_back_after_two_hundred_ticks_and_stands_still_from_its_word()
+ {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 100)
+    });
+    let ben = b.own;
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    b.peer.leave();
+    let left_at = again.now;
+    again.until(&mut [&mut a], |now, _| now == left_at + 40);
+    // The released tick: the last tick `a`'s log holds a record of the character, which is
+    // idle (the word ends with letting go), and after which it is never logged again. The
+    // character stands still from there: where it stood at the released tick is where it
+    // stands two hundred ticks on.
+    let released_at = {
+        let log = a.session.rollback().unwrap().log_since(0);
+        let (tick, record) = log
+            .iter()
+            .rev()
+            .find_map(|kept| {
+                kept.records
+                    .iter()
+                    .find(|record| record.entity == ben)
+                    .map(|record| (kept.tick, record.clone()))
+            })
+            .expect("the word is in the log");
+        assert!(
+            record.input.is_idle(),
+            "the last word ends with letting go: {record:?}"
+        );
+        tick
+    };
+    let stood = |end: &End| {
+        end.session
+            .live()
+            .and_then(|sim| sim.character_state(ben))
+            .expect("the character is simulated")
+            .position
+    };
+    again.until(&mut [&mut a], |now, _| now == left_at + 60);
+    let still = stood(&a);
+    again.until(&mut [&mut a], |now, _| now == left_at + 80);
+    assert_eq!(
+        stood(&a),
+        still,
+        "the character stands still on the survivor: {:?}",
+        a.state()["desync"]
+    );
+    let mut b = again.end(1, "ben", 31, two(), token);
+    // Two hundred ticks after it dropped out it is back and plays; the end is the harness's.
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running() && end.tick() >= (released_at + 200).min(end_ticks() - 10)
+        })
+    });
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.state()["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for (who, end) in [("a", &a), ("b", &b)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["beyond_window"], Value::Null, "{who}: {state}");
+        assert_eq!(end.tick(), again_end(), "{who}");
+        end.refused_nothing(who);
+    }
+    assert_eq!(
+        stood(&a),
+        stood(&b),
+        "the character stands where it stood on both"
+    );
+    let log_a = a.session.rollback().unwrap().log_since(0);
+    let log_b = b.session.rollback().unwrap().log_since(0);
+    assert_eq!(log_a, log_b, "the survivors keep one log");
+    assert!(
+        log_a.iter().any(|kept| kept.tick == released_at),
+        "the released tick is logged"
+    );
+    let hash = Again::hash_at_end(&mut a, again_end());
+    assert_eq!(hash, Again::hash_at_end(&mut b, again_end()), "b");
+}
+
+/// Twice: the player leaves and comes back, leaves and comes back again, the seat's third
+/// holder, and both end on one hash.
+#[test]
+fn a_player_comes_back_twice_on_its_seat_and_all_end_on_one_hash() {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 60)
+    });
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    let mut epochs = Vec::new();
+    for round in 0..2 {
+        b.peer.leave();
+        let left_at = again.now;
+        again.until(&mut [&mut a], |now, _| now == left_at + 30);
+        let mut back = again.end(1, "ben", 12 + round, two(), token);
+        again.until(&mut [&mut a, &mut back], |_, ends| {
+            ends.iter()
+                .all(|end| end.peer.running() && end.tick() >= 110 + 40 * round)
+        });
+        assert_eq!(back.state()["epoch"], json!(round + 2), "{}", back.state());
+        assert_eq!(a.state()["links"][1]["epoch"], json!(round + 2));
+        epochs.push(back.peer.start_tick());
+        b = back;
+    }
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter().all(|end| {
+            end.state()["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for end in [&mut a, &mut b] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{state}");
+        assert_eq!(end.tick(), again_end());
+        end.refused_nothing("peer");
+    }
+    assert_eq!(
+        Again::hash_at_end(&mut a, again_end()),
+        Again::hash_at_end(&mut b, again_end())
+    );
+    assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 3);
+    assert_eq!(again.relay.stats().refused, 0);
+    again.token_in_nothing(&[&mut a, &mut b], token);
+}
+
+/// Three peers over the lossy relay: `c` leaves at tick 100 and comes back at 140 while the
+/// others roll back on late records; its last packets under way come after the seat was
+/// given again and are refused. The three end on one hash.
+#[test]
+fn a_player_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
+    let world = walkers();
+    let mut again = Again::new(world, 3);
+    let mut a = again.end(0, "ana", 1, settings(), 0);
+    let mut b = again.end(1, "ben", 2, settings(), 0);
+    let mut c = again.end(2, "cyd", 3, settings(), 0);
+    again.until(&mut [&mut a, &mut b, &mut c], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 100)
+    });
+    let token = c.peer.token().expect("the welcome gave the seat's token");
+    c.peer.leave();
+    let rollbacks = a.state()["rollbacks"].as_u64().unwrap();
+    let left_at = again.now;
+    again.until(&mut [&mut a, &mut b], |now, _| now == left_at + 40);
+    // The survivors step the seat's last ticks on the seat's last word, the same for both:
+    // one hash, one log, whoever lost a frame of the seat on the way.
+    let head = a.state()["confirmed_tick"].as_u64().unwrap();
+    assert_eq!(
+        Again::hash_at_end(&mut a, head),
+        Again::hash_at_end(&mut b, head),
+        "the survivors part at the head {head} before the return"
+    );
+    assert_eq!(
+        a.session.rollback().unwrap().log_since(0),
+        b.session.rollback().unwrap().log_since(0),
+        "the survivors keep different logs before the return"
+    );
+    let mut c = again.end(2, "cyd", 13, settings(), token);
+    again.until(&mut [&mut a, &mut b, &mut c], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running()
+                && end.state()["confirmed_tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["beyond_window"], Value::Null, "{who}: {state}");
+        assert_eq!(end.tick(), again_end(), "{who}");
+        end.refused_nothing(who);
+    }
+    let hash = Again::hash_at_end(&mut a, again_end());
+    assert_eq!(hash, Again::hash_at_end(&mut b, again_end()), "b");
+    assert_eq!(hash, Again::hash_at_end(&mut c, again_end()), "c");
+    assert!(
+        a.state()["rollbacks"].as_u64().unwrap() > rollbacks,
+        "the others rolled back after the seat was given again: {}",
+        a.state()["rollbacks"]
+    );
+    again.token_in_nothing(&[&mut a, &mut b, &mut c], token);
+}
+
+/// A seat that was taken before is its holder's: a hello without the token, or with another,
+/// is refused with a sentence that says so; with the token the holder is seated. While the
+/// seat is held, another is refused as for a taken seat.
+#[test]
+fn a_hello_without_the_token_or_with_another_is_refused_the_seat_is_another_players() {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 60)
+    });
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    // While the seat is held, a hello with another token is refused as for a taken seat.
+    let mut stranger = again.end(1, "ben", 21, two(), token.wrapping_add(2));
+    again.until(&mut [&mut a, &mut b, &mut stranger], |_, ends| {
+        matches!(ends[2].peer.phase(), Phase::Refused(_))
+    });
+    let why = stranger.peer.ended().unwrap().to_string();
+    assert!(why.contains("seat 1 is taken, by `peer1`"), "{why}");
+    assert!(!why.contains(&token.to_string()));
+    b.peer.leave();
+    let left_at = again.now;
+    again.until(&mut [&mut a], |now, _| now == left_at + 20);
+    // Without the token, and with another: the seat is another player's.
+    for (who, wrong) in [("none", 0), ("another", token.wrapping_add(2))] {
+        let mut stranger = again.end(1, "ben", 22, two(), wrong);
+        again.until(&mut [&mut a, &mut stranger], |_, ends| {
+            matches!(ends[1].peer.phase(), Phase::Refused(_))
+        });
+        let why = stranger.peer.ended().unwrap().to_string();
+        assert!(
+            why.contains("seat 1 is another player's") && why.contains("token"),
+            "{who}: {why}"
+        );
+        assert!(
+            !why.contains(&token.to_string()),
+            "the sentence names no token: {why}"
+        );
+    }
+    assert_eq!(again.relay.stats().refused, 3, "{:#?}", again.said);
+    assert!(
+        again
+            .said
+            .iter()
+            .any(|line| line.contains("was refused: seat 1 is another player's")),
+        "{:#?}",
+        again.said
+    );
+    assert!(
+        !again
+            .said
+            .iter()
+            .any(|line| line.contains(&token.to_string()))
+    );
+    // With the token, the holder is seated and served.
+    let mut back = again.end(1, "ben", 23, two(), token);
+    again.until(&mut [&mut a, &mut back], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running()
+                && end.state()["confirmed_tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    assert_eq!(
+        Again::hash_at_end(&mut a, again_end()),
+        Again::hash_at_end(&mut back, again_end())
+    );
+    assert_eq!(back.state()["epoch"], 2);
+    assert_eq!(again.relay.stats().refused, 3);
+    again.token_in_nothing(&[&mut a, &mut back], token);
+}
+
+/// A seat the relay still holds (the old connection is not known dead) is taken again by its
+/// holder: the old connection is ended with a sentence, the others are told it left, and the
+/// frames on their way to the seat reach the new holder no more. The former holder's frames
+/// under way to the others count as a left peer's last ones do, and the new holder's packets
+/// are told from them by the epoch. Both end on one hash.
+#[test]
+fn a_seat_the_relay_still_holds_is_taken_again_by_its_holder() {
+    let world = walkers();
+    let mut again = Again::new(world, 2);
+    let mut a = again.end(0, "ana", 1, two(), 0);
+    let mut b = again.end(1, "ben", 2, two(), 0);
+    again.until(&mut [&mut a, &mut b], |_, ends| {
+        ends.iter()
+            .all(|end| end.peer.running() && end.tick() >= 60)
+    });
+    let token = b.peer.token().expect("the welcome gave the seat's token");
+    // `b`'s player opens a new connection with the token while the relay still holds the
+    // old one: it is ended, and the seat is given again.
+    let mut back = again.end(1, "ben", 24, two(), token);
+    again.until(&mut [&mut a, &mut b, &mut back], |_, ends| {
+        matches!(ends[1].peer.phase(), Phase::Refused(_))
+    });
+    let why = b.peer.ended().unwrap().to_string();
+    assert!(
+        why.contains("took the seat again") && !why.contains(&token.to_string()),
+        "{why}"
+    );
+    assert!(
+        again
+            .said
+            .iter()
+            .any(|line| line.contains("Peer 1's holder came back with the seat's token")),
+        "{:#?}",
+        again.said
+    );
+    assert_eq!(again.relay.stats().superseded, 1);
+    assert_eq!(again.relay.stats().refused, 0, "{:#?}", again.said);
+    assert!(
+        a.events
+            .iter()
+            .any(|event| matches!(event, PeerEvent::Left { seat: 1 }))
+    );
+    // The new holder plays; the old connection is closed and counts no more.
+    drop(b);
+    again.until(&mut [&mut a, &mut back], |_, ends| {
+        ends.iter().all(|end| {
+            end.peer.running()
+                && end.state()["confirmed_tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= again_end())
+        })
+    });
+    for (who, end) in [("a", &a), ("back", &back)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["phase"], "running", "{who}: {state}");
+        assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
+        assert_eq!(end.tick(), again_end(), "{who}");
+        end.refused_nothing(who);
+    }
+    assert_eq!(
+        Again::hash_at_end(&mut a, again_end()),
+        Again::hash_at_end(&mut back, again_end())
+    );
+    assert_eq!(back.state()["epoch"], 2);
+    assert_eq!(a.state()["links"][1]["epoch"], 2);
+    assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 2);
+    again.token_in_nothing(&[&mut a, &mut back], token);
 }

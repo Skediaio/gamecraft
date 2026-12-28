@@ -26,6 +26,20 @@
 //! them ([`Message::Ready`]) tells the others it joined ([`Message::Joined`]) and the joiner
 //! where to start ([`Message::Start`]).
 //!
+//! **A seat is its holder's.** The welcome gives the holder of a seat a token, as a server's
+//! sessions do (`session.rs`: a `u64`, never 0, drawn from the relay's seeded generator), and
+//! the relay keeps it for the seat for as long as it runs. A peer that left, cleanly or with a
+//! line that dropped, comes back on the seat it left with that token in its hello
+//! ([`Message::Hello::token`]): it is a late join on a seat that was used before, not a
+//! resumed connection, and what its character did meanwhile is what it does when its peer is
+//! gone. A hello without the token, or with another, is refused: the seat is another player's.
+//! A hello with the token while the relay still holds the seat's old connection ends that one
+//! and takes over ([`Relay::supersede`]). Each taking of a seat counts its **epoch**
+//! ([`Message::Welcome::epoch`], [`Message::Joined::epoch`]): the frames of the former holder
+//! can still be under way when the new one is told joined, and the peers tell them apart by it
+//! (`gamecraft_engine::rollback::PeerPacket::epoch`). The token is in no event, no state and
+//! no error of the relay: only the holder's connection ever sees it.
+//!
 //! Time is the tick the relay's host hands in ([`Relay::pump`]); there is no clock here.
 //! The forwarded packets may be delayed, lost and repeated on purpose
 //! ([`Relay::faults`]): a test of the rollback's oracles over real sockets.
@@ -38,6 +52,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_engine::rollback::EntityInput;
 use gamecraft_engine::rollback::{ConfirmedHash, PeerPacket, TickInputs};
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_engine::rollback::{MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS};
@@ -73,6 +89,9 @@ pub struct Other {
     pub seat: u8,
     /// The characters it plays, when it named them (`None`: the seat's character).
     pub entities: Option<Vec<EntityId>>,
+    /// Which holder of its seat it is ([`Message::Welcome::epoch`]).
+    #[serde(default = "first_holder")]
+    pub epoch: u64,
 }
 
 /// What travels between a peer and the relay: one JSON message per WebSocket frame.
@@ -98,29 +117,46 @@ pub enum Message {
         input_delay_ticks: u8,
         entities: Option<Vec<EntityId>>,
         name: String,
+        /// The token of the seat's holder, from the welcome it was given at: a peer that
+        /// comes back on the seat it left sends it; 0 for a peer that holds none.
+        #[serde(default)]
+        token: u64,
     },
     /// The relay's answer: the seat is this peer's, the others listed are present. `late`:
-    /// the session runs, and a snapshot is on its way.
+    /// the session runs, and a snapshot is on its way. `token` is the seat's, the holder's to
+    /// come back with; `epoch` counts the takings of the seat, this one included.
     Welcome {
         seat: u8,
         peers: u8,
         input_delay_ticks: u8,
         others: Vec<Other>,
         late: bool,
+        #[serde(default)]
+        token: u64,
+        #[serde(default = "first_holder")]
+        epoch: u64,
     },
     /// The relay refuses the connection, saying why; it is closed after this.
     Refused { reason: String },
     /// The session starts: step from `tick` (0, or the confirmed tick of a late join).
     Start { tick: u64 },
     /// A peer joined: it plays `entities` (or the seat's character) and stands at `tick`
-    /// (the head of its snapshot, for a late join: the others know its inputs through it).
+    /// (the head of its snapshot, for a late join: the others know its inputs through it),
+    /// as the seat's `epoch`th holder.
     Joined {
         seat: u8,
         entities: Option<Vec<EntityId>>,
         tick: u64,
+        #[serde(default = "first_holder")]
+        epoch: u64,
     },
-    /// A peer left.
-    Left { seat: u8 },
+    /// A peer left, and this is its last word: the records of its newest packet to each
+    /// receiver, the same for everybody, as one packet of the seat's holder (what it said
+    /// last: the tick it stepped to, the tick its input is final through, its frame). The
+    /// survivors step the same ticks on the same records, whoever of them lost a frame of
+    /// the seat on the way; `None` when the seat said nothing yet (it left before it
+    /// played). A frame of the seat still under way comes after this and is of no use.
+    Left { seat: u8, last: Option<PeerPacket> },
     /// A peer's packet, to the peer at `seat`.
     To { seat: u8, packet: PeerPacket },
     /// A peer's packet, from the peer at `seat` (what the relay makes of a [`Message::To`]).
@@ -141,6 +177,11 @@ pub enum Message {
     },
     /// The late peer replayed its snapshot and stands at `tick`.
     Ready { tick: u64 },
+}
+
+/// The epoch a message of an older build reads with: its seat's first holder.
+fn first_holder() -> u64 {
+    1
 }
 
 impl Message {
@@ -191,6 +232,9 @@ pub enum Event {
     Snapshot { from: u8, for_seat: u8 },
     /// A peer's connection ended.
     Left { seat: u8 },
+    /// The holder of `seat` said hello again with the seat's token while the relay still held
+    /// its connection: that one is ended, and the seat is the hello's.
+    Superseded { seat: u8 },
     /// A connection was refused, saying why; `None` for one that said no hello.
     Refused { seat: Option<u8>, reason: String },
 }
@@ -217,6 +261,12 @@ impl Event {
                 format!("Peer {from} is asked for the records peer {for_seat} replays")
             }
             Event::Left { seat } => format!("Peer {seat} left"),
+            Event::Superseded { seat } => {
+                format!(
+                    "Peer {seat}'s holder came back with the seat's token: the connection \
+                          before is ended, and the seat is given again"
+                )
+            }
             Event::Refused { seat: None, reason } => format!("A connection was refused: {reason}"),
             Event::Refused {
                 seat: Some(seat),
@@ -247,7 +297,23 @@ struct Hello {
     input_delay_ticks: u8,
     entities: Option<Vec<EntityId>>,
     name: String,
+    token: u64,
 }
+
+/// What the relay keeps of a seat once it was taken: the token of its holder, given at the
+/// first taking and the same at every return, and how many times the seat was taken (its
+/// epoch: the first holder is 1).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    token: u64,
+    takings: u64,
+}
+
+/// Why the connection of a seat's former holder is ended when the holder comes back.
+#[cfg(not(target_arch = "wasm32"))]
+const SUPERSEDED: &str = "the holder of this seat came back with the token of their welcome, \
+                          and took the seat again; this connection is ended";
 
 /// What the session is, as the first hello said it: the world is the relay's own
 /// ([`Relay`]'s `world`), said when it was bound.
@@ -294,6 +360,8 @@ pub struct RelayStats {
     pub refused: u64,
     /// The times a peer was asked for the records of a late join.
     pub snapshots_asked: u64,
+    /// The connections ended because the seat's holder said hello again with its token.
+    pub superseded: u64,
 }
 
 /// The relay, bound on a socket and pumped by its host's thread.
@@ -309,6 +377,17 @@ pub struct Relay {
     start_wait: u64,
     pending: Vec<Pending>,
     peers: BTreeMap<u8, Peer>,
+    /// The seats that were taken, with the token of each holder and how many times the seat
+    /// was taken: a seat that left stays its holder's.
+    held: BTreeMap<u8, Held>,
+    /// Of each seated peer, its newest packet to each receiver: what the relay says as the
+    /// seat's last word when the seat leaves ([`Message::Left`]). Bounded by what a packet
+    /// may carry; forgotten with the seat.
+    last_said: BTreeMap<u8, BTreeMap<u8, PeerPacket>>,
+    /// Draws the tokens of the seats ([`Relay::seed`]).
+    /// Where the tokens of the seats come from: the system's randomness unless a host gives
+    /// another ([`Relay::with_tokens`]); the seeded one is for tests only ([`Relay::seed`]).
+    tokens: crate::token::Tokens,
     session: Option<Card>,
     /// The tick of the host the session started at, once it did.
     started: Option<u64>,
@@ -364,6 +443,9 @@ impl Relay {
             start_wait: START_WAIT_TICKS,
             pending: Vec::new(),
             peers: BTreeMap::new(),
+            held: BTreeMap::new(),
+            last_said: BTreeMap::new(),
+            tokens: crate::token::Tokens::system(),
             session: None,
             started: None,
             first_hello: None,
@@ -388,6 +470,25 @@ impl Relay {
     /// there, when not every seat is taken ([`START_WAIT_TICKS`] by default).
     pub fn start_wait(&mut self, ticks: u64) {
         self.start_wait = ticks;
+    }
+
+    /// The tokens of the seats from the engine's seeded generator, from `seed`: for tests
+    /// only, which need the same tokens twice. A host gives [`crate::token::system_tokens`],
+    /// or gives nothing and gets it; the generator runs backwards, so a seed is no secret.
+    pub fn seed(&mut self, seed: u64) {
+        self.tokens = crate::token::Tokens::seeded_for_tests(seed);
+    }
+
+    /// Where the tokens of the seats come from: a `u64` that is never 0, one draw a token.
+    /// A host that gives nothing gets the system's randomness ([`crate::token`]).
+    pub fn with_tokens(&mut self, source: crate::token::TokenSource) {
+        self.tokens = crate::token::Tokens::from(source);
+    }
+
+    /// The token of `seat`'s holder, once the seat was taken: what its holder comes back
+    /// with. For a host's own use; it goes in no event, state or error.
+    pub fn token_of(&self, seat: u8) -> Option<u64> {
+        self.held.get(&seat).map(|held| held.token)
     }
 
     /// `ws://HOST:PORT/`: the address a peer joins.
@@ -468,12 +569,20 @@ impl Relay {
     pub fn state_json(&self) -> Value {
         let peers: Vec<Value> = (0..self.seats)
             .map(|seat| {
+                // How many times the seat was taken (0: never), and whose it stays: the
+                // token itself is said nowhere.
+                let held = self.held.get(&seat).map_or(json!(null), |held| {
+                    json!({
+                        "takings": held.takings,
+                    })
+                });
                 let Some(peer) = self.peers.get(&seat) else {
-                    return json!({"seat": seat, "state": "absent"});
+                    return json!({"seat": seat, "state": "absent", "held": held});
                 };
                 json!({
                     "seat": seat,
                     "state": if peer.joining { "joining" } else { "present" },
+                    "held": held,
                     "name": peer.name,
                     "entities": peer.entities,
                     "original": peer.original,
@@ -501,6 +610,7 @@ impl Relay {
             "bad_packets": self.stats.bad_packets,
             "refused": self.stats.refused,
             "snapshots_asked": self.stats.snapshots_asked,
+            "superseded": self.stats.superseded,
             "refusals": self.refused.iter().map(|(seat, reason)| json!({
                 "seat": seat,
                 "reason": reason,
@@ -545,6 +655,7 @@ impl Relay {
                         input_delay_ticks,
                         entities,
                         name,
+                        token,
                     }) => {
                         let checked = self.check_hello(
                             seat,
@@ -553,6 +664,7 @@ impl Relay {
                             fingerprint,
                             &engine,
                             &name,
+                            token,
                         );
                         checked.map(|()| Hello {
                             seat,
@@ -560,6 +672,7 @@ impl Relay {
                             input_delay_ticks,
                             entities,
                             name,
+                            token,
                         })
                     }
                     Ok(_) => {
@@ -600,6 +713,11 @@ impl Relay {
     }
 
     /// Whether a hello is one of this session, field by field; the error names what differs.
+    /// A seat that was taken before is its holder's: only a hello with the token of its
+    /// welcome is seated on it ([`Relay::supersede`] when the relay still holds the seat's
+    /// connection); another is refused, saying the seat is another player's. The token is in
+    /// no sentence.
+    #[allow(clippy::too_many_arguments)]
     fn check_hello(
         &self,
         seat: u8,
@@ -608,6 +726,7 @@ impl Relay {
         fingerprint: u64,
         engine: &str,
         name: &str,
+        token: u64,
     ) -> Result<(), String> {
         if peers != self.seats {
             return Err(format!(
@@ -653,16 +772,35 @@ impl Relay {
                 ));
             }
         }
-        if self.peers.contains_key(&seat) {
+        let held = self.held.get(&seat).copied();
+        let holder = held.is_some_and(|held| held.token == token);
+        if let Some(peer) = self.peers.get(&seat) {
+            // The seat is held. Its holder may come back on it, and then the connection
+            // before is ended ([`Relay::supersede`]); anybody else is refused as for a taken
+            // seat.
+            if !holder {
+                return Err(format!(
+                    "seat {seat} is taken, by `{}`; take a free seat",
+                    peer.name
+                ));
+            }
+        } else if let Some(held) = held
+            && held.token != token
+        {
             return Err(format!(
-                "seat {seat} is taken, by `{}`; take a free seat",
-                self.peers
-                    .get(&seat)
-                    .map(|peer| peer.name.clone())
-                    .unwrap_or_default()
+                "seat {seat} is another player's: it was taken before, and only its holder \
+                 comes back on it, with the token of their welcome (net.join {{url, seat, \
+                 peers, token}}); take a seat nobody had"
             ));
         }
-        if self.peers.values().any(|peer| peer.joining) {
+        // One late join at a time; the connection of the seat's former holder, about to be
+        // ended, is no joiner in the way.
+        let takeover = self.peers.contains_key(&seat);
+        if self
+            .peers
+            .iter()
+            .any(|(other, peer)| peer.joining && (*other != seat || !takeover))
+        {
             return Err(
                 "a peer is joining the session right now; try again in a moment".to_string(),
             );
@@ -677,7 +815,9 @@ impl Relay {
         Ok(())
     }
 
-    /// A hello was taken: the connection is the peer of its seat.
+    /// A hello was taken: the connection is the peer of its seat. A seat the relay still
+    /// held is given again to its holder: the connection before is ended
+    /// ([`Relay::supersede`]), and the seat counts one taking more.
     fn seat(&mut self, pending: Pending, hello: Hello, now: u64, events: &mut Vec<Event>) {
         let Hello {
             seat,
@@ -685,7 +825,25 @@ impl Relay {
             input_delay_ticks,
             entities,
             name,
+            token,
         } = hello;
+        if self.peers.contains_key(&seat) {
+            self.supersede(seat, events);
+        }
+        // The seat's token is drawn at its first taking and stays the holder's; each taking
+        // counts the epoch the peers tell the frames of the seat's holders apart by.
+        let epoch = match self.held.get_mut(&seat) {
+            Some(held) => {
+                held.takings = held.takings.saturating_add(1);
+                held.takings
+            }
+            None => {
+                let token = self.tokens.draw();
+                self.held.insert(seat, Held { token, takings: 1 });
+                1
+            }
+        };
+        let token = self.held.get(&seat).map_or(token, |held| held.token);
         if self.session.is_none() {
             self.session = Some(Card {
                 input_delay_ticks,
@@ -725,6 +883,7 @@ impl Relay {
             .map(|(seat, peer)| Other {
                 seat: *seat,
                 entities: peer.entities.clone(),
+                epoch: self.held.get(seat).map_or(1, |held| held.takings),
             })
             .collect();
         let mut link = pending.link;
@@ -734,6 +893,8 @@ impl Relay {
             input_delay_ticks,
             others,
             late: joining,
+            token,
+            epoch,
         };
         if link
             .send(now, welcome.encode().unwrap_or_default())
@@ -758,6 +919,7 @@ impl Relay {
                 bad_packets: 0,
             },
         );
+        self.last_said.insert(seat, BTreeMap::new());
         // The seats nobody holds are told to a late joiner after its welcome, as the start
         // tells them to the peers present then: a seat that was open from the start, or that
         // left since, is not one to wait for. Until 2026-12-28 a late joiner was told only who
@@ -769,7 +931,12 @@ impl Relay {
                 .filter(|absent| !self.peers.contains_key(absent))
                 .collect();
             for absent in absent {
-                let told = Message::Left { seat: absent }.encode().unwrap_or_default();
+                let told = Message::Left {
+                    seat: absent,
+                    last: None,
+                }
+                .encode()
+                .unwrap_or_default();
                 self.send_to(seat, told);
             }
         }
@@ -869,6 +1036,16 @@ impl Relay {
                     self.stats.undeliverable = self.stats.undeliverable.saturating_add(1);
                     return Taken::Ok;
                 }
+                // Kept as what the seat said last to `to`: the seat's last word when it
+                // leaves is the union of these, over the receivers.
+                if let Some(said) = self.last_said.get_mut(&seat) {
+                    match said.get(&to) {
+                        Some(kept) if kept.frame > packet.frame => {}
+                        _ => {
+                            said.insert(to, packet.clone());
+                        }
+                    }
+                }
                 let Ok(frame) = Message::From { seat, packet }.encode() else {
                     self.stats.undeliverable = self.stats.undeliverable.saturating_add(1);
                     return Taken::Ok;
@@ -904,6 +1081,7 @@ impl Relay {
                     seat,
                     entities,
                     tick,
+                    epoch: self.held.get(&seat).map_or(1, |held| held.takings),
                 }
                 .encode() else {
                     return Taken::Bad;
@@ -956,9 +1134,70 @@ impl Relay {
         }
     }
 
-    /// Tells every other peer that `seat` left (it did, or it was refused), and says so.
+    /// The holder of `seat` said hello again while the relay still held the seat's
+    /// connection: that one is ended with a sentence, the others are told the peer left with
+    /// its last word (as for a connection that ended), and the frames on their way to the
+    /// seat are dropped: the former holder's inbox is not the new holder's. The frames the
+    /// former holder sent are left on their way, and the survivors refuse them: the word
+    /// said it all.
+    fn supersede(&mut self, seat: u8, events: &mut Vec<Event>) {
+        let Some(mut peer) = self.peers.remove(&seat) else {
+            return;
+        };
+        self.stats.superseded = self.stats.superseded.saturating_add(1);
+        if let Some(loopback) = self.forward.get_mut(&seat) {
+            loopback.clear();
+        }
+        let told = Message::Refused {
+            reason: SUPERSEDED.to_string(),
+        }
+        .encode()
+        .unwrap_or_default();
+        let _ = peer.link.send(self.now, told);
+        peer.link.close_saying(Some((1008, SUPERSEDED.to_string())));
+        events.push(Event::Superseded { seat });
+        if !peer.joining {
+            self.tell_left(seat, events);
+        }
+        self.last_said.remove(&seat);
+    }
+
+    /// The seat's last word: its newest packet to each receiver, as one packet of its holder
+    /// (what it said last), with the records of them all in the place of its own: the
+    /// records a seat sends are the same to every receiver, only the acknowledged part
+    /// differs, and where two say another record for one tick the later sampled one counts
+    /// (`frame`), as a peer's `take_packet` does. `None` when the seat said nothing yet.
+    fn last_word(&self, seat: u8) -> Option<PeerPacket> {
+        let said = self.last_said.get(&seat)?;
+        let mut newest: Option<&PeerPacket> = None;
+        let mut records: BTreeMap<u64, (u64, Vec<EntityInput>)> = BTreeMap::new();
+        for packet in said.values() {
+            if newest.is_none_or(|kept| packet.frame >= kept.frame) {
+                newest = Some(packet);
+            }
+            for changes in &packet.inputs {
+                let keep = records
+                    .get(&changes.tick)
+                    .is_none_or(|(frame, _)| packet.frame >= *frame);
+                if keep {
+                    records.insert(changes.tick, (packet.frame, changes.records.clone()));
+                }
+            }
+        }
+        let mut last = newest?.clone();
+        last.inputs = records
+            .into_iter()
+            .map(|(tick, (_, records))| TickInputs { tick, records })
+            .collect();
+        last.confirmed = None;
+        Some(last)
+    }
+
+    /// Tells every other peer that `seat` left (it did, or it was refused), with its last
+    /// word, and says so.
     fn tell_left(&mut self, seat: u8, events: &mut Vec<Event>) {
-        let told = Message::Left { seat }.encode().unwrap_or_default();
+        let last = self.last_word(seat);
+        let told = Message::Left { seat, last }.encode().unwrap_or_default();
         let others: Vec<u8> = self.peers.keys().copied().collect();
         for other in others {
             self.send_to(other, told.clone());
@@ -974,6 +1213,7 @@ impl Relay {
                 self.tell_left(seat, events);
             }
         }
+        self.last_said.remove(&seat);
     }
 
     /// The frames the faults held, due by now, go on their sockets.
@@ -1023,7 +1263,12 @@ impl Relay {
             .filter(|seat| !self.peers.contains_key(seat))
             .collect();
         for absent in absent {
-            let told = Message::Left { seat: absent }.encode().unwrap_or_default();
+            let told = Message::Left {
+                seat: absent,
+                last: None,
+            }
+            .encode()
+            .unwrap_or_default();
             for seat in &seats {
                 self.send_to(*seat, told.clone());
             }
@@ -1034,6 +1279,7 @@ impl Relay {
                 seat: *seat,
                 entities,
                 tick: 0,
+                epoch: self.held.get(seat).map_or(1, |held| held.takings),
             }
             .encode()
             .unwrap_or_default();
@@ -1072,6 +1318,7 @@ mod tests {
             input_delay_ticks: 2,
             entities: Some(vec![EntityId(3)]),
             name: "window".into(),
+            token: 0,
         }
     }
 
@@ -1093,8 +1340,11 @@ mod tests {
                 others: vec![Other {
                     seat: 0,
                     entities: None,
+                    epoch: 1,
                 }],
                 late: false,
+                token: 7,
+                epoch: 1,
             },
             Message::Refused {
                 reason: "the world differs".into(),
@@ -1104,12 +1354,17 @@ mod tests {
                 seat: 2,
                 entities: Some(vec![EntityId(9)]),
                 tick: 120,
+                epoch: 2,
             },
-            Message::Left { seat: 1 },
+            Message::Left {
+                seat: 1,
+                last: None,
+            },
             Message::To {
                 seat: 0,
                 packet: PeerPacket {
                     tick: 3,
+                    epoch: 1,
                     final_tick: 3,
                     clock: 0,
                     seen: None,
@@ -1246,6 +1501,7 @@ mod tests {
                 crate::fingerprint(&other),
                 "gamecraft 0.1.0",
                 "stranger",
+                0,
             )
             .expect_err("another world");
         assert!(
@@ -1256,7 +1512,74 @@ mod tests {
         // The world's hello is one of the session.
         let fingerprint = crate::fingerprint(&world);
         relay
-            .check_hello(1, 3, 2, fingerprint, "gamecraft 0.1.0", "ana")
+            .check_hello(1, 3, 2, fingerprint, "gamecraft 0.1.0", "ana", 0)
             .expect("the world's peer");
+    }
+
+    /// Two relays give other tokens, and a relay's second seat's token does not follow from
+    /// its first by the engine's generator: a token is a draw from the system's randomness,
+    /// not a number of a seeded source (2026-12-28: until then every relay drew the same
+    /// first token, and the second followed from the first).
+    #[test]
+    fn two_relays_give_other_tokens_and_a_second_seat_s_follows_from_no_first() {
+        let world = World::new("relay-unit", 7);
+        let mut one = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        let mut two = Relay::bind("127.0.0.1:0", 3, &world).expect("another relay");
+        let first = one.tokens.draw();
+        let second = one.tokens.draw();
+        let other = two.tokens.draw();
+        assert_ne!(first, 0);
+        assert_ne!(first, second, "a relay's two seats");
+        assert_ne!(first, other, "two relays' first seats");
+        assert_ne!(second, other);
+        let mut rng = gamecraft_math::Rng::new(1);
+        let mut follows = false;
+        for _ in 0..1_000 {
+            if rng.next_u64() | 1 == second {
+                follows = true;
+            }
+        }
+        assert!(!follows, "the second seat's token is the generator's");
+        // A host that gives a source gets its tokens; the seeded one is for tests only.
+        let mut given = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        given.with_tokens(crate::token::seeded_tokens_for_tests(5));
+        let mut expected = gamecraft_math::Rng::new(5);
+        assert_eq!(given.tokens.draw(), expected.next_u64() | 1);
+    }
+
+    /// A seat is its holder's: the token of its welcome, and only that, seats a peer on it
+    /// again once it left; the token goes in no sentence. The token is drawn when the seat is
+    /// taken (`seat`, over a socket: `tests/relay.rs`, *a player who left comes back on its
+    /// seat with its token*); here `held` is what a first taking left.
+    #[test]
+    fn a_seat_that_was_taken_is_its_holder_s_by_the_token_of_its_welcome() {
+        let world = World::new("relay-unit", 7);
+        let fingerprint = crate::fingerprint(&world);
+        let mut relay = Relay::bind("127.0.0.1:0", 2, &world).expect("a relay");
+        relay.seed(9);
+        // The first taking: `check_hello` lets a hello without a token through.
+        relay
+            .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", 0)
+            .expect("the first taking needs no token");
+        let token = relay.tokens.draw();
+        relay.held.insert(1, Held { token, takings: 1 });
+        assert_ne!(token, 0);
+        assert!(!relay.state_json().to_string().contains(&token.to_string()));
+        // The seat left (its holder's connection is gone: `peers` holds it no more; a seat
+        // the relay still holds is `tests/relay.rs`' *taken again by its holder*): without
+        // the token, or with another, it is another player's.
+        for wrong in [0, token.wrapping_add(2)] {
+            let why = relay
+                .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "x", wrong)
+                .expect_err("not the holder");
+            assert!(
+                why.contains("another player's") && why.contains("token"),
+                "{why}"
+            );
+            assert!(!why.contains(&token.to_string()), "{why}");
+        }
+        relay
+            .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", token)
+            .expect("the holder comes back on the seat it left");
     }
 }

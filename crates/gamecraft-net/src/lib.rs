@@ -108,6 +108,7 @@ pub mod rollback;
 pub mod script;
 pub mod server;
 pub mod session;
+pub mod token;
 pub mod transport;
 pub mod view;
 pub mod wire;
