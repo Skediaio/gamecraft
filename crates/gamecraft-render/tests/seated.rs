@@ -316,7 +316,12 @@ const LOW_HIPS: Vec3 = Vec3::new(0.0, 0.35, 0.1);
 const LOW_ROOF_M: f32 = 1.35;
 
 fn fitted(wheel: bool, hips: Vec3, feet: Option<Vec3>) -> Motion {
-    seated(Seat::Fitted(SeatFit { wheel, hips, feet }))
+    seated(Seat::Fitted(SeatFit {
+        wheel,
+        hips,
+        feet,
+        lean: 0.0,
+    }))
 }
 
 /// The middle of the two hips' joints.
@@ -520,6 +525,7 @@ fn the_host_s_seat_is_made_from_what_the_world_says_of_it() {
             wheel: true,
             hips: Vec3::new(0.0, 0.35, 0.1),
             feet: Some(Vec3::new(0.0, 0.0, -0.4)),
+            lean: 0.0,
         })
     );
 }
@@ -677,6 +683,7 @@ fn the_palms_hold_the_points_of_the_seat() {
                 wheel: true,
                 hips: LOW_HIPS,
                 feet: None,
+                lean: 0.0,
             }),
             0.75,
             -0.3,
@@ -883,6 +890,7 @@ mod stills {
                     wheel: false,
                     hips: LOW_HIPS,
                     feet: None,
+                    lean: 0.0,
                 }),
             ),
             ("standing-gunner.png", false, Seat::Stand),
@@ -921,4 +929,338 @@ mod stills {
 fn origin(mats: &[Mat4], i: usize) -> Vec3 {
     mats.get(i)
         .map_or(Vec3::ZERO, |m| m.transform_point3(Vec3::ZERO))
+}
+
+/// The slump over the seated pose (`gamecraft_render::seated::Skeleton::slumps`;
+/// `docs/design/animation.md`, *Sitting*; since 2026-12-28): one that goes down in a seat
+/// stays in it. The torso folds, a driver's forward over its wheel and anybody else's to the
+/// side, the head drops by about what the simulation says of it
+/// (`gamecraft_sim::SLUMPED_HEAD_DROP_M`) and hangs, the hands fall, and the legs are the
+/// seated pose's. A share of 0 is the seated pose to the bit.
+#[test]
+fn a_body_that_slumps_in_its_seat_folds_over_its_wheel_or_to_the_side_and_its_hands_fall() {
+    let (sk, clips) = mannequin();
+    let drop = gamecraft_sim::SLUMPED_HEAD_DROP_M as f32;
+    for (seat, driver, lean) in [
+        (Seat::Wheel, true, 0.0),
+        (passenger(1.0), false, 1.0),
+        (passenger(-1.0), false, -1.0),
+    ] {
+        let m = seated(seat);
+        let mut sitting = sk.stance(&clips, &m);
+        assert!(sk.sits(&mut sitting, &m));
+        let mut slumped = sitting.clone();
+        assert!(sk.slumps(&mut slumped, &m, 1.0), "{seat:?}: it slumps");
+        finite(&sk, &slumped, "{seat:?}");
+        // The eye drops by the simulation's number, give or take: the fold is a fixed bend of
+        // the torso and the hang of the head, made to land near it, and the engine's mannequin
+        // is not every model.
+        let eye_sitting = joint_at(&sk, &sitting, "eyes");
+        let eye_slumped = joint_at(&sk, &slumped, "eyes");
+        near(
+            eye_sitting.y - eye_slumped.y,
+            drop,
+            0.06,
+            &format!("{seat:?}: how far the eye drops"),
+        );
+        // The chest goes down and, for a driver, forward over the wheel; to the side for
+        // anybody else.
+        let chest_sitting = joint_at(&sk, &sitting, "neck_01");
+        let chest_slumped = joint_at(&sk, &slumped, "neck_01");
+        assert!(
+            chest_slumped.y < chest_sitting.y - 0.1,
+            "{seat:?}: the chest goes down: {chest_sitting:?} then {chest_slumped:?}"
+        );
+        let sideways = chest_slumped.x - chest_sitting.x;
+        let forwards = chest_sitting.z - chest_slumped.z;
+        if driver {
+            assert!(
+                forwards > 0.15 && sideways.abs() < 0.05,
+                "{seat:?}: over the wheel: {forwards} forward, {} aside",
+                sideways.abs()
+            );
+        } else {
+            assert!(
+                sideways * lean > 0.1,
+                "{seat:?}: to the seat's side {lean}: {forwards} forward, {sideways} aside"
+            );
+        }
+        // The torso folds, it does not stretch: every bone keeps its length. The pelvis stays
+        // on the cushion.
+        let pelvis_sitting = joint_at(&sk, &sitting, "pelvis");
+        let pelvis_slumped = joint_at(&sk, &slumped, "pelvis");
+        near(
+            pelvis_slumped.y,
+            pelvis_sitting.y,
+            1.0e-5,
+            "{seat:?}: the pelvis stays on the cushion",
+        );
+        let spine = [
+            "pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "neck_01",
+        ];
+        for (above, below) in spine.iter().zip(&spine[1..]) {
+            let (above, below) = (*above, *below);
+            let before = (joint_at(&sk, &sitting, below) - joint_at(&sk, &sitting, above)).length();
+            let after = (joint_at(&sk, &slumped, below) - joint_at(&sk, &slumped, above)).length();
+            near(
+                before,
+                after,
+                1.0e-4,
+                &format!("{seat:?}: the bone {above}-{below}"),
+            );
+        }
+        // The head hangs further than the torso folds: its joint is under the neck's line.
+        let head_slumped = joint_at(&sk, &slumped, "head");
+        let neck_slumped = joint_at(&sk, &slumped, "neck_01");
+        let head_sitting = joint_at(&sk, &sitting, "head");
+        let neck_sitting = joint_at(&sk, &sitting, "neck_01");
+        let above = |head: Vec3, neck: Vec3| head.y - neck.y;
+        assert!(
+            above(head_slumped, neck_slumped) < above(head_sitting, neck_sitting) - 0.03,
+            "{seat:?}: the head hangs"
+        );
+        // The legs are the seated pose's, to the bit.
+        for name in ["thigh_l", "calf_l", "foot_l", "thigh_r", "calf_r", "foot_r"] {
+            assert_eq!(
+                joint_at(&sk, &slumped, name),
+                joint_at(&sk, &sitting, name),
+                "{seat:?}: the leg {name}"
+            );
+        }
+        // The hands fall: no higher than where they sat (a hand on a wheel or a thigh lets
+        // go), and hanging under the shoulder the fold carried, as far as the arm reaches
+        // from there (a body tipped sideways carries one shoulder up: its hand cannot reach
+        // the lap, and hangs over the chest instead). Never stretched: each arm's bones keep
+        // their length.
+        for side in ["l", "r"] {
+            let before = joint_at(&sk, &sitting, &format!("hand_{side}"));
+            let after = joint_at(&sk, &slumped, &format!("hand_{side}"));
+            let shoulder = joint_at(&sk, &slumped, &format!("upperarm_{side}"));
+            let arm = (joint_at(&sk, &slumped, &format!("hand_{side}")) - shoulder).length();
+            assert!(
+                after.y <= before.y + 1.0e-4
+                    && after.y < shoulder.y
+                    && (before.y - after.y >= 0.9 * gamecraft_render::seated::SLUMP_HAND_FALL_M
+                        || shoulder.y - after.y >= 0.8 * arm),
+                "{seat:?} {side}: the hand lets go and falls or hangs: {before:?} then \
+                 {after:?}, under the shoulder {shoulder:?} at an arm's {arm}",
+            );
+            // The arm's bones keep their lengths: the shoulder to the elbow the solver
+            // names, and that elbow to the wrist (the twist joints between are the file's).
+            for (upper, lower, what) in [
+                ("upperarm", "lowerarm", "the upper arm"),
+                ("lowerarm", "hand", "the forearm"),
+            ] {
+                let (a0, b0) = (
+                    joint_at(&sk, &sitting, &format!("{upper}_{side}")),
+                    joint_at(&sk, &sitting, &format!("{lower}_{side}")),
+                );
+                let (a1, b1) = (
+                    joint_at(&sk, &slumped, &format!("{upper}_{side}")),
+                    joint_at(&sk, &slumped, &format!("{lower}_{side}")),
+                );
+                near(
+                    (b1 - a1).length(),
+                    (b0 - a0).length(),
+                    1.0e-4,
+                    &format!("{seat:?} {side}: {what}'s length"),
+                );
+            }
+        }
+        // The crown is lower than the seated one by about the eye's drop (the crown is the
+        // back of the head: hanging forward, or towards a door, it comes down a little less
+        // than the eyes), and near the seat still: not ahead of its front nor behind it.
+        let top_sitting = sitting.head_top(&sk).unwrap();
+        let top_slumped = slumped.head_top(&sk).unwrap();
+        assert!(
+            top_slumped.y < top_sitting.y - drop + 0.08,
+            "{seat:?}: the crown comes down: {top_sitting:?} then {top_slumped:?}"
+        );
+        assert!(
+            // No further than the crown staying near the seat's middle line: a door's wall
+            // is a hand away on either side of a seat.
+            (top_slumped.x - top_sitting.x).abs() < 0.35 && top_slumped.z < top_sitting.z + 0.5,
+            "{seat:?}: the crown stays near the seat: {top_sitting:?} then {top_slumped:?}"
+        );
+        // The slump is all there at a share of 1; at 0 nothing changes, to the bit; between,
+        // the fold is by the share of its angle.
+        let mut none = sitting.clone();
+        assert!(!sk.slumps(&mut none, &m, 0.0), "{seat:?}: nothing at 0");
+        assert_eq!(
+            none.pose.locals, sitting.pose.locals,
+            "{seat:?}: to the bit"
+        );
+        let mut half = sitting.clone();
+        assert!(sk.slumps(&mut half, &m, 0.5), "{seat:?}: half");
+        let eye_half = joint_at(&sk, &half, "eyes");
+        // The fold is by the share of its angle, so the eye is between its two places and
+        // nearer the seated one (a cosine is not a line): a body getting up unfolds with an
+        // ease, not at a steady pace.
+        let (dropped, half_dropped) = (eye_sitting.y - eye_slumped.y, eye_sitting.y - eye_half.y);
+        assert!(
+            half_dropped > 0.2 * dropped && half_dropped < 0.5 * dropped,
+            "{seat:?}: at half the share the eye drops {half_dropped}, of {dropped}"
+        );
+        finite(&sk, &half, "{seat:?} half");
+    }
+}
+
+/// The slump keeps the body together (`Skeleton::slumps`): the pelvis stays where the seated
+/// pelvis is, within 2 cm, every joint stays within the seat's own width plus half an arm of
+/// the seat, and every bone keeps its bind length within a mm, for all bones, in the driver's
+/// slump, in anybody else's, and halfway the blend.
+#[test]
+fn a_body_that_slumps_keeps_its_pelvis_on_the_seat_and_every_bone_its_length() {
+    let (sk, clips) = mannequin();
+    let rig = &sk.rig;
+    for seat in [Seat::Wheel, Seat::Lap, passenger(1.0), passenger(-1.0)] {
+        let m = seated(seat);
+        let mut sitting = sk.stance(&clips, &m);
+        assert!(sk.sits(&mut sitting, &m));
+        let sitting_globals = rig.space(&sitting.pose.locals);
+        for share in [1.0, 0.5] {
+            let mut slumped = sitting.clone();
+            assert!(sk.slumps(&mut slumped, &m, share), "{seat:?} {share}");
+            let globals = rig.space(&slumped.pose.locals);
+            // The pelvis stays on the seat.
+            let pelvis = sk.node(sk.roles.hips).expect("a pelvis");
+            let before = sitting_globals[pelvis].transform_point3(Vec3::ZERO);
+            let after = globals[pelvis].transform_point3(Vec3::ZERO);
+            assert!(
+                (before - after).length() < 0.02,
+                "{seat:?} {share}: the pelvis moves: {before:?} then {after:?}"
+            );
+            // Every bone keeps its length.
+            let rest = rig.rest_space();
+            for node in 0..rig.parents.len() {
+                let Some(parent) = rig.parents[node] else {
+                    continue;
+                };
+                let bind = (rest[node].transform_point3(Vec3::ZERO)
+                    - rest[parent].transform_point3(Vec3::ZERO))
+                .length();
+                let now = (globals[node].transform_point3(Vec3::ZERO)
+                    - globals[parent].transform_point3(Vec3::ZERO))
+                .length();
+                assert!(
+                    (bind - now).abs() < 1.0e-3,
+                    "{seat:?} {share}: node {node} ({:?}) is {now} long, its bind {bind}",
+                    sk.joints
+                        .iter()
+                        .find(|j| j.node == node)
+                        .map(|j| j.name.clone())
+                );
+            }
+            // Every joint within the seat's own width plus half an arm of the seat's
+            // middle, and no lower than it sat (the root, the file's node between the feet,
+            // sits under the base already: it is where it was).
+            let hips = after;
+            for (i, j) in sk.joints.iter().enumerate() {
+                let at = sk
+                    .joint_position(&globals, slumped.fit, i)
+                    .unwrap_or_else(|| globals[j.node].transform_point3(Vec3::ZERO));
+                let sat = sk
+                    .joint_position(&sitting_globals, sitting.fit, i)
+                    .unwrap_or_else(|| sitting_globals[j.node].transform_point3(Vec3::ZERO));
+                let (dx, dz) = (at.x - hips.x, at.z - hips.z);
+                let aside = (dx * dx + dz * dz).sqrt();
+                assert!(
+                    aside < 0.6 + 0.3,
+                    "{seat:?} {share}: {:?} at {at:?} is {aside} from the seat",
+                    j.name
+                );
+                // What a slump hangs: the head by its drop, anything else by a hand's
+                // fall at the most.
+                let hang = if j.node == sk.node(sk.roles.head).unwrap_or(usize::MAX)
+                    || sk
+                        .under(sk.node(sk.roles.head).unwrap_or(usize::MAX))
+                        .contains(&i)
+                {
+                    gamecraft_sim::SLUMPED_HEAD_DROP_M as f32 + 0.1
+                } else {
+                    gamecraft_render::seated::SLUMP_HAND_FALL_M + 0.1
+                };
+                assert!(
+                    at.y > sat.y - hang,
+                    "{seat:?} {share}: {:?} at {at:?} is lower than it sat ({sat:?}) by \
+                     more than a slump hangs ({hang})",
+                    j.name
+                );
+            }
+        }
+    }
+}
+
+/// Who drives is asked of the seat, not of its kind (`Seat::drives`; review 2 of the slump): a
+/// seat with a `cushion` is `Seat::Fitted`, driver or not. A fitted driver slumps forward over
+/// its wheel like the seat of today's driver; a fitted passenger tips to the side like the
+/// seat of today's passenger.
+#[test]
+fn a_fitted_driver_slumps_forward_and_a_fitted_passenger_to_the_side() {
+    let (sk, clips) = mannequin();
+    for driver in [true, false] {
+        // The seat of today, and the same seat fitted: both ask the seat who drives.
+        let today = seated(if driver { Seat::Wheel } else { Seat::Lap });
+        let fitted = seated(passenger_fit(driver, 1.0));
+        let mut a = sk.stance(&clips, &today);
+        let mut b = sk.stance(&clips, &fitted);
+        assert!(sk.sits(&mut a, &today));
+        assert!(sk.sits(&mut b, &fitted));
+        let chest = |p: &StancePose| p.joint_position(&sk, sk.joint("neck_01").unwrap()).unwrap();
+        let (chest_a, chest_b) = (chest(&a), chest(&b));
+        assert!(
+            sk.slumps(&mut a, &today, 1.0),
+            "{driver}: today's seat slumps"
+        );
+        assert!(
+            sk.slumps(&mut b, &fitted, 1.0),
+            "{driver}: the fitted seat slumps"
+        );
+        fn ahead_aside(sk: &Skeleton, p: &StancePose, before: Vec3) -> (f32, f32) {
+            let c = p.joint_position(sk, sk.joint("neck_01").unwrap()).unwrap();
+            (before.z - c.z, c.x - before.x)
+        }
+        let ahead = |p: &StancePose, before: Vec3| -> f32 { (ahead_aside(&sk, p, before)).0 };
+        let aside = |p: &StancePose, before: Vec3| -> f32 { (ahead_aside(&sk, p, before)).1 };
+        let (ahead_a, aside_a) = (ahead(&a, chest_a), aside(&a, chest_a));
+        let (ahead_b, aside_b) = (ahead(&b, chest_b), aside(&b, chest_b));
+        if driver {
+            assert!(
+                ahead_a > 0.15 && ahead_b > 0.15 && aside_a.abs() < 0.05 && aside_b.abs() < 0.05,
+                "a driver folds forward: today {ahead_a} forward {} aside; fitted {ahead_b} \
+                 forward {} aside",
+                aside_a.abs(),
+                aside_b.abs()
+            );
+        } else {
+            // The fitted passenger tips the way its seat says (its right); the seat of today
+            // knows no side and folds forward.
+            assert!(
+                aside_b > 0.1,
+                "a fitted passenger tips to its side: {aside_b} aside {ahead_b} forward"
+            );
+            assert!(
+                ahead_a > 0.1 && aside_a.abs() < 0.05,
+                "a passenger of a seat without a side folds forward: {ahead_a} forward {} \
+                 aside",
+                aside_a.abs()
+            );
+        }
+    }
+}
+
+/// A fitted seat: a driver's, or a passenger's that tips `lean` way (+1 its right, -1 its
+/// left).
+fn passenger_fit(driver: bool, lean: f32) -> Seat {
+    Seat::Fitted(SeatFit {
+        wheel: driver,
+        hips: Vec3::new(0.0, 0.45, 0.0),
+        feet: None,
+        lean,
+    })
+}
+
+/// A fitted passenger's seat that tips `lean` way.
+fn passenger(lean: f32) -> Seat {
+    passenger_fit(false, lean)
 }

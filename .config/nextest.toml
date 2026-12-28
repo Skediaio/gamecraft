@@ -20,6 +20,7 @@ binary_id(=gamecraft-render::colliders) |
 binary_id(=gamecraft-render::compacted_track) |
 binary_id(=gamecraft-render::collapse_fall) |
 binary_id(=gamecraft-render::collapse_picture) |
+binary_id(=gamecraft-render::slump_picture) |
 binary_id(=gamecraft-render::decals) |
 binary_id(=gamecraft-render::decode_ahead) |
 binary_id(=gamecraft-render::depth) |

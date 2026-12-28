@@ -122,6 +122,15 @@ impl Life {
         self == Life::DownAlive
     }
 
+    /// Whether a character that came back up has had the whole of [`GET_UP_S`] on the clock
+    /// `time_s` to get up in: its getting up is over.
+    pub fn get_up_over(self, time_s: f64) -> bool {
+        match self {
+            Life::GettingUp { since_s } => get_up_share(since_s, time_s) >= 1.0,
+            _ => true,
+        }
+    }
+
     /// What a picture does with the body: a character the world shows down and that is down
     /// and alive breathes; one the world shows up and that came back up lately gets up;
     /// anything else is as it is. The world's word stands over a record that disagrees with

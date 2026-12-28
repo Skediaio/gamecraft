@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use gamecraft_math::{DQuat, DVec3, StateHasher, wrap_deg, yaw_forward};
+use gamecraft_math::{DQuat, DVec3, Portable, StateHasher, wrap_deg, yaw_forward};
 use gamecraft_world::{Character, Entity, EntityId, HandParts, HandPoint, Seat, SeatFit, World};
 
 use crate::events::EventKind;
@@ -250,6 +250,37 @@ pub struct SeatPose {
     /// The seat's cushion and feet in the occupant's own frame ([`Seat::fit`]); `None`: the
     /// seated pose of a seat without them.
     pub fit: Option<SeatFit>,
+    /// Which way the one in the seat falls asleep, so to say: when it goes down in a seat
+    /// that does not drive, it tips to that side of its own frame (+1 its right, -1 its left),
+    /// away from the nearer side of the vehicle, so its head stays inside; 0 when the seat is
+    /// on the vehicle's middle line or its side is unknown, and it folds forward instead
+    /// (`gamecraft_render::seated::Skeleton::slumps`). A driver's seat ignores it: a driver
+    /// folds over its wheel.
+    pub lean: f64,
+}
+
+/// Which way the one in `seat` tips when it goes down in it: away from the nearer side of
+/// the vehicle, in the occupant's own frame (+1 its right, -1 its left, 0: it folds
+/// forward). A seat left of the vehicle's middle line (`position[0] < 0`) tips right, one
+/// right of it tips left, one on it folds forward; the seat's own turn takes the vehicle's
+/// side into the occupant's frame (a seat turned 180 degrees has its right where the
+/// vehicle's left is).
+pub(crate) fn lean_of(seat: &Seat) -> f64 {
+    if seat.is_driver() {
+        return 0.0;
+    }
+    let x = seat.position[0];
+    if !x.is_finite() || x == 0.0 {
+        return 0.0;
+    }
+    // The vehicle's +x in the occupant's frame, as the seat is turned: the share of it
+    // along the occupant's own right.
+    let cos = gamecraft_math::deg_to_rad(seat.yaw_deg).pcos();
+    // A yaw about +Y carries +X towards -Z; the occupant's right in the vehicle is
+    // (cos, 0, -sin), so the vehicle's +X along the occupant's right is cos.
+    let right_of_vehicle = cos;
+    let away = if x < 0.0 { 1.0 } else { -1.0 };
+    if right_of_vehicle >= 0.0 { away } else { -away }
 }
 
 /// Which seat a character is in and where its hands go there, for a host that draws it
@@ -673,6 +704,7 @@ impl Sim {
             driver: seat.is_driver(),
             stands: seat.stands(),
             fit: seat.fit(),
+            lean: lean_of(seat),
         })
     }
 

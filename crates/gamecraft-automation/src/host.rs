@@ -625,6 +625,9 @@ pub enum SeatState {
         driver: bool,
         /// The cushion and the feet in the occupant's own frame.
         fit: gamecraft_world::SeatFit,
+        /// Which way the one in it tips when it goes down there (+1 its right, -1 its left, 0:
+        /// forward; [`gamecraft_sim::SeatPose::lean`]).
+        lean: f32,
     },
 }
 
@@ -647,21 +650,27 @@ impl SeatState {
             Some(gamecraft_sim::SeatPose {
                 driver,
                 fit: Some(fit),
+                lean,
                 ..
-            }) => SeatState::Fitted { driver, fit },
+            }) => SeatState::Fitted {
+                driver,
+                fit,
+                lean: lean as f32,
+            },
             Some(pose) => SeatState::of(Some(pose.driver)),
         }
     }
 
     /// What a renderer is handed for it: whether the seat is a driver's, whether its
-    /// occupant stands, and the fit; `None` on foot.
-    pub fn parts(self) -> Option<(bool, bool, Option<gamecraft_world::SeatFit>)> {
+    /// occupant stands, the fit, and which way the one in it tips when it goes down there
+    /// ([`SeatState::Fitted::lean`]); `None` on foot.
+    pub fn parts(self) -> Option<(bool, bool, Option<gamecraft_world::SeatFit>, f32)> {
         match self {
             SeatState::None => None,
-            SeatState::Lap => Some((false, false, None)),
-            SeatState::Wheel => Some((true, false, None)),
-            SeatState::Stand => Some((false, true, None)),
-            SeatState::Fitted { driver, fit } => Some((driver, false, Some(fit))),
+            SeatState::Lap => Some((false, false, None, 0.0)),
+            SeatState::Wheel => Some((true, false, None, 0.0)),
+            SeatState::Stand => Some((false, true, None, 0.0)),
+            SeatState::Fitted { driver, fit, lean } => Some((driver, false, Some(fit), lean)),
         }
     }
 }

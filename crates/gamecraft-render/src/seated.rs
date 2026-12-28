@@ -34,9 +34,17 @@
 //! over; the renderer never asks the simulation. Like the pose, this is `f32` `glam` with
 //! `libm` on plain numbers: the same inputs give the same bits, nothing is hashed and nothing
 //! reaches the simulation.
+//!
+//! # Slumped
+//!
+//! One that goes down in a seat stays in it ([`Skeleton::slumps`], since 2026-12-28): over
+//! the seated pose the torso folds, a driver's over its wheel and anybody else's to the side
+//! against the door, the head hangs and the hands fall. Until then a body down in a seat was
+//! drawn lying on its side from the seat's base, through the wall of the car, and a round met
+//! it there.
 
 use crate::pose::{
-    Motion, Skeleton, StancePose, matrix, matrix_to_trs, origin, rotation_of, two_bone,
+    Motion, Skeleton, StancePose, matrix, matrix_to_trs, origin, rotate_node, rotation_of, two_bone,
 };
 use gamecraft_math::Portable;
 use glam::{Mat4, Quat, Vec3};
@@ -66,16 +74,29 @@ impl Seat {
     /// says so, fitted to the seat's cushion and feet ([`gamecraft_world::SeatFit`], in the
     /// occupant's frame) when it has them.
     pub fn of(seated: Option<(bool, bool, Option<gamecraft_world::SeatFit>)>) -> Seat {
-        let Some((driver, stands, fit)) = seated else {
+        Self::leaning(seated.map(|(driver, stands, fit)| (driver, stands, fit, 0.0)))
+    }
+
+    /// [`Seat::of`] with which way the one in a seat that does not drive tips when it goes
+    /// down there ([`SeatFit::lean`]; from the simulation's `SeatPose::lean`): +1 its right,
+    /// -1 its left, 0 forward.
+    pub fn leaning(seated: Option<(bool, bool, Option<gamecraft_world::SeatFit>, f32)>) -> Seat {
+        let Some((driver, stands, fit, lean)) = seated else {
             return Seat::None;
         };
         let point = |p: [f64; 3]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+        let lean = if lean.is_finite() {
+            lean.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         match (stands, fit) {
             (true, _) => Seat::Stand,
             (false, Some(fit)) => Seat::Fitted(SeatFit {
                 wheel: driver,
                 hips: point(fit.hips),
                 feet: fit.feet.map(point),
+                lean,
             }),
             (false, None) if driver => Seat::Wheel,
             (false, None) => Seat::Lap,
@@ -86,6 +107,19 @@ impl Seat {
     /// plays and no foot is put on the ground under it.
     pub fn is_seated(&self) -> bool {
         !matches!(self, Seat::None)
+    }
+
+    /// Whether the one in the seat drives: its hands go to the wheel, and when it goes down
+    /// it folds forward over it instead of tipping to the side ([`Skeleton::slumps`]). A seat
+    /// with a `cushion` is [`Seat::Fitted`], driver or not ([`Seat::of`]: the fit is matched
+    /// before `driver`), so this is asked of the seat, never of its kind. A standing gunner
+    /// drives nothing.
+    pub fn drives(&self) -> bool {
+        match self {
+            Seat::Wheel => true,
+            Seat::Fitted(fit) => fit.wheel,
+            Seat::None | Seat::Lap | Seat::Stand => false,
+        }
     }
 }
 
@@ -101,6 +135,10 @@ pub struct SeatFit {
     /// Where the soles rest, the point between them; `None`: on the floor at the base, ahead
     /// of the hips as far as the legs fold.
     pub feet: Option<Vec3>,
+    /// Which way the one in the seat tips when it goes down there, as the simulation says of
+    /// the seat (`gamecraft_sim::SeatPose::lean`): +1 its right, -1 its left, 0 forward (a
+    /// driver's seat folds forward whatever it says).
+    pub lean: f32,
 }
 
 impl SeatFit {
@@ -210,7 +248,203 @@ impl Asked {
 /// along the arm: from the wrist to the middle of a closed hand.
 pub const GRIP_WRIST_M: f32 = 0.08;
 
+/// How far the torso of a body that slumps bends forward at the waist, degrees: a driver
+/// folded over its wheel, the chest on the rim. With the hang of the head it brings the eye
+/// down by about the simulation's `SLUMPED_HEAD_DROP_M` (0.35 m) on the engine's mannequin
+/// (measured: 0.63 m at 80 degrees, the waist and the hanging neck both ahead of the pivot).
+pub const SLUMP_BEND_DEG: f32 = 55.0;
+/// How far the torso of a body that slumps in a seat that is not a driver's tips sideways,
+/// degrees: it leans against the door, its head on its shoulder (measured on the engine's
+/// mannequin: 0.24 m at 50 degrees, the eye's drop asked being 0.35).
+pub const SLUMP_SIDE_DEG: f32 = 35.0;
+/// How far the torso of a body that slumps in a seat that is not a driver's folds forward,
+/// degrees: with the tip to the side it brings the eye down by about the simulation's
+/// `SLUMPED_HEAD_DROP_M` (measured on the engine's mannequin: the tip alone 0.12 m at 35
+/// degrees).
+pub const SLUMP_FORWARD_DEG: f32 = 45.0;
+/// How far the head of a body that slumps hangs forward from the neck, degrees: chin to chest,
+/// a little more than a neck turns (the rest is the shoulders').
+pub const SLUMP_HEAD_DEG: f32 = 40.0;
+/// How far each hand of a body that slumps falls, metres at the character's size: into its
+/// lap, from the wheel.
+pub const SLUMP_HAND_FALL_M: f32 = 0.25;
+
 impl Skeleton {
+    /// The slump over the seated pose `drawn` of a body down in its seat (a driver's hands
+    /// were on the wheel, anybody else's on its thighs): a driver's torso folds by
+    /// [`SLUMP_BEND_DEG`] forward over its wheel; anybody else's tips by [`SLUMP_SIDE_DEG`] the
+    /// way the seat says ([`SeatFit::lean`], away from the vehicle's nearer side) or folds by
+    /// [`SLUMP_FORWARD_DEG`] when the seat names no side; the head hangs by [`SLUMP_HEAD_DEG`],
+    /// to the chest or to the shoulder, and the hands fall [`SLUMP_HAND_FALL_M`] into the lap.
+    /// The legs are the seated pose's. `share` is how
+    /// far the slump is gone (1 for a body that is down; less while it is on its way down or
+    /// up, and for the breath of one down and alive, which turns the ribcage a hair as it
+    /// does over a lying body). `false`, and nothing changed, for a body with no spine to
+    /// fold.
+    pub fn slumps(&self, drawn: &mut StancePose, motion: &Motion, share: f32) -> bool {
+        // Who drives and which way it tips are the seat's to say ([`Seat::drives`],
+        // [`SeatFit::lean`]): a driver folds forward over its wheel, a passenger tips the way
+        // the seat names, away from the vehicle's nearer side, and folds forward when the
+        // seat names none.
+        let driver = motion.seat.drives();
+        let lean = match motion.seat {
+            Seat::Fitted(fit) if !fit.wheel => fit.lean,
+            _ => 0.0,
+        };
+        let m = motion.sane();
+        let (height, scale) = self.scale_for(m.height_m);
+        if !(scale.is_finite() && scale > 1e-6) {
+            return false;
+        }
+        let share = if share.is_finite() {
+            share.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if share <= 0.0 {
+            return false;
+        }
+        // Fold about the waist: the joint in the middle of the spine, or the shoulder line
+        // where there is no spine between it and the pelvis.
+        let (Some(hips), Some(chest)) = (self.roles.hips, self.roles.chest) else {
+            return false;
+        };
+        let spine = self.chain_under(hips, chest);
+        let waist = spine
+            .get(spine.len() / 2)
+            .copied()
+            .or(Some(chest))
+            .and_then(|joint| self.node(Some(joint)));
+        let Some(waist) = waist else {
+            return false;
+        };
+        let mut locals = drawn.pose.locals.clone();
+        let mut globals = self.rig.space(&locals);
+        let hips_node = self.node(Some(hips));
+        let up = hips_node.map_or(Vec3::Y, |h| matrix(&globals, h).transform_vector3(Vec3::Y));
+        let forward = hips_node.map_or(Vec3::NEG_Z, |h| {
+            matrix(&globals, h).transform_vector3(Vec3::NEG_Z)
+        });
+        let pivot = origin(&globals, waist);
+        // Where each wrist sits before the slump (on the wheel, on a thigh): the hands fall
+        // from there, not from where the fold carried them.
+        let hands_sat: Vec<Vec3> = ARMS
+            .iter()
+            .filter_map(|[_, _, hand]| {
+                let hand = self.node(self.joint(hand))?;
+                Some(origin(&globals, hand))
+            })
+            .collect();
+        // A driver folds ahead over its wheel; anybody else tips to the door on its right.
+        // Forward is -Z in the model, up +Y, right +X (forward x up). A turn about the
+        // right axis by a negative angle carries the up towards -Z, the front: the fold
+        // forward (measured on the engine's mannequin: `tests/seated.rs` says the chest goes
+        // ahead). A tip to the body's right is a turn about the forward axis by a positive
+        // angle, which carries up towards +X.
+        let right = forward
+            .normalize_or(Vec3::NEG_Z)
+            .cross(up.normalize_or(Vec3::Y));
+        let right = if right.length_squared() > 1e-8 {
+            right.normalize()
+        } else {
+            Vec3::X
+        };
+        // A passenger tips the way the seat says and, under it, forward as anybody asleep in
+        // a seat does: the tip alone keeps the head up (35 degrees sideways drops the eye by
+        // 0.12 m), the fold alone puts it over the lap. Together the head comes to rest on
+        // the shoulder, the crown within a third of a metre of the seat's middle line.
+        let bend = if driver {
+            SLUMP_BEND_DEG
+        } else {
+            SLUMP_FORWARD_DEG
+        };
+        let turn = Quat::from_axis_angle(right, -(bend * share).to_radians());
+        let turn = if lean == 0.0 {
+            turn
+        } else {
+            // A turn about the forward axis by a positive angle carries up towards +X, the
+            // body's right; `lean` is +1 that way and -1 the other.
+            turn * Quat::from_axis_angle(
+                forward.normalize_or(Vec3::NEG_Z),
+                (lean * SLUMP_SIDE_DEG * share).to_radians(),
+            )
+        };
+        if !rotate_node(&self.rig, &mut locals, &globals, waist, pivot, turn) {
+            return false;
+        }
+        globals = self.rig.space(&locals);
+        // The head hangs: it turns down about the top of the neck.
+        if let Some(neck) = self.node(self.roles.chest)
+            && let Some(head) = self.node(self.roles.head)
+            && head != neck
+        {
+            let head_up = matrix(&globals, head).transform_vector3(Vec3::Y);
+            let head_forward = matrix(&globals, head).transform_vector3(Vec3::NEG_Z);
+            let right = head_forward.cross(head_up);
+            let right = if right.length_squared() > 1e-8 {
+                right.normalize()
+            } else {
+                Vec3::X
+            };
+            // The head hangs forward, chin to chest; tipped to a side, it comes to rest on
+            // that shoulder: the same hang about the forward axis, that way.
+            let hang = if lean == 0.0 {
+                Quat::from_axis_angle(right, -(SLUMP_HEAD_DEG * share).to_radians())
+            } else {
+                Quat::from_axis_angle(
+                    head_forward.normalize_or(Vec3::NEG_Z),
+                    (lean * SLUMP_HEAD_DEG * share).to_radians(),
+                )
+            };
+            rotate_node(
+                &self.rig,
+                &mut locals,
+                &globals,
+                head,
+                origin(&globals, head),
+                hang,
+            );
+            globals = self.rig.space(&locals);
+        }
+        // The hands fall: each wrist a fall under where it sat, as far as the arm reaches
+        // from the shoulder the fold carried (a body tipped sideways carries one shoulder
+        // down and the other up: both hands end under where they were).
+        for (i, [upper, lower, hand]) in ARMS
+            .iter()
+            .filter_map(|[upper, lower, hand]| {
+                Some([
+                    self.node(self.joint(upper))?,
+                    self.node(self.joint(lower))?,
+                    self.node(self.joint(hand))?,
+                ])
+            })
+            .enumerate()
+        {
+            let side = if i == 0 { -1.0 } else { 1.0 };
+            let wrist = hands_sat.get(i).map_or(origin(&globals, hand), |sat| {
+                sat - Vec3::new(0.0, SLUMP_HAND_FALL_M / scale, 0.0)
+            });
+            self.reach_arm(
+                [upper, lower, hand],
+                wrist,
+                Vec3::new(side * 0.5, -1.0, 0.2),
+                Vec3::ZERO,
+                None,
+                &mut locals,
+                &globals,
+            );
+            globals = self.rig.space(&locals);
+        }
+        drawn.pose.locals = locals;
+        // The misses are taken again on the pose as it ends: the report says where the slump
+        // put the head and the eye.
+        let joints = self.joints();
+        let (head_miss_m, eye_miss_m) = self.misses(&globals, drawn.fit, scale, height, joints, &m);
+        drawn.report.head_miss_m = head_miss_m;
+        drawn.report.eye_miss_m = eye_miss_m;
+        true
+    }
+
     /// The seated pose for `motion` in a seat that asks nothing more ([`Self::sits_as`]).
     pub fn sits(&self, drawn: &mut StancePose, motion: &Motion) -> bool {
         self.sits_as(drawn, motion, &Asked::default())

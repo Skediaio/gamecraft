@@ -123,6 +123,9 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "compacted_track", 150),
     gpu("gamecraft-render", "collapse_fall", 40),
     gpu("gamecraft-render", "collapse_picture", 70),
+    // An estimate until its first gate reports: one renderer made for stills (20 s), three
+    // syncs with the mannequin uploaded (25 s) and nine pictures of 960x540 (40 s each).
+    gpu("gamecraft-render", "slump_picture", 420),
     gpu("gamecraft-render", "decals", 195),
     // An estimate until its first gate reports: seven renderers made for stills (140 s), seven
     // syncs with a model, a road material and a layer uploaded (50 s), seventeen pictures of
