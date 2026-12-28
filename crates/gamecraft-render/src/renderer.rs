@@ -45,6 +45,7 @@ use crate::sprites::{self, SpriteTextures, Sprites};
 use crate::stream_scene::{ChunkPart, PlantMeshes, PlantRecipe};
 use crate::streaming_view::StreamView;
 use crate::terrain_surface::{self, LayerDetails, LayerImages};
+use crate::variants_ahead::{Dressed, GearFile, Taken, VariantsAhead, dressed_of};
 use crate::wheels::WheelPose;
 use crate::{
     Build, BuildTimings, Camera, CameraView, FrameStats, FrameTimings, HlodStats, LevelCount,
@@ -3852,6 +3853,9 @@ pub struct WorldRenderer {
     /// The images a host decoded ahead of the frames
     /// ([`WorldRenderer::provide_decoded_ahead`]): what the builds would decode on theirs.
     images_ahead: ImagesAhead,
+    /// The variants of the models a host's threads read ahead of the frames
+    /// ([`WorldRenderer::provide_variants_ahead`]): what the builds would read on theirs.
+    variants_ahead: VariantsAhead,
     /// The room the last build asked the renderer for before it uploaded the models' meshes
     /// ([`missing_room`], [`WorldRenderer::reserved_meshes`]): `None` when that build uploaded
     /// none (a count of work for tests).
@@ -4134,9 +4138,9 @@ fn normalised_turn(q: DQuat) -> DQuat {
 /// A model that could not be read or uploaded: why, and the asset files it was being read
 /// from (a new version of one of them tries again, as for a model that was drawn).
 #[derive(Clone)]
-struct FailedModel {
-    why: String,
-    files: Vec<String>,
+pub(crate) struct FailedModel {
+    pub(crate) why: String,
+    pub(crate) files: Vec<String>,
 }
 
 /// A model on the GPU: its levels of detail, and everything to free with it.
@@ -4486,6 +4490,10 @@ impl WorldRenderer {
             None => vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, start),
         };
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
+        // The images and the variants read ahead wait in one budget, until a host that has
+        // threads gives the renderer theirs ([`WorldRenderer::set_decode_budget`]).
+        let images_ahead = ImagesAhead::default();
+        let variants_ahead = VariantsAhead::over(images_ahead.budget().clone());
         let blit = Blit::new(&device);
         renderer.set_quality(start);
         let mut setup_problems = Vec::new();
@@ -4776,7 +4784,8 @@ impl WorldRenderer {
             surfaces: BTreeMap::new(),
             model_uploads: 0,
             models_ahead: ModelsAhead::default(),
-            images_ahead: ImagesAhead::default(),
+            images_ahead,
+            variants_ahead,
             reserved_meshes: None,
             model_textures: TextureCache::default(),
             followed: None,
@@ -4870,6 +4879,7 @@ impl WorldRenderer {
         // The build finished: what was decoded ahead and not taken is one build older, and
         // what has seen enough builds is let go of, its room back to the threads.
         self.images_ahead.end_of_sync();
+        self.variants_ahead.end_of_sync();
         self.timings.sync_ms = elapsed_ms(sync_clock);
         problems
     }
@@ -7043,9 +7053,25 @@ impl WorldRenderer {
         if changed {
             let now = self.asset_files.get(path).map(Vec::as_slice);
             self.images_ahead.forget(path, now);
+            self.variants_ahead.forget(path, now);
         }
         self.ui.forget(path);
         self.forget_map_file(path);
+    }
+
+    /// Hands over the variants a host's threads read ahead of the frames
+    /// ([`read_dressed_ahead`]): what a character's body and worn items are drawn without.
+    /// The build that uploads the variant takes it in the place of its own read, when the
+    /// files the renderer holds then are exactly those the read saw; otherwise the build
+    /// reads the variant itself, as it always did, and the result that came is let go of.
+    /// Nothing is built or uploaded here, and a picture is the same with it and without. The
+    /// files themselves are handed over as ever ([`WorldRenderer::provide_asset`]): before
+    /// or after, in any order. What waits is counted in the budget
+    /// ([`WorldRenderer::decode_budget`]).
+    pub fn provide_variants_ahead(&mut self, variants: Vec<crate::variants_ahead::VariantAhead>) {
+        for variant in variants {
+            self.variants_ahead.provide(variant);
+        }
     }
 
     /// Hands over a model that was read ahead of the frames ([`read_model_ahead`]): the build
@@ -7130,6 +7156,7 @@ impl WorldRenderer {
     /// window does for a game.
     pub fn set_decode_budget(&mut self, budget: SharedBudget) {
         self.images_ahead = ImagesAhead::over(budget);
+        self.variants_ahead = VariantsAhead::over(self.images_ahead.budget().clone());
     }
 
     /// How the builds came by the models they needed, so far: (the reads taken from a read
@@ -7137,6 +7164,14 @@ impl WorldRenderer {
     /// the room it takes and once for its upload, and once per set of nodes left out.
     pub fn model_reads(&self) -> (u64, u64) {
         (self.models_ahead.taken.get(), self.models_ahead.made.get())
+    }
+
+    /// How the builds came by the variants of the models they needed, so far: (the reads
+    /// taken from a read made ahead, the reads a build made itself) with nodes left out of
+    /// the model: what a character's gear hides of its body, what a layer covers, what a
+    /// mount hides. A count of work for tests; the clock is not looked at.
+    pub fn variant_reads(&self) -> crate::images_ahead::DecodeCount {
+        self.variants_ahead.counts()
     }
 
     /// How many models were read and uploaded so far: one per asset, however many entities
@@ -11915,6 +11950,7 @@ impl WorldRenderer {
             &mut 0,
             &mut self.models_ahead,
             &mut self.images_ahead,
+            &mut self.variants_ahead,
         ));
         self.build_timings.models_ms = lap.take();
         // The number of this build: what says which colours are still shown at its end.
@@ -12502,111 +12538,23 @@ fn stand_in(e: &Entity, at: &Mat4) -> vc::StandIn {
     }
 }
 
-/// The nodes of the entity's own model that are not drawn: what the mounts on it hide, what
-/// the gear skinned on the skeleton that is attached to it hides of its body (declared in the
-/// gear's file), and what the worn list hides (its `hides` and its items' files'), sorted, each
-/// once. A gear model that is not resident yet adds nothing.
-fn own_hidden(
+/// What the entity's model is drawn without ([`dressed_of`]): the nodes its mounts and its
+/// gear hide of its own model, the body regions its gear covers, and of each item it wears
+/// the regions the layers above it cover. From what the gear read from its files when it was
+/// read and uploaded; a gear model that is not resident yet, or that could not be read, says
+/// nothing. A reader's thread answers the same from the same files
+/// ([`crate::variants_ahead::read_dressed_ahead`]).
+fn dressed(
     model: &Model,
     sockets: &Sockets,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Vec<String> {
-    let mut hidden = hidden_nodes(model, sockets, &[]);
-    for shown in shown(model) {
-        if let Some(Ok(gear)) = resident.get(&shown.asset)
-            && gear.wearable
-        {
-            hidden.extend(gear.gear_hides.iter().cloned());
-        }
-    }
-    if !model.wears.is_empty() {
-        let resolved = gamecraft_world::gear::resolve(&model.wears);
-        hidden.extend(resolved.hides.iter().map(|h| h.to_string()));
-        for item in &resolved.items {
-            if let Some(Ok(gear)) = resident.get(item.mesh)
-                && gear.wearable
-            {
-                hidden.extend(gear.gear_hides.iter().cloned());
-            }
-        }
-    }
-    hidden.sort();
-    hidden.dedup();
-    hidden
-}
-
-/// The body regions a gear model's file declares (`asset.extras.gamecraft.gear.hides`, as
-/// [`own_hidden`] hides by name): a name that is no region adds nothing.
-fn file_regions(gear: &ResidentModel) -> Regions {
-    Regions::all_named(gear.gear_hides.iter().map(String::as_str))
-}
-
-/// The body regions a worn item covers: its `hides`
-/// ([`gamecraft_world::gear::Item::regions`]) and those its file declares, when it is skinned
-/// on the skeleton and resident.
-fn covers_of(
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    item: &gamecraft_world::gear::Item<'_>,
-) -> Regions {
-    match resident.get(item.mesh) {
-        Some(Ok(gear)) if gear.wearable => item.regions.union(file_regions(gear)),
-        _ => item.regions,
-    }
-}
-
-/// The body regions a character's gear hides of its **own** model, as triangles
-/// ([`gamecraft_world::gear::triangle_regions`]): the union over what it wears (its `hides`
-/// and its items' files') and over what is attached to it skinned on the skeleton (its
-/// file's). [`Regions::NONE`] without gear: the body as it is. What the body's nodes hide by
-/// name besides is [`own_hidden`]; the two agree on the mannequin, whose region nodes are
-/// named as the regions, and this one also covers a body that is not split by regions.
-fn own_regions(
-    model: &Model,
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-) -> Regions {
-    let mut regions = Regions::NONE;
-    for shown in shown(model) {
-        if let Some(Ok(gear)) = resident.get(&shown.asset)
-            && gear.wearable
-        {
-            regions = regions.union(file_regions(gear));
-        }
-    }
-    if !model.wears.is_empty() {
-        let resolved = gamecraft_world::gear::resolve(&model.wears);
-        regions = regions.union(resolved.regions);
-        for item in &resolved.items {
-            if let Some(Ok(gear)) = resident.get(item.mesh)
-                && gear.wearable
-            {
-                regions = regions.union(file_regions(gear));
-            }
-        }
-    }
-    regions
-}
-
-/// The body regions of the worn item `index` of `model`'s list that items worn **above** it
-/// cover (a higher layer: their `hides` and their files'; [`covers_of`]): its triangles there
-/// are not drawn ([`Variant::covered`]). [`Regions::NONE`] for an item that is not worn, has
-/// nothing over it, or at an equal layer: equal layers both draw
-/// (`gamecraft_world::gear::resolve`).
-fn hidden_in(
-    model: &Model,
-    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
-    index: usize,
-) -> Regions {
-    let resolved = gamecraft_world::gear::resolve(&model.wears);
-    let Some(item) = resolved.items.iter().find(|item| item.index == index) else {
-        return Regions::NONE;
-    };
-    resolved
-        .items
-        .iter()
-        .filter(|above| above.layer > item.layer)
-        .fold(Regions::NONE, |all, above| {
-            all.union(covers_of(resident, above))
+) -> Dressed {
+    dressed_of(model, hidden_nodes(model, sockets, &[]), &|asset: &str| {
+        resident.get(asset).and_then(|made| match made {
+            Ok(gear) => Some(GearFile::resident(gear.wearable, &gear.gear_hides)),
+            Err(_) => None,
         })
+    })
 }
 
 /// Every model an entity's `model` shows, with the nodes the mounts on it hide: the entity's
@@ -12718,13 +12666,13 @@ pub(crate) fn separable_of(
 /// The set of levels that draw prim `at` of `data`. With the prim's material, it is the key
 /// the material of an uploaded prim is kept under ([`ResidentModel::prim_materials`]): what a
 /// variant of the model draws its prims with.
-fn drawn_at(data: &model::ModelData, at: usize) -> u8 {
+pub(crate) fn drawn_at(data: &model::ModelData, at: usize) -> u8 {
     data.lods.drawn_at.get(at).copied().unwrap_or(0)
 }
 
 /// The vertices and indices a set of mesh uploads takes: what to reserve room for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct MeshRoom {
+pub(crate) struct MeshRoom {
     vertices: u64,
     indices: u64,
 }
@@ -12768,7 +12716,7 @@ fn model_room(data: &model::ModelData) -> MeshRoom {
 
 /// The keys of the materials of `data`'s prims as [`upload_model`] keeps them: of each prim
 /// with a material, its material and the levels that draw it ([`drawn_at`]).
-fn model_keys(data: &model::ModelData) -> BTreeSet<(usize, u8)> {
+pub(crate) fn model_keys(data: &model::ModelData) -> BTreeSet<(usize, u8)> {
     data.prims
         .iter()
         .enumerate()
@@ -12779,7 +12727,7 @@ fn model_keys(data: &model::ModelData) -> BTreeSet<(usize, u8)> {
 
 /// The room [`build_variant`] takes for `data`, a model read with nodes left out: one mesh per
 /// prim whose material the model keeps under the key of it.
-fn variant_room(data: &model::ModelData, keys: &BTreeSet<(usize, u8)>) -> MeshRoom {
+pub(crate) fn variant_room(data: &model::ModelData, keys: &BTreeSet<(usize, u8)>) -> MeshRoom {
     room_of(data, |at| {
         data.prims
             .get(at)
@@ -12789,24 +12737,30 @@ fn variant_room(data: &model::ModelData, keys: &BTreeSet<(usize, u8)>) -> MeshRo
 
 /// The room the uploads of [`upload_missing`] take for the assets of `wanted`, each model read
 /// as its upload reads it: a model `resident` does not hold yet, as it is ([`model_room`]), and
-/// each set of nodes to leave out that is not built yet ([`variant_room`]). A model that cannot
-/// be read takes nothing: its upload fails the same way. What a build asks the renderer for,
-/// once, before the first of these uploads ([`WorldRenderer::reserved_meshes`]).
+/// each set of nodes to leave out that is not built yet ([`variant_room`]): from a variant read
+/// ahead when there is one that holds ([`VariantsAhead`]), else read here, once, and kept for
+/// the upload. A model that cannot be read takes nothing: its upload fails the same way. What a
+/// build asks the renderer for, once, before the first of these uploads
+/// ([`WorldRenderer::reserved_meshes`]).
 fn missing_room(
     wanted: &BTreeMap<String, BTreeSet<Vec<String>>>,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
     separable: &BTreeMap<String, Vec<String>>,
     ahead: &ModelsAhead,
+    variants: &mut VariantsAhead,
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     for (asset, sets) in wanted {
-        room.add(asset_room(asset, sets, resident, files, separable, ahead));
+        room.add(asset_room(
+            asset, sets, resident, files, separable, ahead, variants,
+        ));
     }
     room
 }
 
 /// The room of one asset of [`missing_room`], with the sets of nodes to leave out of it.
+#[allow(clippy::too_many_arguments)] // what the uploads read, each by name
 fn asset_room(
     asset: &str,
     sets: &BTreeSet<Vec<String>>,
@@ -12814,6 +12768,7 @@ fn asset_room(
     files: &BTreeMap<String, Vec<u8>>,
     separable: &BTreeMap<String, Vec<String>>,
     ahead: &ModelsAhead,
+    variants: &mut VariantsAhead,
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
@@ -12838,7 +12793,12 @@ fn asset_room(
         if model.is_some_and(|model| model.variants.contains_key(hidden)) {
             continue;
         }
-        if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
+        // The room of the variant: asked of the read made ahead when there is one that
+        // holds, else of a read made here, which the upload takes then (one read, not two).
+        if let Some(room_of_variant) = variants.room_of(asset, hidden, parts, files) {
+            room.add(room_of_variant);
+        } else if let Ok((data, _)) = variants.read_here(asset, files, hidden, Regions::NONE, parts)
+        {
             room.add(variant_room(&data, &keys));
         }
     }
@@ -12882,6 +12842,7 @@ fn upload_missing(
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
     decoded: &mut ImagesAhead,
+    variants: &mut VariantsAhead,
 ) -> Vec<String> {
     let wanted = wanted_models(world);
     let sockets = world.all_model_sockets();
@@ -12895,7 +12856,7 @@ fn upload_missing(
     }
     // Room for every mesh the uploads below take, asked for once before the first of them.
     *reserved = None;
-    let room = missing_room(&wanted, resident, files, &separable, ahead);
+    let room = missing_room(&wanted, resident, files, &separable, ahead, variants);
     if !room.is_empty() {
         r.reserve_meshes(room.vertices, room.indices);
         *reserved = Some(room);
@@ -12903,10 +12864,20 @@ fn upload_missing(
     for (asset, sets) in wanted {
         problems.extend(upload_asset(
             r, &asset, sets, &separable, resident, files, uploads, textures, bytes, ahead, decoded,
+            variants,
         ));
     }
     for e in world.entities() {
-        upload_worn(r, e, sockets, resident, files, &mut problems, bytes);
+        upload_worn(
+            r,
+            e,
+            sockets,
+            resident,
+            files,
+            &mut problems,
+            bytes,
+            variants,
+        );
     }
     problems
 }
@@ -12970,6 +12941,7 @@ fn upload_asset(
     bytes: &mut u64,
     ahead: &mut ModelsAhead,
     decoded: &mut ImagesAhead,
+    variants: &mut VariantsAhead,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     if !resident.contains_key(asset) {
@@ -12990,7 +12962,7 @@ fn upload_asset(
         if hidden.is_empty() || model.variants.contains_key(&hidden) {
             continue;
         }
-        let made = build_variant(model, r, asset, files, &hidden, Regions::NONE);
+        let made = build_variant(model, r, asset, files, &hidden, Regions::NONE, variants);
         if let Ok(variant) = &made {
             *bytes = bytes.saturating_add(variant.bytes);
         }
@@ -13007,11 +12979,13 @@ fn upload_asset(
     problems
 }
 
-/// The body of a character that wears gear with `hides` is drawn without those nodes: the
-/// gear's own files are resident now, and name theirs. And since 2026-12-08, without the
-/// triangles of the regions its gear covers ([`own_regions`]), as each worn item is
-/// without those a layer over it covers ([`hidden_in`]): the variants of both are built
-/// here, where the files are.
+/// The body of a character that wears gear is drawn without the nodes the gear hides and
+/// without the triangles of the regions it covers ([`dressed`]): the gear's own files are
+/// resident now, and name theirs. And since 2026-12-08 each worn item is without the
+/// triangles a layer over it covers. The variants are built here, where the files are: from
+/// a read a host's thread made ahead when there is one that holds, else read here
+/// ([`build_variant`]).
+#[allow(clippy::too_many_arguments)] // what the uploads read, each by name
 fn upload_worn(
     r: &mut vc::Renderer,
     e: &Entity,
@@ -13020,21 +12994,26 @@ fn upload_worn(
     files: &BTreeMap<String, Vec<u8>>,
     problems: &mut Vec<String>,
     bytes: &mut u64,
+    variants: &mut VariantsAhead,
 ) {
     let Some(m) = e.visible_model() else { return };
     if e.character().is_none() || m.wears.is_empty() {
         return;
     }
-    let hidden = own_hidden(m, sockets, resident);
-    let regions = own_regions(m, resident);
+    let dressed = dressed(m, sockets, resident);
+    let Dressed {
+        hidden,
+        regions,
+        items,
+    } = &dressed;
     if hidden.is_empty() && regions.is_empty() {
         return;
     }
     let Some(Ok(model)) = resident.get_mut(&m.asset) else {
         return;
     };
-    if !hidden.is_empty() && !model.variants.contains_key(&hidden) {
-        let made = build_variant(model, r, &m.asset, files, &hidden, Regions::NONE);
+    if !hidden.is_empty() && !model.variants.contains_key(hidden) {
+        let made = build_variant(model, r, &m.asset, files, hidden, Regions::NONE, variants);
         if let Ok(variant) = &made {
             *bytes = bytes.saturating_add(variant.bytes);
         }
@@ -13047,17 +13026,28 @@ fn upload_worn(
         model.variants.insert(hidden.clone(), made);
     }
     if !regions.is_empty() {
-        build_covered(model, r, &m.asset, files, &hidden, regions, problems, bytes);
+        build_covered(
+            model, r, &m.asset, files, hidden, *regions, problems, bytes, variants,
+        );
     }
     for item in gamecraft_world::gear::resolve(&m.wears).items {
-        let regions = hidden_in(m, resident, item.index);
-        if regions.is_empty() {
+        let Some(&regions) = items.get(&item.index) else {
             continue;
-        }
+        };
         let Some(Ok(model)) = resident.get_mut(item.mesh) else {
             continue;
         };
-        build_covered(model, r, item.mesh, files, &[], regions, problems, bytes);
+        build_covered(
+            model,
+            r,
+            item.mesh,
+            files,
+            &[],
+            regions,
+            problems,
+            bytes,
+            variants,
+        );
     }
 }
 
@@ -13074,6 +13064,7 @@ fn build_covered(
     regions: Regions,
     problems: &mut Vec<String>,
     bytes: &mut u64,
+    variants: &mut VariantsAhead,
 ) {
     if model
         .covered
@@ -13082,7 +13073,7 @@ fn build_covered(
     {
         return;
     }
-    let made = build_variant(model, r, asset, files, hidden, regions);
+    let made = build_variant(model, r, asset, files, hidden, regions, variants);
     if let Ok(variant) = &made {
         *bytes = bytes.saturating_add(variant.bytes);
     }
@@ -14347,7 +14338,7 @@ fn read_model(
 /// [`read_model`] over any way to look a file up by its path: every file the read asks for
 /// goes through `file`, found or not, so that a read made ahead can say what it saw
 /// ([`read_model_ahead`]).
-fn read_model_from<'a>(
+pub(crate) fn read_model_from<'a>(
     path: &str,
     file: &dyn Fn(&str) -> Option<&'a Vec<u8>>,
     hidden: &[String],
@@ -14864,13 +14855,18 @@ fn upload_model(
 
 /// Builds how `model` is drawn with the nodes `hidden` left out, and with the triangles of
 /// the skinned prims that lie in the body regions `regions` ([`gamecraft_world::gear`]:
-/// what a layer worn over the model covers of it): the file is read again without the nodes,
-/// and each part that is left is uploaded with the material the model already has for it. A
-/// skinned prim keeps its vertices and loses the indices of the triangles whose region is
-/// covered ([`gamecraft_world::gear::triangle_regions`]); a rigid prim has no region and
-/// stays whole. For no region nothing is filtered, and the variant is as it was before
-/// 2026-12-08. The meshes are the model's, to free with it. `Err` says why they could not be
-/// left out.
+/// what a layer worn over the model covers of it): the model read without the nodes, each
+/// part that is left is uploaded with the material the model already has for it. A skinned
+/// prim keeps its vertices and loses the indices of the triangles whose region is covered
+/// ([`gamecraft_world::gear::triangle_regions`]); a rigid prim has no region and stays whole.
+/// For no region nothing is filtered, and the variant is as it was before 2026-12-08.
+///
+/// The read, and the cut of its triangles, come from a variant a host's thread read ahead
+/// ([`VariantsAhead::take`]) when there is one that saw the files as the renderer holds them
+/// and read the model with the same nodes apart; otherwise the model is read here, as before
+/// 2026-12-28, and the read is kept for the cuts that follow of it ([`VariantsAhead::read_here`]).
+/// The same read either way, so the picture is the same. The meshes are the model's, to free
+/// with it. `Err` says why they could not be left out.
 fn build_variant(
     model: &mut ResidentModel,
     r: &mut vc::Renderer,
@@ -14878,38 +14874,37 @@ fn build_variant(
     files: &BTreeMap<String, Vec<u8>>,
     hidden: &[String],
     regions: Regions,
+    variants: &mut VariantsAhead,
 ) -> Result<Variant, String> {
-    let (data, _) =
-        read_model(path, files, hidden, &model.separable).map_err(|failed| failed.why)?;
+    let (data, cut) = match variants.take(path, hidden, regions, &model.separable, files) {
+        Some(Taken::Read { data, cut }) => (data, cut),
+        Some(Taken::Failed(why)) => return Err(why),
+        None => variants
+            .read_here(path, files, hidden, regions, &model.separable)
+            .map_err(|failed| failed.why)?,
+    };
+    let data = &*data;
     let mut uploaded: Vec<Option<(vc::MeshId, vc::MaterialId, u64)>> = Vec::new();
     let mut cpu: Vec<Option<CpuMesh>> = Vec::new();
     let mut meshes: Vec<vc::MeshId> = Vec::new();
     // Per level of detail, the triangles the regions cover.
-    let mut covered: Vec<u64> = vec![0; data.lods.read.drawn.len()];
+    let covered: Vec<u64> = cut.covered;
     let mut bytes = 0_u64;
     let mut fail = None;
     for (i, prim) in data.prims.iter().enumerate() {
-        let mask = drawn_at(&data, i);
+        let mask = drawn_at(data, i);
         let Some(&material) = model.prim_materials.get(&(prim.material, mask)) else {
             uploaded.push(None);
             cpu.push(None);
             continue;
         };
-        // The triangles of a skinned prim that are drawn: those of a region nobody covers.
-        let kept_indices;
-        let indices: &[u32] = if regions.is_empty() || prim.skin.is_none() {
-            &prim.indices
-        } else {
-            kept_indices = kept_triangles(&data, prim, regions);
-            let left_out = u64::try_from(prim.indices.len().saturating_sub(kept_indices.len()) / 3)
-                .unwrap_or(u64::MAX);
-            for (level, count) in covered.iter_mut().enumerate() {
-                if mask >> level & 1 == 1 {
-                    *count = count.saturating_add(left_out);
-                }
-            }
-            &kept_indices
-        };
+        // The triangles of a skinned prim that are drawn: those of a region nobody covers
+        // ([`crate::variants_ahead::cut_of`]); the file's own for the rest.
+        let indices: &[u32] = cut
+            .indices
+            .get(i)
+            .and_then(Option::as_deref)
+            .unwrap_or(&prim.indices);
         let mesh = mesh_of(prim, &data.skins, indices).and_then(|mesh| r.add_mesh(&mesh));
         match mesh {
             Ok(mesh) => {
@@ -14936,8 +14931,8 @@ fn build_variant(
         return Err(why);
     }
     model.meshes.extend(meshes.iter().copied());
-    let (movers, at_rest) = movers_of(&data, &uploaded, &mut model.warnings);
-    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &meshes, &movers, &at_rest);
+    let (movers, at_rest) = movers_of(data, &uploaded, &mut model.warnings);
+    let (levels, coarsest) = levels_of(data, &uploaded, &cpu, &meshes, &movers, &at_rest);
     Ok(Variant {
         levels,
         coarsest,
@@ -14951,7 +14946,11 @@ fn build_variant(
 /// a layer worn over it covers: a triangle lies in the region whose joints weigh most on its
 /// corners, by the names the skin's rows follow, and one in a region of the set is left out
 /// ([`Regions::hides`]). The order of the rest is the file's.
-fn kept_triangles(data: &model::ModelData, prim: &model::Prim, regions: Regions) -> Vec<u32> {
+pub(crate) fn kept_triangles(
+    data: &model::ModelData,
+    prim: &model::Prim,
+    regions: Regions,
+) -> Vec<u32> {
     let names = prim
         .skin
         .and_then(|skin| data.skins.get(skin))
@@ -16243,6 +16242,9 @@ impl Scene<'_> {
                         .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
                     follows: rolls(e, &moved),
                 };
+                // What the entity's gear hides of its own model and covers of its regions
+                // ([`dressed`]), found once for the two below.
+                let dressed = dressed(model, sockets, resident);
                 // What the mounts on the model hide, and what gear skinned on the skeleton
                 // that the entity wears hides of its body (declared in the gear's file).
                 let hidden = if let Some((index, path)) = s.mount.slot_below() {
@@ -16276,7 +16278,7 @@ impl Scene<'_> {
                 } else if matches!(s.mount, Mount::Worn(_)) {
                     Vec::new()
                 } else if s.mount.is_own() {
-                    own_hidden(model, sockets, resident)
+                    dressed.hidden.clone()
                 } else {
                     hidden_nodes(model, sockets, s.mount.path())
                 };
@@ -16285,10 +16287,8 @@ impl Scene<'_> {
                 // model loses the union of what it wears, a worn item the regions of the items
                 // above it; a static model and a mount lose nothing.
                 let regions = match s.mount.worn() {
-                    Some(index) => hidden_in(model, resident, index),
-                    None if s.mount.is_own() && e.character().is_some() => {
-                        own_regions(model, resident)
-                    }
+                    Some(index) => dressed.items.get(&index).copied().unwrap_or(Regions::NONE),
+                    None if s.mount.is_own() && e.character().is_some() => dressed.regions,
                     None => Regions::NONE,
                 };
                 sets.entry((key, hidden, regions))
@@ -19306,7 +19306,8 @@ mod tests {
                 &none,
                 &files,
                 &BTreeMap::new(),
-                &ModelsAhead::default()
+                &ModelsAhead::default(),
+                &mut VariantsAhead::over(crate::images_ahead::DecodeBudget::shared()),
             ),
             expected
         );
@@ -19316,7 +19317,8 @@ mod tests {
                 &none,
                 &files,
                 &BTreeMap::new(),
-                &ModelsAhead::default()
+                &ModelsAhead::default(),
+                &mut VariantsAhead::over(crate::images_ahead::DecodeBudget::shared()),
             ),
             MeshRoom::default()
         );
@@ -19339,7 +19341,8 @@ mod tests {
                 &failed,
                 &files,
                 &BTreeMap::new(),
-                &ModelsAhead::default()
+                &ModelsAhead::default(),
+                &mut VariantsAhead::over(crate::images_ahead::DecodeBudget::shared()),
             ),
             without_fence
         );

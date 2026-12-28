@@ -244,6 +244,9 @@ fn decoded_ahead(
                 decoded.layers.extend(budget.read_layer(&material, files));
             }
             gamecraft_render::Make::Read { .. } => {}
+            // A dressed character's variants are read by a job of their own
+            // (`tests/dressed_ahead.rs`); this world has none.
+            gamecraft_render::Make::Variants { .. } => {}
         }
     }
     decoded

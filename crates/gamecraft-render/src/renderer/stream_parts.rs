@@ -893,6 +893,7 @@ impl WorldRenderer {
             &mut assets,
             &mut self.models_ahead,
             &mut self.images_ahead,
+            &mut self.variants_ahead,
         ));
         timings.models_ms = lap.take();
         let build = self.rebuilds.saturating_add(1);

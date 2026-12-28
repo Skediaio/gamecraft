@@ -678,6 +678,9 @@ pub struct Game {
     graphs: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
     /// The models the reader read ahead, waiting for the view ([`Game::take_models_ahead`]).
     models_ahead: Vec<gamecraft_render::ModelAhead>,
+    /// The variants of the dressed characters' models the reader read ahead, waiting for the
+    /// view ([`Game::take_variants_ahead`]).
+    variants_ahead: Vec<gamecraft_render::VariantAhead>,
     /// What the reader's threads decoded and baked ahead, waiting for the view
     /// ([`Game::take_decoded_ahead`]): images, road surfaces, terrain layers' images.
     decoded_ahead: gamecraft_render::DecodedAhead,
@@ -1064,6 +1067,7 @@ impl Game {
             #[cfg(not(target_arch = "wasm32"))]
             graphs: std::sync::Arc::new(BTreeMap::new()),
             models_ahead: Vec::new(),
+            variants_ahead: Vec::new(),
             decoded_ahead: gamecraft_render::DecodedAhead::default(),
             #[cfg(not(target_arch = "wasm32"))]
             decode_budget: gamecraft_render::DecodeBudget::shared(),
@@ -1356,7 +1360,7 @@ impl Game {
             &self.decode_budget(),
             &makes,
             &self.shown_images(),
-            &|path: &str| host.asset_want(path),
+            &|path: &str| host.asset_wants(path),
         );
         // The surfaces and the layers first (the dearest steps of a loading screen), then the
         // images decals and sheets show, then the models'; the order asked within each.
@@ -1463,6 +1467,7 @@ impl Game {
         for asset in read {
             files.extend(asset.files);
             self.models_ahead.extend(asset.model);
+            self.variants_ahead.extend(asset.variants);
             self.decoded_ahead.extend(asset.decoded);
             #[cfg(not(target_arch = "wasm32"))]
             self.deferred.extend(asset.deferred);
@@ -1494,6 +1499,18 @@ impl Game {
     /// browser.
     pub fn take_models_ahead(&mut self) -> Vec<gamecraft_render::ModelAhead> {
         std::mem::take(&mut self.models_ahead)
+    }
+
+    /// The variants of the dressed characters' models the reader's threads read ahead of the
+    /// frames ([`gamecraft_render::read_dressed_ahead`]), with the files
+    /// [`Game::poll_assets`] and [`Game::take_assets`] gave out so far: for the view, after
+    /// their files ([`gamecraft_render::WorldRenderer::provide_variants_ahead`]). None in
+    /// the browser.
+    pub fn take_variants_ahead(&mut self) -> Vec<gamecraft_render::VariantAhead> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return std::mem::take(&mut self.variants_ahead);
+        #[cfg(target_arch = "wasm32")]
+        Vec::new()
     }
 
     /// How many live frames read a file of the project themselves ([`Game::poll_assets`]): a

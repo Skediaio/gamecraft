@@ -3,9 +3,10 @@
 //!
 //! The host lists what the view needs and has not been given
 //! (`gamecraft_automation::Host::wanted_assets`); the [`AssetReader`] reads those files on its
-//! threads, reads the models they are ([`read_asset`]), and decodes what the view would
-//! decode on its frames: every image file, a model's own images, and the road surfaces and
-//! the terrain layers' images the look names ([`Make`]). A frame takes what has arrived,
+//! threads, reads the models they are ([`read_asset`]), decodes what the view would decode
+//! on its frames: every image file, a model's own images, and the road surfaces and the
+//! terrain layers' images the look names, and reads the variants a dressed character's body
+//! and gear are drawn with, cutting their triangles ([`Make`]). A frame takes what has arrived,
 //! without reading, decoding or waiting. The results are given out **in the order they were
 //! asked for**, whichever finished first ([`InOrder`]), and a hand-over's files together. So
 //! what the view was given after any number of frames is the first hand-overs of what reading
@@ -20,7 +21,7 @@
 use crate::in_order::InOrder;
 use gamecraft_automation::AssetWant;
 use gamecraft_project::textures::content_hash;
-use gamecraft_render::{DecodedAhead, Make, ModelAhead, SharedBudget};
+use gamecraft_render::{DecodedAhead, Make, ModelAhead, SharedBudget, VariantAhead};
 use std::collections::BTreeSet;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -321,6 +322,10 @@ pub struct ReadAsset {
     /// What was not made ahead for lack of room in the budget ([`Deferred`]), in the order
     /// it would have been made in.
     pub deferred: Vec<Deferred>,
+    /// The variants of a dressed character's models read ahead
+    /// ([`gamecraft_render::read_dressed_ahead`]): a job of their own
+    /// ([`Make::Variants`]), which hands over no files.
+    pub variants: Vec<VariantAhead>,
     /// The wants the job was asked for ([`ReadAsset::asked_paths`]).
     asked: Vec<AssetWant>,
 }
@@ -372,8 +377,10 @@ pub struct AssetJob {
 
 impl AssetJob {
     /// Who gets room first: a job that bakes a surface or reads a layer (the dearest steps of
-    /// a loading screen) before one that decodes an image a decal or a sheet shows, before a
-    /// model's; the same number keeps the order asked.
+    /// a loading screen), or reads the variants of a dressed model (few, and what the budget
+    /// has room for once the models' images are decoded it would not have), before one that
+    /// decodes an image a decal or a sheet shows, before a model's; the same number keeps the
+    /// order asked, in the hand-over as on the threads.
     pub fn priority(&self) -> u8 {
         if !self.makes.is_empty() {
             0
@@ -405,6 +412,37 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
         .filter_map(AssetWant::read)
         .collect();
     let budget = Arc::clone(&job.budget);
+    // The variants of a dressed character's models: the body and the gear read from the
+    // job's own wants (handed over by their own jobs), looked up beside the graphs known so
+    // far, each where it lies (nothing copied for it). Few, and read before the models'
+    // images take the room of the budget.
+    if let [
+        (
+            Make::Variants {
+                model,
+                mounts_hidden,
+                parts,
+            },
+            _,
+        ),
+    ] = job.makes.as_slice()
+    {
+        let lookup = ReadFrom {
+            read: &files,
+            graphs: job.graphs.as_ref(),
+        };
+        let variants =
+            gamecraft_render::read_dressed_ahead(model, mounts_hidden, parts, &lookup, &budget);
+        let asked = job.wants.clone();
+        return ReadAsset {
+            files: Vec::new(),
+            model: None,
+            decoded: DecodedAhead::default(),
+            deferred: Vec::new(),
+            variants,
+            asked,
+        };
+    }
     let mut decoded = DecodedAhead::default();
     let mut deferred = Vec::new();
     let mut by_path: BTreeMap<String, Vec<u8>> = files.iter().cloned().collect();
@@ -450,6 +488,8 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
                     ..Default::default()
                 }),
             Make::Read { .. } => None,
+            // Read by a job of its own (`read_asset`), never from a file's job.
+            Make::Variants { .. } => None,
         };
         match made {
             Some(made) => decoded.extend(made),
@@ -573,6 +613,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
             model: None,
             decoded,
             deferred,
+            variants: Vec::new(),
             asked,
         }
     } else {
@@ -581,6 +622,7 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
             model,
             decoded,
             deferred,
+            variants: Vec::new(),
             asked,
         }
     }
@@ -595,27 +637,52 @@ fn wants_of<'a>(make: &Make, wants: impl Iterator<Item = &'a AssetWant>) -> Vec<
         .collect()
 }
 
+/// Where the variants' job finds a file ([`gamecraft_render::Files`]): among the files it
+/// read itself (by their path inside `assets/`), then among the graphs known so far.
+struct ReadFrom<'a> {
+    read: &'a [(String, Vec<u8>)],
+    graphs: &'a BTreeMap<String, Vec<u8>>,
+}
+
+impl gamecraft_render::Files for ReadFrom<'_> {
+    fn file(&self, path: &str) -> Option<&Vec<u8>> {
+        self.read
+            .iter()
+            .find(|(read, _)| read == path)
+            .map(|(_, bytes)| bytes)
+            .or_else(|| self.graphs.get(path))
+    }
+}
+
 /// The wants of a hand-over as one batch of jobs: the files of an asset together (they
 /// follow each other), each job with `graphs` and `budget`. Each of `makes` goes to the job
 /// that reads the first of its files among `wants`, with wants for the files it reads that
-/// that job does not carry: from `wants` (their own job hands them over) or from `want_of` (a
-/// file handed over before). A make none of whose files is in `wants` is not made ahead: the
-/// build makes it, as before. A file a make is made of is not decoded by itself unless
-/// `shown` names it (a decal's, a sheet's or an icon's image).
+/// that job does not carry: from `wants` (their own job hands them over) or from
+/// `handed_before` (every file of the asset a path names, handed over before). A make none of
+/// whose files is in `wants` is not made ahead: the build makes it, as before. A file a make
+/// is made of is not decoded by itself unless `shown` names it (a decal's, a sheet's or an
+/// icon's). A [`Make::Variants`] is a job of its own, after the files' (the gear's own jobs
+/// say, by their files, what is hidden): asked only for what it reads ahead, it hands over no
+/// files and reads the body's and the gear's itself, from `wants` or from where they lie.
 pub fn jobs_of(
     wants: Vec<AssetWant>,
     graphs: &Arc<BTreeMap<String, Vec<u8>>>,
     budget: &SharedBudget,
     makes: &[Make],
     shown: &BTreeSet<String>,
-    want_of: &dyn Fn(&str) -> Option<AssetWant>,
+    handed_before: &dyn Fn(&str) -> Vec<AssetWant>,
 ) -> Vec<AssetJob> {
     let mut jobs: Vec<AssetJob> = Vec::new();
-    // Which job reads each path, and each want by its path.
+    // Which job reads each path, each want by its path, and each asset's wants.
     let mut job_of: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_path: BTreeMap<String, AssetWant> = BTreeMap::new();
+    let mut by_asset: BTreeMap<String, Vec<AssetWant>> = BTreeMap::new();
     for want in wants {
         by_path.insert(want.path.clone(), want.clone());
+        by_asset
+            .entry(want.asset.clone())
+            .or_default()
+            .push(want.clone());
         let path = want.path.clone();
         match jobs.last_mut() {
             Some(job) if job.wants.last().is_some_and(|w| w.asset == want.asset) => {
@@ -636,7 +703,10 @@ pub fn jobs_of(
     // that reads each of them (the making job gets the others as wants, read again there and
     // not decoded either), unless a decal or a sheet shows the file.
     let mut skip: BTreeSet<String> = BTreeSet::new();
-    for make in makes {
+    for make in makes
+        .iter()
+        .filter(|make| !matches!(make, Make::Variants { .. }))
+    {
         let files = make.files();
         if !matches!(make, Make::Read { .. }) {
             skip.extend(files.iter().filter(|file| !shown.contains(*file)).cloned());
@@ -650,12 +720,45 @@ pub fn jobs_of(
         let extra = files
             .iter()
             .filter(|file| !job.wants.iter().any(|want| &want.path == *file))
-            .filter_map(|file| by_path.get(file).cloned().or_else(|| want_of(file)))
+            .filter_map(|file| {
+                by_path
+                    .get(file)
+                    .cloned()
+                    .or_else(|| handed_before(file).into_iter().next())
+            })
             .collect();
         job.makes.push((make.clone(), extra));
     }
     for job in &mut jobs {
         job.skip = skip.clone();
+    }
+    // The variants of the models the look's entities show: a job each, after the files'.
+    for make in makes
+        .iter()
+        .filter(|make| matches!(make, Make::Variants { .. }))
+    {
+        let mut wants: Vec<AssetWant> = Vec::new();
+        for file in make.files() {
+            let of_the_batch = by_asset.get(&file).into_iter().flatten().cloned();
+            let handed = handed_before(&file);
+            for want in of_the_batch.chain(handed) {
+                if !wants.iter().any(|kept| kept.path == want.path) {
+                    wants.push(want);
+                }
+            }
+        }
+        // A body no pack has: nothing to read, and the build says why.
+        if wants.is_empty() {
+            continue;
+        }
+        jobs.push(AssetJob {
+            wants,
+            graphs: Arc::clone(graphs),
+            budget: Arc::clone(budget),
+            makes: vec![(make.clone(), Vec::new())],
+            skip: BTreeSet::new(),
+            ahead_only: true,
+        });
     }
     jobs
 }
@@ -854,7 +957,7 @@ mod tests {
             &gamecraft_render::DecodeBudget::shared(),
             &[],
             &BTreeSet::new(),
-            &|_| None,
+            &|_| Vec::new(),
         );
         let sizes: Vec<usize> = jobs.iter().map(|job| job.wants.len()).collect();
         assert_eq!(sizes, [2, 1, 1]);
@@ -946,7 +1049,7 @@ mod tests {
             &budget,
             std::slice::from_ref(&surface()),
             &BTreeSet::new(),
-            &|_| None,
+            &|_| Vec::new(),
         );
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0].makes.len(), 1, "the surface goes to its base's job");
@@ -989,7 +1092,7 @@ mod tests {
             &budget,
             std::slice::from_ref(&surface()),
             &["roads/a.png".into()].into_iter().collect(),
-            &|path: &str| Some(road_file(&dir, path, path)),
+            &|path: &str| vec![road_file(&dir, path, path)],
         );
         let read = read_asset(jobs.into_iter().next().unwrap());
         assert_eq!(read.decoded.images.len(), 1, "the decal's image");
@@ -1053,7 +1156,9 @@ mod tests {
             want(2),
             road_file(&dir, "roads/b_n.png", "roads/b_n.png"),
         ];
-        for job in jobs_of(wants, &graphs, &budget, &[], &BTreeSet::new(), &|_| None) {
+        for job in jobs_of(wants, &graphs, &budget, &[], &BTreeSet::new(), &|_| {
+            Vec::new()
+        }) {
             reader.ask(vec![job]);
         }
         let read = reader.wait();
@@ -1138,7 +1243,7 @@ mod tests {
             &(0..N)
                 .map(|at| format!("decals/{at}.png"))
                 .collect::<BTreeSet<_>>(),
-            &|_| None,
+            &|_| Vec::new(),
         );
         reader.ask_first(jobs, |job| job.priority());
 
@@ -1386,7 +1491,7 @@ mod tests {
             &budget,
             std::slice::from_ref(&surface()),
             &BTreeSet::new(),
-            &|path: &str| Some(road_file(&dir, path, path)),
+            &|path: &str| vec![road_file(&dir, path, path)],
         );
         assert_eq!(jobs[0].makes.len(), 1);
         assert_eq!(jobs[0].makes[0].1[0].path, "roads/b_n.png");
@@ -1403,7 +1508,7 @@ mod tests {
             &budget,
             std::slice::from_ref(&surface()),
             &BTreeSet::new(),
-            &|path: &str| Some(road_file(&dir, path, path)),
+            &|path: &str| vec![road_file(&dir, path, path)],
         );
         assert!(jobs[0].makes.is_empty());
         // New, but the host does not know the other file: made ahead from what there is,
@@ -1414,7 +1519,7 @@ mod tests {
             &budget,
             std::slice::from_ref(&surface()),
             &BTreeSet::new(),
-            &|_| None,
+            &|_| Vec::new(),
         );
         let read = read_asset(jobs.into_iter().next().unwrap());
         let why = read.decoded.surfaces[0].baked().unwrap_err().to_string();

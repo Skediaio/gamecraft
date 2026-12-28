@@ -135,6 +135,10 @@ const GPU: &[Gpu] = &[
     // Counted until its first gate reports: two renderers made for stills (40 s), two syncs with
     // the mannequin uploaded (16 s), nine pictures of 960x540 (9 s), and 30 s for the rest.
     gpu("gamecraft-render", "down_pose", 96),
+    // Counted until its first gate reports: two renderers made for stills (40 s), four syncs
+    // with the mannequin and its gear uploaded (32 s), four pictures of 1280x720 (8 s), and
+    // 30 s for the rest.
+    gpu("gamecraft-render", "dressed_ahead", 110),
     gpu("gamecraft-render", "echo", 55),
     gpu("gamecraft-render", "emissive", 80),
     gpu("gamecraft-render", "far_band", 100),
@@ -311,6 +315,10 @@ const GPU: &[Gpu] = &[
     // Four pictures of 640x360 with two shots: 110 to 145 seconds on a software adapter
     // (2026-12-08); its first gate in CI replaces it with what it reports.
     gpu("gamecraft", "effect_pictures", 110),
+    // Counted until its first gate reports: a renderer made live (20 s), a project made and
+    // opened three times with the mannequin and its gear uploaded (12 s), and 30 s for the
+    // rest. No picture is drawn.
+    gpu("gamecraft", "dressed_ahead", 62),
     gpu("gamecraft", "far_levels", 78),
     // A window opening 48 plants a slice at a time, and a join that fails: one whole build,
     // no picture (2026-12-22, an estimate).

@@ -1035,6 +1035,7 @@ impl App {
             tell_uploaded(gpu, game);
             gpu.view.provide_assets(files);
             gpu.view.provide_models_ahead(game.take_models_ahead());
+            gpu.view.provide_variants_ahead(game.take_variants_ahead());
             gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
             gpu.view.ticked(ticks, tick_ms);
             let drew = gpu.draw(game, now);
@@ -1169,6 +1170,7 @@ impl App {
         tell_uploaded(gpu, game);
         gpu.view.provide_assets(game.poll_assets());
         gpu.view.provide_models_ahead(game.take_models_ahead());
+        gpu.view.provide_variants_ahead(game.take_variants_ahead());
         gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
         let _ = gpu
             .view
@@ -1194,6 +1196,7 @@ impl App {
                 tell_uploaded(gpu, game);
                 gpu.view.provide_assets(game.poll_assets());
                 gpu.view.provide_models_ahead(game.take_models_ahead());
+                gpu.view.provide_variants_ahead(game.take_variants_ahead());
                 gpu.view.provide_decoded_ahead(game.take_decoded_ahead());
                 control.serve(game, &mut Frames { gpu }, &mut out);
             }
@@ -1892,6 +1895,9 @@ impl crate::control::Window for Frames<'_> {
         self.gpu.view.provide_models_ahead(game.take_models_ahead());
         self.gpu
             .view
+            .provide_variants_ahead(game.take_variants_ahead());
+        self.gpu
+            .view
             .provide_decoded_ahead(game.take_decoded_ahead());
         take_picture(game, self.gpu)
     }
@@ -1914,6 +1920,9 @@ impl crate::control::Window for Frames<'_> {
         }
         self.gpu.view.provide_assets(game.take_assets());
         self.gpu.view.provide_models_ahead(game.take_models_ahead());
+        self.gpu
+            .view
+            .provide_variants_ahead(game.take_variants_ahead());
         self.gpu
             .view
             .provide_decoded_ahead(game.take_decoded_ahead());
