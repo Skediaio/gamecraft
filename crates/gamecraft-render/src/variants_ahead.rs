@@ -340,21 +340,36 @@ pub(crate) fn outfit_key(make: &crate::images_ahead::Make) -> String {
     key
 }
 
+/// Where a read ahead finds a file, by its path inside `assets/`: a host's maps, looked in
+/// where they are (nothing is copied for the read). `None` for a file it does not hold.
+pub trait Files {
+    /// The bytes of `path`, when they are held.
+    fn file(&self, path: &str) -> Option<&Vec<u8>>;
+}
+
+impl Files for BTreeMap<String, Vec<u8>> {
+    fn file(&self, path: &str) -> Option<&Vec<u8>> {
+        self.get(path)
+    }
+}
+
 /// Reads, from `files`, every variant the entity's model `model` is drawn with, as a build
 /// reads them: what its gear's files say it hides is found from those files ([`dressed_of`]),
 /// then the model is read once without the nodes hidden, each of the outfit's models with its
 /// own nodes `parts` apart as its build reads it ([`crate::renderer::separable_of`]), and
 /// once more for each item worn that something above it covers; the triangles of each set of
-/// regions are cut from the read. Plain data in, plain data out: it touches no GPU and no
-/// renderer, so a reader's thread calls it while frames are drawn. Each read waits in
-/// `budget` once it is made; one the budget has no room for is left out, and the frame reads
-/// it. A read that could not be made is in the result with its reason: the frame, holding the
-/// same files, says the same.
+/// regions are cut from the read. `files` is where a file is found ([`Files`]: `None` for
+/// one it does not hold, and the read says so, as the build's does); a host passes its maps
+/// through one of their own, so nothing is copied for the read. Plain data in, plain data out:
+/// it touches no GPU and no renderer, so a reader's thread calls it while frames are drawn.
+/// Each read waits in `budget` once it is made; one the budget has no room for is left out,
+/// and the frame reads it. A read that could not be made is in the result with its reason:
+/// the frame, holding the same files, says the same.
 pub fn read_dressed_ahead(
     model: &Model,
     mounts_hidden: &[String],
     parts: &BTreeMap<String, Vec<String>>,
-    files: &BTreeMap<String, Vec<u8>>,
+    files: &impl Files,
     budget: &SharedBudget,
 ) -> Vec<VariantAhead> {
     // The gear's files say what they hide: read whole, for what they declare.
@@ -368,7 +383,7 @@ pub fn read_dressed_ahead(
     let facts: BTreeMap<String, GearFile> = assets
         .into_iter()
         .filter_map(|asset| {
-            read_model_from(&asset, &|key: &str| files.get(key), &[], &[])
+            read_model_from(&asset, &|key: &str| files.file(key), &[], &[])
                 .ok()
                 .map(|(data, _)| (asset, GearFile::of(&data)))
         })
@@ -384,7 +399,7 @@ pub fn read_dressed_ahead(
             let read = read_model_from(
                 &asset,
                 &|key: &str| {
-                    let found = files.get(key);
+                    let found = files.file(key);
                     seen.borrow_mut()
                         .entry(key.to_string())
                         .or_insert_with(|| found.cloned());

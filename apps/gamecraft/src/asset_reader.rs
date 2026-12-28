@@ -413,8 +413,9 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
         .collect();
     let budget = Arc::clone(&job.budget);
     // The variants of a dressed character's models: the body and the gear read from the
-    // job's own wants (handed over by their own jobs), with the graphs known so far. Few,
-    // and read before the models' images take the room of the budget.
+    // job's own wants (handed over by their own jobs), looked up beside the graphs known so
+    // far, each where it lies (nothing copied for it). Few, and read before the models'
+    // images take the room of the budget.
     if let [
         (
             Make::Variants {
@@ -426,10 +427,12 @@ pub fn read_asset(mut job: AssetJob) -> ReadAsset {
         ),
     ] = job.makes.as_slice()
     {
-        let mut all = job.graphs.as_ref().clone();
-        all.extend(files.iter().cloned());
+        let lookup = ReadFrom {
+            read: &files,
+            graphs: job.graphs.as_ref(),
+        };
         let variants =
-            gamecraft_render::read_dressed_ahead(model, mounts_hidden, parts, &all, &budget);
+            gamecraft_render::read_dressed_ahead(model, mounts_hidden, parts, &lookup, &budget);
         let asked = job.wants.clone();
         return ReadAsset {
             files: Vec::new(),
@@ -632,6 +635,23 @@ fn wants_of<'a>(make: &Make, wants: impl Iterator<Item = &'a AssetWant>) -> Vec<
         .filter(|want| names.contains(&want.path))
         .cloned()
         .collect()
+}
+
+/// Where the variants' job finds a file ([`gamecraft_render::Files`]): among the files it
+/// read itself (by their path inside `assets/`), then among the graphs known so far.
+struct ReadFrom<'a> {
+    read: &'a [(String, Vec<u8>)],
+    graphs: &'a BTreeMap<String, Vec<u8>>,
+}
+
+impl gamecraft_render::Files for ReadFrom<'_> {
+    fn file(&self, path: &str) -> Option<&Vec<u8>> {
+        self.read
+            .iter()
+            .find(|(read, _)| read == path)
+            .map(|(_, bytes)| bytes)
+            .or_else(|| self.graphs.get(path))
+    }
 }
 
 /// The wants of a hand-over as one batch of jobs: the files of an asset together (they
