@@ -52,7 +52,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 
-use gamecraft_engine::rollback::{ConfirmedHash, EntityInput, PeerPacket, TickInputs};
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_engine::rollback::EntityInput;
+use gamecraft_engine::rollback::{ConfirmedHash, PeerPacket, TickInputs};
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_engine::rollback::{MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS};
 use gamecraft_world::EntityId;
@@ -301,6 +303,7 @@ struct Hello {
 /// What the relay keeps of a seat once it was taken: the token of its holder, given at the
 /// first taking and the same at every return, and how many times the seat was taken (its
 /// epoch: the first holder is 1).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
     token: u64,
