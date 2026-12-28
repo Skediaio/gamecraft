@@ -493,10 +493,18 @@ fn a_driver_that_goes_down_lets_go_of_the_wheel_and_its_order_ends_with_a_reason
     assert_eq!(block["throttle"], 0.0, "{block}");
     assert_eq!(block["brake"], 0.0, "{block}");
     // Nothing brakes the car and nothing drives it: it coasts.
-    s.run("sim.step", &json!({"ticks": 60})).unwrap();
+    let last = s.run("sim.step", &json!({"ticks": 60})).unwrap();
     let coasting = speed(&mut s);
     assert!(coasting < driving, "{driving} then {coasting}");
     assert_eq!(throttle(&mut s), 0.0);
+    // The journal replays it to the same hash at every entry: the letting go is the tick's
+    // own, not the host's.
+    let journal = s.journal().expect("a journal while playing");
+    let end = last["hash"].as_str().unwrap();
+    let replay = journal.replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hashes_checked, journal.entries.len() + 1);
+    assert_eq!(replay.hash, end);
 }
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
