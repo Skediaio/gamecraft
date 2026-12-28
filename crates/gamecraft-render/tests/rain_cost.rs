@@ -494,6 +494,7 @@ fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
     )
     .unwrap();
     let (mut most_looked, mut most_tiles, mut most_read) = (0u64, 0u64, 0u64);
+    let mut most_heights = gamecraft_render::runoff::HeightAsks::default();
     let (mut layers, mut revision) = (0u32, 0u64);
     for tick in 1..=TICKS {
         sim.step(1);
@@ -506,6 +507,7 @@ fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
             r.runoff_tiles_made(),
             r.runoff_cells_read(),
         );
+        let before_heights = r.runoff_heights_asked();
         r.follow_runoff(Some(sim.runoff()));
         let _ = r.sync(sim.world(), None);
         r.advance_view(&CameraView::from(CAMERA), f64::from(tick) / 60.0)
@@ -513,8 +515,35 @@ fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
         most_looked = most_looked.max(r.runoff_cells_looked() - before.0);
         most_tiles = most_tiles.max(r.runoff_tiles_made() - before.1);
         most_read = most_read.max(r.runoff_cells_read() - before.2);
+        let now = r.runoff_heights_asked();
+        most_heights.terrain = most_heights
+            .terrain
+            .max(now.terrain.saturating_sub(before_heights.terrain));
+        most_heights.roads = most_heights
+            .roads
+            .max(now.roads.saturating_sub(before_heights.roads));
     }
     let held = sim.runoff().len();
+    // The layer's cells lie level, and a level cell asks its ground at its centre, at its
+    // four corners and at the terrain's samples inside it (7 a cell of 4 m, measured 7.06),
+    // and a road only where the terrain was: ten a cell read is the bound.
+    println!(
+        "COUNT full layer: a frame asked at most {} heights of the terrain and {} of the roads \
+         from at most {most_read} cells",
+        most_heights.terrain, most_heights.roads
+    );
+    assert!(
+        most_heights.terrain <= 10 * most_read.max(1),
+        "a frame asks more heights of the terrain than 10 a cell read: {} over {}",
+        most_heights.terrain,
+        most_read
+    );
+    assert!(
+        most_heights.roads <= most_heights.terrain,
+        "a frame asks more heights of the roads than of the terrain: {} over {}",
+        most_heights.roads,
+        most_heights.terrain
+    );
     println!(
         "COUNT full layer: {TICKS} frames, {layers} layers of at last {held} cells; a frame \
          looked at at most {most_looked} cells, made at most {most_tiles} tiles from at most \
@@ -749,6 +778,7 @@ fn flood(revision: u64, depth_m: f64) -> Arc<RunoffView> {
                 level_m: depth_m,
                 depth_m,
                 wetness: 0.0,
+                relief_m: 0.0,
             })
         })
         .collect();

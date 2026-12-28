@@ -144,29 +144,83 @@ fn empty_mesh() -> MeshData {
     }
 }
 
-/// The ground the layer is laid on: the height field, and the roads over it, whose surface
+/// The roads of `roads` whose bounds meet the box `lo` to `hi` (world x, z): the only ones a
+/// height over the box is asked of. A road's bounds are a walk over its nodes, so they are
+/// found once for a part of the map ([`tile_meshes`]: a tile) and not at every vertex of a
+/// drape, which asked the bounds of every road anew at every sample.
+pub fn roads_near<'a>(
+    roads: &'a [(&'a Entity, &'a Road)],
+    lo: [f64; 2],
+    hi: [f64; 2],
+) -> Vec<(&'a Entity, &'a Road)> {
+    roads
+        .iter()
+        .copied()
+        .filter(|(e, r)| {
+            r.bounds(e).is_some_and(|(blo, bhi)| {
+                blo[0] <= hi[0] && lo[0] <= bhi[0] && blo[1] <= hi[1] && lo[1] <= bhi[1]
+            })
+        })
+        .collect()
+}
+
+/// How many heights were asked of the ground since the count was last taken: of the terrain's
+/// height field, and of the roads (a raycast over the roads near). A count for the gate of
+/// rule 18: the work of a tile is its cells, and a drape asks a height at every vertex of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeightAsks {
+    /// Heights asked of the terrain's height field.
+    pub terrain: u64,
+    /// Heights asked of the roads: raycasts.
+    pub roads: u64,
+}
+
+thread_local! {
+    static HEIGHTS_ASKED: std::cell::RefCell<HeightAsks> = const {
+        std::cell::RefCell::new(HeightAsks {
+            terrain: 0,
+            roads: 0,
+        })
+    };
+}
+
+/// The heights asked since this was last called; the count starts from nought again.
+pub fn take_height_asks() -> HeightAsks {
+    HEIGHTS_ASKED.with_borrow_mut(std::mem::take)
+}
+
+/// The ground the layer is laid on: the height field, and the roads over it whose surface
 /// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
-/// sunk in its ruts).
+/// sunk in its ruts). `near` holds the roads that meet the part of the map the ground is made
+/// for ([`roads_near`]): the only ones a height is asked of.
 #[derive(Clone, Copy)]
 pub struct Ground<'a> {
     /// The height field of the terrain as the host has it.
     pub field: &'a HeightField,
-    /// Every road of the world, each with the entity it is on.
-    pub roads: &'a [(&'a Entity, &'a Road)],
+    /// The roads that meet the part, each with the entity it is on.
+    pub near: &'a [(&'a Entity, &'a Road)],
 }
 
-impl Ground<'_> {
+impl<'a> Ground<'a> {
+    /// The ground over a list of roads already found to be near.
+    pub fn over(field: &'a HeightField, near: &'a [(&'a Entity, &'a Road)]) -> Ground<'a> {
+        Ground { field, near }
+    }
+
     /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
-    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain.
+    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain. Counted in
+    /// [`HeightAsks`].
     pub fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+        HEIGHTS_ASKED.with_borrow_mut(|asks| asks.terrain = asks.terrain.saturating_add(1));
         let ground = self.field.height_at(x, z).filter(|h| h.is_finite())?;
-        if self.roads.is_empty() {
+        if self.near.is_empty() {
             return Some(ground);
         }
+        HEIGHTS_ASKED.with_borrow_mut(|asks| asks.roads = asks.roads.saturating_add(1));
         let top = ground + ROAD_MAX_LIFT_M;
         let hit = gamecraft_world::raycast_roads(
             self.field,
-            self.roads,
+            self.near,
             [x, top, z],
             [0.0, -1.0, 0.0],
             2.0 * ROAD_MAX_LIFT_M,
@@ -191,6 +245,9 @@ struct Held {
     /// cell ([`relief_m`]), so its surface is the ground's own, draped: the real ground at a
     /// sample plus the depth there. Water deeper than the relief lies level, as a pond does.
     film: bool,
+    /// The cell is one of the sheet's: its shore, like its film, is read at the terrain's own
+    /// samples ([`film_divisions`]) and not at the fine layer's shore.
+    sheet: bool,
 }
 
 /// Whether a cell says a depth and a soak that are numbers, the depth not under zero: one
@@ -224,7 +281,7 @@ fn held<'a>(
         let z = cell.cell[1] as f64 * cell_m + half;
         let centre = ground.height_at(x, z).filter(|h| h.is_finite())?;
         let depth = cell.depth_m;
-        let film = drape && depth < relief_m(ground, cell.cell, cell_m);
+        let film = drape && depth < cell.relief_m;
         Some(Held {
             cell: cell.cell,
             centre,
@@ -232,41 +289,10 @@ fn held<'a>(
             depth_m: depth,
             wetness: cell.wetness,
             film,
+            sheet: drape,
         })
     })
 }
-
-/// How far the ground rises and falls within a cell, metres: the most less the least of its
-/// height over a grid of [`RELIEF_STEPS`] steps a side through the cell (the terrain's own
-/// samples, read at each point; a point off the terrain counts as the centre). A cell of the
-/// layer at 4 m over even ground has none; a cell of the sheet over a valley has the valley's
-/// depth. Water less than this is a film and follows the ground; more is a pond and lies level.
-fn relief_m(ground: &Ground<'_>, cell: [i64; 2], cell_m: f64) -> f64 {
-    let x0 = cell[0] as f64 * cell_m;
-    let z0 = cell[1] as f64 * cell_m;
-    let step = cell_m / RELIEF_STEPS as f64;
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for j in 0..=RELIEF_STEPS {
-        for i in 0..=RELIEF_STEPS {
-            let h = ground
-                .height_at(x0 + i as f64 * step, z0 + j as f64 * step)
-                .filter(|h| h.is_finite());
-            if let Some(h) = h {
-                lo = lo.min(h);
-                hi = hi.max(h);
-            }
-        }
-    }
-    if lo.is_finite() && hi.is_finite() {
-        (hi - lo).max(0.0)
-    } else {
-        0.0
-    }
-}
-
-/// The steps a side of the grid a cell's relief is read over.
-const RELIEF_STEPS: usize = 8;
 
 /// The grid nodes at the corners of a cell, in the order its quad's corners are drawn: (x0,
 /// z0), (x0, z1), (x1, z1), (x1, z0).
@@ -901,7 +927,7 @@ pub fn meshes_over(
     field: &HeightField,
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
-    let ground = Ground { field, roads };
+    let ground = Ground::over(field, roads);
     let cells: Vec<Held> = held(&view.cells, view.cell_m, &ground, false).collect();
     let layer = meshes_where(cells, view.cell_m, &ground, &|_| true);
     // The sheet by the same code, over its own cells and their size ([`RunoffView::sheet`]).
@@ -988,9 +1014,17 @@ fn meshes_where(
                     &ground,
                 );
             } else {
-                // The shore runs through this cell: its ground is read at every sample.
-                // The shore runs through this cell: its ground is read at every sample.
-                let grid = Field::sampled(*cell, view.cell_m, n, &ground);
+                // The shore runs through this cell: its ground is read at every sample. A
+                // cell of the sheet reads them at the terrain's own level of detail
+                // ([`film_divisions`]), as its film does: a road's 2 cm stands over a 12 mm
+                // film and the water ends against it, but the shore needs the terrain's
+                // samples to be read, not the fine layer's shore.
+                let grid = Field::sampled(
+                    *cell,
+                    view.cell_m,
+                    if cell.sheet { n_film } else { n },
+                    &ground,
+                );
                 let samples = Samples::water(&grid, surface, cell.level);
                 let mask = samples.mask();
                 if mask.iter().any(|&m| m) {
@@ -1110,6 +1144,7 @@ fn meshes_where(
                         depth_m: 0.0,
                         wetness: 0.0,
                         film: false,
+                        sheet: false,
                     },
                     own,
                 )
@@ -1381,7 +1416,19 @@ pub fn tile_meshes(
     field: &HeightField,
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
-    let ground = Ground { field, roads };
+    // The roads that meet the tile and the ring of cells around it, found once.
+    let (first_x, last_x) = tile_span(tile[0]);
+    let (first_z, last_z) = tile_span(tile[1]);
+    let lo = [
+        (first_x as f64 - 1.0) * cells.cell_m,
+        (first_z as f64 - 1.0) * cells.cell_m,
+    ];
+    let hi = [
+        (last_x as f64 + 2.0) * cells.cell_m,
+        (last_z as f64 + 2.0) * cells.cell_m,
+    ];
+    let near = roads_near(roads, lo, hi);
+    let ground = Ground::over(field, &near);
     let held: Vec<Held> = held(&cells.cells, cells.cell_m, &ground, cells.sheet).collect();
     meshes_where(held, cells.cell_m, &ground, &|cell| tile_of(cell) == tile)
 }
@@ -1403,6 +1450,7 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
             level_m: cell.depth_m,
             depth_m: cell.depth_m,
             wetness: cell.wetness,
+            relief_m: 0.0,
         })
         .collect();
     let mut revision = 0xcbf2_9ce4_8422_2325_u64;
@@ -1415,6 +1463,7 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
                 level_m: cell.depth_m,
                 depth_m: cell.depth_m,
                 wetness: cell.wetness,
+                relief_m: 0.0,
             })
             .collect();
         (cell_m, cells)
@@ -1508,6 +1557,7 @@ mod tests {
             level_m: depth_m,
             depth_m,
             wetness,
+            relief_m: 0.0,
         };
         // A sheet 2 cm deep rising by 0.15 mm a step: no step shows against the one
         // before, and the seventh shows against what was drawn.
@@ -1560,6 +1610,7 @@ mod tests {
             level_m: depth_m,
             depth_m,
             wetness,
+            relief_m: 0.0,
         }
     }
 
@@ -1774,6 +1825,7 @@ mod tests {
                     level_m: ground + 0.01,
                     depth_m: 0.01,
                     wetness: 0.0,
+                    relief_m: 0.0,
                 });
             }
         }
@@ -1936,11 +1988,14 @@ mod tests {
                     }
                 }
                 let ground = sum / 64.0;
+                // The cell's relief as the layer reads it with its ground.
+                let relief = gamecraft_sim::relief_m(&field, [ix, iz], cell_m);
                 cells.push(RunoffViewCell {
                     cell: [ix, iz],
                     level_m: ground + 0.012,
                     depth_m: 0.012,
                     wetness: 0.0,
+                    relief_m: relief,
                 });
                 // The pond: the whole sheet filled to 7 m over each cell's mean ground, which
                 // is more than the relief within any cell here: it lies level.
@@ -1949,6 +2004,7 @@ mod tests {
                     level_m: ground + 7.0,
                     depth_m: 7.0,
                     wetness: 0.0,
+                    relief_m: relief,
                 });
             }
         }
@@ -2089,6 +2145,7 @@ mod tests {
                     level_m: sum / 64.0 + 0.012,
                     depth_m: 0.012,
                     wetness: 0.0,
+                    relief_m: 0.0,
                 });
             }
         }

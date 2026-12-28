@@ -746,15 +746,19 @@ fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
         r.advance_view(&CameraView::from(cameras([0.0, 0.0])[0]), 0.0)
             .unwrap();
         rain_on(&mut sim, 1.0);
-        for _ in 0..120 {
+        // The rain falls first without the renderer: 300 s bring the sheet to some 11 mm,
+        // over the 5 mm that is drawn, so the tiles are made and the frame's uploads are
+        // counted. Then 600 frames follow it, the simulation changing the sheet at every
+        // step.
+        for _ in 0..300 * 60 {
             sim.step(1);
         }
+        let _ = r.sync(sim.world(), None);
         let (mut most_looked, mut most_tiles, mut most_read, mut most_vertices) =
             (0u64, 0u64, 0u64, 0u64);
+        let mut most_heights = gamecraft_render::runoff::HeightAsks::default();
         let (mut sheets, mut revision) = (0u32, 0u64);
-        // Ten seconds of rain stand under the 5 mm that is drawn; 300 s bring the sheet to
-        // some 11 mm, so the tiles are made and the frame's uploads are counted too.
-        let ticks = 300 * 60_u32;
+        let ticks = 600_u32;
         for tick in 1..=ticks {
             sim.step(1);
             if sim.runoff().revision() != revision {
@@ -767,6 +771,7 @@ fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
                 r.runoff_cells_read(),
                 r.runoff_triangles_uploaded(),
             );
+            let before_heights = r.runoff_heights_asked();
             r.follow_runoff(Some(sim.runoff()));
             let _ = r.sync(sim.world(), None);
             r.advance_view(
@@ -778,6 +783,13 @@ fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
             most_tiles = most_tiles.max(r.runoff_tiles_made() - before.1);
             most_read = most_read.max(r.runoff_cells_read() - before.2);
             most_vertices = most_vertices.max(r.runoff_triangles_uploaded() - before.3);
+            let now = r.runoff_heights_asked();
+            most_heights.terrain = most_heights
+                .terrain
+                .max(now.terrain.saturating_sub(before_heights.terrain));
+            most_heights.roads = most_heights
+                .roads
+                .max(now.roads.saturating_sub(before_heights.roads));
             if tick <= 6 || tick == ticks || tick % 1800 == 0 {
                 let deepest = sim
                     .runoff()
@@ -822,6 +834,33 @@ fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
             most_vertices > 0,
             "the sheet's tiles are made once its film is drawn: the deepest cell {deepest:.2} \
              mm, {most_vertices} triangles uploaded"
+        );
+        // Heights asked of the ground in a frame: a drape asks one at every sample of its
+        // cells and at their corners (a cell of the sheet on 8 m samples: 3 by 3 samples, and
+        // the four corners of the cells around a node: measured 10.2 a cell of the tile with
+        // its ring), and a road is asked only where the terrain was; so at most 12 a cell
+        // read in a frame, and at most one tile is read a frame. The relief is the layer's
+        // own, asked of the terrain once when the ground was read. (The first draping asked
+        // 81 a cell of the sheet at every redraw, each a road raycast over every road's
+        // bounds: 41,472 a tile, the test 15 minutes long.)
+        let most_heights_bound = 12 * most_read;
+        println!(
+            "COUNT full sheet {size_m} m: a frame asked at most {} heights of the terrain and \
+             {} of the roads (the bound 12 a cell read: {} a frame, roads only where terrain \
+             was)",
+            most_heights.terrain, most_heights.roads, most_heights_bound
+        );
+        assert!(
+            most_heights.terrain <= most_heights_bound,
+            "a frame asks more heights of the terrain than 12 a cell read: {} over {}",
+            most_heights.terrain,
+            most_read
+        );
+        assert!(
+            most_heights.roads <= most_heights.terrain,
+            "a frame asks more heights of the roads than of the terrain: {} over {}",
+            most_heights.roads,
+            most_heights.terrain
         );
         // A tile of the sheet is at most (16 + 2) by (16 + 2) sub-cells of the terrain's
         // samples, two triangles each: the most a tile uploads.
@@ -908,4 +947,36 @@ fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
         }
         assert_eq!(r.runoff_cells_drawn(), whole.runoff_cells_drawn());
     }
+}
+
+/// The time of one sync of the whole sheet on 8 km with roads, in full rain: the sheet at
+/// 11 mm after 300 s, made at once by a renderer for stills. A measurement for the report,
+/// not a gate: what the draping cost a frame before the relief was the layer's own and the
+/// roads near were found once a tile (183,780 heights and road raycasts a frame then, 13,625
+/// now).
+#[test]
+fn the_time_of_one_sync_of_the_whole_sheet_on_8_km_with_roads_is_measured() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut sim = Sim::new(world_of(8192.0, 513, |_, _| 0.0)).unwrap();
+    rain_on(&mut sim, 1.0);
+    for _ in 0..300 * 60 {
+        sim.step(1);
+    }
+    let mut r = WorldRenderer::new_for_stills(device, queue);
+    r.set_runoff(sim.runoff_view());
+    let began = std::time::Instant::now();
+    let _ = r.sync(sim.world(), None);
+    let took = began.elapsed();
+    let asks = gamecraft_render::runoff::take_height_asks();
+    println!(
+        "TIME one sync of the whole 8 km sheet with roads at 11 mm: {:.1} ms, {} heights of the \
+         terrain and {} of the roads; drawn {:?}, {} items",
+        took.as_secs_f64() * 1000.0,
+        asks.terrain,
+        asks.roads,
+        r.runoff_cells_drawn(),
+        r.runoff_items()
+    );
 }

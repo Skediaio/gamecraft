@@ -468,6 +468,10 @@ pub struct RunoffRead {
     pub level_m: f64,
     /// How soaked the ground under it is, 0 to 1.
     pub wetness: f64,
+    /// How far the terrain rises and falls within the cell, metres ([`relief_m`]): the sheet's
+    /// cell's, read with its ground; 0 for a cell of the layer. A host drapes a film where the
+    /// water is less than this.
+    pub relief_m: f64,
 }
 
 /// A cell of the layer as a host reads it ([`RunoffView`]).
@@ -481,6 +485,9 @@ pub struct RunoffViewCell {
     pub depth_m: f64,
     /// How soaked the ground under it is, 0 to 1.
     pub wetness: f64,
+    /// How far the terrain rises and falls within the cell, metres: the sheet's cell's, 0 for
+    /// a cell of the layer. The renderer drapes a film where the depth is less than this.
+    pub relief_m: f64,
 }
 
 /// The layer as a host reads it: every cell with its water surface, its depth and its soak,
@@ -548,6 +555,39 @@ struct SheetShape {
     side: usize,
 }
 
+/// The steps a side of the grid a cell of the sheet's relief is read over: 9 by 9 samples
+/// through a cell, at most 81 heights a cell, read once for as long as its ground stands.
+pub const RELIEF_STEPS: usize = 8;
+
+/// How far the terrain rises and falls within the cell `cell` of `cell_m` metres, from the
+/// height field alone: the most less the least of the field over a grid of [`RELIEF_STEPS`]
+/// steps a side through the cell. A road is not the terrain (its 2 cm says nothing about a
+/// valley), so no road is asked. Water less than this is a film and follows the ground; more
+/// is a pond and lies level.
+pub fn relief_m(field: &HeightField, cell: [i64; 2], cell_m: f64) -> f64 {
+    let x0 = cell[0] as f64 * cell_m;
+    let z0 = cell[1] as f64 * cell_m;
+    let step = cell_m / RELIEF_STEPS as f64;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for j in 0..=RELIEF_STEPS {
+        for i in 0..=RELIEF_STEPS {
+            if let Some(h) = field
+                .height_at(x0 + i as f64 * step, z0 + j as f64 * step)
+                .filter(|h| h.is_finite())
+            {
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+        }
+    }
+    if lo.is_finite() && hi.is_finite() {
+        (hi - lo).max(0.0)
+    } else {
+        0.0
+    }
+}
+
 /// One grid of the water on the ground: its cells, at `cell_m` to a side, and what its step
 /// keeps from one step to the next. The layer is a grid that holds a cell only where water
 /// stands or the ground under it is soaked, at most `cap` of them, and whose empty cells
@@ -579,6 +619,12 @@ struct Grid {
     upstream: bool,
     /// The cells, by their index: visited in that order.
     cells: BTreeMap<[i64; 2], Live>,
+    /// How far the terrain rises and falls within each cell of the sheet, metres (the most
+    /// less the least of its height field over a grid of [`RELIEF_STEPS`] steps a side through
+    /// the cell): derived from the ground, read when the cell's ground is read, no part of the
+    /// state; empty for the layer. A host that drapes a film asks it of the layer instead of
+    /// measuring it at every vertex of a drape. At most `cap` entries.
+    relief: BTreeMap<[i64; 2], f64>,
     /// The flow's transfers of the step, in the order they were found, and what each cell of
     /// the step's order of cells would give over its faces and then has left to give: empty
     /// between steps, and reused from step to step so the step allocates nothing.
@@ -1140,6 +1186,7 @@ impl Runoff {
         };
         let sheet_m = shape.k as f64 * self.cell_m;
         let mut cells = BTreeMap::new();
+        let mut relief = BTreeMap::new();
         let mut spilt = 0.0;
         let end = span_end(shape);
         for jx in shape.first[0]..=end[0] {
@@ -1174,9 +1221,11 @@ impl Runoff {
                         beside: Beside::default(),
                     },
                 );
+                relief.insert(cell, relief_m(heights, cell, sheet_m));
             }
         }
         if let Some(sheet) = self.sheet.as_mut() {
+            sheet.relief = relief;
             sheet.cells = cells;
             sheet.arrays = Arrays::default();
         }
@@ -1260,19 +1309,24 @@ impl Runoff {
                         if let Some(live) = sheet.cells.remove(&cell) {
                             spilt += live.volume_m3;
                         }
+                        sheet.relief.remove(&cell);
                         continue;
                     };
                     let Some(live) = sheet.cells.get_mut(&cell) else {
                         continue;
                     };
                     let (soak_mps, manning_n) = ground_of(world, Some(heights), cx, cz);
+                    // The relief of the cell's ground again: the ground moved under it.
+                    let relief = relief_m(heights, cell, sheet_m);
                     if live.ground_m != ground
                         || live.soak_mps != soak_mps
                         || live.manning_n != manning_n
+                        || sheet.relief.get(&cell).is_none_or(|r| r != &relief)
                     {
                         live.ground_m = ground;
                         live.soak_mps = soak_mps;
                         live.manning_n = manning_n;
+                        sheet.relief.insert(cell, relief);
                         self.revision = self.revision.wrapping_add(1);
                     }
                     read += 1;
@@ -2567,6 +2621,7 @@ impl Runoff {
             depth_m: live.volume_m3 / self.area,
             level_m: live.ground_m + live.volume_m3 / self.area,
             wetness: live.wetness,
+            relief_m: 0.0,
         })
     }
 
@@ -2591,6 +2646,7 @@ impl Runoff {
                 depth_m: live.volume_m3 / self.area,
                 level_m: live.ground_m + live.volume_m3 / self.area,
                 wetness: live.wetness,
+                relief_m: 0.0,
             })
     }
 
@@ -2603,6 +2659,7 @@ impl Runoff {
             depth_m: live.volume_m3 / self.area,
             level_m: live.ground_m + live.volume_m3 / self.area,
             wetness: live.wetness,
+            relief_m: 0.0,
         })
     }
 
@@ -2729,6 +2786,7 @@ impl Runoff {
                     depth_m: live.volume_m3 / sheet.area,
                     level_m: live.ground_m + live.volume_m3 / sheet.area,
                     wetness: live.wetness,
+                    relief_m: sheet.relief.get(cell).copied().unwrap_or(0.0),
                 })
         })
     }
@@ -2753,6 +2811,7 @@ impl Runoff {
                     depth_m: live.volume_m3 / sheet.area,
                     level_m: live.ground_m + live.volume_m3 / sheet.area,
                     wetness: live.wetness,
+                    relief_m: sheet.relief.get(cell).copied().unwrap_or(0.0),
                 })
         })
     }
@@ -2766,6 +2825,7 @@ impl Runoff {
             cell,
             depth_m: live.volume_m3 / sheet.area,
             level_m: live.ground_m + live.volume_m3 / sheet.area,
+            relief_m: sheet.relief.get(&cell).copied().unwrap_or(0.0),
             wetness: live.wetness,
         })
     }
@@ -2876,6 +2936,7 @@ impl Runoff {
             level_m: read.level_m,
             depth_m: read.depth_m,
             wetness: read.wetness,
+            relief_m: read.relief_m,
         };
         Some(Arc::new(RunoffView {
             cell_m: self.cell_m,

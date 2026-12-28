@@ -63,6 +63,7 @@ fn cell(ix: i64, iz: i64, depth_m: f64, wetness: f64) -> RunoffViewCell {
         level_m: depth_m,
         depth_m,
         wetness,
+        relief_m: 0.0,
     }
 }
 

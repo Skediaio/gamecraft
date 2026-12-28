@@ -94,6 +94,9 @@ pub(super) struct RunoffDrawn {
     /// How many cells of the layer were looked at to find what is drawn and what changed,
     /// since the renderer was made.
     cells_looked: u64,
+    /// How many heights were asked of the ground to make the tiles, since the renderer was
+    /// made: of the terrain's height field, and of the roads ([`crate::runoff::HeightAsks`]).
+    heights: crate::runoff::HeightAsks,
 }
 
 impl RunoffDrawn {
@@ -394,6 +397,13 @@ impl WorldRenderer {
         self.runoff.cells_read
     }
 
+    /// How many heights were asked of the ground to make the tiles since the renderer was
+    /// made: of the terrain's height field, and of the roads (raycasts). A count for the gate
+    /// of rule 18: a tile's work is its cells, and a drape asks a height at every vertex.
+    pub fn runoff_heights_asked(&self) -> crate::runoff::HeightAsks {
+        self.runoff.heights
+    }
+
     /// How many cells of the water layer were looked at since the renderer was made, to find
     /// which tiles draw and which changed: a look is cheaper than a read
     /// ([`Self::runoff_cells_read`]), and there are many more cells to look at than to draw.
@@ -679,6 +689,9 @@ impl WorldRenderer {
             self.replace_tile(tile, waiting.cells, &meshes, problems);
         }
         drop(roads);
+        let asks = crate::runoff::take_height_asks();
+        self.runoff.heights.terrain = self.runoff.heights.terrain.saturating_add(asks.terrain);
+        self.runoff.heights.roads = self.runoff.heights.roads.saturating_add(asks.roads);
         self.runoff.roads = Some(road_ids);
     }
 }
@@ -786,6 +799,7 @@ fn sheet_cells_read_by(
             level_m: read.level_m,
             depth_m: read.depth_m,
             wetness: read.wetness,
+            relief_m: read.relief_m,
         })
         .collect()
 }
@@ -844,6 +858,7 @@ fn cells_read_by(
                 level_m: read.level_m,
                 depth_m: read.depth_m,
                 wetness: read.wetness,
+                relief_m: read.relief_m,
             }
         }));
     }
