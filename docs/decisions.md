@@ -16276,3 +16276,26 @@ Why: rule 17 (the pictures were looked at: `fp-prone-*.png` before and after), r
 measure is the test: `prone_forearm.rs`, 33 moments, red before, green after), rule 8 (the
 numbers are constants with names), rule 4 (`view.render` says `lying {weapon_towards_eye_m,
 shoulder_sag_deg}`). The state hash and the simulation do not move.
+
+### 2026-12-28: What a run read of a record is part of the run; a save gives it back
+
+- **Chosen.** Every read a trigger or a script makes of the player's records (`record`,
+  `has_record`) is kept in the journal with the entry it was made in (`reads`, and
+  `start_reads` for those that waited for the start): the name and the value, `null` when
+  there was none. A replay, and so a load, answers the scripts from those reads and never
+  from the store. The replay and the load go through the one path they always did
+  (`Journal::replay_entries`), which hands each entry its reads.
+- **Not chosen.** Keeping the whole store at the start of a run, or a copy of it per entry:
+  it holds records the run never read, which is the player's and nobody else's, and a record
+  changed from outside the run between two reads would still come out wrong.
+- **What the run writes** goes to the store as in any run, after a load too; the reads of the
+  ticks after a load are of the store as it is then. A HUD widget and a menu's words read the
+  store, not the journal: they are the player's, not the world's.
+- **An older save** (written before 2026-12-28) holds no reads. It loads as far as it did:
+  its scripts read no record, or none that was there. When they read one that was, the load
+  is refused, and the sentence names the record and says the save holds no read of it. The
+  format stays version 1: the fields are written only when there is something in them.
+Why: rule 3 (a replay that ends on another hash is a bug: the replay read another store than
+the run, or none), rule 2 (what a run read cannot be derived from the document), rule 12 (the
+refusal is a sentence), and the privacy of the player's records: a save holds what the run
+read and nothing more.
