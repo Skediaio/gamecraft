@@ -178,3 +178,63 @@ export const waitForKeys = async ({ evaluate, consoleLines, seconds, say = null,
   const stage = shown ? '' : await pageStage(evaluate, consoleLines);
   return { shown, failed: !!state?.failed, frames: state?.frames ?? 0, ms, stage };
 };
+
+/// A frame longer than this leaves ticks unsteered whatever the engine does: a page's lead
+/// covers two ticks, its round trip and its frame. On a software adapter a page's frames grow
+/// past it when the machine is loaded or still compiling.
+export const STEER_FRAME_MS = 800;
+/// When more than this share of a round was drawn in such frames, the round is not judged.
+export const MOST_SLOW_SHARE = 0.25;
+
+/// What the frames of a round of pages say (hearthward-smoke.mjs): `times` is, for each page
+/// in order, its frame times (`window.__gcFrameTimes`; `null` when they could not be read),
+/// `windows` the round's `[from, to]` on each page's own clock, `shots` for each page the
+/// `[from, to]` of every screenshot (a frame one fell in is the screenshot's, not the game's).
+/// Gives `{ verdict, why, rounds }`: `judged`; `not judged` when a page drew more than
+/// [`MOST_SLOW_SHARE`] of the round in frames over [`STEER_FRAME_MS`] (the machine's, exit 2);
+/// or `no frames` when a page presented no frame in the round's window, which is a failure of
+/// the script's own order (a page seated long before the other, its plan run out), never "not
+/// judged": so that fault cannot hide again.
+export const roundFrames = (times, windows, shots) => {
+  const rounds = windows.map(([from, to], i) => {
+    const all = times[i];
+    if (!Array.isArray(all)) return { page: i + 1, none: true, slow: 0, frames: 0, longest_ms: null, longFrames: '' };
+    const inRound = all.filter(t => t >= from && t <= to);
+    let slow = 0;
+    let longest = 0;
+    const longFrames = [];
+    for (let k = 1; k < inRound.length; k++) {
+      const [a, b] = [inRound[k - 1], inRound[k]];
+      const took = b - a;
+      const shot = (shots[i] ?? []).some(([s, e]) => s <= b && e >= a);
+      if (took > STEER_FRAME_MS && !shot) {
+        slow += took;
+        longFrames.push(Math.round(took));
+      }
+      if (!shot) longest = Math.max(longest, took);
+    }
+    const span = inRound.length > 1 ? inRound.at(-1) - inRound[0] : 0;
+    return {
+      page: i + 1, none: inRound.length === 0,
+      slow: span > 0 ? slow / span : 0, frames: inRound.length,
+      longest_ms: longest || null, longFrames: longFrames.join(','),
+    };
+  });
+  const said = rounds.map(r => `page ${r.page}: ${r.frames} frames, the longest ${r.longest_ms} ms${r.longFrames ? `, the long ones ${r.longFrames} ms` : ''}`).join('; ');
+  const empty = rounds.filter(r => r.none);
+  if (empty.length) {
+    const which = empty.map(r => `page ${r.page}`).join(' and ');
+    return {
+      verdict: 'no frames', rounds,
+      why: `the round had no frames: ${which} presented no frame between the round's beginning and its end; the script's own order failed (a page seated long before the other, its plan run out)`,
+    };
+  }
+  const tooSlow = rounds.filter(r => r.slow > MOST_SLOW_SHARE);
+  if (tooSlow.length) {
+    return {
+      verdict: 'not judged', rounds,
+      why: `page ${tooSlow.map(r => r.page).join(', ')} drew ${tooSlow.map(r => `${Math.round(r.slow * 100)} %`).join(' and ')} of the round in frames over ${STEER_FRAME_MS} ms (the machine framed too slowly for a page to steer: ${said})`,
+    };
+  }
+  return { verdict: 'judged', why: '', rounds };
+};

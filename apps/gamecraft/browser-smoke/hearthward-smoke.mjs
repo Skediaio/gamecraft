@@ -16,6 +16,19 @@
 // world, never a number of its frames (a page joins at its twelfth frame at the latest, under
 // its loading screen). The frames a page is asked for are counted from the world's first.
 //
+// **The round begins when both pages are seated, not when both worlds are drawn.** Both pages
+// join at load (`?net=`), the server's welcome seats them seconds later, and a seat's plan
+// begins with the seating (`gamecraft_net::plan::Plan::tick_with`), each step given its ticks
+// of the server's clock (the first `take` of the ember, 3600: a minute). Nothing but a page's
+// own start can give it a plan (`Game::follow_plan`, by `?plan=` or `--plan`: no command of the
+// server's channel does, and the page exposes no way), so the plans cannot be begun once both
+// worlds are drawn; what the script orders instead is the warden: it plays (Play, then the ember
+// placed) as soon as both are seated, and the worlds are waited for meanwhile. Until
+// 2026-12-28 the warden waited for both worlds, minutes apart on a software adapter: the plan
+// seated first ran out before the ember was there, and the round was lost three times.
+// A page that presented no frame during the round is a failure of this order, `the round had
+// frames to be judged on`, never "not judged".
+//
 //   node apps/gamecraft/browser-smoke/hearthward-smoke.mjs --dist <an exported web bundle> \
 //     --cli target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft \
 //     --plans examples/hearthward/plans \
@@ -31,7 +44,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { PAGE_STATE, pageSays, sleep, waitFor, waitForWorld } from './page-wait.mjs';
+import { PAGE_STATE, pageSays, roundFrames, sleep, waitFor, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -233,10 +246,9 @@ const withheld = (name, why) => { checks.push({ name, ok: true, withheld: why })
 // frame, at most 1.67 s (`MAX_LEAD_TICKS`). A frame longer than this leaves ticks unsteered
 // whatever the engine does, and on a loaded machine (a software adapter, other builds on the
 // same host) a page's frames grow past it: measured 0.5 s a frame at 320x180 on a quiet host,
-// 1.2 s under a load of 47. When more than this share of the round was drawn in such frames
-// the plans, the round, the interest checks and the inputs are not judged.
-const STEER_FRAME_MS = 800;
-const MOST_SLOW_SHARE = 0.25;
+// 1.2 s under a load of 47. When more than a quarter of the round was drawn in such frames
+// the plans, the round, the interest checks and the inputs are not judged
+// (`STEER_FRAME_MS` and `MOST_SLOW_SHARE`, page-wait.mjs).
 // The page's clock (performance.now()) around each screenshot, of every page: a screenshot is
 // drawn by the page's compositor, and on a software adapter the page's clock stands still for
 // seconds (measured 2.7 to 5.0), and the other page's frames lengthen meanwhile, both drawing
@@ -297,25 +309,11 @@ for (const [i, keeper] of ['first-keeper', 'second-keeper'].entries()) {
 }
 await Promise.all(opened);
 
-// What each page says is waited for (page-wait.mjs), not ten frames of its loading screen: a
-// page that failed ends its wait at once, and a wait that runs out says what the page was doing.
-const worlds = await Promise.all(pages.map((page, i) => waitForWorld({
-  evaluate: expression => evaluateOn(page, expression), consoleLines: consoles[i], seconds: TIMEOUT_S,
-  say: async () => log(`page ${i + 1} waits for the world:`, pageSays(await evaluateOn(page, PAGE_STATE).catch(e => ({ error: String(e) })), consoles[i])),
-})));
-for (const [i, page] of pages.entries()) {
-  const world = worlds[i];
-  check(`page ${i + 1} shows no error card`, !world.failed,
-    world.failed ? await evaluateOn(page, "document.getElementById('gc-card').innerText").catch(() => '') : '');
-  check(`page ${i + 1} drew its world`, world.drawn, world.drawn
-    ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
-    : `not in ${TIMEOUT_S} s: ${world.stage}`);
-  const adapter = await evaluateOn(page, "(async () => { const a = await navigator.gpu.requestAdapter(); " +
-    "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');
-  log(`page ${i + 1} adapter:`, adapter);
-}
-
-// Seated: the server gave each page's seat a character, and its simulation runs.
+// Seated first, and at once: the server's welcome seats a page (its client is `Seated` the
+// moment the welcome comes), and a seat's plan begins with the seating, each step given its
+// ticks of the server's clock (the first `take`, 3600: a minute). So the round must begin here,
+// and does: the warden plays below as soon as both are seated. The worlds are waited for after
+// that (page-wait.mjs), for the pictures and the round's frames, while the round runs on.
 const seated = await waitFor(bothSeated, TIMEOUT_S);
 check('both pages joined and the server gave each seat a character', !!seated, JSON.stringify(await Promise.all(pages.map(net))));
 if (!seated) {
@@ -330,10 +328,19 @@ check('the two seats play two different characters', seated[0].character !== sea
 for (const [i, n] of seated.entries()) {
   check(`page ${i + 1} follows its plan`, !!n.plan && n.plan.steps >= 5 && n.plan.done === false, JSON.stringify(n.plan));
 }
-await screenshot(pages[0], 'hearthward-pages-1-start.png');
-await screenshot(pages[1], 'hearthward-pages-2-start.png');
-// The page's clock when the round begins, for the frames it drew during it.
+// The page's clock when the round begins, for the frames it drew during it: the warden's Play
+// is the round's first tick, and it comes next. The plans' end is watched from here.
 const roundFrom = await Promise.all(pages.map(page => evaluateOn(page, 'performance.now()')));
+let carryShot = false;
+const roundEnd = waitFor(async () => {
+  const states = await Promise.all(pages.map(net));
+  if (!carryShot && states[0]?.plan?.step >= 2) {
+    carryShot = true;
+    await screenshot(pages[0], 'hearthward-pages-1-carry.png');
+    await screenshot(pages[1], 'hearthward-pages-2-carry.png');
+  }
+  return states.every(n => n?.plan?.done === true || n?.plan?.failed) ? states : null;
+}, TIMEOUT_S);
 
 // --- the warden, at the server's control channel: Play, then its plan's commands ---
 // The server steps sixty ticks a second, so a wait of so many ticks is so many sixtieths.
@@ -360,47 +367,48 @@ const warden = (async () => {
   }
 })();
 
+// The round's end is watched from the round's first tick (its poll reads what a page says of its
+// session, which a page still loading answers): the carry pictures are taken while the first
+// keeper carries, whenever that is. What each page says is waited for meanwhile (page-wait.mjs),
+// not ten frames of its loading screen: a page that failed ends its wait at once, and a wait
+// that runs out says what the page was doing. Both start pictures are of the world.
+const worlds = await Promise.all(pages.map((page, i) => waitForWorld({
+  evaluate: expression => evaluateOn(page, expression), consoleLines: consoles[i], seconds: TIMEOUT_S,
+  say: async () => log(`page ${i + 1} waits for the world:`, pageSays(await evaluateOn(page, PAGE_STATE).catch(e => ({ error: String(e) })), consoles[i])),
+})));
+for (const [i, page] of pages.entries()) {
+  const world = worlds[i];
+  check(`page ${i + 1} shows no error card`, !world.failed,
+    world.failed ? await evaluateOn(page, "document.getElementById('gc-card').innerText").catch(() => '') : '');
+  check(`page ${i + 1} drew its world`, world.drawn, world.drawn
+    ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
+    : `not in ${TIMEOUT_S} s: ${world.stage}`);
+  const adapter = await evaluateOn(page, "(async () => { const a = await navigator.gpu.requestAdapter(); " +
+    "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');
+  log(`page ${i + 1} adapter:`, adapter);
+}
+await screenshot(pages[0], 'hearthward-pages-1-start.png');
+await screenshot(pages[1], 'hearthward-pages-2-start.png');
+
 // --- the round: the plans end, the server says it is won ---
-let carryShot = false;
-const end = await waitFor(async () => {
-  const states = await Promise.all(pages.map(net));
-  if (!carryShot && states[0]?.plan?.step >= 2) {
-    carryShot = true;
-    await screenshot(pages[0], 'hearthward-pages-1-carry.png');
-    await screenshot(pages[1], 'hearthward-pages-2-carry.png');
-  }
-  return states.every(n => n?.plan?.done === true || n?.plan?.failed) ? states : null;
-}, TIMEOUT_S);
+const end = await roundEnd;
 const roundTo = await Promise.all(pages.map(page => evaluateOn(page, 'performance.now()')));
-// How much of the round each page drew in frames too long to steer.
-const slowRounds = await Promise.all(pages.map(async (page, i) => {
-  const times = await evaluateOn(page, 'window.__gcFrameTimes').catch(() => null);
-  if (!Array.isArray(times)) return { page: i + 1, slow: 1, frames: 0, longest_ms: null };
-  const inRound = times.filter(t => t >= roundFrom[i] && t <= roundTo[i]);
-  const shots = shotWindows;
-  let slow = 0;
-  let longest = 0;
-  const longFrames = [];
-  for (let k = 1; k < inRound.length; k++) {
-    const [from, to] = [inRound[k - 1], inRound[k]];
-    const took = to - from;
-    // A frame that a screenshot fell in is the screenshot's.
-    const shot = shots.some(([a, b]) => a <= to && b >= from);
-    if (took > STEER_FRAME_MS && !shot) {
-      slow += took;
-      longFrames.push(Math.round(took));
-    }
-    if (!shot) longest = Math.max(longest, took);
-  }
-  const span = inRound.length > 1 ? inRound.at(-1) - inRound[0] : 0;
-  return { page: i + 1, slow: span > 0 ? slow / span : 1, frames: inRound.length, longest_ms: longest || null, longFrames: longFrames.join(',') };
-}));
-const tooSlow = slowRounds.filter(r => r.slow > MOST_SLOW_SHARE);
-const unjudged = tooSlow.length
-  ? `not judged: page ${tooSlow.map(r => r.page).join(', ')} drew ${tooSlow.map(r => `${Math.round(r.slow * 100)} %`).join(' and ')} of the round in frames over ${STEER_FRAME_MS} ms (the machine framed too slowly for a page to steer: ${slowRounds.map(r => `page ${r.page}: ${r.frames} frames, the longest ${r.longest_ms} ms${r.longFrames ? `, the long ones ${r.longFrames} ms` : ''}`).join('; ')})`
-  : '';
-if (unjudged) log(unjudged);
-const judged = (name, ok, detail) => (unjudged ? withheld(name, unjudged) : check(name, ok, detail));
+// How much of the round each page drew in frames too long to steer, and whether the round can
+// be judged on it (page-wait.mjs `roundFrames`). The screenshots are both pages': one stalls
+// the clock of the other page too, both drawing on the same cores.
+const roundTimes = await Promise.all(pages.map(page => evaluateOn(page, 'window.__gcFrameTimes').catch(() => null)));
+const framesSaid = roundFrames(roundTimes, roundFrom.map((from, i) => [from, roundTo[i]]), pages.map(() => shotWindows));
+const slowRounds = framesSaid.rounds;
+const unjudged = framesSaid.verdict === 'not judged' ? framesSaid.why : '';
+if (unjudged) log('not judged:', unjudged);
+// A page that presented no frame during the round is the script's own order gone wrong (a page
+// seated long before the other, its plan run out: 2026-12-28, hidden three times as "not
+// judged"): a failure, never "not judged". It is a check of its own, and the checks that hang
+// on the round's frames fail with it.
+const noFrames = framesSaid.verdict === 'no frames';
+if (noFrames) check('the round had frames to be judged on', false, framesSaid.why);
+const judged = (name, ok, detail) => (noFrames ? check(name, false, `${detail} | ${framesSaid.why}`)
+  : unjudged ? withheld(name, unjudged) : check(name, ok, detail));
 judged('both keepers\' plans ended', !!end && end.every(n => n.plan.done === true), JSON.stringify(end?.map(n => n.plan)));
 if (!end || end.some(n => n.plan.done !== true)) {
   const state = await ask('sim.state', { hash: false }).catch(e => ({ error: String(e) }));
