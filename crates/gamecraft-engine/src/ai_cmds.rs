@@ -732,12 +732,16 @@ fn drive_spec() -> CommandSpec {
          into its input and the throttle or brake towards the speed it wants, slowing into \
          its turns (3 m/s^2 sideways) and stopping within 2 m of the point (the brake stays on \
          from then on); an order that comes no closer for 30 s gives up the same way. `to` left \
-         out or null ends the order, and an input of the driver's own (sim.input) ends it too. \
-         The controller sees neither the road nor what stands on it and never reverses: a \
+         out or null ends the order, an input of the driver's own (sim.input) ends it too, and \
+         so does the driver going down (since 2026-12-28: from that tick its seat asks nothing, \
+         as an empty seat, and nothing brakes the vehicle; the reason is among the next \
+         sim.step's `problems`). The controller sees neither the road nor what stands on it and \
+         never reverses: a \
          point straight behind it is reached in a turn to the left. The same vehicle, speed \
          and point give the same input on every run. ai.inspect shows the order (`drive`) and \
          how far the vehicle is from its point. Refused, by name, for a character on foot or \
-         in no driver's seat, a vehicle without steering or driven wheels, a point outside the \
+         in no driver's seat, a driver that is down (until it is up again), a vehicle without \
+         steering or driven wheels, a point outside the \
          world or a speed out of range. While playing only.",
         vec![
             param("entity", T::Entity, "The driver: its id or name.").required(),

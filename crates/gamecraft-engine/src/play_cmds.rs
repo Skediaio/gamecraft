@@ -1446,7 +1446,11 @@ fn input_spec() -> CommandSpec {
         instead, by its own id, and none of the character's fields: they hold until replaced, \
         like a character's (design/physics.md, Vehicles). A character seated in a driver's \
         seat (vehicle.enter) takes the three as well, beside its own fields: they drive that \
-        vehicle, added to its own input, and go when it leaves the seat; one on foot or in \
+        vehicle, added to its own input, and go when it leaves the seat and from the tick it \
+        goes down (since 2026-12-28: a seat whose occupant is down asks nothing, as an empty \
+        seat, and no brake or parking brake comes on; the whole record is let go, a record \
+        given while it is down does not stay, and once it is up again it drives by a new \
+        input only); one on foot or in \
         another seat is refused them, by name (design/physics.md, Seats). A character in a \
         seat whose `weapons` is false (since 2026-12-09) keeps the weapon it carries of its \
         own quiet while it sits there: `fire`, `aiming`, `reload` and `fire_mode` act on \
