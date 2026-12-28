@@ -138,12 +138,16 @@ impl gamecraft_automation::NetBackend for Socket {
         own: Option<Vec<gamecraft_world::EntityId>>,
         name: &str,
         document: &gamecraft_world::World,
+        token: u64,
     ) -> Result<Value, String> {
+        // The token goes in no note: it is the holder's alone.
+        let token_held = token != 0;
         self.note(format!(
-            "peers {url} {seat} {} {name} {} {}",
+            "peers {url} {seat} {} {name} {} {} token {}",
             settings.peers,
             own.map(|own| own.len()).unwrap_or(0),
-            document.entity_count()
+            document.entity_count(),
+            if token_held { "held" } else { "none" }
         ));
         self.linked = true;
         Ok(json!({

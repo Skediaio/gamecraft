@@ -494,6 +494,14 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "This peer's name at the relay, 1 to 64 characters (net.state of every peer \
                      shows it). Default: `peer`.",
                 ),
+                param(
+                    "token",
+                    T::Integer,
+                    "The token the relay's welcome gave the holder of this seat, when this peer \
+                     comes back on the seat it left: a late join on a seat that was used \
+                     before. Left out or 0: a new peer (refused for a seat that was taken \
+                     before: it is another player's).",
+                ),
             ],
             "{role: \"peer\", mode, seat, peers, tick, own, input_delay_ticks, pace_ticks, \
              window_ticks, confirmed_tick, waiting_for, pacing_for, warning, desync, \
@@ -521,7 +529,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              net.open's. \
              With `url` and `peers` the url is a relay's (net.open's `relay`): the peers meet \
              there over this host's socket, and a session that runs already is joined late, by \
-             replaying the records of its confirmed ticks to the others' hash. A host that \
+             replaying the records of its confirmed ticks to the others' hash; on the seat \
+             this peer left, with the `token` of its welcome. A host that \
              serves or joined already refuses it: net.leave first. The answer is the first \
              net.state; net.profile shows what the link counted. The world here does not \
              change.",
@@ -569,6 +578,13 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "name",
                     T::String,
                     "Of a peer at a relay: its name there, 1 to 64 characters. Default: `peer`.",
+                ),
+                param(
+                    "token",
+                    T::Integer,
+                    "Of a peer at a relay: the token its welcome gave the holder of the seat, \
+                     to come back on the seat it left as a late joiner. Left out or 0: a new \
+                     peer (refused for a seat that was taken before: it is another player's).",
                 ),
             ],
             "{role: \"client\", state, seat, url} or {role: \"peer\", mode, seat, peers, tick, ...} \
@@ -1585,6 +1601,22 @@ impl Host {
         Ok(name.to_string())
     }
 
+    /// The `token` of a peer at a relay (`net.open`, `net.join`): the one its welcome gave
+    /// the holder of the seat, to come back on it; left out or 0 for a peer that holds none.
+    fn peer_token(&self, p: &Fields) -> Result<u64, String> {
+        match p.raw("token") {
+            None | Some(Value::Null) => Ok(0),
+            Some(token) => token.as_u64().ok_or_else(|| {
+                format!(
+                    "`token` is {}, and a seat's token is a whole number (the one its welcome \
+                     gave, as net.join's `token` when the peer comes back)",
+                    describe(p.raw("token").unwrap_or(&Value::Null))
+                )
+            }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn net_peers(
         &mut self,
         state: Value,
@@ -1593,13 +1625,14 @@ impl Host {
         seat: u8,
         entities: Option<Vec<EntityId>>,
         name: &str,
+        token: u64,
     ) -> Result<Value, String> {
         let _ = state;
         let document = self.session.document().clone();
         self.net
             .as_mut()
             .ok_or_else(|| NO_SOCKET.to_string())?
-            .peers(url, settings, seat, entities, name, &document)
+            .peers(url, settings, seat, entities, name, &document, token)
     }
 
     /// The entities a command's `entities` names, by id or by name, on the playing world:
@@ -1854,7 +1887,10 @@ impl Host {
                 let (state, settings, entities) = self.net_open(p, 0)?;
                 match relay {
                     None => Ok(state),
-                    Some((url, name)) => self.net_peers(state, url, &settings, 0, entities, &name),
+                    Some((url, name)) => {
+                        let token = self.peer_token(p)?;
+                        self.net_peers(state, url, &settings, 0, entities, &name, token)
+                    }
                 }
             }
             "net.join" => match (p.raw("url"), p.raw("peers")) {
@@ -1880,8 +1916,9 @@ impl Host {
                     }
                     let url = p.required_str("url")?;
                     let name = self.peer_name(p)?;
+                    let token = self.peer_token(p)?;
                     let (state, settings, entities) = self.net_open(p, seat as u64)?;
-                    self.net_peers(state, url, &settings, seat as u8, entities, &name)
+                    self.net_peers(state, url, &settings, seat as u8, entities, &name, token)
                 }
                 // A server's address.
                 (Some(_), None) => {

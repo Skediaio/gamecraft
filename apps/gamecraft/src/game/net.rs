@@ -467,17 +467,32 @@ impl NetBackend for Net {
         own: Option<Vec<EntityId>>,
         name: &str,
         document: &World,
+        token: u64,
     ) -> Result<Value, String> {
         if matches!(&*self.state.borrow(), State::Peers(_)) {
             return Err(
                 "this window is a peer of a session already; net.leave ends it first".to_string(),
             );
         }
+        // The seat this window held is still its player's: the relay keeps the token of its
+        // welcome for the seat, and a join that names none comes back on it with the one the
+        // window still holds (as a server's client returns to its seat), from any screen
+        // whose button runs net.join for that seat. `token: 0` is left to mean the same; a
+        // new player takes a seat nobody had.
+        let token = if token != 0 {
+            token
+        } else {
+            self.tokens
+                .borrow()
+                .get(&u32::from(seat))
+                .copied()
+                .unwrap_or(0)
+        };
         // The connection is the window's ([`open_link`]): a socket natively, the page's
         // WebSocket in a browser. A socket's connect returns once the handshake is done; a
         // page's does not wait, and what it writes goes out once the browser connected.
         let link = open_link(url).map_err(|e| format!("cannot reach the relay at {url}: {e}"))?;
-        let peer = PeerSession::over(link, url, *settings, seat, own, name, document)
+        let peer = PeerSession::over(link, url, *settings, seat, own, name, document, token)
             .map_err(|e| format!("cannot meet the relay at {url}: {e}"))?;
         let answer = json!({
             "role": "peer",
@@ -1288,7 +1303,18 @@ impl Game {
         let events = {
             let mut state = self.net.state.borrow_mut();
             match &mut *state {
-                State::Peers(peer) => peer.before_tick(now, self.host.session_mut()),
+                State::Peers(peer) => {
+                    let events = peer.before_tick(now, self.host.session_mut());
+                    // The token of the seat's welcome is kept for the seat, and shown nowhere:
+                    // it is what brings the window back.
+                    if let Some(token) = peer.token() {
+                        self.net
+                            .tokens
+                            .borrow_mut()
+                            .insert(u32::from(peer.seat()), token);
+                    }
+                    events
+                }
                 _ => return false,
             }
         };
@@ -1298,6 +1324,24 @@ impl Game {
             ended |= event.ends();
         }
         if ended {
+            // The seat stays this window's player's: a join on it again brings them back.
+            let again = {
+                let state = self.net.state.borrow();
+                match &*state {
+                    State::Peers(peer) => peer
+                        .token()
+                        .is_some()
+                        .then(|| (peer.seat(), peer.url().to_string())),
+                    _ => None,
+                }
+            };
+            if let Some((seat, url)) = again {
+                self.tell_peer(format!(
+                    "Seat {seat} is still this player's: join again on it (net.join {{url: \
+                     `{url}`, seat: {seat}, peers}}; the window keeps the seat's token) to come \
+                     back as a late joiner"
+                ));
+            }
             let _ = self.host.execute("net.leave", &json!({}));
             self.net.end();
             return false;
