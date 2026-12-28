@@ -608,8 +608,48 @@ pub(crate) struct Host {
     held: BTreeMap<EntityId, EntityId>,
     /// How fast each rigid body moves, metres per second (`speed`), by entity; while playing.
     speed: BTreeMap<EntityId, f64>,
-    /// The records of the player's runs beside the world (`record`), by name.
-    records: BTreeMap<String, f64>,
+    /// The records of the player's runs beside the world (`record`), as an expression reads
+    /// them.
+    records: RecordsView,
+}
+
+/// The records as an expression reads them: the store of the session as it stands, through
+/// the session's gate ([`crate::journal::RecordGate`]). A run keeps what its scripts read
+/// for its journal; a replay answers from what the run read; from outside a command a read
+/// is the host's and goes no further.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RecordsView {
+    store: BTreeMap<String, f64>,
+    gate: Arc<Mutex<crate::journal::RecordGate>>,
+}
+
+impl RecordsView {
+    /// The records of `session`'s store, read through its gate: inside a command of a run
+    /// whose journal records, the reads are kept ([`crate::journal::How::Kept`]); a replay's
+    /// gate is left as it is, answering from the run's reads.
+    fn of(session: &Session) -> RecordsView {
+        use crate::journal::How;
+        let shared = session.record_gate();
+        {
+            let mut gate = crate::journal::lock(&shared);
+            if !matches!(gate.how, How::Again { .. }) {
+                gate.how = if session.reads_are_kept() {
+                    How::Kept
+                } else {
+                    How::Open
+                };
+            }
+        }
+        RecordsView {
+            store: session.records().clone(),
+            gate: shared,
+        }
+    }
+
+    /// The record `name` as the script reads it now; `None` when there is none.
+    fn read(&self, name: &str) -> Option<f64> {
+        crate::journal::lock(&self.gate).read(name, &self.store)
+    }
 }
 
 impl Host {
@@ -623,12 +663,13 @@ impl Host {
             went_on: BTreeSet::new(),
             held: BTreeMap::new(),
             speed: BTreeMap::new(),
-            records: BTreeMap::new(),
+            records: RecordsView::default(),
         }
     }
 
     /// The world as the session shows it now: the running world while playing.
     pub(crate) fn of(session: &Session) -> Host {
+        let records = RecordsView::of(session);
         let Some(sim) = session.live() else {
             return Host {
                 world: session.current_world().clone(),
@@ -638,7 +679,7 @@ impl Host {
                 went_on: BTreeSet::new(),
                 held: BTreeMap::new(),
                 speed: BTreeMap::new(),
-                records: session.records().clone(),
+                records,
             };
         };
         let characters: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
@@ -661,7 +702,7 @@ impl Host {
             went_on: sim.actions_went_on().clone(),
             held: sim.holdings().map(|(who, held)| (who, held.body)).collect(),
             speed,
-            records: session.records().clone(),
+            records,
         }
     }
 }
@@ -1061,8 +1102,7 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
             move |name: rhai::ImmutableString| -> Result<f64, Box<EvalAltResult>> {
                 let host = lock(&host)?;
                 host.records
-                    .get(name.as_str())
-                    .copied()
+                    .read(name.as_str())
                     .ok_or_else(|| runtime(format!("no record `{name}`")))
             },
         );
@@ -1073,7 +1113,7 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
             "has_record",
             move |name: rhai::ImmutableString| -> Result<INT, Box<EvalAltResult>> {
                 let host = lock(&host)?;
-                Ok(i64::from(host.records.contains_key(name.as_str())))
+                Ok(i64::from(host.records.read(name.as_str()).is_some()))
             },
         );
     }

@@ -397,6 +397,7 @@ fn a_journal_of_a_world_whose_heightmap_has_no_samples_cannot_replay() {
         params: json!({"ticks": 1}),
         end_tick: Some(1),
         hash: Some("0000000000000000".into()),
+        reads: Vec::new(),
     });
     let e = journal.replay(None).err().expect("the replay cannot start");
     let msg = e.to_string();

@@ -31,6 +31,12 @@
 //! 2026-12-26. A run plays on what the packs said when it began, whatever they say when it is
 //! replayed or its save is loaded. The measured models and
 //! sockets are still the host's to hand again ([`Journal::replay_in`]).
+//!
+//! What a run's scripts read of the player's records is part of the run too (2026-12-28,
+//! `design/records.md`, *A save*): every read a trigger or a script makes (`record`,
+//! `has_record`) is kept with the entry it was made in ([`JournalEntry::reads`], and
+//! [`Journal::start_reads`] for those that waited for the start), and a replay answers the
+//! scripts from those reads, never from the store.
 
 use crate::error::CommandError;
 use crate::session::Session;
@@ -40,7 +46,8 @@ use gamecraft_world::statemachine::Machine;
 use gamecraft_world::{Ammo, MarkingKind, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The version of the journal file format this engine reads and writes (`gamecraft_journal`).
 pub const JOURNAL_FORMAT: u32 = 1;
@@ -126,6 +133,124 @@ pub struct JournalEntry {
     /// The state hash after it, as 16 hex digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// The records a script of the run read while the command ran, in the order it read
+    /// them ([`RecordRead`]); absent when it read none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<RecordRead>,
+}
+
+/// One read of a record by a script of the run (`record("name")` or `has_record("name")` in
+/// a trigger or a script): what it read, `None` when there was no such record. Only the name
+/// and the value are kept, and only of the records a script read: a record the run never
+/// read is not in a journal or a save.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordRead {
+    /// The record's name.
+    pub name: String,
+    /// Its value as the script read it; `null` when there was no such record.
+    pub value: Option<f64>,
+}
+
+/// How a script's read of a record is answered while a command runs. One per session
+/// ([`crate::session::Session::record_gate`]), shared with every host its expressions are
+/// evaluated against, so that the reads of a command are kept in their order whoever
+/// evaluated them.
+#[derive(Debug, Default)]
+pub(crate) struct RecordGate {
+    /// The way of the command being run.
+    pub how: How,
+    /// The reads made so far in the command being run, for its entry ([`How::Kept`]).
+    pub kept: Vec<RecordRead>,
+    /// The first read of a replay that the run's reads did not answer, as a sentence; said
+    /// with the divergence when one is found.
+    pub hint: Option<String>,
+}
+
+/// The way of a command: what a read of a record goes.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) enum How {
+    /// Nothing is kept: no command that a journal records runs, or there is no journal to
+    /// keep it in. A read is the store's and goes no further.
+    #[default]
+    Open,
+    /// A run with a journal, inside a command it records: every read is appended to
+    /// [`RecordGate::kept`], which the entry takes ([`crate::session::Session::record`]).
+    Kept,
+    /// A replay: the reads the run made while this entry ran, in order; the next one
+    /// answers. The store is not asked.
+    Again {
+        /// The run's reads of the entry.
+        reads: Vec<RecordRead>,
+        /// How many of them were answered.
+        next: usize,
+        /// The tick the entry was recorded at, for the sentence.
+        tick: u64,
+    },
+}
+
+impl RecordGate {
+    /// A script reads the record `name`; `store` is what the session's store says now. A
+    /// run answers from the store and keeps the read; a replay answers from what the run
+    /// read, and notes a read the run did not make ([`RecordGate::hint`]).
+    pub(crate) fn read(&mut self, name: &str, store: &BTreeMap<String, f64>) -> Option<f64> {
+        match &mut self.how {
+            How::Open => store.get(name).copied(),
+            How::Kept => {
+                let value = store.get(name).copied();
+                self.kept.push(RecordRead {
+                    name: name.to_owned(),
+                    value,
+                });
+                value
+            }
+            How::Again { reads, next, tick } => {
+                let Some(read) = reads.get(*next) else {
+                    self.hint.get_or_insert_with(|| {
+                        format!(
+                            "the replay reads record `{name}` at tick {tick} where the save holds \
+                             no read of it: either the replay went another way before, or the save \
+                             was written before a journal kept what its scripts read, so it cannot \
+                             be given what it read then"
+                        )
+                    });
+                    return None;
+                };
+                *next += 1;
+                if read.name != name {
+                    self.hint.get_or_insert_with(|| {
+                        format!(
+                            "the replay reads record `{name}` at tick {tick} where the run read \
+                             `{}`",
+                            read.name
+                        )
+                    });
+                    return None;
+                }
+                read.value
+            }
+        }
+    }
+
+    /// What is left of a replay's entry: the run read a record the replay did not, as a
+    /// sentence for the divergence.
+    pub(crate) fn unread(&self) -> Option<String> {
+        let How::Again { reads, next, tick } = &self.how else {
+            return None;
+        };
+        reads.get(*next).map(|read| {
+            format!(
+                "the run's scripts read record `{}` at tick {tick} where the replay read none",
+                read.name
+            )
+        })
+    }
+}
+
+/// The gate, locked; a poisoned lock still guards a whole gate, which is replaced whole and
+/// never read half-way.
+pub(crate) fn lock(gate: &Mutex<RecordGate>) -> MutexGuard<'_, RecordGate> {
+    gate.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Where a journal ends: the tick and state hash of the simulation after its last entry.
@@ -158,6 +283,9 @@ pub struct Journal {
     /// The state machines of the packs the host handed over ([`Session::set_graphs`]): those
     /// the behaviours of the run decide with. Empty when the host handed none.
     pub graphs: Arc<Vec<GraphOf>>,
+    /// The records the triggers and scripts that waited for the start read, in their order
+    /// ([`RecordRead`]). Empty when none read one.
+    pub start_reads: Vec<RecordRead>,
     /// The recorded commands, in order.
     pub entries: Vec<JournalEntry>,
     /// The tick and hash after the last entry (after `sim.start` when there is none).
@@ -227,6 +355,10 @@ struct JournalFile {
     markings: Vec<MarkingKind>,
     #[serde(default)]
     graphs: Vec<GraphFile>,
+    /// The records the triggers and scripts that waited for the start read; absent in a
+    /// journal written before they were kept, and in one where none read a record.
+    #[serde(default)]
+    start_reads: Vec<RecordRead>,
     #[serde(default)]
     entries: Vec<JournalEntry>,
     #[serde(default, rename = "final")]
@@ -300,6 +432,7 @@ impl Journal {
             presets,
             markings,
             graphs: Arc::default(),
+            start_reads: Vec::new(),
             entries: Vec::new(),
             end: None,
             truncated: false,
@@ -330,6 +463,7 @@ impl Journal {
             presets: self.presets.clone(),
             markings: self.markings.clone(),
             graphs: Arc::clone(&self.graphs),
+            start_reads: Vec::new(),
             entries: Vec::new(),
             end: Some(end.clone()),
             truncated: false,
@@ -476,6 +610,11 @@ impl Journal {
                 .collect();
             out.push_str(&format!("\"graphs\": {},\n", line(&Value::Array(graphs))?));
         }
+        if !self.start_reads.is_empty() {
+            let reads = serde_json::to_string(&self.start_reads)
+                .map_err(|e| format!("the journal's record reads cannot be written: {e}"))?;
+            out.push_str(&format!("\"start_reads\": {reads},\n"));
+        }
         out.push_str("\"entries\": [");
         for (i, entry) in self.entries.iter().enumerate() {
             let v = serde_json::to_value(entry).map_err(|e| e.to_string())?;
@@ -556,6 +695,7 @@ impl Journal {
             presets: file.presets,
             markings: file.markings,
             graphs: Arc::new(graphs),
+            start_reads: file.start_reads,
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
@@ -654,6 +794,18 @@ impl Journal {
         mut session: Session,
         to_tick: Option<u64>,
     ) -> Result<Replay, CommandError> {
+        // The scripts that wait for the start read what the run's read, in order
+        // ([`How::Again`]); the entries' reads are handed over one entry at a time below.
+        {
+            let shared = session.record_gate();
+            let mut gate = lock(&shared);
+            gate.how = How::Again {
+                reads: self.start_reads.clone(),
+                next: 0,
+                tick: 0,
+            };
+            gate.hint = None;
+        }
         session.run("sim.start", &json!({}))?;
         Ok(self.replay_entries(session, 0, to_tick))
     }
@@ -664,6 +816,7 @@ impl Journal {
         skip: usize,
         to_tick: Option<u64>,
     ) -> Replay {
+        let gate = session.record_gate();
         let mut divergence: Option<Divergence> = None;
         let (mut entries_run, mut hashes_checked) = (0usize, 0usize);
         for (index, entry) in self.entries.iter().enumerate().skip(skip) {
@@ -697,6 +850,16 @@ impl Journal {
                 params = json!({"ticks": limit.saturating_sub(tick)});
                 cut = true;
             }
+            // What the run's scripts read while this entry ran: the replay's scripts read
+            // the same, in order, and never the store.
+            {
+                let mut gate = lock(&gate);
+                gate.how = How::Again {
+                    reads: entry.reads.clone(),
+                    next: 0,
+                    tick: entry.tick,
+                };
+            }
             entries_run += 1;
             let result = if entry.command == "sim.load" {
                 Err(crate::error::bad("sim.load cannot be a journal entry"))
@@ -720,6 +883,12 @@ impl Journal {
             }
             if cut {
                 break;
+            }
+            // A read the run made that the replay did not: the replay went another way. Said
+            // with the divergence when one is found ([`Replay::divergence`]).
+            let unread = lock(&gate).unread();
+            if let Some(unread) = unread {
+                lock(&gate).hint.get_or_insert(unread);
             }
             let after = current_tick(&session);
             if let Some(end) = entry.end_tick
@@ -786,6 +955,22 @@ impl Journal {
                 );
             } else if divergence.is_none() {
                 hashes_checked += 1;
+            }
+        }
+        // A read of a record the replay could not answer as the run did goes with the
+        // divergence, when there is one: alone it is none (a journal written before reads
+        // were kept replays as it did, from no records at all).
+        {
+            let mut gate = lock(&gate);
+            let hint = gate.hint.take();
+            // The replayed session is a run's from now on, for whoever steps it on: its
+            // scripts read the store again.
+            gate.how = How::Open;
+            if let Some(hint) = hint
+                && let Some(found) = &mut divergence
+            {
+                found.message.push_str("; ");
+                found.message.push_str(&hint);
             }
         }
         Replay {
