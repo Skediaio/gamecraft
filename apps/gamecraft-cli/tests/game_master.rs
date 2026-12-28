@@ -256,7 +256,10 @@ fn a_scripted_game_master_directs_the_skirmish() {
     assert_eq!(replay["hash"], directed["hash"], "{replay}");
     assert_eq!(replay["matches"], true);
 
-    // The committed journal is this one.
+    // The committed journal is this one. Written again on 2026-12-28 (the eye of a body that
+    // is down is where its head lies, `decisions.md`): the hashes part at tick 1162, where
+    // Patrol Alpha goes down by the player's shot and the player's `face_entity` turns to the
+    // head where it lies; the directed game still ends with the wind turned.
     let text = std::fs::read_to_string(&path).unwrap();
     let committed = skirmish().join("directed.journal.json");
     if std::env::var_os("GAMECRAFT_BLESS").is_some() {

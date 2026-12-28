@@ -80,6 +80,7 @@ mod load_spill;
 mod loose_soil;
 mod low_wall;
 mod lower;
+mod lying_rest;
 mod models;
 mod mounts;
 mod movement;

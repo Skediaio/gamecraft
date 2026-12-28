@@ -8399,6 +8399,30 @@ impl CharacterCapsule {
         )
     }
 
+    /// The capsule the queries and a round meet of a character: [`CharacterCapsule::of`] for a
+    /// body that stands or is down, and of one prone by will its capsule where it lies along
+    /// its facing ([`crate::Posture::body_capsule`], 2026-12-28): what was the upright capsule
+    /// at its feet before. `None` where `of` is.
+    pub fn met(
+        entity: &gamecraft_world::Entity,
+        character: &Character,
+        posture: &Posture,
+    ) -> Option<CharacterCapsule> {
+        if !entity.is_down() && posture.reach(character) > 0.0 {
+            let (a, b, radius) =
+                posture.body_capsule(entity.position, entity.rotation_y_deg, character, false);
+            let middle = |i: usize| Some(0.5 * (a.get(i)? + b.get(i)?));
+            let way = |i: usize| Some(0.5 * (b.get(i)? - a.get(i)?));
+            return CharacterCapsule {
+                centre: [middle(0)?, middle(1)?, middle(2)?],
+                half: [way(0)?, way(1)?, way(2)?],
+                radius,
+            }
+            .sound();
+        }
+        Self::of(entity, character, posture)
+    }
+
     /// The capsule that stands with its feet at `feet`, `radius` wide and `height` tall.
     pub fn standing(feet: [f64; 3], radius: f64, height: f64) -> Option<CharacterCapsule> {
         let radius = radius.min(height * 0.5);

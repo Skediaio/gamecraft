@@ -43,7 +43,7 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Character, EntityId, HeightField, Swim};
 use std::cell::Cell;
 
-use crate::avoid::{Disc, out_of_disc};
+use crate::avoid::{Disc, out_of_disc, out_of_lying};
 use crate::dive;
 use crate::index::SpatialIndex;
 use crate::pace;
@@ -1070,8 +1070,31 @@ impl Surroundings<'_> {
         for _ in 0..MAX_PUSH_ITERATIONS {
             let before = p;
             for d in discs {
-                p = out_of_disc(p, character.radius_m, d.x, d.z, d.radius);
-                if (d.next_x, d.next_z) != (d.x, d.z) {
+                p = match d.lying {
+                    // A body that lies: out of its length where it is and where it crawls to.
+                    Some(lying) => {
+                        let now = out_of_lying(
+                            p,
+                            character.radius_m,
+                            (lying.ax, lying.az),
+                            (lying.bx, lying.bz),
+                            d.radius,
+                        );
+                        if (lying.next_ax, lying.next_az) != (lying.ax, lying.az) {
+                            out_of_lying(
+                                now,
+                                character.radius_m,
+                                (lying.next_ax, lying.next_az),
+                                (lying.next_bx, lying.next_bz),
+                                d.radius,
+                            )
+                        } else {
+                            now
+                        }
+                    }
+                    None => out_of_disc(p, character.radius_m, d.x, d.z, d.radius),
+                };
+                if d.lying.is_none() && (d.next_x, d.next_z) != (d.x, d.z) {
                     p = out_of_disc(p, character.radius_m, d.next_x, d.next_z, d.radius);
                 }
             }

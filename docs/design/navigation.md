@@ -301,6 +301,18 @@ of two that do the one with the lower id. The other gives way:
    solids again (up to four rounds): never into a wall, and apart to within a centimetre
    unless a wall and a crowd squeeze them together.
 
+**A body that lies is where it lies** (2026-12-28). A character down on the ground, or one prone
+by will, is not the disc at its feet but the ground footprint of its capsule as posed
+(`Posture::body_capsule`): a walker foresees its whole length (the closest approach of its way
+to the body's axis), bends round it and is pushed out of it. Where that leaves no way (a body
+across a passage too narrow for the clearance), the walker does not freeze as it would at a
+standing body: a body that lies still which the walker cannot clear in time, or is against
+already, is **stepped over**: no threat from then on, and nothing to push against, while the
+walker is at it. So a patrol walks over a corpse across a corridor as it did before a body
+could lie, and round one in a wide street. The work is counted (`Sim::avoid_looks`,
+`Sim::avoid_points`): a look at a lying body costs its bounding disc, and its length only where
+that may conflict; in a crowd of 500 with 50 lying, 0.05 % more point tests (`tests/lying_rest.rs`).
+
 ## Asking
 
 All three are queries: they change no world and no history, and work the same while editing and
