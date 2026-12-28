@@ -704,12 +704,13 @@ pub struct Session {
     falls_given: bool,
 }
 
-/// What a transaction remembers of the journal: its length, end and truncation.
+/// What a transaction remembers of the journal: its length, end, truncation and count of reads.
 type JournalMark = Option<(
     usize,
     Option<JournalEnd>,
     bool,
     Option<crate::journal::CutShort>,
+    usize,
 )>;
 
 impl Session {
@@ -1166,7 +1167,7 @@ impl Session {
             journal.cut_short = Some(crate::journal::CutShort::Entries);
             return;
         }
-        if journal.reads_kept().saturating_add(reads.len()) > self.record_reads_cap {
+        if journal.record_reads().saturating_add(reads.len()) > self.record_reads_cap {
             journal.truncated = true;
             journal.cut_short = Some(crate::journal::CutShort::Reads);
             return;
@@ -1175,6 +1176,7 @@ impl Session {
         // Without per-entry hashes, one entry in CHECKPOINT_TICKS ticks carries one.
         let checkpoint = tick / CHECKPOINT_TICKS != after / CHECKPOINT_TICKS;
         let hash = (self.journal_hashes || checkpoint).then(|| hash_text(sim.state_hash()));
+        let kept = reads.len();
         journal.entries.push(JournalEntry {
             tick,
             command: command.to_string(),
@@ -1183,6 +1185,7 @@ impl Session {
             hash: hash.clone(),
             reads,
         });
+        journal.reads_count = journal.reads_count.saturating_add(kept);
         journal.end = self
             .journal_hashes
             .then(|| hash.map(|hash| JournalEnd { tick: after, hash }))
@@ -1205,9 +1208,15 @@ impl Session {
     }
 
     fn journal_mark(&self) -> JournalMark {
-        self.journal
-            .as_ref()
-            .map(|j| (j.entries.len(), j.end.clone(), j.truncated, j.cut_short))
+        self.journal.as_ref().map(|j| {
+            (
+                j.entries.len(),
+                j.end.clone(),
+                j.truncated,
+                j.cut_short,
+                j.reads_count,
+            )
+        })
     }
 
     /// The document being edited.
@@ -1828,6 +1837,9 @@ impl Session {
                 journal.truncated = true;
                 journal.cut_short = Some(crate::journal::CutShort::Reads);
             }
+            journal.reads_count = journal
+                .reads_count
+                .saturating_add(reads.len().saturating_sub(journal.start_reads.len()));
             journal.start_reads = reads;
             journal.end = self.journal_hashes.then(|| JournalEnd {
                 tick: sim.tick(),
@@ -1847,6 +1859,20 @@ impl Session {
     /// a run whose journal can still be recorded in.
     pub(crate) fn reads_are_kept(&self) -> bool {
         self.depth > 0 && self.journal.as_ref().is_some_and(|j| !j.truncated)
+    }
+
+    /// The value of the record `name` as a script of the run reads it now, before the run
+    /// writes it ([`Self::record_written`]): through the gate, so it is kept when it says
+    /// something new and a replay answers from what the run read. From outside a command
+    /// (a host's `record.set`) it is the store's and nothing is kept: the write is not
+    /// journaled, so the first read after it is.
+    pub(crate) fn record_before_write(&mut self, name: &str) -> Option<f64> {
+        let value = self.records.get(name);
+        let mut gate = crate::journal::lock(&self.record_gate);
+        match gate.how {
+            How::Open => value,
+            _ => gate.read(name, self.records.values()),
+        }
     }
 
     /// The reads a script kept since the command began, leaving none.
@@ -1873,13 +1899,10 @@ impl Session {
         if self.depth < 2 || !self.reads_are_kept() {
             return;
         }
-        let mut gate = crate::journal::lock(&self.record_gate);
-        if !matches!(gate.how, How::Again { .. }) {
-            drop(gate);
-            self.own_record_gate();
-            gate = crate::journal::lock(&self.record_gate);
-        }
-        gate.written(name, now);
+        // The gate is the command's, made this session's own when the command began
+        // ([`Self::own_record_gate`]): it is never made a new one here, in the middle of a
+        // command, while the hosts of its expressions hold it and it holds the reads so far.
+        crate::journal::lock(&self.record_gate).written(name, now);
     }
 
     /// Makes the gate this session's alone: a copy of the session shares it until the copy's
@@ -3033,13 +3056,14 @@ impl Session {
                 if let Some(old) = stash {
                     self.journal = old;
                 }
-                if let (Some(journal), Some((len, end, truncated, cut_short))) =
+                if let (Some(journal), Some((len, end, truncated, cut_short, reads_count))) =
                     (&mut self.journal, mark)
                 {
                     journal.entries.truncate(len);
                     journal.end = end;
                     journal.truncated = truncated;
                     journal.cut_short = cut_short;
+                    journal.reads_count = reads_count;
                 }
                 self.revision = revision;
                 self.view_revision = view_revision;

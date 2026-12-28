@@ -369,6 +369,10 @@ pub struct Journal {
     /// The records the triggers and scripts that waited for the start read, in their order
     /// ([`RecordRead`]). Empty when none read one.
     pub start_reads: Vec<RecordRead>,
+    /// How many reads of records this journal keeps, those of its start and of its entries
+    /// together ([`MAX_JOURNAL_READS`]), kept running ([`Journal::record_reads`]): it is
+    /// asked at every recorded command, and the journal of an hour holds 216,000 entries.
+    pub(crate) reads_count: usize,
     /// The recorded commands, in order.
     pub entries: Vec<JournalEntry>,
     /// The tick and hash after the last entry (after `sim.start` when there is none).
@@ -534,6 +538,7 @@ impl Journal {
             markings,
             graphs: Arc::default(),
             start_reads: Vec::new(),
+            reads_count: 0,
             entries: Vec::new(),
             end: None,
             truncated: false,
@@ -545,20 +550,21 @@ impl Journal {
     /// How many entries the run recorded through this journal: those of the epochs before it
     /// and its own.
     /// How many reads of records this journal keeps: those of its start and of its entries
-    /// ([`MAX_JOURNAL_READS`]).
-    pub(crate) fn reads_kept(&self) -> usize {
-        self.start_reads.len().saturating_add(
+    /// together ([`MAX_JOURNAL_READS`]). Kept running as entries and reads are added, so it
+    /// costs the same at the 1,000th command as at the 200,000th; a file is counted once,
+    /// as it is read.
+    pub fn record_reads(&self) -> usize {
+        self.reads_count
+    }
+
+    /// Counts the reads the file brought, once ([`Journal::record_reads`]).
+    pub(crate) fn count_reads(&mut self) {
+        self.reads_count = self.start_reads.len().saturating_add(
             self.entries
                 .iter()
                 .map(|entry| entry.reads.len())
                 .sum::<usize>(),
-        )
-    }
-
-    /// How many reads of records this journal keeps: those of its start and of its entries
-    /// ([`MAX_JOURNAL_READS`]). Public for a host that shows the size of a journal.
-    pub fn record_reads(&self) -> usize {
-        self.reads_kept()
+        );
     }
 
     pub fn total_entries(&self) -> u64 {
@@ -583,6 +589,7 @@ impl Journal {
             markings: self.markings.clone(),
             graphs: Arc::clone(&self.graphs),
             start_reads: Vec::new(),
+            reads_count: 0,
             entries: Vec::new(),
             end: Some(end.clone()),
             truncated: false,
@@ -779,7 +786,15 @@ impl Journal {
         if let Read::Older(from) = read_version(file.gamecraft_journal.as_ref())? {
             return Journal::brought_up(text, from);
         }
-        Journal::read_file(file)
+        let mut journal = Journal::read_file(file)?;
+        journal.count_reads();
+        if journal.reads_count > MAX_JOURNAL_READS {
+            return Err(format!(
+                "the journal holds {} reads of records; at most {MAX_JOURNAL_READS} are allowed",
+                journal.reads_count
+            ));
+        }
+        Ok(journal)
     }
 
     /// The journal of a file the typed reader holds: the embedded world is read with all its
@@ -820,6 +835,7 @@ impl Journal {
             markings: file.markings,
             graphs: Arc::new(graphs),
             start_reads: file.start_reads,
+            reads_count: 0,
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
