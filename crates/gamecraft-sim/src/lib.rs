@@ -9611,21 +9611,21 @@ impl Sim {
 
     /// Writes every body's pose into its entity, and only when it changed since the one
     /// before (a body at rest keeps the document's own angles). A body whose pose is not a
-    /// finite place within the world is taken out; nothing of it is written.
+    /// finite place within the world is taken out; nothing of it is written. A body at or under
+    /// the floor under it stops there ([`Sim::stop_at_the_floor`]).
     fn settle_rigids(&mut self) {
         let ids: Vec<EntityId> = self.physics.dynamic_ids().collect();
         for id in ids {
             match self.physics.pose(id) {
-                Ok(pose) if pose.position[1] <= FALL_FLOOR_M => {
-                    let floor = self.floor_under(pose.position);
-                    if pose.position[1] <= floor {
-                        self.stop_at_the_floor(id, floor, pose);
-                    } else {
-                        self.settle_pose(id, pose);
-                    }
-                }
+                // A finite place within the world first: a pose that is not, is a body that
+                // left the world, under the floor or not, and is taken out as it always was.
                 Ok(pose) if in_the_world(&pose) => {
-                    if self.written.get(&id) != Some(&pose) {
+                    if pose.position[1] <= FALL_FLOOR_M
+                        && pose.position[1] <= self.floor_under(pose.position)
+                    {
+                        let floor = self.floor_under(pose.position);
+                        self.stop_at_the_floor(id, floor, pose);
+                    } else if self.written.get(&id) != Some(&pose) {
                         self.write_pose(id, pose);
                         self.poses_written = self.poses_written.saturating_add(1);
                     }
@@ -9636,14 +9636,6 @@ impl Sim {
         // The last body gone in the tick: the fixed colliders go with it.
         if !self.physics.has_dynamic() {
             self.drop_statics();
-        }
-    }
-
-    /// Writes a body's pose that is a finite place in the world ([`Sim::settle_rigids`]).
-    fn settle_pose(&mut self, id: EntityId, pose: Pose) {
-        if in_the_world(&pose) && self.written.get(&id) != Some(&pose) {
-            self.write_pose(id, pose);
-            self.poses_written = self.poses_written.saturating_add(1);
         }
     }
 
