@@ -233,6 +233,11 @@ impl Sim {
         if entity.character().is_none() {
             return Err(SimError::NotACharacter(id));
         }
+        if entity.is_down() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} is down and takes no order to drive; revive it first"
+            )));
+        }
         let seated = self.bodies.get(&id).and_then(|b| b.seated).ok_or_else(|| {
             SimError::BadInput(format!(
                 "entity {id} sits in no seat; ai.drive steers the vehicle a driver sits in (vehicle.enter first)"
@@ -275,8 +280,10 @@ impl Sim {
     }
 
     /// Every order that drives writes what it asks into its driver's input; an order whose
-    /// driver left its seat ends, one whose vehicle can no longer steer or drive ends with a
-    /// problem said once. Before the vehicles step ([`Sim::step_rigids`]).
+    /// driver left its seat ends, one whose driver is down ends with a problem said once
+    /// (from the tick it is down its seat asks nothing: [`Sim::seats_of_the_down_let_go`]),
+    /// and one whose vehicle can no longer steer or drive ends with a problem said once.
+    /// Before the vehicles step ([`Sim::step_rigids`]).
     pub(crate) fn drive_all(&mut self) {
         if self.drives.is_empty() {
             return;
@@ -287,6 +294,22 @@ impl Sim {
                 self.drives.remove(&id);
                 continue;
             };
+            // A driver that is down asks nothing of its seat from the tick it is down, and
+            // what it held was let go ([`Sim::seats_of_the_down_let_go`]): the order ends, and
+            // says why, once an order.
+            if self.world.entity(id).is_some_and(Entity::is_down) {
+                let since = self
+                    .drives
+                    .get(&id)
+                    .map_or(self.tick, |drive| drive.since_tick);
+                self.problem(format!(
+                    "entity {id}'s order to drive (given in tick {since}) ended: it is down, \
+                     and the seat of a character that is down asks nothing of its vehicle; \
+                     ai.drive gives it a new order once it is up again"
+                ));
+                self.drives.remove(&id);
+                continue;
+            }
             let Some((vehicle, seat)) = self.seat_of(seated) else {
                 self.drives.remove(&id);
                 continue;

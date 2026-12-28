@@ -553,12 +553,14 @@ impl Sim {
         let mut settings = state.settings.unwrap_or_else(|| Settings::new(launcher));
         let mut kept = state.settings.is_some();
         // The zero: one setting a tick while `zero_adjust` is held, through its `zeros_m`.
-        if input.zero_adjust != 0 && launcher.zeros_m.is_some() {
+        // The presses of a gunner that is down are not the mount's: its seat asks nothing.
+        if up && input.zero_adjust != 0 && launcher.zeros_m.is_some() {
             settings.step_zero(launcher, input.zero_adjust);
             kept = true;
         }
         // A press of `fire_mode` steps a launcher that declares modes to its next one.
-        if input.fire_mode
+        if up
+            && input.fire_mode
             && launcher.fire_modes.is_some()
             && let Some(stored) = self.inputs.get_mut(&gunner)
         {

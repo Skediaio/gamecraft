@@ -3311,12 +3311,17 @@ impl Sim {
     }
 
     /// The vehicle a sender of a press drives: itself when it is a vehicle, else the vehicle
-    /// of its seat.
+    /// of its seat. The press of a seat's occupant that is down reaches nothing: its seat
+    /// asks nothing ([`seats`]).
     fn pressed_vehicle(&self, sender: EntityId) -> Option<EntityId> {
         if self.vehicle_inputs.contains_key(&sender) {
             return Some(sender);
         }
-        self.seated(sender).map(|seated| seated.vehicle)
+        let seated = self.seated(sender)?;
+        if self.world.entity(sender).is_some_and(Entity::is_down) {
+            return None;
+        }
+        Some(seated.vehicle)
     }
 
     /// Turns the input of `id` towards what it holds in `face`, if anything (see the crate
@@ -6483,6 +6488,9 @@ impl Sim {
                 self.push_event(stepping, kind);
             }
             profile::mark("think: applied");
+            // The seats of the characters that are down let go of what they held: from this
+            // tick a driver that is down asks nothing of its vehicle ([`seats`]).
+            self.seats_of_the_down_let_go();
             self.drive_all();
             self.swing_doors();
             self.turn_all();
