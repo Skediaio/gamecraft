@@ -47,7 +47,7 @@
 use super::*;
 use crate::runoff::{
     LOOK_CELLS_PER_SYNC, LOOK_TILES_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC,
-    RunoffMeshes, TILE_CELLS, TileCells, shows, tile_cut, tile_of, tile_span,
+    RunoffMeshes, TILE_CELLS, TileCells, TileKey, shows, tile_cut, tile_of, tile_span,
 };
 use std::ops::Bound;
 
@@ -68,10 +68,11 @@ pub(super) struct RunoffDrawn {
     /// The walk of a running world's layer, while the host has the renderer follow one
     /// ([`WorldRenderer::follow_runoff`]): then neither `seen` nor `document` is drawn.
     pub(super) follow: Option<Follow>,
-    /// The tiles that stand, each with its items.
-    tiles: BTreeMap<[i64; 2], TileDrawn>,
+    /// The tiles that stand, each with its items: the layer's and the sheet's
+    /// ([`TileKey`]).
+    tiles: BTreeMap<TileKey, TileDrawn>,
     /// The tiles that are out of date, each with the cells to make it from.
-    waiting: BTreeMap<[i64; 2], Waiting>,
+    waiting: BTreeMap<TileKey, Waiting>,
     /// The side of a cell of the layer last looked at, metres.
     cell_m: f64,
     /// The materials of the bands of soaked ground, in their order, and the water's after
@@ -110,10 +111,10 @@ pub(super) struct Follow {
     /// The layer's revision when the walk under way, or the last one, began.
     began_at: u64,
     /// From which tile on the walk under way has still to look; `None` between walks.
-    next: Option<[i64; 2]>,
+    next: Option<TileKey>,
     /// The last tile the walk under way looked at: a tile that stands between it and the
     /// next one found holds no cell any more.
-    passed: Option<[i64; 2]>,
+    passed: Option<TileKey>,
     /// The revision the tiles are level with: the last walk began at it and the layer had
     /// not moved when it ended. `None` while they are not known to be level with any.
     level_at: Option<u64>,
@@ -218,7 +219,8 @@ impl WorldRenderer {
         if follow.next.is_none() && follow.level_at != Some(layer.revision()) {
             follow.began_at = layer.revision();
             follow.passed = None;
-            follow.next = Some([i64::MIN, i64::MIN]);
+            // The layer's tiles first, then the sheet's: in the order of the keys.
+            follow.next = Some(first_tile());
         }
         let (most_cells, most_tiles) = if self.runoff.live {
             (LOOK_CELLS_PER_SYNC, LOOK_TILES_PER_SYNC)
@@ -230,19 +232,23 @@ impl WorldRenderer {
             if cells_looked >= most_cells || tiles_looked >= most_tiles {
                 break;
             }
-            let found = next_tile(layer, from);
-            self.drop_tiles_between(follow.passed, found);
-            let Some(tile) = found else {
+            let found = next_walking(layer, from);
+            self.drop_tiles_between(follow.passed, found.as_ref().map(|step| step.tile));
+            let Some(Step {
+                tile,
+                cell_m,
+                cells,
+            }) = found
+            else {
                 // The walk is over: level, unless the layer moved while it was walked.
                 follow.next = None;
                 follow.level_at = (follow.began_at == layer.revision()).then_some(follow.began_at);
                 break;
             };
-            let cells = cells_read_by(layer, tile);
             cells_looked = cells_looked.saturating_add(cells.len());
             tiles_looked = tiles_looked.saturating_add(1);
             self.runoff.cells_looked = self.runoff.cells_looked.saturating_add(cells.len() as u64);
-            match tile_cut(layer.cell_m(), cells) {
+            match tile_cut(cell_m, cells) {
                 None => self.drop_tile(tile),
                 Some(cut) => {
                     // Level while nothing in it moved by more than shows, measured
@@ -265,13 +271,16 @@ impl WorldRenderer {
                 }
             }
             follow.passed = Some(tile);
-            follow.next = Some([tile[0], tile[1].saturating_add(1)]);
+            follow.next = Some(TileKey {
+                sheet: tile.sheet,
+                at: [tile.at[0], tile.at[1].saturating_add(1)],
+            });
         }
         self.runoff.follow = Some(follow);
     }
 
     /// Lets go of the tile `tile`: what it drew and what waited to be made of it.
-    fn drop_tile(&mut self, tile: [i64; 2]) {
+    fn drop_tile(&mut self, tile: TileKey) {
         self.runoff.waiting.remove(&tile);
         if let Some(drawn) = self.runoff.tiles.remove(&tile) {
             self.free_tile(drawn);
@@ -280,7 +289,7 @@ impl WorldRenderer {
 
     /// Lets go of every tile after `after` and before `before` in the order of their
     /// indices (`None`: from the first, to the last): the walk found no cell in them.
-    fn drop_tiles_between(&mut self, after: Option<[i64; 2]>, before: Option<[i64; 2]>) {
+    fn drop_tiles_between(&mut self, after: Option<TileKey>, before: Option<TileKey>) {
         if let (Some(after), Some(before)) = (after, before)
             && after >= before
         {
@@ -288,7 +297,7 @@ impl WorldRenderer {
         }
         let low = after.map_or(Bound::Unbounded, Bound::Excluded);
         let high = before.map_or(Bound::Unbounded, Bound::Excluded);
-        let gone: BTreeSet<[i64; 2]> = self
+        let gone: BTreeSet<TileKey> = self
             .runoff
             .tiles
             .range((low, high))
@@ -410,9 +419,13 @@ impl WorldRenderer {
             .unwrap_or_default();
         if let Some(view) = view.as_deref() {
             self.runoff.cell_m = view.cell_m;
-            self.runoff.cells_looked = self.runoff.cells_looked.saturating_add(view.len() as u64);
+            let sheet = view.sheet.as_ref().map_or(0, |sheet| sheet.cells.len());
+            self.runoff.cells_looked = self
+                .runoff
+                .cells_looked
+                .saturating_add((view.len() + sheet) as u64);
         }
-        let gone: Vec<[i64; 2]> = self
+        let gone: Vec<TileKey> = self
             .runoff
             .tiles
             .keys()
@@ -465,12 +478,16 @@ impl WorldRenderer {
     /// water over it. A tile whose meshes are empty stands with no item.
     fn replace_tile(
         &mut self,
-        tile: [i64; 2],
+        tile: TileKey,
         cells: TileCells,
         meshes: &RunoffMeshes,
         problems: &mut Vec<String>,
     ) {
-        let TileCells { signature, cells } = cells;
+        let TileCells {
+            signature,
+            cells,
+            cell_m: _,
+        } = cells;
         if let Some(drawn) = self.runoff.tiles.remove(&tile) {
             self.free_tile(drawn);
         }
@@ -582,13 +599,12 @@ impl WorldRenderer {
         // The nearest to the eye first: a film that comes under the viewer's feet late is
         // seen, one kilometres away is not. Of two as near, the longer out of date.
         let eye = self.view_eye;
-        let side_m = self.runoff.cell_m;
-        let away = |tile: [i64; 2]| -> u64 {
+        let away = |tile: TileKey, side_m: f64| -> u64 {
             let middle = |tile: i64| {
                 let (first, last) = tile_span(tile);
                 0.5 * (first as f64 + last as f64 + 1.0) * side_m
             };
-            let (dx, dz) = (middle(tile[0]) - eye.x, middle(tile[1]) - eye.z);
+            let (dx, dz) = (middle(tile.at[0]) - eye.x, middle(tile.at[1]) - eye.z);
             let squared = dx * dx + dz * dz;
             // A distance that is no number sorts last; the bits of a number that is not
             // negative order as the number does.
@@ -598,11 +614,11 @@ impl WorldRenderer {
                 u64::MAX
             }
         };
-        let mut order: Vec<(u64, u64, [i64; 2])> = self
+        let mut order: Vec<(u64, u64, TileKey)> = self
             .runoff
             .waiting
             .iter()
-            .map(|(tile, waiting)| (away(*tile), waiting.since, *tile))
+            .map(|(tile, waiting)| (away(*tile, waiting.cells.cell_m), waiting.since, *tile))
             .collect();
         order.sort_unstable();
         let (budget, most_tiles) = if self.runoff.live {
@@ -610,7 +626,6 @@ impl WorldRenderer {
         } else {
             (usize::MAX, usize::MAX)
         };
-        let cell_m = self.runoff.cell_m;
         let mut read = 0usize;
         for (made, (_, _, tile)) in order.into_iter().enumerate() {
             if read >= budget || made >= most_tiles {
@@ -624,12 +639,103 @@ impl WorldRenderer {
                 .runoff
                 .cells_read
                 .saturating_add(waiting.cells.cells.len() as u64);
-            let meshes = crate::runoff::tile_meshes(tile, &waiting.cells, cell_m, field, &roads);
+            let meshes = crate::runoff::tile_meshes(tile.at, &waiting.cells, field, &roads);
             self.replace_tile(tile, waiting.cells, &meshes, problems);
         }
         drop(roads);
         self.runoff.roads = Some(road_ids);
     }
+}
+
+/// The first tile of the walk: the layer's, the first of the order of the keys.
+fn first_tile() -> TileKey {
+    TileKey {
+        sheet: false,
+        at: [i64::MIN, i64::MIN],
+    }
+}
+
+/// One step of the walk: the tile looked at, the side of its cells, and the cells its meshes
+/// read.
+struct Step {
+    tile: TileKey,
+    cell_m: f64,
+    cells: Vec<gamecraft_sim::RunoffViewCell>,
+}
+
+/// The tile at or after `from` in which the layer or the sheet holds a cell, with the cells
+/// its meshes read: the layer's tiles first, in the order of the tiles' indices, then the
+/// sheet's, a fixed square of them ([`gamecraft_sim::Runoff::sheet_span`]). `None` when no
+/// tile after `from` holds one.
+fn next_walking(layer: &gamecraft_sim::Runoff, from: TileKey) -> Option<Step> {
+    if from.sheet {
+        return next_sheet_tile(layer, from.at);
+    }
+    if let Some(tile) = next_tile(layer, from.at) {
+        return Some(Step {
+            tile: TileKey {
+                sheet: false,
+                at: tile,
+            },
+            cell_m: layer.cell_m(),
+            cells: cells_read_by(layer, tile),
+        });
+    }
+    // The layer's tiles are done: on to the sheet's, from its first.
+    next_sheet_tile(layer, [i64::MIN, i64::MIN])
+}
+
+/// The tile of the sheet's grid at or after `from` (the first when `from` is the least), with
+/// the cells its meshes read; `None` past the sheet's last tile or where the map has none.
+fn next_sheet_tile(layer: &gamecraft_sim::Runoff, from: [i64; 2]) -> Option<Step> {
+    let (first, side) = layer.sheet_span()?;
+    let per_side = side.div_ceil(TILE_CELLS as usize) as i64;
+    let first_tile = tile_of(first);
+    let mut at = from;
+    if at[0] < first_tile[0] {
+        at[0] = first_tile[0];
+    }
+    if at[1] < first_tile[1] {
+        at[1] = first_tile[1];
+    }
+    let (in_x, in_z) = (at[0] - first_tile[0], at[1] - first_tile[1]);
+    if in_x >= per_side {
+        return None;
+    }
+    let tile = [
+        first_tile[0] + in_x,
+        first_tile[1] + if in_z < per_side { in_z } else { 0 },
+    ];
+    Some(Step {
+        tile: TileKey {
+            sheet: true,
+            at: tile,
+        },
+        cell_m: layer.sheet_cell_m().unwrap_or(layer.cell_m()),
+        cells: sheet_cells_read_by(layer, tile),
+    })
+}
+
+/// The cells of the sheet that the meshes of the tile `tile` of its grid read, as they stand:
+/// those of the tile and of the ring of cells around it, in the order of their index.
+fn sheet_cells_read_by(
+    layer: &gamecraft_sim::Runoff,
+    tile: [i64; 2],
+) -> Vec<gamecraft_sim::RunoffViewCell> {
+    let (first_x, last_x) = tile_span(tile[0]);
+    let (first_z, last_z) = tile_span(tile[1]);
+    layer
+        .sheet_read_between(
+            [first_x.saturating_sub(1), first_z.saturating_sub(1)],
+            [last_x.saturating_add(1), last_z.saturating_add(1)],
+        )
+        .map(|read| gamecraft_sim::RunoffViewCell {
+            cell: read.cell,
+            level_m: read.level_m,
+            depth_m: read.depth_m,
+            wetness: read.wetness,
+        })
+        .collect()
 }
 
 /// The first tile at or after `from`, in the order of the tiles' indices, in which the

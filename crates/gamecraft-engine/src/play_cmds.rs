@@ -2866,14 +2866,26 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         // Only while water stands on the ground or the ground under it is soaked: a world
         // without keeps the answer, and so the hash of its text, that it always had.
         if !sim.runoff().is_empty() {
-            map.insert(
-                "runoff".into(),
-                json!({
-                    "cells": sim.runoff().len(),
-                    "on_grid_m3": sim.runoff().on_grid_m3(),
-                    "cap": gamecraft_world::limits::RUNOFF_CELLS_MAX,
-                }),
-            );
+            let sheet = sim.runoff().sheet_len();
+            let mut runoff = json!({
+                "cells": sim.runoff().len(),
+                "on_grid_m3": sim.runoff().on_grid_m3(),
+                "cap": gamecraft_world::limits::RUNOFF_CELLS_MAX,
+            });
+            // Only while the sheet holds water: a map without a sheet keeps the answer it
+            // always had.
+            if sheet > 0
+                && let Some(runoff) = runoff.as_object_mut()
+                && let Some(cell_m) = sim.runoff().sheet_cell_m()
+            {
+                runoff.insert("sheet_cells".into(), json!(sheet));
+                runoff.insert("sheet_cell_m".into(), json!(cell_m));
+                runoff.insert(
+                    "sheet_cap".into(),
+                    json!(gamecraft_world::limits::SHEET_CELLS_MAX),
+                );
+            }
+            map.insert("runoff".into(), runoff);
         }
         // Only while a trunk hangs on its stump: a world without a felling keeps the answer,
         // and so the hash of its text, that it always had.

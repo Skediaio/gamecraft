@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-28: On a map with more cells than the water layer may hold, the rain stands on a sheet of coarser cells, stepped by the layer's own code
+
+**Decision.** Where the terrain has more cells than [`RUNOFF_CELLS_MAX`] (32,768: over 724 m
+at 4 m), the rain that ponds stands on a **sheet**: a grid of its own over the whole terrain,
+of the smallest whole multiple of the layer's cell that covers it with at most 16,384 cells
+([`SHEET_CELLS_MAX`]: 8 m on 1 km, 16 m on 2 km, 64 m on 8 km, 128 m on 16 km at 4 m). Its
+cells are all held, their ground is the mean of the terrain's samples in them, and they are
+stepped by the same code as the layer's, over a grid of any cell size: the same flow over the
+faces, the same soak and dry, a weather of their own size. Every cell the layer holds gets the
+rain of its own area every step, and the sheet gets none for that area; the sweep goes over the
+sheet's cells, a visit giving the rain of one sweep of the sheet (64 steps on every map: a
+twentieth of a millimetre), by Horton's test on the cell's mean ground. `refused_m3` stays 0
+for the rain. The sheet is in the state hash under its own mark only while it holds water, in
+`sim.state` and `query.water_depth` (a depth through `depth_at`, so a tyre's grip and a wading
+character read it), and the document keeps it as it keeps the layer's cells (`runoff.sheet`,
+`runoff.sheet_cell_m`), so a joiner, a kept run and a replay get it.
+
+**Not in this decision:** the join of the sheet's water into fine cells at a hollow (card
+`rainpools`), and pools that a narrow valley's mean ground hides (its floor is 4 m deep, its
+mean on a 16 m cell stands at −3 m: the water runs along the mean, not in the floor).
+
+**Why.** The sweep gives a cell the rain of a whole sweep at once, and a sweep of an 8 km map
+is 16,384 steps: a visit gave 16 mm to one cell, the layer was at its cap within seconds and
+refused 99 % of the rain from then on. After 600 s of the same rain 10.6 mm stood over 512 m,
+1.5 mm over 2 km and 0.08 mm over 8 km (`tests/it/runoff_rain.rs`, measured 2026-12-28). A
+finer layer was not the answer: 4 million cells on 8 km is a cost the step may not carry, and
+the rain that ponds over a whole map needs no fine cell to run off it. The sheet costs less
+than the full layer did: 16,384 cells gone through once, 33,024 faces under full rain against
+32,768 cells and 130,912 faces, and nothing is weighed for the give-way rule. A coarser cell
+keeps a thicker film on a slope (the flow over a face goes with the depth to the power 1.5): on
+a 5 % plane under 72 mm/h the layer at 4 m keeps 2 mm on the slope and 8.6 mm at the foot, the
+sheet on 8 km 7 mm and 31 mm; the layer on 64 m cells keeps the same, so the measure of a
+slope is the layer on the sheet's cell size.
+
+**Options set aside.** (a) A finer layer on large maps: 4 million cells, out of the question.
+(b) Giving every visit of the fine sweep to the sheet's cell it lands in: even, but each sheet
+cell then gets a whole sweep's rain once per sweep (16 mm on 8 km), the lump the card is about,
+moved to the sheet. (c) Refusing the rain on large maps as before: 99 % of a shower lost, and a
+map 8 km wide drier than one of 512 m under the same sky.
+
 ### 2026-12-27: What passes the floor of the world stops there, and is said
 
 A loose thing, a vehicle, a trunk or a piece that went over the edge of the terrain fell for

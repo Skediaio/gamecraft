@@ -650,6 +650,7 @@ fn flood(revision: u64, depth_m: f64) -> Arc<RunoffView> {
         origin: Default::default(),
         revision,
         cells: cells.into_boxed_slice(),
+        sheet: None,
     })
 }
 
@@ -722,6 +723,7 @@ fn a_flood_that_rises_is_brought_level_a_part_at_a_sync() {
         origin: Default::default(),
         revision: 0,
         cells: films.into_boxed_slice(),
+        sheet: None,
     };
     let cut = std::time::Instant::now();
     let listed = tiles(&films).len();

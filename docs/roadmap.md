@@ -3397,7 +3397,16 @@ Later examples, each for what the first five do not test (the order follows the 
        in one time and one volume (until then water ran east and south only, and an L-shaped
        pit never levelled); the `run-water` and `wet-dig` scenes are pinned again for it, as
        wasm too. Not yet: the picture of it where a host draws no water layer, a current in a
-       puddle.
+       puddle. The lumps of the sweep and the lost rain on large maps 2026-12-28
+       (`design/run-water.md`, *The sheet*; `decisions.md` of the same day): where the terrain
+       has more cells than the layer may hold, the rain stands on a sheet of coarser cells (16 m
+       on 2 km, 64 m on 8 km), all held, their ground the mean of the samples in them, stepped
+       by the layer's own code over a grid of any cell size; every cell the layer holds is
+       rained on every step, the sweep goes over the sheet's cells and no visit gives a lump;
+       after 600 s the same rain stands 11.5 mm over 2 km and 11.8 mm over 8 km where 1.5 and
+       0.08 mm stood, nothing refused, a step of it at most half as much again as the full
+       layer's and no give-way pass. Not yet of it: the join into fine cells at a hollow
+       (`rainpools`).
     4. ~~**Felling and breaking**~~: done 2026-12-20 (`design/physics.md`, *Felling and
        breaking*): `plant.fell` cuts a tree and its trunk falls about its stump's edge as a
        body, in the time its equation gives, and lies; `entity.break` breaks a `breakable` into

@@ -84,6 +84,7 @@ fn layer() -> RunoffView {
         origin: Default::default(),
         revision: 1,
         cells: cells.into_boxed_slice(),
+        sheet: None,
     }
 }
 
