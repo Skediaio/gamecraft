@@ -1,6 +1,7 @@
 //! A lying body is where it lies, for everything that asks (`docs/decisions.md`, 2026-12-28).
 //! A man who is down sees from his head where it lies and is seen where his chest lies, and a
-//! shot is heard from the head of a body that lies. The default character is 1.8 m tall and
+//! shot is heard from the head of a body that lies, and walkers go round the whole of a body
+//! that lies and step over it where there is no room. The default character is 1.8 m tall and
 //! 0.3 m wide.
 
 #![allow(
@@ -12,12 +13,16 @@
 
 use crate::common;
 
-use common::{add_character_with, add_shape, flat_world, health, settle};
+use common::{add_character_with, add_shape, flat_world, health, pos, settle};
 use gamecraft_sim::aim::aim_point_at;
+use gamecraft_sim::walk::Stretch;
 use gamecraft_sim::{Event, EventKind, Input, Sim, SoundKind, Stance};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Launcher, ShapeKind, Sound, World,
+    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Launcher, ShapeKind,
+    Sound, WalkStyle, World,
 };
+
+const TOUCH_EPSILON_M: f64 = 0.02;
 
 // ---------------------------------------------------------------------------------------------
 // Lying bodies
@@ -247,4 +252,247 @@ fn a_prone_man_hears_a_shot_from_his_head_where_it_lies() {
         level_db < 135.0,
         "the wall stood between the gun and his head: {level_db} dB at his ear"
     );
+}
+
+fn lying_line(sim: &Sim, id: EntityId) -> ([f64; 2], [f64; 2], f64) {
+    let entity = sim.world().entity(id).unwrap();
+    let character = entity.character().unwrap();
+    let posture = *sim.posture(id).unwrap();
+    let (a, b, radius) = posture.body_capsule(
+        entity.position,
+        entity.rotation_y_deg,
+        character,
+        entity.is_down(),
+    );
+    ([a[0], a[2]], [b[0], b[2]], radius)
+}
+
+/// The distance on the ground from `p` to the segment `a`-`b`.
+fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+    let (px, pz) = (p[0] - a[0], p[1] - a[1]);
+    let length2 = ex * ex + ez * ez;
+    let k = if length2 > 0.0 {
+        ((px * ex + pz * ez) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (qx, qz) = (a[0] + ex * k, a[1] + ez * k);
+    ((p[0] - qx) * (p[0] - qx) + (p[1] - qz) * (p[1] - qz)).sqrt()
+}
+
+fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+    (dx * dx + dz * dz).sqrt()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Avoidance (A1-A3)
+
+fn home_seeker() -> Behaviour {
+    Behaviour {
+        mode: BehaviourMode::Idle,
+        path: WalkStyle::Nav,
+        search_s: 0.0,
+        ..Behaviour::default()
+    }
+}
+
+fn add(w: &mut World, name: &str, at: [f64; 3], yaw_deg: f64, behaviour: Behaviour) -> EntityId {
+    w.add_entity(EntityDraft {
+        name: name.into(),
+        position: at,
+        rotation_y_deg: yaw_deg,
+        components: vec![
+            Component::Character(Character::default()),
+            Component::Behaviour(behaviour),
+        ],
+        ..EntityDraft::default()
+    })
+    .unwrap()
+}
+
+/// A corridor `wide` m wide along x from -15 to 15, with West whose home is its west end
+/// (walking the mesh), the body `lying` puts in the middle of it, and a gun in a corner. West
+/// is sent to the east end by hand and goes home from there.
+fn corridor_with(
+    wide: f64,
+    lying: impl FnOnce(&mut World) -> EntityId,
+) -> (Sim, EntityId, EntityId, EntityId) {
+    let mut w = flat_world(0.0);
+    for z in [-wide / 2.0 - 0.5, wide / 2.0 + 0.5] {
+        add_shape(
+            &mut w,
+            ShapeKind::Box,
+            [30.0, 3.0, 1.0],
+            [0.0, 0.0, z],
+            0.0,
+            true,
+        );
+    }
+    add(&mut w, "west", [-10.0, 0.0, -0.1], 0.0, home_seeker());
+    let body = lying(&mut w);
+    let gun = w
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [120.0, 0.0, -120.0],
+            components: vec![Component::Launcher(Launcher::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    let west = sim
+        .world()
+        .entities()
+        .find(|e| e.name == "west")
+        .unwrap()
+        .id;
+    let mut next = sim.world().clone();
+    next.entity_mut(west).unwrap().position = [9.0, 0.0, -0.1];
+    sim.replace_world(next).unwrap();
+    (sim, west, body, gun)
+}
+
+/// Walks West home, and hands out whether it came there, when, and the least distance its feet
+/// kept from the body on the ground.
+fn walk_home(sim: &mut Sim, west: EntityId, body: EntityId, gun: EntityId) -> (bool, u32, f64) {
+    let (a, b, _) = lying_line(sim, body);
+    sim.fire(gun, None, None).unwrap();
+    let mut least = f64::INFINITY;
+    for ticks in 1..=60 * 60 {
+        sim.step(1);
+        let p = pos(sim, west);
+        if horizontal(p, [-10.0, 0.0, -0.1]) <= 1.0 {
+            return (true, ticks, least);
+        }
+        least = least.min(to_segment([p[0], p[2]], a, b));
+    }
+    (false, 60 * 60, least)
+}
+
+/// A body down without a `collapse` block lies across a corridor with room to pass: the walker
+/// goes round the whole of it, not through its torso round its feet.
+#[test]
+fn a_walker_goes_round_a_body_that_is_down_and_not_through_its_torso() {
+    // Facing east, it lies to the north: from z = 1.2 to z = -0.6, at x = 0. West walks home
+    // along z = -0.1, straight through it.
+    let (mut sim, west, body, gun) = corridor_with(5.0, |w| dead_at(w, [0.0, 0.0, 1.2], 270.0));
+    assert!(sim.world().entity(body).unwrap().is_down());
+    let (home, ticks, least) = walk_home(&mut sim, west, body, gun);
+    assert!(home, "West never came home");
+    assert!(ticks < 40 * 60, "home at tick {ticks}");
+    assert!(
+        least >= 0.3 + 0.3 - TOUCH_EPSILON_M,
+        "West's feet came {least} m from the body's axis"
+    );
+}
+
+/// The same of a body prone by will: facing north with its feet at z = 1.2, it lies from
+/// z = 1.2 to z = 0 across West's way.
+#[test]
+fn a_walker_goes_round_a_body_that_is_prone_and_not_over_its_back() {
+    let (mut sim, west, body, gun) = corridor_with(5.0, |w| prone_at(w, [0.0, 0.0, 1.2], 0.0));
+    lie_down(&mut sim, body, 0.0);
+    let (home, ticks, least) = walk_home(&mut sim, west, body, gun);
+    assert!(home, "West never came home");
+    assert!(ticks < 40 * 60, "home at tick {ticks}");
+    assert!(
+        least >= 0.3 + 0.18 - TOUCH_EPSILON_M,
+        "West's feet came {least} m from the body's axis"
+    );
+}
+
+/// A body across a passage too narrow to pass it: the walker does not freeze, it steps over
+/// the body as it always did.
+#[test]
+fn a_walker_steps_over_a_body_that_blocks_a_narrow_passage_and_goes_on() {
+    // A corridor 2 m wide; the body from z = 0.9 to z = -0.9: no way round within the
+    // clearance.
+    let (mut sim, west, body, gun) = corridor_with(2.0, |w| dead_at(w, [0.0, 0.0, 0.9], 270.0));
+    let (home, ticks, _) = walk_home(&mut sim, west, body, gun);
+    assert!(
+        home,
+        "West never came home: it froze at a body it cannot pass"
+    );
+    assert!(ticks < 40 * 60, "home at tick {ticks}");
+}
+
+/// The same when the body is prone.
+#[test]
+fn a_walker_steps_over_a_prone_body_that_blocks_a_narrow_passage() {
+    // Facing north with its feet at z = 0.9: it lies from z = 0.9 to z = -0.3.
+    let (mut sim, west, body, gun) = corridor_with(2.0, |w| prone_at(w, [0.0, 0.0, 0.9], 0.0));
+    lie_down(&mut sim, body, 0.0);
+    let (home, ticks, _) = walk_home(&mut sim, west, body, gun);
+    assert!(
+        home,
+        "West never came home: it froze at a body it cannot pass"
+    );
+    assert!(ticks < 40 * 60, "home at tick {ticks}");
+}
+
+/// What avoidance costs in a crowd of 500 with 50 lying, counted (AGENTS.md rule 18): the
+/// looks at another body are one a body on the same layer, as before, and the point tests
+/// measured on them no more than 5 % more than those. The bodies lie along the way in the
+/// walkers' own columns, so every walker behind one comes at its length within the horizon.
+#[test]
+fn a_crowd_of_five_hundred_with_fifty_lying_costs_at_most_five_percent_more() {
+    let mut w = flat_world(0.0);
+    let mut walkers = Vec::new();
+    for i in 0..500u32 {
+        let at = [
+            -40.0 + f64::from(i % 50) * 1.6,
+            0.0,
+            -40.0 + f64::from(i / 50) * 1.6,
+        ];
+        if i % 10 == 0 {
+            dead_at(&mut w, at, 0.0);
+        } else {
+            let route = [[at[0], at[2]], [at[0], at[2] - 12.0]];
+            walkers.push((add(&mut w, "walker", at, 0.0, patroller(&route)), route));
+        }
+    }
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    for &(id, route) in &walkers {
+        sim.set_walk(
+            id,
+            vec![
+                Stretch {
+                    to: 1,
+                    corners: route.to_vec(),
+                    kinds: Vec::new(),
+                    blocked: None,
+                },
+                Stretch {
+                    to: 0,
+                    corners: route.to_vec(),
+                    kinds: Vec::new(),
+                    blocked: None,
+                },
+            ],
+        )
+        .unwrap();
+    }
+    let (looks0, points0) = (sim.avoid_looks(), sim.avoid_points());
+    sim.step(90);
+    let looks = sim.avoid_looks() - looks0;
+    let points = sim.avoid_points() - points0;
+    println!("a crowd of 500 with 50 lying, 90 ticks: {looks} looks, {points} point tests");
+    assert!(looks > 1_000_000, "{looks} looks: nobody walked the mesh");
+    assert!(
+        points * 100 <= looks * 105,
+        "{points} point tests for {looks} looks: more than 5 % more work"
+    );
+}
+
+/// A patrol that walks the mesh along its route.
+fn patroller(route: &[[f64; 2]]) -> Behaviour {
+    Behaviour {
+        mode: BehaviourMode::Patrol,
+        route: route.to_vec(),
+        path: WalkStyle::Nav,
+        ..Behaviour::default()
+    }
 }

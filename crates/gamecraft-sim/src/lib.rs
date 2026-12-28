@@ -1679,6 +1679,12 @@ pub struct Sim {
     /// How many members of the index the held check has looked at, and how many solids it has
     /// tested, so far: the work ([`Sim::held_solid_tests`]).
     held_solid_tests: u64,
+    /// What the avoidance has asked so far: the looks at another body and the point tests on
+    /// them ([`avoid::AvoidWork`]; [`Sim::avoid_looks`], [`Sim::avoid_points`]).
+    avoid_work: avoid::AvoidWork,
+    /// The bodies that lie each character that walks the mesh steps over, as (walker, body)
+    /// ([`avoid`]): kept from tick to tick while the walker is still at the body. No state.
+    stepped_over: BTreeSet<(EntityId, EntityId)>,
     /// The work of the last tick stepped ([`Sim::tick_work`]).
     tick_work: TickWork,
     /// The work of the physics of every tick since the start, summed tick by tick
@@ -2268,6 +2274,8 @@ impl Sim {
             stopped: perception::Stopped::default(),
             held_looks: 0,
             held_solid_tests: 0,
+            avoid_work: avoid::AvoidWork::default(),
+            stepped_over: BTreeSet::new(),
             tick_work: TickWork::ZERO,
             physics_work: physics::Work::ZERO,
             layers_crossed: 0,
@@ -4530,6 +4538,21 @@ impl Sim {
         self.held_solid_tests
     }
 
+    /// How many other bodies the avoidance has looked at in the ticks since the start: one a
+    /// body on the same layer, for every character that walks the mesh ([`avoid`]). The work
+    /// of a run, beside [`Sim::avoid_points`], for a test that counts what a crowd costs. Not
+    /// in any hash and not listed by `sim.state`.
+    pub fn avoid_looks(&self) -> u64 {
+        self.avoid_work.looks
+    }
+
+    /// How many closest approaches the avoidance has measured in the ticks since the start: a
+    /// disc one, a body that lies its bounding disc and, where that may conflict, its length
+    /// ([`avoid`]). Not in any hash and not listed by `sim.state`.
+    pub fn avoid_points(&self) -> u64 {
+        self.avoid_work.points
+    }
+
     /// How many height samples the terrain collider was built from since the simulation was
     /// made ([`physics::Physics::terrain_samples_built`]): the whole field each time a change
     /// of the ground made it again.
@@ -6506,7 +6529,17 @@ impl Sim {
                 &self.characters,
                 &self.steering,
                 &self.loads,
+                &self.stepped_over,
             );
+            match &crowd {
+                Some(crowd) => {
+                    let work = crowd.work();
+                    self.avoid_work.looks = self.avoid_work.looks.saturating_add(work.looks);
+                    self.avoid_work.points = self.avoid_work.points.saturating_add(work.points);
+                    self.stepped_over = crowd.stepped_over().clone();
+                }
+                None => self.stepped_over.clear(),
+            }
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
             // Who set out to walk and what came of it ([`held_back`]).
