@@ -145,8 +145,8 @@ costs nothing more. The tick is the record's (`Fallen::settling_since`) and in t
 while the body settles only, so a resting body hashes as it did. Loose things and vehicles
 stop at the floor of the world too, since 2026-12-27 (`docs/design/physics.md`, *The edge of
 the world*). A body that comes to that floor under the terrain (the people of a vehicle that
-stopped there, a character put under the ground) lies on it since 2026-12-28: the swing reads
-the ground within reach of a body at the floor, not the terrain a kilometre over it, whose
+stopped there, a character that fell past the ground) lies on it since 2026-12-28: the swing
+reads the ground within reach of a body at the floor, not the terrain a kilometre over it, whose
 sole it was put on before, at the rim (`collapse.rs`, `Room::read_for`; `docs/decisions.md`,
 2026-12-28). The choice and the swing still keep its box inside the square, and the fall's
 world lays the floor of the world itself under a body at it, with the walls below the ground
