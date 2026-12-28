@@ -203,6 +203,7 @@ fn set(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let keep = Keep::named(p.str("keep")?.unwrap_or("set"))
         .ok_or_else(|| bad("`keep` must be \"min\", \"max\" or \"set\""))?;
     let (now, kept) = session.records_mut().set(&name, value, keep);
+    session.record_written(&name, Some(now));
     Ok(json!({"name": name, "value": now, "keep": keep.name(), "kept": kept}))
 }
 
@@ -264,6 +265,7 @@ fn remove_spec() -> CommandSpec {
 fn remove(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let name = check_name(p.str("name")?.unwrap_or_default())?.to_owned();
     let removed = session.records_mut().remove(&name);
+    session.record_written(&name, None);
     Ok(json!({"name": name, "removed": removed}))
 }
 

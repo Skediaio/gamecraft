@@ -103,6 +103,7 @@ mod prefab_cmds;
 mod prefab_removed;
 mod queries;
 mod raycast_plants;
+mod record_reads;
 mod records;
 mod reperfusion;
 mod reports;

@@ -10,8 +10,8 @@
 
 use crate::error::{CommandError, bad, failed};
 use crate::journal::{
-    CHECKPOINT_TICKS, How, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, RecordRead,
-    hash_text,
+    CHECKPOINT_TICKS, How, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES,
+    MAX_JOURNAL_READS, RecordRead, hash_text,
 };
 use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
@@ -610,6 +610,9 @@ pub struct Session {
     journal_hashes: bool,
     /// The most entries one journal (one epoch) records ([`Session::set_journal_cap`]).
     journal_cap: usize,
+    /// The most reads of records one journal keeps
+    /// ([`Session::set_record_reads_cap`]).
+    record_reads_cap: usize,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
     journal_stash: Option<Option<Journal>>,
@@ -702,7 +705,12 @@ pub struct Session {
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
-type JournalMark = Option<(usize, Option<JournalEnd>, bool)>;
+type JournalMark = Option<(
+    usize,
+    Option<JournalEnd>,
+    bool,
+    Option<crate::journal::CutShort>,
+)>;
 
 impl Session {
     /// A session editing `world`, with the built-in commands registered.
@@ -747,6 +755,7 @@ impl Session {
             journal: None,
             journal_hashes: true,
             journal_cap: MAX_JOURNAL_ENTRIES,
+            record_reads_cap: MAX_JOURNAL_READS,
             journal_stash: None,
             depth: 0,
             validated: None,
@@ -1099,6 +1108,13 @@ impl Session {
         self.journal_cap
     }
 
+    /// The most reads of records one journal keeps ([`MAX_JOURNAL_READS`]): at most that,
+    /// and at least 1. A run that reaches it is cut short as past its entries; a test sets a
+    /// small one to show it.
+    pub fn set_record_reads_cap(&mut self, cap: usize) {
+        self.record_reads_cap = cap.clamp(1, MAX_JOURNAL_READS);
+    }
+
     /// Ends the journal's epoch and starts the next one where the run stands
     /// (`docs/design/journal.md`, *Epochs*): the journal ended is handed back, with its final
     /// tick and hash, for the host to write away (`journal.epoch`, `net.save`), and the
@@ -1147,6 +1163,12 @@ impl Session {
         }
         if journal.entries.len() >= self.journal_cap {
             journal.truncated = true;
+            journal.cut_short = Some(crate::journal::CutShort::Entries);
+            return;
+        }
+        if journal.reads_kept().saturating_add(reads.len()) > self.record_reads_cap {
+            journal.truncated = true;
+            journal.cut_short = Some(crate::journal::CutShort::Reads);
             return;
         }
         let after = sim.tick();
@@ -1185,7 +1207,7 @@ impl Session {
     fn journal_mark(&self) -> JournalMark {
         self.journal
             .as_ref()
-            .map(|j| (j.entries.len(), j.end.clone(), j.truncated))
+            .map(|j| (j.entries.len(), j.end.clone(), j.truncated, j.cut_short))
     }
 
     /// The document being edited.
@@ -1480,6 +1502,7 @@ impl Session {
                 let mut gate = crate::journal::lock(&self.record_gate);
                 gate.how = How::Open;
                 gate.kept.clear();
+                gate.seen.clear();
             }
         }
         self.depth = self.depth.saturating_add(1);
@@ -1801,6 +1824,10 @@ impl Session {
     pub(crate) fn mark_journal_start(&mut self) {
         let reads = self.take_record_reads();
         if let (Some(sim), Some(journal)) = (&self.live, &mut self.journal) {
+            if reads.len() > self.record_reads_cap {
+                journal.truncated = true;
+                journal.cut_short = Some(crate::journal::CutShort::Reads);
+            }
             journal.start_reads = reads;
             journal.end = self.journal_hashes.then(|| JournalEnd {
                 tick: sim.tick(),
@@ -1822,13 +1849,37 @@ impl Session {
         self.depth > 0 && self.journal.as_ref().is_some_and(|j| !j.truncated)
     }
 
-    /// The reads a script made since the command began, leaving none.
+    /// The reads a script kept since the command began, leaving none.
     fn take_record_reads(&mut self) -> Vec<RecordRead> {
         let mut gate = crate::journal::lock(&self.record_gate);
         if !matches!(gate.how, How::Again { .. }) {
             gate.how = How::Open;
         }
+        gate.seen.clear();
         std::mem::take(&mut gate.kept)
+    }
+
+    /// What the run last read or wrote of the record `name` moved: `None` when it was taken
+    /// away. A read after a write of the same value says nothing new, so it is not kept
+    /// ([`crate::journal::RecordGate::written`]). Only a write inside a recorded command
+    /// (a trigger's or a script's `record.set`, which a replay makes again) counts: a
+    /// `record.set` sent from outside is not journaled, so a replay does not make it, and
+    /// the first read after it is kept whatever the write said. A replay's gate is the
+    /// replay's (the journal holds it): it is never made this session's own there, or the
+    /// reads it answers from would be lost.
+    pub(crate) fn record_written(&mut self, name: &str, now: Option<f64>) {
+        // A command's own handler runs at depth 1 ([`Self::run`]): a write of a trigger's or
+        // a script's command, which a replay makes again, is one nested deeper.
+        if self.depth < 2 || !self.reads_are_kept() {
+            return;
+        }
+        let mut gate = crate::journal::lock(&self.record_gate);
+        if !matches!(gate.how, How::Again { .. }) {
+            drop(gate);
+            self.own_record_gate();
+            gate = crate::journal::lock(&self.record_gate);
+        }
+        gate.written(name, now);
     }
 
     /// Makes the gate this session's alone: a copy of the session shares it until the copy's
@@ -2982,10 +3033,13 @@ impl Session {
                 if let Some(old) = stash {
                     self.journal = old;
                 }
-                if let (Some(journal), Some((len, end, truncated))) = (&mut self.journal, mark) {
+                if let (Some(journal), Some((len, end, truncated, cut_short))) =
+                    (&mut self.journal, mark)
+                {
                     journal.entries.truncate(len);
                     journal.end = end;
                     journal.truncated = truncated;
+                    journal.cut_short = cut_short;
                 }
                 self.revision = revision;
                 self.view_revision = view_revision;

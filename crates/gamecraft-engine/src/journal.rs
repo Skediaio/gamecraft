@@ -49,6 +49,20 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// Most reads of records one journal keeps, those of its start and of its entries together
+/// ([`MAX_JOURNAL_ENTRIES`] counts entries, not reads). A read is kept only when it says
+/// something new, so a rule that reads the same record every tick for hours keeps one; what
+/// reaches this is a record changed from outside the run again and again (a host's
+/// `Session::set_records`, a menu's Load) or a script writing another value each tick. Past it
+/// the journal is cut short as past its entries ([`CutShort::Reads`]): the run can no longer
+/// be saved, and `journal.get` says why.
+pub const MAX_JOURNAL_READS: usize = 100_000;
+
+/// Whether a count of further reads is zero, so it is not written.
+fn none(n: &u32) -> bool {
+    *n == 0
+}
+
 /// The version of the journal file format this engine reads and writes (`gamecraft_journal`).
 pub const JOURNAL_FORMAT: u32 = 1;
 
@@ -65,6 +79,17 @@ pub const JOURNAL_FILE_FORMAT: Format = Format {
 /// Most entries one journal keeps; later commands are not recorded and the journal is marked
 /// truncated (it can no longer replay to the end).
 pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
+
+/// Why a journal was cut short ([`Journal::truncated`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutShort {
+    /// Past [`MAX_JOURNAL_ENTRIES`]: the commands sent from outside are no longer recorded.
+    Entries,
+    /// Past [`MAX_JOURNAL_READS`]: what the scripts read of records that said something new
+    /// is no longer kept, and without it a replay goes another way.
+    Reads,
+}
 
 /// With the per-entry hashes off ([`crate::Session::set_journal_hashes`]), the journal still
 /// records a state hash on the first entry that ends past a multiple of this many ticks, and
@@ -133,8 +158,8 @@ pub struct JournalEntry {
     /// The state hash after it, as 16 hex digits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
-    /// The records a script of the run read while the command ran, in the order it read
-    /// them ([`RecordRead`]); absent when it read none.
+    /// The records a script of the run read while the command ran, in the order it first
+    /// read each new value of one ([`RecordRead`]); absent when it read none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<RecordRead>,
 }
@@ -143,6 +168,13 @@ pub struct JournalEntry {
 /// a trigger or a script): what it read, `None` when there was no such record. Only the name
 /// and the value are kept, and only of the records a script read: a record the run never
 /// read is not in a journal or a save.
+///
+/// A read is kept only when it says something new: the first of a name in the run, and each
+/// later one whose value differs from what the run last read or wrote of that name
+/// ([`RecordGate::known`]). A read of the same value is not kept, only counted
+/// ([`RecordRead::after`]): how many reads of the record came before this one in the entry
+/// it was kept in, so the replay knows at which read the change applies, also when a host
+/// changed the record from outside in the middle of an entry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordRead {
@@ -150,6 +182,9 @@ pub struct RecordRead {
     pub name: String,
     /// Its value as the script read it; `null` when there was no such record.
     pub value: Option<f64>,
+    /// How many reads of the record this entry made before this one; absent when none.
+    #[serde(default, skip_serializing_if = "none")]
+    pub after: u32,
 }
 
 /// How a script's read of a record is answered while a command runs. One per session
@@ -160,8 +195,15 @@ pub struct RecordRead {
 pub(crate) struct RecordGate {
     /// The way of the command being run.
     pub how: How,
-    /// The reads made so far in the command being run, for its entry ([`How::Kept`]).
+    /// The reads kept for the command being run, for its entry ([`How::Kept`]): those that
+    /// said something new.
     pub kept: Vec<RecordRead>,
+    /// How many reads of each record the command being run made so far ([`RecordRead::after`]).
+    pub seen: BTreeMap<String, u32>,
+    /// What the run last read or wrote of each record it read, `None` for one that was not
+    /// there: what a read is compared with, and what a replay answers from. Kept over the
+    /// entries of the run.
+    pub known: BTreeMap<String, Option<f64>>,
     /// The first read of a replay that the run's reads did not answer, as a sentence; said
     /// with the divergence when one is found.
     pub hint: Option<String>,
@@ -174,38 +216,81 @@ pub(crate) enum How {
     /// keep it in. A read is the store's and goes no further.
     #[default]
     Open,
-    /// A run with a journal, inside a command it records: every read is appended to
-    /// [`RecordGate::kept`], which the entry takes ([`crate::session::Session::record`]).
+    /// A run with a journal, inside a command it records: a read that says something new is
+    /// kept for the entry ([`crate::session::Session::record`]), the others are counted.
     Kept,
-    /// A replay: the reads the run made while this entry ran, in order; the next one
-    /// answers. The store is not asked.
+    /// A replay: the reads the run kept while this entry ran. The next kept read of a record
+    /// applies at the read the run kept it at ([`RecordRead::after`]); until then every read
+    /// of it gets what the run last read of it. The store is not asked.
     Again {
         /// The run's reads of the entry.
         reads: Vec<RecordRead>,
-        /// How many of them were answered.
-        next: usize,
+        /// Per record, the index in `reads` of its next kept read, and how many reads of it
+        /// the replay made so far in this entry.
+        at: BTreeMap<String, (usize, u32)>,
         /// The tick the entry was recorded at, for the sentence.
         tick: u64,
     },
 }
 
 impl RecordGate {
+    /// The gate for the entry of a replay: its reads, per record the first kept one.
+    fn again(reads: Vec<RecordRead>, tick: u64) -> RecordGate {
+        let mut at: BTreeMap<String, (usize, u32)> = BTreeMap::new();
+        for (index, read) in reads.iter().enumerate() {
+            at.entry(read.name.clone()).or_insert((index, 0));
+        }
+        RecordGate {
+            how: How::Again { reads, at, tick },
+            ..RecordGate::default()
+        }
+    }
+
     /// A script reads the record `name`; `store` is what the session's store says now. A
-    /// run answers from the store and keeps the read; a replay answers from what the run
-    /// read, and notes a read the run did not make ([`RecordGate::hint`]).
+    /// run answers from the store and keeps the read when it says something new; a replay
+    /// answers from what the run read, and notes a read the run did not make
+    /// ([`RecordGate::hint`]).
     pub(crate) fn read(&mut self, name: &str, store: &BTreeMap<String, f64>) -> Option<f64> {
         match &mut self.how {
             How::Open => store.get(name).copied(),
             How::Kept => {
                 let value = store.get(name).copied();
-                self.kept.push(RecordRead {
-                    name: name.to_owned(),
-                    value,
-                });
+                let seen = self.seen.entry(name.to_owned()).or_default();
+                if self.known.get(name) != Some(&value) {
+                    // Something new: kept, with where in the entry it applies, and what the
+                    // run last read of it.
+                    self.kept.push(RecordRead {
+                        name: name.to_owned(),
+                        value,
+                        after: *seen,
+                    });
+                    self.known.insert(name.to_owned(), value);
+                }
+                *seen = seen.saturating_add(1);
                 value
             }
-            How::Again { reads, next, tick } => {
-                let Some(read) = reads.get(*next) else {
+            How::Again { reads, at, tick } => {
+                let (next, seen) = at.entry(name.to_owned()).or_insert((usize::MAX, 0));
+                // The run's next kept read of it applies at the read it was kept at, or once
+                // the replay read past it (it went another way, but the change is the run's).
+                if let Some(read) = reads.get(*next)
+                    && *seen >= read.after
+                {
+                    *next = reads
+                        .iter()
+                        .enumerate()
+                        .skip(next.saturating_add(1))
+                        .find(|(_, later)| later.name == name)
+                        .map_or(usize::MAX, |(index, _)| index);
+                    *seen = seen.saturating_add(1);
+                    self.known.insert(name.to_owned(), read.value);
+                    return read.value;
+                }
+                *seen = seen.saturating_add(1);
+                let value = self.known.get(name).copied().flatten();
+                if !self.known.contains_key(name) {
+                    // The run never read it here: the replay went another way, or the run
+                    // was written before reads were kept.
                     self.hint.get_or_insert_with(|| {
                         format!(
                             "the replay reads record `{name}` at tick {tick} where the save holds \
@@ -214,35 +299,33 @@ impl RecordGate {
                              be given what it read then"
                         )
                     });
-                    return None;
-                };
-                *next += 1;
-                if read.name != name {
-                    self.hint.get_or_insert_with(|| {
-                        format!(
-                            "the replay reads record `{name}` at tick {tick} where the run read \
-                             `{}`",
-                            read.name
-                        )
-                    });
-                    return None;
                 }
-                read.value
+                value
             }
         }
     }
 
-    /// What is left of a replay's entry: the run read a record the replay did not, as a
-    /// sentence for the divergence.
-    pub(crate) fn unread(&self) -> Option<String> {
-        let How::Again { reads, next, tick } = &self.how else {
+    /// A script of the run offered a value to the record `name`, and it is `now` now
+    /// (`None`: taken away): what the run last read or wrote of it moves with it, so that a
+    /// read after the write says nothing new, and a replay's next read of it gets `now`. Only
+    /// for a write inside a recorded command ([`crate::session::Session::record_written`]).
+    pub(crate) fn written(&mut self, name: &str, now: Option<f64>) {
+        self.known.insert(name.to_owned(), now);
+    }
+
+    /// What is left of a replay's entry: the run kept a read of a record the replay never
+    /// came to, as a sentence for the divergence.
+    pub(crate) fn leftover(&self) -> Option<String> {
+        let How::Again { reads, at, tick } = &self.how else {
             return None;
         };
-        reads.get(*next).map(|read| {
-            format!(
-                "the run's scripts read record `{}` at tick {tick} where the replay read none",
-                read.name
-            )
+        at.iter().find_map(|(name, (next, _))| {
+            let read = reads.get(*next)?;
+            Some(format!(
+                "the run's scripts read record `{name}` as {} at tick {tick} where the replay \
+                 read no further read of it",
+                read.value.map_or("absent".to_owned(), |v| v.to_string())
+            ))
         })
     }
 }
@@ -292,6 +375,8 @@ pub struct Journal {
     pub end: Option<JournalEnd>,
     /// Commands were left out because the journal was full ([`MAX_JOURNAL_ENTRIES`]).
     pub truncated: bool,
+    /// Why ([`CutShort`]) when `truncated` is set.
+    pub cut_short: Option<CutShort>,
     /// Where this journal stands in a run cut into epochs ([`Session::begin_epoch`]); `None`
     /// for the first, or only, journal of a run.
     pub epoch: Option<JournalEpoch>,
@@ -365,6 +450,9 @@ struct JournalFile {
     end: Option<JournalEnd>,
     #[serde(default)]
     truncated: bool,
+    /// Why it was cut short; absent in a file written before the reason was kept.
+    #[serde(default)]
+    cut_short: Option<CutShort>,
     #[serde(default)]
     epoch: Option<JournalEpoch>,
 }
@@ -419,6 +507,19 @@ pub(crate) fn hash_text(hash: u64) -> String {
 }
 
 impl Journal {
+    /// The sentence of a run whose journal was cut short: that it cannot be saved or replayed
+    /// to its end, and why ([`Journal::cut_short`]).
+    pub fn cut_short_sentence(&self) -> String {
+        match self.cut_short {
+            Some(CutShort::Reads) => format!(
+                "the journal was cut short past its reads of records ({MAX_JOURNAL_READS} kept \
+                 ones; a rule that reads a record the run or a host changes again and again \
+                 makes one a tick); this run cannot be saved"
+            ),
+            _ => "the journal was truncated; this run cannot be saved".to_owned(),
+        }
+    }
+
     /// An empty journal of a simulation started from `world`: it keeps the catalogs the host
     /// handed that world. The packs' graphs are no part of a world: [`Journal::graphs`].
     pub fn new(world: World) -> Journal {
@@ -436,12 +537,30 @@ impl Journal {
             entries: Vec::new(),
             end: None,
             truncated: false,
+            cut_short: None,
             epoch: None,
         }
     }
 
     /// How many entries the run recorded through this journal: those of the epochs before it
     /// and its own.
+    /// How many reads of records this journal keeps: those of its start and of its entries
+    /// ([`MAX_JOURNAL_READS`]).
+    pub(crate) fn reads_kept(&self) -> usize {
+        self.start_reads.len().saturating_add(
+            self.entries
+                .iter()
+                .map(|entry| entry.reads.len())
+                .sum::<usize>(),
+        )
+    }
+
+    /// How many reads of records this journal keeps: those of its start and of its entries
+    /// ([`MAX_JOURNAL_READS`]). Public for a host that shows the size of a journal.
+    pub fn record_reads(&self) -> usize {
+        self.reads_kept()
+    }
+
     pub fn total_entries(&self) -> u64 {
         self.epoch
             .as_ref()
@@ -467,6 +586,7 @@ impl Journal {
             entries: Vec::new(),
             end: Some(end.clone()),
             truncated: false,
+            cut_short: None,
             epoch: Some(JournalEpoch {
                 index: self.epoch.as_ref().map_or(0, |e| e.index).saturating_add(1),
                 first_entry: self.total_entries(),
@@ -631,6 +751,10 @@ impl Journal {
         if self.truncated {
             out.push_str(",\n\"truncated\": true");
         }
+        if let Some(why) = self.cut_short {
+            let why = serde_json::to_string(&why).unwrap_or_else(|_| "\"entries\"".to_owned());
+            out.push_str(&format!(",\n\"cut_short\": {why}"));
+        }
         if let Some(epoch) = &self.epoch {
             let epoch = serde_json::to_string(epoch).map_err(|e| e.to_string())?;
             out.push_str(&format!(",\n\"epoch\": {epoch}"));
@@ -699,6 +823,7 @@ impl Journal {
             entries: file.entries,
             end: file.end,
             truncated: file.truncated,
+            cut_short: file.cut_short,
             epoch: file.epoch,
         })
     }
@@ -799,12 +924,9 @@ impl Journal {
         {
             let shared = session.record_gate();
             let mut gate = lock(&shared);
-            gate.how = How::Again {
-                reads: self.start_reads.clone(),
-                next: 0,
-                tick: 0,
-            };
-            gate.hint = None;
+            let hint = std::mem::take(&mut gate.hint);
+            *gate = RecordGate::again(self.start_reads.clone(), 0);
+            gate.hint = hint;
         }
         session.run("sim.start", &json!({}))?;
         Ok(self.replay_entries(session, 0, to_tick))
@@ -854,11 +976,11 @@ impl Journal {
             // the same, in order, and never the store.
             {
                 let mut gate = lock(&gate);
-                gate.how = How::Again {
-                    reads: entry.reads.clone(),
-                    next: 0,
-                    tick: entry.tick,
-                };
+                let hint = std::mem::take(&mut gate.hint);
+                let known = std::mem::take(&mut gate.known);
+                *gate = RecordGate::again(entry.reads.clone(), entry.tick);
+                gate.hint = hint;
+                gate.known = known;
             }
             entries_run += 1;
             let result = if entry.command == "sim.load" {
@@ -886,9 +1008,9 @@ impl Journal {
             }
             // A read the run made that the replay did not: the replay went another way. Said
             // with the divergence when one is found ([`Replay::divergence`]).
-            let unread = lock(&gate).unread();
-            if let Some(unread) = unread {
-                lock(&gate).hint.get_or_insert(unread);
+            let leftover = lock(&gate).leftover();
+            if let Some(leftover) = leftover {
+                lock(&gate).hint.get_or_insert(leftover);
             }
             let after = current_tick(&session);
             if let Some(end) = entry.end_tick
@@ -1002,6 +1124,7 @@ impl Journal {
             serde_json::to_value(end).unwrap_or(Value::Null),
         );
         out.insert("truncated".into(), json!(self.truncated));
+        out.insert("cut_short".into(), json!(self.cut_short));
         out.insert("started_from".into(), json!(self.started_from));
         Value::Object(out)
     }
@@ -1029,4 +1152,113 @@ fn current_hash(session: &Session) -> String {
     session
         .live()
         .map_or_else(String::new, |sim| hash_text(sim.state_hash()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{How, RecordGate, RecordRead};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_kept_change_applies_at_the_read_it_was_kept_at() {
+        // A host changed the record inside one entry after the run's 30th read of it. The
+        // run's reads: thirty of 100, then thirty of 55, in one entry; the entry keeps the
+        // change with where it applies.
+        let store = |v: f64| BTreeMap::from([("best_s".to_owned(), v)]);
+        let mut run = RecordGate {
+            how: How::Kept,
+            ..RecordGate::default()
+        };
+        let mut made = Vec::new();
+        for value in [100.0; 30].into_iter().chain([55.0; 30]) {
+            run.read("best_s", &store(value));
+            if run.kept.len() > made.len() {
+                made.clone_from(&run.kept);
+            }
+        }
+        assert_eq!(
+            run.kept,
+            vec![
+                RecordRead {
+                    name: "best_s".into(),
+                    value: Some(100.0),
+                    after: 0,
+                },
+                RecordRead {
+                    name: "best_s".into(),
+                    value: Some(55.0),
+                    after: 30,
+                },
+            ]
+        );
+        // The replay, from no store at all, reads thirty 100 and then thirty 55.
+        let mut again = RecordGate::again(run.kept.clone(), 0);
+        let empty = BTreeMap::new();
+        let read: Vec<Option<f64>> = (0..60).map(|_| again.read("best_s", &empty)).collect();
+        assert_eq!(read[..30], [Some(100.0); 30]);
+        assert_eq!(read[30..], [Some(55.0); 30]);
+        assert!(again.hint.is_none(), "{:?}", again.hint);
+        assert!(again.leftover().is_none(), "{:?}", again.leftover());
+    }
+
+    #[test]
+    fn a_replay_that_reads_another_way_is_said() {
+        // The replay reads a record the run kept nothing of: said once.
+        let mut again = RecordGate::again(Vec::new(), 7);
+        assert_eq!(again.read("gone", &BTreeMap::new()), None);
+        let hint = again.hint.clone().expect("said");
+        assert!(hint.contains("`gone`") && hint.contains("tick 7"), "{hint}");
+        // The replay stops reading before the run's change: said at the end of the entry.
+        let reads = vec![RecordRead {
+            name: "best_s".into(),
+            value: Some(5.0),
+            after: 3,
+        }];
+        let mut again = RecordGate::again(reads, 9);
+        again.known.insert("best_s".into(), Some(1.0));
+        assert_eq!(again.read("best_s", &BTreeMap::new()), Some(1.0));
+        let leftover = again.leftover().expect("left over");
+        assert!(
+            leftover.contains("`best_s`") && leftover.contains("tick 9"),
+            "{leftover}"
+        );
+        // A replay that reads past where the change applied gets it anyway.
+        let reads = vec![RecordRead {
+            name: "best_s".into(),
+            value: Some(5.0),
+            after: 3,
+        }];
+        let mut again = RecordGate::again(reads, 9);
+        again.known.insert("best_s".into(), Some(1.0));
+        for _ in 0..5 {
+            again.read("best_s", &BTreeMap::new());
+        }
+        assert_eq!(again.read("best_s", &BTreeMap::new()), Some(5.0));
+        assert!(again.leftover().is_none());
+    }
+
+    #[test]
+    fn a_run_s_own_write_says_nothing_new() {
+        let store = |v: f64| BTreeMap::from([("best_s".to_owned(), v)]);
+        let mut run = RecordGate {
+            how: How::Kept,
+            ..RecordGate::default()
+        };
+        run.read("best_s", &store(100.0));
+        run.written("best_s", Some(80.0));
+        run.read("best_s", &store(80.0));
+        run.read("best_s", &store(80.0));
+        assert_eq!(run.kept.len(), 1, "{:?}", run.kept);
+        assert_eq!(run.seen.get("best_s"), Some(&3));
+        // Taken away, and read as absent: the same to a script as what the write said, so
+        // nothing new.
+        run.written("best_s", None);
+        assert_eq!(run.read("best_s", &BTreeMap::new()), None);
+        assert_eq!(run.kept.len(), 1, "{:?}", run.kept);
+        // Another value from outside the journal: kept, with where it applies in the entry.
+        assert_eq!(run.read("best_s", &store(5.0)), Some(5.0));
+        assert_eq!(run.kept.len(), 2, "{:?}", run.kept);
+        assert_eq!(run.kept[1].value, Some(5.0));
+        assert_eq!(run.kept[1].after, 4);
+    }
 }
