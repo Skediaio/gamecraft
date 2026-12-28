@@ -34,7 +34,17 @@ obeyed the reach.
   steps into a steep bank as before; a swimmer's bank is the surface ahead; a vault lands on
   the ground beyond; the head of a lying body reads the slope. 10 m/s is the fall from 5.1 m:
   over the fastest fall of a jump (its own speed back, 4.5 m/s for the engine's character),
-  under the 19.8 m/s of who gets out of a vehicle that fell 20 m.
+  under the 19.8 m/s of who gets out of a vehicle that fell 20 m. The near and the fast
+  count for one in the air only: a character that stands on a terrain within 5 m over the
+  floor rises with the ground raised under it, as one anywhere else does.
+- **Asked once, at the start of the tick, for where the body was** (its x and z clamped into
+  the square, so one beyond the edge reads the rim): who was over the ground at the start of
+  a tick lands on the ground, whatever the tick's way did. A first mend asked again after the
+  move and killed: a character thrown at 20 m/s sideways goes 0.33 m a tick, and a bank
+  rising more than a step over that took it for one that fell past the ground, and it fell
+  through the hill to its death (every fall at 12 and 40 m/s into a plane of 80 degrees, and
+  five of two thousand seeded falls over rough land; review 2). Main lifts it on the surface,
+  and it takes the fall's damage there.
 - **Why not a bound for every body in the air**: tried first, refused in review. A character
   put under the ground by a command fell a kilometre and died, where it came up before, and
   a wall for a step whose ground is more than a step over the feet held a sprinter at a bank
@@ -46,11 +56,11 @@ obeyed the reach.
   floor under a terrain that lies lower than `FALL_FLOOR_M` is 1,000 m under its ground). It
   lands on the floor where it fell, and it is in no water over the terrain: it does not float
   up to the surface of a pond over the rim, nor does its body (`collapse.rs`, `at_the_floor`,
-  `Room::read_for`). `beneath` is asked with the feet the body had and the feet it has, so a
-  body that comes down more than a step under a bed in one tick is not taken for one under
-  the ground: a swimmer dropped from 2 km enters with 198 m/s (3.3 m a tick) and is taken at
-  the surface, where the entry kills it, and its body floats back there; one dropped from
-  20 m enters with 19.8 m/s, hurt and alive, and swims (`a_fast_fall_into_deep_water_lands_on_the_surface`).
+  `Room::read_for`). As it is asked at the start of the tick only, a body that comes down
+  more than a step under a bed in one tick is not taken for one under the ground: a swimmer
+  dropped from 2 km enters with 198 m/s (3.3 m a tick) and is taken at the surface, where the
+  entry kills it, and its body floats back there; one dropped from 20 m enters with 19.8 m/s,
+  hurt and alive, and swims (`a_fast_fall_into_deep_water_lands_on_the_surface`).
 - **A character put beyond the edge** comes to the rim (the clamp, rule 8) and lands on the
   terrain if it is at its level or under it by a step, else on the floor.
 - **A terrain below −1,000 m** is ground as any other: a character stands and walks on it, a
@@ -93,8 +103,12 @@ obeyed the reach.
 - **Hashes**: the scenes where nobody leaves the terrain hash as they did (a walker on a
   slope of 34 degrees, a death on it, a swimmer in a pond, a raise under a standing
   character: `scenes_where_nobody_leaves_the_terrain_hash_as_before`), the four scenes of a
-  body put under the ground hash as in main, and the whole gate's pins (`wasm-hash`,
-  `hash_pins`) did not move.
+  body put under the ground hash as in main, so do the eight groups of fast falls into steep
+  banks (50, 60 and 80 degrees and a step of 20 m, at 12 and at 40 m/s, thirty phases each:
+  `a_fast_fall_into_a_steep_bank_lands_on_the_surface_as_before`) and the ten groups of two
+  hundred seeded falls over rough land, places chosen for their slope, none of which ends in
+  the hill (`two_thousand_seeded_falls_over_rough_land_end_on_the_ground_and_hash_as_main`);
+  and the whole gate's pins (`wasm-hash`, `hash_pins`) did not move.
 - **A body carried** goes where what carries it goes: a seated character's centre is kept
   inside the square by its own step even while it is seated, so the people of the dumper were
   left at the rim when it stopped (the dumper itself went 253 m on beyond the edge). A

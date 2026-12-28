@@ -457,10 +457,12 @@ minutes, two bodies awake, 217 µs a tick, its people still in their seats, neve
 - **What is put under the ground comes up; what falls past the ground falls on**
   (2026-12-28, `docs/decisions.md`). A character in the air under the terrain is *beneath*
   the ground (`motion.rs`, `Surroundings::beneath`) only when its feet are near the floor of
-  the world (5 m) or it falls faster than 10 m/s. What is put under the ground at rest reads
+  the world (5 m) or it falls faster than 10 m/s, asked once, at the start of the tick, for
+  where the body was (clamped into the square). What is put under the ground at rest reads
   the surface (`Surroundings::surface`), the terrain however high, and comes up on the
-  ground, as it ever did; so does a character that stands on the ground and rises with it,
-  a jumper at a bank, a swimmer's bank ahead. What is beneath reads the ground within reach
+  ground, as it ever did; so does a character that stands on the ground and rises with it
+  (the 5 m count for one in the air only), a body thrown fast into a steep bank, a jumper at
+  a bank, a swimmer's bank ahead. What is beneath reads the ground within reach
   of it only (`Surroundings::ground`: the terrain, like the solids, at most `STEP_HEIGHT_M`
   over its feet, else the floor of the world under the point), lands on the floor where it
   fell, and is in no water over the terrain. The fall's swing reads the one or the other as
