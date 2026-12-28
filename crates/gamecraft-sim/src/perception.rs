@@ -180,8 +180,10 @@ pub fn effective_range_m(env: &Environment, view_range_m: f64) -> f64 {
     (view_range_m * light_factor(env)).min(visibility_m(env))
 }
 
-/// A character's eyes and chest, where its posture puts them; of one in a seat that says
-/// where its eyes are, where the seat puts its body ([`crate::seats::seated_body_of`]).
+/// A character's eyes and chest, where its body is in the world ([`Posture::body_eye`],
+/// [`Posture::body_chest`]: where its posture puts them, and where it lies when it is down);
+/// of one in a seat that says where its eyes are, where the seat puts its body
+/// ([`crate::seats::seated_body_of`]).
 fn eye_and_chest(s: &Sight, e: &Entity) -> Option<([f64; 3], [f64; 3])> {
     let character = e.character()?;
     if let Some(seated) = crate::seats::seated_body_of(s.world, s.bodies, e.id) {
@@ -189,8 +191,8 @@ fn eye_and_chest(s: &Sight, e: &Entity) -> Option<([f64; 3], [f64; 3])> {
     }
     let posture = posture(s, e.id);
     Some((
-        posture.eye(e.position, e.rotation_y_deg, character),
-        posture.chest(e.position, e.rotation_y_deg, character),
+        posture.body_eye(e.position, e.rotation_y_deg, character, e.is_down()),
+        posture.body_chest(e.position, e.rotation_y_deg, character, e.is_down()),
     ))
 }
 

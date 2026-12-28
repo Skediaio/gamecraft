@@ -504,8 +504,12 @@ impl Posture {
     }
 
     /// The chest: the eye's height at 65 % of the collider, shifted sideways with the lean
-    /// and ahead when lying, as the body is.
+    /// and ahead when lying, as the body is; of a body that fell, on its box at
+    /// [`CHEST_SHARE`] of its length ([`Posture::eye`]).
     pub fn chest(&self, position: [f64; 3], yaw_deg: f64, character: &Character) -> [f64; 3] {
+        if let Some(laid) = &self.laid {
+            return laid.at(position, laid.size[1] * CHEST_SHARE);
+        }
         let [x, y, z] = position;
         let up = self.upright * character.height_m * CHEST_SHARE;
         let reach = self.reach(character);
@@ -577,6 +581,61 @@ impl Posture {
         }
         let lay = |point| on_its_side(position, yaw_deg, character.radius_m, point);
         (lay(a), lay(b), radius)
+    }
+
+    /// The eye of the body as it is in the world ([`Posture::body_capsule`]): where its
+    /// posture puts it ([`Posture::eye`]), and of a character that is `down` without a box
+    /// that same point turned on to its side, as the capsule is turned. What sees, hears
+    /// and is seen of a character: the eye of its capsule.
+    pub fn body_eye(
+        &self,
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+        down: bool,
+    ) -> [f64; 3] {
+        let eye = self.eye(position, yaw_deg, character);
+        if down && self.laid.is_none() {
+            on_its_side(position, yaw_deg, character.radius_m, eye)
+        } else {
+            eye
+        }
+    }
+
+    /// The chest of the body as it is in the world: as [`Posture::body_eye`] is of
+    /// [`Posture::eye`].
+    pub fn body_chest(
+        &self,
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+        down: bool,
+    ) -> [f64; 3] {
+        let chest = self.chest(position, yaw_deg, character);
+        if down && self.laid.is_none() {
+            on_its_side(position, yaw_deg, character.radius_m, chest)
+        } else {
+            chest
+        }
+    }
+
+    /// The eye as what always took it over the feet has it: over the feet at the height of
+    /// the posture ([`Posture::eye_height`]), as every reader had it before a body could lie;
+    /// of a body that lies ([`Posture::reach`]) where it is, ahead of the feet, since a head
+    /// a metre ahead hears and is seen there. A leaning body keeps its eye over its feet: a
+    /// world where nobody lies reads as it did.
+    pub fn eye_unless_lying(
+        &self,
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+    ) -> [f64; 3] {
+        let eye = self.eye(position, yaw_deg, character);
+        if self.reach(character) > 0.0 {
+            eye
+        } else {
+            [position[0], eye[1], position[2]]
+        }
     }
 
     /// The share of its walking speed the character keeps at this posture (1 standing tall).
@@ -899,5 +958,83 @@ mod tests {
             p.may_run(),
             "a lean does not stop a run: only the stance does"
         );
+    }
+
+    /// The eye and the chest of a body that is down are its posture's turned on to its side,
+    /// as its capsule is (`body_capsule`); a body that is up keeps them; a body with a box has
+    /// them on the box, the chest at the standing body's share of its length.
+    #[test]
+    fn the_eye_and_chest_of_a_body_that_is_down_are_where_it_lies() {
+        let p = Posture::default();
+        let at = [1.0, 2.0, 3.0];
+        let (yaw, ch) = (45.0, &c());
+        let eye = p.eye(at, yaw, ch);
+        let chest = p.chest(at, yaw, ch);
+        assert_eq!(p.body_eye(at, yaw, ch, false), eye);
+        assert_eq!(p.body_chest(at, yaw, ch, false), chest);
+        assert_eq!(
+            p.body_eye(at, yaw, ch, true),
+            on_its_side(at, yaw, 0.3, eye)
+        );
+        assert_eq!(
+            p.body_chest(at, yaw, ch, true),
+            on_its_side(at, yaw, 0.3, chest)
+        );
+        // On its side the eye is 1.65 m from the feet along the body, 0.3 m up: facing north
+        // at the origin it lies to the west.
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        assert!(near(p.body_eye([0.0; 3], 0.0, ch, true), [-1.65, 0.3, 0.0]));
+        assert!(near(
+            p.body_chest([0.0; 3], 0.0, ch, true),
+            [-1.17, 0.3, 0.0]
+        ));
+        // A box: sole to crown 1.8 m towards +x, the chest to the sky; eye and chest on it.
+        let laid = Posture {
+            laid: Some(Laid {
+                sole: [0.0, 0.125, 0.0],
+                up: [1.0, 0.0, 0.0],
+                front: [0.0, 1.0, 0.0],
+                size: [0.6, 1.8, 0.25],
+            }),
+            ..Posture::default()
+        };
+        let share = 1.65 / 1.8;
+        assert_eq!(laid.eye([0.0; 3], 0.0, ch), [1.8 * share, 0.125, 0.0]);
+        assert_eq!(
+            laid.chest([0.0; 3], 0.0, ch),
+            [1.8 * CHEST_SHARE, 0.125, 0.0]
+        );
+        assert_eq!(
+            laid.body_eye([0.0; 3], 0.0, ch, true),
+            laid.eye([0.0; 3], 0.0, ch)
+        );
+        assert_eq!(
+            laid.body_chest([0.0; 3], 0.0, ch, true),
+            laid.chest([0.0; 3], 0.0, ch)
+        );
+    }
+
+    /// An eye taken over the feet stays there for a body that stands, however it leans, and is
+    /// where the body lies for one that lies.
+    #[test]
+    fn an_eye_taken_over_the_feet_moves_only_when_the_body_lies() {
+        let ch = c();
+        let at = [1.0, 2.0, 3.0];
+        let leaning = Posture {
+            lean: 1.0,
+            ..Posture::default()
+        };
+        assert_eq!(leaning.eye_unless_lying(at, 0.0, &ch), [1.0, 3.65, 3.0]);
+        assert_eq!(
+            Posture::default().eye_unless_lying(at, 0.0, &ch),
+            [1.0, 3.65, 3.0]
+        );
+        let prone = Stance::Prone.posture();
+        assert_eq!(
+            prone.eye_unless_lying(at, 0.0, &ch),
+            prone.eye(at, 0.0, &ch),
+            "ahead of the feet where it lies"
+        );
+        assert!(prone.reach(&ch) > 0.0);
     }
 }

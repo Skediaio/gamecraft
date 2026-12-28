@@ -4069,9 +4069,12 @@ impl Sim {
         let character = me.character()?;
         let threats = ai.threats(|t| self.eye_rise(t));
         let eye = self.eye(id)?;
-        let chest = self
-            .posture_or_default(id)
-            .chest(me.position, me.rotation_y_deg, character);
+        let chest = self.posture_or_default(id).body_chest(
+            me.position,
+            me.rotation_y_deg,
+            character,
+            me.is_down(),
+        );
         let standing = index::Standing {
             index: &self.index,
             everywhere: &self.index.standing_everywhere(&self.world),

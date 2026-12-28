@@ -272,12 +272,13 @@ pub fn aim_point(entity: &Entity) -> [f64; 3] {
     aim_point_at(entity, &Posture::default())
 }
 
-/// [`aim_point`] for a character in the posture `posture`: its chest where that puts it (lower
-/// crouched or prone, shifted with a lean).
+/// [`aim_point`] for a character in the posture `posture`: its chest where its body is in the
+/// world ([`Posture::body_chest`]: lower crouched or prone, shifted with a lean, where it lies
+/// when it is down).
 pub fn aim_point_at(entity: &Entity, posture: &Posture) -> [f64; 3] {
     let [x, y, z] = entity.position;
     if let Some(c) = entity.character() {
-        return posture.chest(entity.position, entity.rotation_y_deg, c);
+        return posture.body_chest(entity.position, entity.rotation_y_deg, c, entity.is_down());
     }
     let up = entity
         .shape()

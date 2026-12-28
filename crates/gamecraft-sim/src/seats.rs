@@ -325,7 +325,12 @@ pub(crate) fn eye_of(
     if let Some(at) = seat_eye_of(world, bodies, id) {
         return Some(at);
     }
-    Some(posture_of(bodies, id).eye(entity.position, entity.rotation_y_deg, character))
+    Some(posture_of(bodies, id).body_eye(
+        entity.position,
+        entity.rotation_y_deg,
+        character,
+        entity.is_down(),
+    ))
 }
 
 /// The body of the character `id` where it sits ([`Sim::seated_body`]), in a running world

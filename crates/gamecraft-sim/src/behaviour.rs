@@ -2406,11 +2406,7 @@ impl Mind<'_> {
             }
             let posture = self.posture(other);
             let eyes = e.character().map_or(e.position, |c| {
-                [
-                    e.position[0],
-                    e.position[1] + posture.eye_height(c),
-                    e.position[2],
-                ]
+                posture.eye_unless_lying(e.position, e.rotation_y_deg, c)
             });
             // Beside its bore, a friend's arms and what it holds are in the way of any shot.
             if distance3(bore, chest(e, posture)) <= teams::HOLD_FIRE_BESIDE_M {
@@ -3474,11 +3470,11 @@ fn distance3(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// A character's chest where its posture puts it (its position without a character
-/// component).
+/// A character's chest where its body is in the world ([`Posture::body_chest`]; its position
+/// without a character component).
 pub(crate) fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
     match e.character() {
-        Some(c) => posture.chest(e.position, e.rotation_y_deg, c),
+        Some(c) => posture.body_chest(e.position, e.rotation_y_deg, c, e.is_down()),
         None => e.position,
     }
 }
