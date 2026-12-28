@@ -7,12 +7,14 @@
 //! its reach it was. The body was then drawn and kept at the rim, y = 0.
 //!
 //! These tests measure it (where a walker, a character put beyond the edge and the people of
-//! the dumper go, tick by tick) and hold the rule: a ground is a ground for a body in the air
-//! only within reach of it, the step height upwards, as for walking; a fall beyond the edge
-//! lies on the floor where it landed; what is at the floor stays there, in no water; a body
-//! that falls inside the terrain stays inside it (`edge_fall.rs`); a character that stands on
-//! the ground rises with it, as ever (`terrain_cmds.rs`, the crater); and the scenes where
-//! nobody leaves the terrain hash as they did.
+//! the dumper go, tick by tick) and hold the rule: what is put under the ground comes up, as it
+//! ever did (`y = 0` on a hill, a raise over a jumper); what falls past the ground falls on: a
+//! ground is a ground for it only within reach of it, the step height upwards, as for walking,
+//! so it lands on the floor of the world and its body lies there, inside the square; what is at
+//! the floor stays there, in no water; a body that falls inside the terrain stays inside it
+//! (`edge_fall.rs`); a character that stands on the ground rises with it, as ever
+//! (`terrain_cmds.rs`, the crater); a fast fall into deep water lands on the surface; and the
+//! scenes where nobody leaves the terrain hash as they did.
 
 #![allow(
     clippy::unwrap_used,
@@ -22,7 +24,7 @@
 )]
 
 use gamecraft_sim::collapse::FallStage;
-use gamecraft_sim::{EventKind, FALL_FLOOR_M, Sim, VehicleInput};
+use gamecraft_sim::{EventKind, FALL_FLOOR_M, Input, Sim, VehicleInput};
 use gamecraft_world::{
     Body, Character, Component, EntityDraft, EntityId, Shape, ShapeKind, Swim, Terrain,
     TerrainEdit, TerrainSource, Water, World,
@@ -348,6 +350,51 @@ fn what_becomes_of_a_body_beyond_the_edge() {
     say(&sim, "    the one put 2 m under it, after 18 s", put);
     say(&sim, "    the crate", the_crate);
     println!("    problems: {:?}", sim.problems());
+
+    // 6. A corpse dropped from a kilometre into a pond 2.5 m deep: it enters with 140 m/s,
+    //    dies on the surface, and its body is the collapse's from there.
+    let mut world = common::flat_world(0.0);
+    world
+        .add_entity(EntityDraft {
+            name: "pond".into(),
+            position: [7.0, 2.5, 0.0],
+            components: vec![Component::Water(Water::new(
+                0.0,
+                vec![[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]],
+            ))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let swimmer = world
+        .add_entity(EntityDraft {
+            name: "swimmer".into(),
+            position: [7.0, 1002.5, 0.0],
+            components: vec![
+                Component::Character(Character {
+                    swim: Some(Swim::on()),
+                    ..Character::falling()
+                }),
+                Component::Health(common::health(100.0)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    let mut lowest = f64::INFINITY;
+    println!("a swimmer dropped from a kilometre into a pond 2.5 m deep:");
+    for n in 1..=60 * 30 {
+        sim.step(1);
+        let at = common::pos(&sim, swimmer);
+        if lowest > at[1] || n % 300 == 0 {
+            println!(
+                "    tick {n}: at {at:?}, body {:?}",
+                sim.fallen(swimmer).map(|f| f.stage)
+            );
+        }
+        lowest = lowest.min(at[1]);
+        sim.take_events();
+    }
+    println!("    lowest {lowest:.3} m");
 }
 
 /// A character walked over the edge stays on the terrain: its centre is kept inside the
@@ -404,30 +451,22 @@ fn a_character_put_beyond_the_edge_lands_within_reach_or_on_the_floor() {
     );
     assert!(!sim.world().entity(put).unwrap().is_down(), "a fall of 2 m");
 
-    // Under the floor beyond the edge, and under the ground inside the square: it lands on
-    // the floor and stays there.
-    for (what, at) in [
-        (
-            "beyond the edge, under the floor",
-            [EDGE_M + 10.0, FALL_FLOOR_M - 2.0, 0.0],
-        ),
-        ("inside the square, 1 m under the ground", [0.0, -1.0, 0.0]),
-    ] {
-        let mut world = ground_at(0.0);
-        let put = a_man(&mut world, "put", at);
-        let mut sim = Sim::new(world).unwrap();
-        sim.step(60 * 20);
-        let now = common::pos(&sim, put);
-        let down = sim.world().entity(put).unwrap().is_down();
-        println!("put {what} at {at:?}: after 20 s at {now:?}, down {down}");
-        assert!(
-            (now[1] - FALL_FLOOR_M).abs() < 0.5,
-            "{now:?}: on the floor of the world, not on the ground over it"
-        );
-        assert!(now[0].abs() <= EDGE_M + 1e-9, "{now:?}: inside the square");
-        assert!(sim.body(put).unwrap().grounded || down, "{now:?}: at rest");
-        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
-    }
+    // Under the floor beyond the edge: it is at the floor of the world, and lands there.
+    let mut world = ground_at(0.0);
+    let put = a_man(&mut world, "put", [EDGE_M + 10.0, FALL_FLOOR_M - 2.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    let now = common::pos(&sim, put);
+    println!("put beyond the edge, under the floor: after one tick at {now:?}");
+    assert!(
+        (now[1] - FALL_FLOOR_M).abs() < 1e-9,
+        "{now:?}: on the floor of the world, not on the ground over it"
+    );
+    assert!(now[0].abs() <= EDGE_M + 1e-9, "{now:?}: inside the square");
+    assert!(sim.body(put).unwrap().grounded, "{now:?}: at rest");
+    sim.step(60 * 20);
+    assert!((common::pos(&sim, put)[1] - FALL_FLOOR_M).abs() < 1e-9);
+    assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
 /// The people of a vehicle that goes over the edge land on the floor with the speed of the
@@ -512,9 +551,9 @@ fn the_people_of_a_vehicle_over_the_edge_lie_on_the_floor_where_they_landed() {
 }
 
 /// A terrain below the floor of the world is ground as any other: a character stands and
-/// walks on it, a corpse lies on it, and a body that is under it falls to the floor under
-/// that terrain (1,000 m under its ground, `Sim::floor_under`), not to −1,000 m, which is a
-/// kilometre over it.
+/// walks on it, a corpse lies on it, one put under it at rest comes up on it, as in main,
+/// and one put beyond its edge comes to its rim. The floor under such a terrain is 1,000 m
+/// under its ground (`floor_of_the_world`): a character put under that floor comes up to it.
 #[test]
 fn a_terrain_below_the_floor_of_the_world_is_ground_as_any_other() {
     // A character on a flat terrain at −1,200 m stands on it and walks.
@@ -550,20 +589,375 @@ fn a_terrain_below_the_floor_of_the_world_is_ground_as_any_other() {
         "{at:?}: lies on the terrain"
     );
 
-    // A character put 2 m under that terrain falls to the floor under it, −2,200 m, and
-    // stays there: not to −1,000 m, which is over the terrain.
+    // A character put 2 m under that terrain at rest comes up on it, as in main (not to
+    // −1,000 m, which is over it, and not to the floor under it).
     let mut world = ground_at(-1200.0);
     let put = a_man(&mut world, "put", [0.0, -1202.0, 0.0]);
     let mut sim = Sim::new(world).unwrap();
-    sim.step(60 * 20);
+    sim.step(1);
     let at = common::pos(&sim, put);
-    let down = sim.world().entity(put).unwrap().is_down();
-    println!("put 2 m under a terrain at −1,200 m: after 20 s at {at:?}, down {down}");
+    println!("put 2 m under a terrain at −1,200 m: after one tick at {at:?}");
     assert!(
-        at[1] <= -2200.0 + 0.01 && at[1] >= -2200.0 - 0.5,
+        (at[1] + 1200.0).abs() < 1e-9,
+        "{at:?}: on the terrain, as in main"
+    );
+    assert!(!sim.world().entity(put).unwrap().is_down());
+
+    // Put beyond its edge: at the level of the ground it is at its rim, on the terrain; put
+    // 3 m up beyond the edge it falls onto the rim.
+    for (what, at) in [
+        ("at the level of the ground", [0.0, -1200.0, -EDGE_M - 10.0]),
+        ("3 m up", [0.0, -1197.0, -EDGE_M - 10.0]),
+    ] {
+        let mut world = ground_at(-1200.0);
+        let put = a_man(&mut world, "put", at);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(120);
+        let now = common::pos(&sim, put);
+        println!("put {what} beyond the edge of a terrain at −1,200 m: at {now:?}");
+        assert!(
+            (now[1] + 1200.0).abs() < 1e-3 && (now[2] + EDGE_M).abs() < 1e-6,
+            "{now:?}"
+        );
+        assert!(!sim.world().entity(put).unwrap().is_down(), "a fall of 3 m");
+    }
+
+    // Put under the floor of the world beyond its edge, at rest: it comes up to that floor,
+    // −2,200 m, not to −1,000 m.
+    let mut world = ground_at(-1200.0);
+    let put = a_man(&mut world, "put", [0.0, -2202.0, -EDGE_M - 10.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    let at = common::pos(&sim, put);
+    println!("put 2 m under the floor beyond the edge: after one tick at {at:?}");
+    assert!(
+        (at[1] + 2200.0).abs() < 1e-9,
         "{at:?}: on the floor under the terrain"
     );
+    assert!((at[2] + EDGE_M).abs() < 1e-6, "{at:?}: at the rim");
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+}
+
+/// What is put under the ground at rest comes up on it, unhurt, as in main: 1 m, 5 m and
+/// 200 m under, and a raise of 5 m over a character in a jump. The hashes are main's (read
+/// on 624b5f4) and do not move.
+#[test]
+fn what_is_put_under_the_ground_at_rest_comes_up_as_before() {
+    let mut hashes: Vec<u64> = Vec::new();
+    for (what, at) in [
+        ("1 m under the ground", [0.0, -1.0, 0.0]),
+        ("5 m under the ground", [0.0, -5.0, 0.0]),
+        ("200 m under the ground", [0.0, -200.0, 0.0]),
+    ] {
+        let mut world = ground_at(0.0);
+        let put = a_man(&mut world, "put", at);
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(1);
+        let now = common::pos(&sim, put);
+        let health = sim.world().entity(put).unwrap().health().unwrap().current;
+        println!("put {what}: after one tick at {now:?}, health {health}");
+        assert!(now[1].abs() < 1e-9, "{now:?}: on the ground, as in main");
+        assert!((health - 100.0).abs() < 1e-9, "unhurt");
+        assert!(sim.body(put).unwrap().grounded, "{now:?}: at rest on it");
+        sim.step(60);
+        let hash = sim.state_hash();
+        println!("    after one more second: hash {hash:016x}");
+        hashes.push(hash);
+    }
+
+    // A raise of 5 m over a character in a jump: it comes up on the new ground.
+    let mut world = common::flat_world(0.0);
+    let jumper = a_man(&mut world, "jumper", [-3.0, 0.0, 0.0]);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(60);
+    sim.set_input(
+        jumper,
+        Input {
+            forward: 1.0,
+            yaw_deg: 270.0,
+            jump: true,
+            ..Input::default()
+        },
+    )
+    .unwrap();
+    sim.step(1);
+    sim.set_input(jumper, common::walk(270.0)).unwrap();
+    sim.step(14);
+    let in_the_air = common::pos(&sim, jumper);
+    assert!(in_the_air[1] > 0.5, "{in_the_air:?}: in the air");
+    let mut next = sim.world().clone();
+    next.terrain
+        .as_mut()
+        .unwrap()
+        .edits
+        .push(TerrainEdit::Raise {
+            center: [0.0, 0.0],
+            radius_m: 8.0,
+            strength_m: 5.0,
+            falloff: 0.5,
+        });
+    sim.replace_world(next).unwrap();
+    sim.step(1);
+    let now = common::pos(&sim, jumper);
+    let health = sim
+        .world()
+        .entity(jumper)
+        .unwrap()
+        .health()
+        .unwrap()
+        .current;
+    println!("a raise over a jumper at {in_the_air:?}: after one tick at {now:?}, health {health}");
+    assert!(
+        (now[1] - 5.0).abs() < 1e-6,
+        "{now:?}: on the new ground, as in main"
+    );
+    assert!((health - 100.0).abs() < 1e-9, "unhurt");
+    sim.step(60);
+    let hash = sim.state_hash();
+    println!("    after one more second: hash {hash:016x}");
+    hashes.push(hash);
+    assert_eq!(
+        hashes,
+        [
+            PUT_1_M_UNDER,
+            PUT_5_M_UNDER,
+            PUT_200_M_UNDER,
+            RAISE_OVER_A_JUMPER
+        ],
+        "the scenes hash as in main"
+    );
+}
+
+const PUT_1_M_UNDER: u64 = 0x9c73_1048_076f_d939;
+const PUT_5_M_UNDER: u64 = 0x9c73_1048_076f_d939;
+const PUT_200_M_UNDER: u64 = 0x9c73_1048_076f_d939;
+const RAISE_OVER_A_JUMPER: u64 = 0xa4d7_8b66_aa9d_f072;
+
+/// Someone who gets out of the falling dumper at 20, 100 and 500 m down: `vehicle.exit`
+/// refuses (no free ground within its reach: the floor is hundreds of metres down), and one
+/// whose seat is gone stands where it was and falls the rest: it falls past the ground, lands
+/// on the floor of the world with the speed of the fall, goes down, and its body lies on the
+/// floor. At 3 m down it is not yet falling past the ground: it comes up on the rim, alive.
+#[test]
+fn someone_out_of_the_falling_dumper_falls_on_or_comes_up_by_its_speed() {
+    for depth in [3.0, 20.0, 100.0, 500.0] {
+        let (mut sim, _driver, passenger) = dumper_driven_over_the_edge();
+        let mut ticks = 0_u64;
+        while common::pos(&sim, DUMPER)[1] > -depth && ticks < 60 * 60 {
+            sim.step(1);
+            ticks += 1;
+            sim.take_events();
+        }
+        let dumper = common::pos(&sim, DUMPER);
+        let speed = -sim.body(passenger).unwrap().velocity[1];
+        let exit = sim.exit(passenger);
+        println!(
+            "at {depth} m down (tick {ticks}, the dumper at {dumper:?}, falling at {speed:.1} m/s): vehicle.exit -> {exit:?}"
+        );
+        assert!(
+            exit.is_err(),
+            "no free ground within reach of the exit point"
+        );
+        // The seat is gone under it: it stands where it was.
+        let mut next = sim.world().clone();
+        let mut vehicle = next.entity(DUMPER).unwrap().vehicle().unwrap().clone();
+        vehicle.seats.truncate(1);
+        next.entity_mut(DUMPER)
+            .unwrap()
+            .set_component(Component::Vehicle(vehicle));
+        sim.replace_world(next).unwrap();
+        let mut landed: Option<(f64, f64, [f64; 3])> = None;
+        let mut ticks = 0_u64;
+        while landed.is_none() && ticks < 60 * 60 {
+            sim.step(1);
+            ticks += 1;
+            for event in sim.take_events() {
+                if let EventKind::Fall {
+                    who,
+                    speed_mps,
+                    damage,
+                } = event.kind
+                    && who == passenger
+                {
+                    landed = Some((speed_mps, damage, common::pos(&sim, passenger)));
+                }
+            }
+        }
+        let down = sim.world().entity(passenger).unwrap().is_down();
+        let health = sim
+            .world()
+            .entity(passenger)
+            .unwrap()
+            .health()
+            .unwrap()
+            .current;
+        let landed = landed.expect("it lands");
+        println!(
+            "    out of its seat: landed {ticks} ticks later at {:?} with {:.1} m/s (damage {}), down {down}, health {health}",
+            landed.2, landed.0, landed.1
+        );
+        sim.step(60 * 10);
+        let at = common::pos(&sim, passenger);
+        println!(
+            "    ten seconds later at {at:?}, body {:?}",
+            sim.fallen(passenger).map(|f| (f.stage, f.rested))
+        );
+        if depth < 5.1 {
+            // Not yet falling past the ground (under FELL_PAST_MPS): it comes up on the rim.
+            assert!(!down, "alive");
+            assert!(
+                health >= 50.0,
+                "hurt by its fall of 3 m and no more: {health}"
+            );
+            assert!(
+                at[1].abs() < 1e-6 && (at[2] + 200.0).abs() < 1e-6,
+                "{at:?}: on the rim"
+            );
+        } else {
+            assert!(down, "the landing on the floor is deadly");
+            assert!(landed.1 >= 100.0);
+            assert!(
+                landed.2[1] <= FALL_FLOOR_M + 0.01 && landed.2[1] >= FALL_FLOOR_M - 0.1,
+                "{:?}: on the floor of the world",
+                landed.2
+            );
+            assert!(
+                at[1] <= FALL_FLOOR_M + 0.01 && at[1] >= FALL_FLOOR_M - 0.1,
+                "{at:?}: its body lies on the floor"
+            );
+        }
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    }
+}
+
+/// A body that comes down more than a step under the bed in one tick is not taken for a body
+/// under the ground (`beneath` is asked with the feet the body had and the feet it has): the
+/// water it fell into is what it meets. A swimmer dropped from 2 km enters with 198 m/s, 3.3 m
+/// a tick, 1.3 m under the bed at the end of the tick: it is taken at the surface, where the
+/// entry kills it, and its body floats back to the surface; it is not taken at the bed. Such
+/// an entry is always deadly (over 171 m/s is needed, and 30.5 m/s kills), and a corpse
+/// floats back from wherever it was let go, so the bed is never where it ends. A swimmer with
+/// health to spare, dropped from 45 m, enters with 29.8 m/s, half a metre a tick: hurt, alive,
+/// and it floats as a living swimmer does, its feet 1.5 m under the surface, never lower.
+/// Several heights, so that every phase of the fall is met.
+#[test]
+fn a_fast_fall_into_deep_water_lands_on_the_surface() {
+    let pond = |drop: f64, health: f64| {
+        let mut world = common::flat_world(0.0);
+        world
+            .add_entity(EntityDraft {
+                name: "pond".into(),
+                position: [7.0, 2.5, 0.0],
+                components: vec![Component::Water(Water::new(
+                    0.0,
+                    vec![[-5.0, -20.0], [5.0, -20.0], [5.0, 20.0], [-5.0, 20.0]],
+                ))],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut health_of = common::health(health);
+        health_of.max = health;
+        let swimmer = world
+            .add_entity(EntityDraft {
+                name: "swimmer".into(),
+                position: [7.0, 2.5 + drop, 0.0],
+                components: vec![
+                    Component::Character(Character {
+                        swim: Some(Swim::on()),
+                        ..Character::falling()
+                    }),
+                    Component::Health(health_of),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (Sim::new(world).unwrap(), swimmer)
+    };
+    // Every tick of half a minute: a swimmer over deep water is `swimming` from its first
+    // tick in the air (the surface is its ground), so the flag ends nothing.
+    for drop in [2000.0, 2000.5, 2001.0, 2001.5, 2002.0, 2002.5, 2003.0] {
+        let (mut sim, swimmer) = pond(drop, 100.0);
+        let mut entered = None;
+        let mut lowest = f64::INFINITY;
+        let mut rest_on_the_bed = false;
+        for _ in 0..60 * 30 {
+            sim.step(1);
+            lowest = lowest.min(common::pos(&sim, swimmer)[1]);
+            rest_on_the_bed |= sim.fallen(swimmer).is_some_and(|f| {
+                f.stage == FallStage::Resting && common::pos(&sim, swimmer)[1] < 1.0
+            });
+            for event in sim.take_events() {
+                if let EventKind::Fall {
+                    who,
+                    speed_mps,
+                    damage,
+                } = event.kind
+                    && who == swimmer
+                {
+                    entered = Some((speed_mps, damage));
+                }
+            }
+        }
+        let at = common::pos(&sim, swimmer);
+        let down = sim.world().entity(swimmer).unwrap().is_down();
+        let body = sim.fallen(swimmer).map(|f| f.stage);
+        let entered = entered.expect("it enters");
+        println!(
+            "  drop of {drop} m: enters with {:.1} m/s (damage {}), lowest {lowest:.3} m, after 30 s at {at:?}, down {down}, body {body:?}",
+            entered.0, entered.1
+        );
+        assert!(down && entered.1 >= 100.0, "an entry at 198 m/s is deadly");
+        assert_eq!(body, Some(FallStage::Floating));
+        assert!(
+            (at[1] - 2.2).abs() < 1e-6,
+            "{at:?}: its body floats at the surface"
+        );
+        assert!(!rest_on_the_bed, "its body rested on the bed");
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    }
+    for drop in [45.0, 45.1, 45.2, 45.3, 45.4, 45.5, 45.6] {
+        let (mut sim, swimmer) = pond(drop, 1000.0);
+        let mut lowest = f64::INFINITY;
+        let mut entered = None;
+        for _ in 0..60 * 30 {
+            sim.step(1);
+            lowest = lowest.min(common::pos(&sim, swimmer)[1]);
+            for event in sim.take_events() {
+                if let EventKind::Fall {
+                    who,
+                    speed_mps,
+                    damage,
+                } = event.kind
+                    && who == swimmer
+                {
+                    entered = Some((speed_mps, damage));
+                }
+            }
+        }
+        let at = common::pos(&sim, swimmer);
+        let down = sim.world().entity(swimmer).unwrap().is_down();
+        let health = sim
+            .world()
+            .entity(swimmer)
+            .unwrap()
+            .health()
+            .unwrap()
+            .current;
+        let swimming = sim.body(swimmer).unwrap().swimming;
+        let entered = entered.expect("it enters");
+        println!(
+            "  drop of {drop} m with health to spare: enters with {:.1} m/s (damage {}), lowest {lowest:.3} m, after 30 s at {at:?}, down {down}, health {health}, swimming {swimming}",
+            entered.0, entered.1
+        );
+        assert!(!down, "alive: the entry takes {:.0}", entered.1);
+        assert!(swimming, "it swims");
+        assert!(
+            lowest >= 1.0 - 1e-6,
+            "lowest {lowest:.3}: under the level it floats at"
+        );
+        assert!((at[1] - 1.0).abs() < 1e-6, "{at:?}: it floats, head out");
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    }
 }
 
 /// A body at the floor under a water area stays at the floor: the water lies over the ground
