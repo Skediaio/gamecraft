@@ -1481,6 +1481,34 @@ impl Host {
         })
     }
 
+    /// [`Self::asset_want`] of every file of the asset `path` names (inside `assets/`): the
+    /// asset's own file and those it refers to, as a hand-over hands them over together, each
+    /// by its own path inside `assets/`. For a reader's job that makes something of a whole
+    /// asset its own hand-over does not carry (a character's body and its gear, for the
+    /// variants a build draws it with). Empty when no pack of the project has it.
+    pub fn asset_wants(&self, path: &str) -> Vec<AssetWant> {
+        let prefix = format!("{ASSETS_DIR}/");
+        self.assets
+            .get(path)
+            .map(|asset| {
+                asset
+                    .asset
+                    .files
+                    .iter()
+                    .filter_map(|file| file.strip_prefix(&prefix))
+                    .map(|inside| AssetWant {
+                        asset: path.to_string(),
+                        path: inside.to_string(),
+                        source: AssetSource::File {
+                            dir: asset.dir.clone(),
+                            file: format!("{prefix}{inside}"),
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked
     /// far levels of the open project are kept.
     /// The fonts of the open packs' interface, as paths inside `assets/` (the body's and

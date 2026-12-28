@@ -117,3 +117,9 @@ web-sys = { workspace = true, features = [
     "AudioContextState",
 ] }
 console_error_panic_hook = { workspace = true }
+
+[dev-dependencies]
+# The tests include the renderer's own fixtures (`tests/dressed_ahead.rs`: a garment skinned
+# on the mannequin's skeleton, from `crates/gamecraft-render/tests/common`), which are
+# written over glam, as the renderer is.
+glam = { workspace = true }

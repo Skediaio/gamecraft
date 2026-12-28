@@ -505,6 +505,13 @@ impl GameView {
         self.renderer.provide_decoded_ahead(decoded);
     }
 
+    /// Hands the variants of the dressed characters' models a reader read ahead of the
+    /// frames ([`Game::take_variants_ahead`]), after their files: the builds take them by
+    /// the content of the files they saw.
+    pub fn provide_variants_ahead(&mut self, variants: Vec<gamecraft_render::VariantAhead>) {
+        self.renderer.provide_variants_ahead(variants);
+    }
+
     /// How the renderer came by the images it built with: how many taken from a result made
     /// ahead and how many a frame made itself (`gamecraft_render::WorldRenderer::image_decodes`).
     pub fn image_decodes(&self) -> gamecraft_render::ImageDecodes {
@@ -515,6 +522,13 @@ impl GameView {
     /// reads a frame made itself) (`gamecraft_render::WorldRenderer::model_reads`).
     pub fn model_reads(&self) -> (u64, u64) {
         self.renderer.model_reads()
+    }
+
+    /// How the renderer came by the variants of the models it built: (reads taken from a
+    /// read made ahead, reads a frame made itself)
+    /// (`gamecraft_render::WorldRenderer::variant_reads`).
+    pub fn variant_reads(&self) -> gamecraft_render::DecodeCount {
+        self.renderer.variant_reads()
     }
 
     /// The frames' size changed (the window was resized).
