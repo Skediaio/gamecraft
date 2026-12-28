@@ -359,6 +359,18 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   valley of the stills: 4.2 million vertices within 2e-6 m of the ground plus 12 mm, 115,000 of
   them on the banks). Only the fine layer's cells, and water of the sheet deeper than the
   relief within its cell, lie level as before; the layer keeps its shore.
+- **What a frame of it costs** (`tests/rain_sheet.rs`, counted): the film takes the terrain's
+  own level of detail ([`film_divisions`]: read at the terrain's samples, nowhere finer; the
+  terrain has one mesh a chunk of its samples and no distance levels, so the film takes that
+  same level at every distance and cannot sink into the ground), and a film under 5 mm makes
+  no mesh ([`DRAW_AT_M`]). A picture from a standing eye on 2 km draws 119,296 triangles of
+  terrain in view and 42,008 of film (35 % of the terrain's); from 200 m up 157,824 and
+  62,680 (40 %); on 8 km from the eye 813,184 and 217,688 (27 %), from above 881,792 and
+  217,688 (25 %). A tile is made again only when a cell of it moved by more than
+  [`REDRAW_DEPTH_M`] or 2 % of its depth from what the tile was drawn with: 600 s of rain
+  from dry on 2 km make 1,526 tiles (the sheet's 64, each again some 24 times as the film
+  grows from 5 to 12 mm) and upload 3.25 million triangles in all, none while the layer
+  rests, none in the ten seconds after the rain stops.
 - **The film's waves**: until card `filmwater` (`docs/decisions.md`, 2026-12-28) a film is
   drawn with deep water's waves: the layer is VisionCraft's flat water, whose surface has the
   wind's waves whatever its depth, so a centimetre of rain over a large map looks like a sea

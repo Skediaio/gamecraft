@@ -2061,6 +2061,105 @@ mod tests {
         );
     }
 
+    /// Two tiles of a draped film beside each other meet on their shared edge without a gap
+    /// and without an overlap: every vertex of the one on the edge has its twin in the other,
+    /// to the micrometre. A seam a pixel high showed across the water of the stills where the
+    /// tiles met.
+    #[test]
+    fn two_tiles_of_a_draped_film_meet_on_their_shared_edge_without_a_gap() {
+        let field = slope_and_valley();
+        let cell_m = 16.0;
+        let mut cells = Vec::new();
+        for ix in -64..64 {
+            for iz in -64..64 {
+                let (x0, z0) = (ix as f64 * cell_m, iz as f64 * cell_m);
+                let mut sum = 0.0;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        sum += field
+                            .height_at(
+                                x0 + (i as f64 + 0.5) * cell_m / 8.0,
+                                z0 + (j as f64 + 0.5) * cell_m / 8.0,
+                            )
+                            .unwrap_or(0.0);
+                    }
+                }
+                cells.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: sum / 64.0 + 0.012,
+                    depth_m: 0.012,
+                    wetness: 0.0,
+                });
+            }
+        }
+        let view = RunoffView {
+            cell_m: 4.0,
+            origin: Default::default(),
+            revision: 0,
+            cells: Box::new([]),
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m,
+                cells: cells.into_boxed_slice(),
+            })),
+        };
+        let tiles = tiles(&view);
+        // The tiles along the line z = 0 (the tile row 0) and the row south of it (-1):
+        // their shared edge is z = 0.
+        let at_edge = |mesh: &RunoffMeshes, z_edge: f64| -> Vec<[f64; 3]> {
+            let mut v: Vec<[f64; 3]> = mesh
+                .water
+                .positions
+                .iter()
+                .filter(|p| (f64::from(p[2]) - z_edge).abs() < 1e-6)
+                .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+                .collect();
+            v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            v
+        };
+        let (mut worst, mut twins, mut alone) = (0.0_f64, 0usize, 0usize);
+        // A tile of 16 cells holds the cells 16t - 8 .. 16t + 7, so the tiles t and t + 1
+        // share the edge z = (16t + 8) * 16 m.
+        for tz in -4..4 {
+            let z_edge = ((tz * 16 + 8) * 16) as f64;
+            let north = tiles
+                .get(&TileKey {
+                    sheet: true,
+                    at: [0, tz + 1],
+                })
+                .unwrap();
+            let south = tiles
+                .get(&TileKey {
+                    sheet: true,
+                    at: [0, tz],
+                })
+                .unwrap();
+            let a = at_edge(&tile_meshes([0, tz + 1], north, &field, &[]), z_edge);
+            let b = at_edge(&tile_meshes([0, tz], south, &field, &[]), z_edge);
+            println!(
+                "SEAM tiles 0,{} and 0,{} on z = {z_edge}: {} and {} vertices on the edge; the \
+                 north's first {:?}, the south's first {:?}",
+                tz + 1,
+                tz,
+                a.len(),
+                b.len(),
+                a.first(),
+                b.first()
+            );
+            for p in &a {
+                match b.iter().find(|q| (q[0] - p[0]).abs() < 1e-6) {
+                    Some(q) => {
+                        worst = worst.max((q[1] - p[1]).abs());
+                        twins += 1;
+                    }
+                    None => alone += 1,
+                }
+            }
+        }
+        println!("SEAM {twins} twins, {alone} alone, the worst height difference {worst:.3e} m");
+        assert_eq!(alone, 0, "a vertex of the edge without its twin");
+        assert!(worst < 1e-6, "the twins differ in height: {worst}");
+    }
+
     #[test]
     fn water_on_a_road_lies_on_the_road_and_under_a_bridge_on_the_ground() {
         let field = flat();

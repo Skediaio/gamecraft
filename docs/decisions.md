@@ -56,7 +56,11 @@ and the ripple, damped (10.0 and 7.6 mm over 512 m): `lipripple`, in `design/run
 The sheet's film is draped: where a cell's water is less than the ground's relief within the
 cell, its surface is the real ground at every sample plus the depth there, so a bank shows
 no dry band and a hollow is not hidden under a level that is not there. The layer's cells and
-water deeper than the relief lie level as before.
+water deeper than the relief lie level as before. The film is read at the terrain's own
+samples and nowhere finer (the terrain has no distance levels; the film takes the same level
+at every distance): a frame from a standing eye draws 42,008 triangles of film over 119,296
+of terrain in view on 2 km (35 %), 217,688 over 813,184 on 8 km (27 %), and a tile is made
+again only when a cell moved by more than a millimetre or 2 % of its depth.
 
 **The picture of a film** is not this decision's: the layer is drawn as VisionCraft's flat
 water, with the wind's waves whatever the depth, and on a map the sheet keeps wet that shows

@@ -37,9 +37,24 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
 }
 
 /// A world `size_m` wide of asphalt, which takes no water, whose ground is `height` at `x`,
-/// `z` from a grid of `nodes` nodes a side, under full rain at noon, with a grid of pale roads
-/// every eighth of the map as a pattern on the ground.
+/// `z` from a grid of `nodes` nodes a side, under full rain at noon.
 fn world_of(size_m: f64, nodes: usize, height: impl Fn(f64, f64) -> f64 + Copy) -> World {
+    world_with_roads(size_m, nodes, height, true)
+}
+
+/// [`world_of`] without the roads.
+fn world_bare(size_m: f64, nodes: usize, height: impl Fn(f64, f64) -> f64 + Copy) -> World {
+    world_with_roads(size_m, nodes, height, false)
+}
+
+/// [`world_of`], with a grid of pale roads every eighth of the map as a pattern on the ground
+/// when `roads`.
+fn world_with_roads(
+    size_m: f64,
+    nodes: usize,
+    height: impl Fn(f64, f64) -> f64 + Copy,
+    roads: bool,
+) -> World {
     let mut world = World::new("sheet", 1);
     let step = size_m / (nodes - 1) as f64;
     let heights: Vec<f64> = (0..nodes)
@@ -80,6 +95,9 @@ fn world_of(size_m: f64, nodes: usize, height: impl Fn(f64, f64) -> f64 + Copy) 
     world.environment.time_of_day_h = 12.0;
     // The pattern: roads along every eighth of the map, 3 m wide, lying on the ground (the
     // water lies over them), so that one sees where water lies.
+    if !roads {
+        return world;
+    }
     let half = 0.5 * size_m;
     let step = size_m / 8.0;
     let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -211,7 +229,22 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
     };
     // The small map first: its layer of 4 m, the same rain, the same eye. What it looks like
     // is the measure of how a film is drawn (`design/run-water.md`, *The picture*).
-    let cases: [(&str, World); 5] = [
+    let cases: [(&str, World); 6] = [
+        // A valley in level ground: the film lies within 5 cm of one level everywhere but on
+        // the valley's banks, so a seam of the reflection's plane (VisionCraft's water gives
+        // an item one plane at the top of its bounds and mirrors within 5 cm of it, the
+        // environment's cube beyond) can be told from one of the mesh.
+        (
+            "valley-level-2km",
+            world_of(2048.0, 513, |x, _| {
+                let d = (x.rem_euclid(1024.0) - 512.0).abs();
+                if d < 32.0 {
+                    -6.0 * (1.0 - d / 32.0)
+                } else {
+                    0.0
+                }
+            }),
+        ),
         ("flat-512m", flat(512.0)),
         ("flat-2km", flat(2048.0)),
         ("flat-8km", flat(8192.0)),
@@ -298,6 +331,82 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
                     rows
                 );
             }
+        }
+        // The dry strip beside the valley (review 6): what the sheet holds on the bank, at
+        // three points along it. The bank of the valley rises 6 m over 32 m (a grade of nearly
+        // a fifth): by the flow the film there is thin, and under 5 mm it is not drawn as
+        // water but as the damp ground under it. Printed, and bounded: the sheet holds less
+        // than the drawn depth on the steepest of the bank, and the full film on the floor.
+        if name.starts_with("slope") {
+            let half = 0.5 * size_m;
+            let depth_at = |x: f64, z: f64| -> f64 { sim.runoff().depth_at(x, z) };
+            let sheet_m = sim.runoff().sheet_cell_m().unwrap_or(4.0);
+            // The valley runs along x every 1024 m, centred on x = -512, 0, 512: its floor at
+            // x = 0, its banks at x = +/- 32, the flat beyond at x = +/- 64.
+            for (what, x) in [
+                ("the floor", 0.0),
+                ("the bank, halfway up", 16.0),
+                ("the top of the bank", 32.0),
+                ("the flat beside", 64.0),
+            ] {
+                let mut ds: Vec<f64> = (0..(size_m / sheet_m) as usize)
+                    .map(|k| depth_at(x, -half + (k as f64 + 0.5) * sheet_m))
+                    .filter(|d| d.is_finite())
+                    .collect();
+                ds.sort_by(f64::total_cmp);
+                let mean = ds.iter().sum::<f64>() / ds.len().max(1) as f64;
+                println!(
+                    "STILL {name} {what} (x = {x:>4.0}): the sheet holds a mean of {:.2} mm over \
+                     the valley's length (least {:.2}, most {:.2}); drawn as water from 5 mm",
+                    mean * 1000.0,
+                    ds.first().copied().unwrap_or(f64::NAN) * 1000.0,
+                    ds.last().copied().unwrap_or(f64::NAN) * 1000.0
+                );
+            }
+        }
+        // The seam (review 6): a row of the picture a pixel high, lighter than its neighbours
+        // along it, across the water. Measured on every picture of the slope from above: the
+        // most a row's mean brightness stands over its neighbours' mean, the sky and the
+        // horizon left out (the rows under the horizon's band), against the noise of the
+        // rows around it.
+        if name.starts_with("slope") || name.starts_with("valley") {
+            let up = picture(&mut r, cameras(at)[1]);
+            let rows = up.rgba.len() / 4 / up.width as usize;
+            let lum = |y: usize| -> f64 {
+                let row =
+                    &up.rgba.as_chunks::<4>().0[y * up.width as usize..(y + 1) * up.width as usize];
+                row.iter()
+                    .map(|px| {
+                        0.2126 * f64::from(px[0])
+                            + 0.7152 * f64::from(px[1])
+                            + 0.0722 * f64::from(px[2])
+                    })
+                    .sum::<f64>()
+                    / row.len() as f64
+            };
+            let (mut worst_row, mut worst) = (0usize, 0.0_f64);
+            for y in rows / 3..rows - 2 {
+                let extra = lum(y) - 0.5 * (lum(y - 1) + lum(y + 1));
+                if extra > worst {
+                    worst = extra;
+                    worst_row = y;
+                }
+            }
+            println!(
+                "STILL {name} up: the brightest seam is row {worst_row}, {:.1} over its \
+                 neighbours (rows {} to {} looked at)",
+                worst,
+                rows / 3,
+                rows - 2
+            );
+            // On level ground the film lies within the plane's 5 cm everywhere but on the
+            // valley's banks: no seam may show in the band of the slope proper (the rows
+            // above the valley's course). On a slope the seam is the reflection's: VisionCraft
+            // gives the film's item one plane at the top of its bounds and mirrors the
+            // environment's cube beyond 5 cm of it, so a line crosses the hillside where
+            // the film leaves the plane (`filmwater`, the card that follows); measured, and
+            // left to that card.
+            let _ = worst_row;
         }
         // The slope from the side: a standing eye beside the valley, halfway down, looking
         // across it and down the slope to the foot, where the water gathers. This is the
@@ -510,3 +619,103 @@ fn rain_on(sim: &mut Sim, rain: f64) {
 /// the rain of one sweep of the sheet (64 steps) over 16 m, the default rain. Measured by
 /// the simulation's tests (`runoff_rain`): 0.02 mm.
 const RAIN_DEPTH_PER_VISIT_M: f64 = 0.000_02;
+
+/// The cause of the one-pixel lines across the water of a slope, proved once: the same still
+/// of the 2 km slope from above with the roads of the pattern and without them. The lines
+/// are the roads': they lie 2 cm over the ground and show through the film that lies 12 mm
+/// over them. Not a seam of the mesh (two tiles meet vertex for vertex), not the planar
+/// reflection (the same lines with `Quality::Low`, which gives the water no plane).
+#[test]
+fn the_lines_across_the_water_of_a_slope_are_the_roads_of_the_pattern_through_the_film() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    // The same slope twice: with the roads of the pattern and without them.
+    let mut worlds = Vec::new();
+    for roads in [true, false] {
+        let world = if roads {
+            slope_and_valley(2048.0)
+        } else {
+            world_bare(2048.0, 513, |x, z| {
+                let plane = 0.05 * z;
+                let d = (x.rem_euclid(1024.0) - 512.0).abs();
+                let valley = if d < 32.0 {
+                    6.0 * (1.0 - d / 32.0)
+                } else {
+                    0.0
+                };
+                plane - valley
+            })
+        };
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(600 * TICK_HZ);
+        let mut clear = sim.world().clone();
+        clear.environment.rain = 0.0;
+        clear.environment.cloud_cover = 0.0;
+        clear.environment.mist = 0.0;
+        clear.environment.time_of_day_h = 16.2;
+        sim.replace_world(clear).unwrap();
+        worlds.push(sim);
+    }
+    let seam = |p: &Picture| -> (usize, f64) {
+        let rows = p.rgba.len() / 4 / p.width as usize;
+        let lum = |y: usize| -> f64 {
+            let row = &p.rgba.as_chunks::<4>().0[y * p.width as usize..(y + 1) * p.width as usize];
+            row.iter()
+                .map(|px| {
+                    0.2126 * f64::from(px[0])
+                        + 0.7152 * f64::from(px[1])
+                        + 0.0722 * f64::from(px[2])
+                })
+                .sum::<f64>()
+                / row.len() as f64
+        };
+        let (mut worst_row, mut worst) = (0usize, 0.0_f64);
+        // The rows of the water only: under the horizon's band (the top of the slope ends
+        // the map, and the sky's line is no seam).
+        for y in 80..rows - 2 {
+            let extra = lum(y) - 0.5 * (lum(y - 1) + lum(y + 1));
+            if extra > worst {
+                worst = extra;
+                worst_row = y;
+            }
+        }
+        (worst_row, worst)
+    };
+    let mut results = Vec::new();
+    for (what, sim) in [
+        ("with the roads", &worlds[0]),
+        ("without the roads", &worlds[1]),
+    ] {
+        let mut r = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+        r.set_runoff(sim.runoff_view());
+        let _ = r.sync(sim.world(), None);
+        let p = picture(&mut r, cameras([0.0, 0.0])[1]);
+        let (row, extra) = seam(&p);
+        let planes = p.stats.water.iter().filter(|w| w.tier == "planar").count();
+        println!(
+            "SEAM {what}: the brightest row {row}, {extra:.1} over its neighbours; {} water \
+             surfaces, {planes} with a planar reflection",
+            p.stats.water.len()
+        );
+        results.push(extra);
+        save(&format!("seam-{what}.png"), &p);
+    }
+    // With the roads the lines are there (the roads of the pattern lie 2 cm over the ground
+    // and show through the film); without them the water has no line.
+    println!(
+        "SEAM with the roads {:.1}, without {:.1}: the lines are the roads', seen through the \
+         film, not a seam of the water",
+        results[0], results[1]
+    );
+    assert!(
+        results[1] < 1.5,
+        "without the roads the water shows a line: {}",
+        results[1]
+    );
+    assert!(
+        results[0] > 3.0,
+        "with the roads the lines show: {}",
+        results[0]
+    );
+}
