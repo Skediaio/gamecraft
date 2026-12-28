@@ -16276,3 +16276,40 @@ Why: rule 17 (the pictures were looked at: `fp-prone-*.png` before and after), r
 measure is the test: `prone_forearm.rs`, 33 moments, red before, green after), rule 8 (the
 numbers are constants with names), rule 4 (`view.render` says `lying {weapon_towards_eye_m,
 shoulder_sag_deg}`). The state hash and the simulation do not move.
+
+### 2026-12-28: A body that lies is where it lies, to every reader
+
+A round and a picture met a body that lies where it was drawn (`Posture::body_capsule`, 2026-12-25),
+but everything else read the same body as the disc at its feet or the upright capsule over them:
+a walker went through a corpse's torso and over a crawling man's back, a shot was heard from
+the feet, the eyes and the chest were 1.65 m over the ground, a ray through a prone back met
+nothing, a closing door went through a body, and a medic standing by a prone man's back was
+told to come within reach. One source now: every reader takes the capsule as posed.
+
+- **Eyes and chests** (`body_eye`, `body_chest`, `eye_unless_lying`): where the head and the
+  chest lie, for seeing, hearing, being seen, being aimed at and cover. A body that only leans
+  (a crouch) keeps its eye over its feet, so a world where nobody lies hashes as it did.
+- **The ear** of a blast: the head of a body that lies, with the distance and the shelter
+  measured from there. A body that is down still hears nothing, as `sound.md` says.
+- **Avoidance**: a body that lies is its ground footprint; the look-ahead takes the closest
+  approach of the walker's way to the body's axis (the two-segment closest point, Ericson 5.1.9)
+  and the push keeps the walker out of its length. Where that leaves no way (a body across a
+  narrow passage), a walker that cannot clear a still body in time, or is against it already,
+  steps over it: nothing pushes it back, so nobody freezes. Decided from the geometry each
+  tick, no memory (review 2): a joiner, a kept run and the first find the same. The work is
+  counted (`Sim::avoid_looks`, `Sim::avoid_points`): 0.05 % more point tests in a crowd of 500
+  with 50 lying. A world-only joiner does not hash like the first, body or no body (brains,
+  walks and sounds in flight are not in the world): the guard compares where the walkers go.
+- **Doors**: the sweep meets discs along the axis of a body that lies without a box of fall;
+  a body in its box keeps it, one that stands its feet.
+- **Queries** (`query.raycast`, `query.shape_cast`, `query.overlap`): a body prone by will is
+  met along its length, as a round meets it (`CharacterCapsule::met`). The physics' kinematic
+  collider stays as it was (cards N1, N4).
+- **Reach** of a treater: to the nearest point of where the body lies, never farther than the
+  same body standing at its feet was, so nothing that was in reach is out of it.
+
+Why: rule 4 (nothing is hidden: the state and the queries say where a body is), rule 3 (a
+standing body is read to the bit as before), rule 18 (the cost counted, not timed), rule 11
+(red before, green after, in `tests/it/lying_rest.rs` and `healing.rs`). Not in this card, by
+the owner's word: item transfers at the sole (2026-12-25), the prone kinematic collider, and
+what the table's cards R2, R3, R5, T1, Z2, C2, C5, V6 and N1–N7 name.
