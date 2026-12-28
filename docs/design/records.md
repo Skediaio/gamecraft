@@ -61,14 +61,24 @@ load.
 - Only the reads a script made are kept, name and value, and nothing else: a record the run
   never read is in no journal and in no save, and neither is anything a record does not hold
   (a record is a number with a name).
-- **A write of the run itself needs no read kept**: a trigger's or a script's `record.set` is
-  made again by the replay, and the reads after it say nothing new. A `record.set` sent from
-  outside is not journaled, so the first read after it is kept, whatever the write said.
+- **A write with `keep` is a read as well.** `record.set` with `min` or `max` reads the record
+  to decide whether the offer becomes it, and what it answers (`value`, `kept`) is read by a
+  script too; `record.remove` answers whether there was one. Inside a run the old value goes
+  through the gate as a read before the write, and `now` and `kept` follow from that old value,
+  in the run and in the replay alike: the store is only written. A load into an empty store, or
+  one that says 70 or 95, ends on the run's hash. A rule's write (`set`) keeps no read of what it
+  wrote: the reads after it say nothing new. A `record.set` sent from outside is not journaled,
+  so the first read after it is kept, whatever the write said. A script reads through the store
+  as it was when the script began (its commands run after it), so within one script a read after
+  its own write still sees the old value, in the run and in the replay.
 - **A cap** (`MAX_JOURNAL_READS`, 100,000 kept reads in a journal, its start's and its
   entries' together): what reaches it is a record changed from outside the run again and
-  again. Past it the journal is cut short as past its entries (`journal.get` says
-  `truncated: true` and `cut_short: "reads"`), the run can no longer be saved, and the
-  sentence of `sim.save` says why.
+  again. The count is kept running with the journal (`Journal::record_reads`), not walked over
+  the entries at every command: an hour of play is 216,000 entries, and a command at the
+  200,000th takes what the 1,000th does. Past it the journal is cut short as past its entries
+  (`journal.get` says `truncated: true` and `cut_short: "reads"`), the run can no longer be
+  saved, and the sentence of `sim.save` says why. A file from outside with more reads is
+  refused with a sentence, as one with too many entries is.
 - The reads of the ticks after a load are of the store as it is then, and what the run writes
   (`record.set`, `record.remove`) goes to the store as in any run. A load does not change the
   store.

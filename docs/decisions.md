@@ -16294,6 +16294,19 @@ shoulder_sag_deg}`). The state hash and the simulation do not move.
 - **A write of the run needs no read kept**: a trigger's or a script's `record.set` is made
   again by the replay and moves what the run last read of it. A `record.set` from outside is
   not journaled, so the first read after it is kept.
+- **A write with `keep` is a read as well** (review 2): `record.set` with `min` or `max` reads
+  the record to decide, and its answer is read by a script. The old value goes through the gate
+  as a read before the store is written, and `now` and `kept` follow from it in the run and in
+  the replay alike; `record.remove` the same for whether there was one. Before, a replay with
+  another store decided from its own store: `set 90 min` over an empty store gave 90 where the
+  run had kept 80, and the run went another way, silently.
+- **The gate is never made a new one in the middle of a command** (review 2): a write used to
+  make the session's gate its own, which threw away the reads kept so far in that command
+  whenever a host held the gate. A command begins with its own gate; the write needs none.
+- **The count of kept reads runs with the journal** (review 2): it was walked over every entry
+  at every recorded command, 681 µs at the 200,000th against 65 µs at the 1,000th; now 39
+  against 37. A file from outside with more than `MAX_JOURNAL_READS` reads is refused with a
+  sentence.
 - **A cap**, `MAX_JOURNAL_READS` (100,000): what reaches it is a record changed from outside
   the run again and again. Past it the journal is cut short as past its entries, `cut_short`
   says why, and the run cannot be saved.

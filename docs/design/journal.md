@@ -147,6 +147,11 @@ four rules reading a record every tick kept 108,000 reads and a save of 21 MB in
 now one read and 10 KB. A cap, `MAX_JOURNAL_READS`, cuts a journal short past 100,000 kept
 reads, as `MAX_JOURNAL_ENTRIES` does past its entries.
 
+A write with `keep` (`record.set` with `min` or `max`) and `record.remove` read the old value
+through the gate before the store is written, so a replay decides from what the run read, and
+answers the same (`records.md`, *A save*). The count of kept reads runs with the journal
+(`Journal::record_reads`), and a file with more than `MAX_JOURNAL_READS` of them is refused.
+
 A read the replay makes of a record the run never read, or a kept read of the run the replay
 never comes to, goes with the divergence when one is found; alone it is none, so a journal
 written before reads were kept replays as it did, from no records at all. What the hint no
