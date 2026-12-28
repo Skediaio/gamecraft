@@ -98,7 +98,7 @@ pub struct Contact {
 /// place that is not finite.
 fn capsule_of(sim: &Sim, id: EntityId) -> Option<CharacterCapsule> {
     let entity = sim.world().entity(id)?;
-    CharacterCapsule::of(entity, entity.character()?, &sim.body(id)?.posture)
+    CharacterCapsule::met(entity, entity.character()?, &sim.body(id)?.posture)
 }
 
 /// The box a query looks in, as the index wants it: a centre on the ground plane and the

@@ -1,7 +1,8 @@
 //! A lying body is where it lies, for everything that asks (`docs/decisions.md`, 2026-12-28).
 //! A man who is down sees from his head where it lies and is seen where his chest lies, and a
 //! shot is heard from the head of a body that lies, walkers go round the whole of a body that
-//! lies and step over it where there is no room, and a closing door stops at a body's length.
+//! lies and step over it where there is no room, a closing door stops at a body's length, and
+//! the queries meet a prone body along it.
 //! The default character is 1.8 m tall and 0.3 m wide.
 
 #![allow(
@@ -15,8 +16,10 @@ use crate::common;
 
 use common::{add_character_with, add_shape, flat_world, health, pos, settle};
 use gamecraft_sim::aim::aim_point_at;
+use gamecraft_sim::physics::Probe;
+use gamecraft_sim::physics::{Groups, Pose};
 use gamecraft_sim::walk::Stretch;
-use gamecraft_sim::{Event, EventKind, Input, Sim, SoundKind, Stance};
+use gamecraft_sim::{Event, EventKind, Input, Met, Sim, SoundKind, Stance};
 use gamecraft_world::{
     Behaviour, BehaviourMode, Character, Component, Door, EntityDraft, EntityId, Launcher, Shape,
     ShapeKind, Sound, WalkStyle, World,
@@ -645,5 +648,40 @@ fn a_closing_door_stops_at_a_body_that_is_prone() {
     closing_door_stops_at(
         |w| prone_at(w, [0.3, 0.0, 0.2], 0.0),
         |sim, id| lie_down(sim, id, 0.0),
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The queries meet a prone body along its length (Q1)
+
+/// A pose at `at`, turned nothing.
+fn rest(at: [f64; 3]) -> Pose {
+    Pose {
+        position: at,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
+/// A level ray through the back of a prone body, and a ball let down on it, meet the
+/// character, as a round does.
+#[test]
+fn the_queries_meet_a_prone_body_along_its_length() {
+    let mut world = flat_world(0.0);
+    let prone = prone_at(&mut world, [0.0, 0.0, 0.0], 0.0);
+    let mut sim = Sim::new(world).unwrap();
+    lie_down(&mut sim, prone, 0.0);
+    // Facing north: its back from z = -0.3 to z = -1.2, 0.18 m high.
+    let hit = sim
+        .raycast_moving([-3.0, 0.1, -0.7], [1.0, 0.0, 0.0], 6.0, Groups::EVERYWHERE)
+        .expect("the ray meets the back");
+    assert_eq!(hit.met, Met::Character(prone));
+    let ball = Probe::Ball { radius: 0.05 };
+    let (met, _) = sim
+        .overlap(&ball, rest([0.0, 0.1, -0.7]), Groups::EVERYWHERE)
+        .unwrap();
+    assert_eq!(
+        met.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![prone],
+        "a ball on its back meets it"
     );
 }
