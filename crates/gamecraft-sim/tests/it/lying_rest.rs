@@ -1,6 +1,7 @@
 //! A lying body is where it lies, for everything that asks (`docs/decisions.md`, 2026-12-28).
-//! A man who is down sees from his head where it lies and is seen where his chest lies. The
-//! default character is 1.8 m tall and 0.3 m wide.
+//! A man who is down sees from his head where it lies and is seen where his chest lies, and a
+//! shot is heard from the head of a body that lies. The default character is 1.8 m tall and
+//! 0.3 m wide.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,9 +13,11 @@
 use crate::common;
 
 use common::{add_character_with, add_shape, flat_world, health, settle};
-use gamecraft_sim::Sim;
 use gamecraft_sim::aim::aim_point_at;
-use gamecraft_world::{Character, Component, EntityDraft, EntityId, Launcher, ShapeKind, World};
+use gamecraft_sim::{Event, EventKind, Input, Sim, SoundKind, Stance};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Launcher, ShapeKind, Sound, World,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Lying bodies
@@ -40,6 +43,26 @@ fn wall(world: &mut World, x: f64, z0: f64, z1: f64, height_m: f64, thick: f64) 
         0.0,
         true,
     )
+}
+
+fn prone_at(world: &mut World, at: [f64; 3], yaw_deg: f64) -> EntityId {
+    let id = add_character_with(world, at, Character::default());
+    world.entity_mut(id).unwrap().rotation_y_deg = yaw_deg;
+    id
+}
+
+/// Puts `id` prone by will, facing `yaw_deg`: on the ground along its facing, its head end
+/// 1.2 m ahead of its feet, 0.33 m up.
+fn lie_down(sim: &mut Sim, id: EntityId, yaw_deg: f64) {
+    let prone = Input {
+        stance: Stance::Prone,
+        stance_height: 1.0,
+        yaw_deg,
+        ..Input::default()
+    };
+    sim.set_input(id, prone.clone()).unwrap();
+    sim.step(240);
+    assert!(sim.posture(id).unwrap().lying() > 0.999);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -142,5 +165,86 @@ fn the_chest_of_a_fallen_body_is_where_it_lies() {
     assert!(
         !sim.sees(enemy, man),
         "seen over the wall by a chest nobody left standing"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blasts: a shot is heard from the head of a body that lies (B1)
+
+/// The blast `listener` heard: the muzzle report, not the crack that reaches the ear first.
+fn blast_heard_by(events: &[Event], listener: EntityId) -> Option<(SoundKind, f64, f64)> {
+    events.iter().find_map(|e| match &e.kind {
+        EventKind::Heard {
+            who: Some(who),
+            kind: Some(kind),
+            level_db: Some(level_db),
+            distance_m: Some(distance_m),
+            ..
+        } if *who == listener && *kind == SoundKind::Blast => Some((*kind, *level_db, *distance_m)),
+        _ => None,
+    })
+}
+
+/// A man prone by will lies along x facing east, his feet at x = -1.2 and his head at the
+/// origin; a gun fires 5 m south of his head, and a wall stands between the gun and his head
+/// only: the line to his feet passes west of it. The shot reaches his ear from where his head
+/// lies, through the wall.
+#[test]
+fn a_prone_man_hears_a_shot_from_his_head_where_it_lies() {
+    let mut world = flat_world(0.0);
+    world.environment.wind_speed_mps = 0.0;
+    world.sound = Some(Sound {
+        air_db_per_km: 0.0,
+        solid_db: 20.0,
+        ..Sound::default()
+    });
+    let prone = prone_at(&mut world, [-1.2, 0.0, 0.0], 270.0);
+    // The wall: 0.6 m wide about x = 0, at z = -2.5.
+    wall(&mut world, 0.0, -2.55, -2.45, 2.0, 0.6);
+    let gun = world
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [0.0, 0.0, -5.0],
+            components: vec![Component::Launcher(Launcher {
+                max_flight_s: 0.01,
+                rate_s: 1000.0,
+                ..Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = Sim::new(world).unwrap();
+    lie_down(&mut sim, prone, 270.0);
+    let head = sim.eye(prone).unwrap();
+    sim.take_events();
+    sim.fire(gun, Some(0.0), Some(80.0)).unwrap();
+    let mut events = Vec::new();
+    for _ in 0..900 {
+        sim.step(1);
+        events.extend(
+            sim.take_events()
+                .into_iter()
+                .filter(|e| matches!(e.kind, EventKind::Heard { .. })),
+        );
+    }
+    let (kind, level_db, distance_m) = blast_heard_by(&events, prone).expect("he hears the shot");
+    assert_eq!(kind, SoundKind::Blast);
+    let muzzle = [0.0, 1.5, -5.0];
+    let to_head = {
+        let d = [
+            head[0] - muzzle[0],
+            head[1] - muzzle[1],
+            head[2] - muzzle[2],
+        ];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+    };
+    assert!(
+        (distance_m - to_head).abs() < 0.05,
+        "heard from {distance_m} m: the head lies {to_head} m from the muzzle"
+    );
+    // Through the wall: 20 dB less than the open would give.
+    assert!(
+        level_db < 135.0,
+        "the wall stood between the gun and his head: {level_db} dB at his ear"
     );
 }

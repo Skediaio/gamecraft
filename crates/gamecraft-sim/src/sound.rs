@@ -45,8 +45,9 @@
 //! ([`solids_between`]). Spherical spreading is the 20 log10: 6 dB less per doubling of the
 //! distance. A character hears the sound when the level at its ear, where its posture puts
 //! its eye (the eyes themselves of one seated in a seat that says where they are, a `cushion`
-//! or an `eye`: `docs/design/physics.md`, *Seats*), is above `threshold_db`: a `heard` event
-//! with the kind and the level, and a
+//! or an `eye`: `docs/design/physics.md`, *Seats*; of a body that lies, where its head lies,
+//! ahead of its feet, so a man flat behind a low wall is sheltered by it, 2026-12-28) is above
+//! `threshold_db`: a `heard` event with the kind and the level, and a
 //! behaviour that is not fighting searches towards it (a step of its own team it lets pass).
 //! The shooter never hears its own shot, nor its impact, nor the splash of its round; nobody
 //! hears their own steps; a character that is down hears nothing. A splash of a landing is

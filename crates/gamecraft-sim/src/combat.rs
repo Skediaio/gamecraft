@@ -854,21 +854,20 @@ impl<'a> Field<'a> {
     }
 
     /// Where the character `e` hears from, its ear: where its posture puts its eye, over
-    /// where it stands; the eyes themselves of one in a seat that says where they are
-    /// ([`crate::seats::eye_of`]; `docs/design/physics.md`, *Seats*; since 2026-12-09).
-    /// `None` for anything that is not a character.
+    /// where it stands, and of a body that lies where its head lies, ahead of its feet
+    /// ([`Posture::eye_unless_lying`]; since 2026-12-28: a prone man hears a shot from his
+    /// head, through the walls that stand there); the eyes themselves of one in a seat that
+    /// says where they are ([`crate::seats::eye_of`]; `docs/design/physics.md`, *Seats*;
+    /// since 2026-12-09). `None` for anything that is not a character.
     pub(crate) fn ear(&self, e: &Entity) -> Option<[f64; 3]> {
         let character = e.character()?;
         if crate::seats::seat_eye_of(self.world, self.bodies, e.id).is_some() {
             return crate::seats::eye_of(self.world, self.bodies, e.id);
         }
-        let [x, _, z] = e.position;
-        Some([
-            x,
+        Some(
             self.posture(e.id)
-                .eye(e.position, e.rotation_y_deg, character)[1],
-            z,
-        ])
+                .eye_unless_lying(e.position, e.rotation_y_deg, character),
+        )
     }
 }
 
