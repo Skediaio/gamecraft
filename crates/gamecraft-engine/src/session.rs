@@ -1990,7 +1990,20 @@ impl Session {
         let Some(rollback) = self.rollback.as_mut() else {
             return Err("this host is in no session of peers; net.open or net.join first".into());
         };
-        rollback.peer_left(seat)
+        rollback.peer_left(seat, None)
+    }
+
+    /// Another peer left the session, as a relay told the host: with the seat's last word
+    /// ([`Rollback::peer_left`]).
+    pub fn rollback_peer_left_with(
+        &mut self,
+        seat: usize,
+        last: Option<PeerPacket>,
+    ) -> Result<(), String> {
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.peer_left(seat, last)
     }
 
     /// A packet of the peer `peer` arrived over the host's link: it is read at the next frame.
@@ -2041,6 +2054,23 @@ impl Session {
             return Err("this host is in no session of peers; net.open or net.join first".into());
         };
         rollback.known_through(seat, tick)
+    }
+
+    /// This host is the `epoch`th holder of its seat, as the relay's welcome said when it
+    /// seated it again ([`Rollback::at_epoch`]): its packets say so.
+    pub fn rollback_at_epoch(&mut self, epoch: u64) {
+        if let Some(rollback) = self.rollback.as_mut() {
+            rollback.at_epoch(epoch);
+        }
+    }
+
+    /// The seat `seat` is held by its `epoch`th holder, as the relay told it
+    /// ([`Rollback::peer_epoch`]).
+    pub fn rollback_peer_epoch(&mut self, seat: usize, epoch: u64) -> Result<(), String> {
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.peer_epoch(seat, epoch)
     }
 
     /// The characters the peer at `seat` of the session of peers plays, once it joined
