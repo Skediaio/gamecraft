@@ -121,7 +121,7 @@ fn zeroed_range(wind_mps: f64) -> Session {
     run(
         "entity.add",
         json!({"name": "Target", "at": [0, -50], "components": [
-            {"type": "character"}, {"type": "health", "max": 100, "current": 100}]}),
+            {"type": "character"}, {"type": "health", "max": 10000, "current": 10000}]}),
     );
     s
 }
@@ -197,7 +197,9 @@ fn a_zeroed_launcher_aims_through_its_solution() {
     );
 
     // A new zero while it plays: the solution follows at once (a nearer zero raises the bore
-    // less, so the sight line aims higher).
+    // less, so the sight line aims higher). The target keeps its feet through the hit (its
+    // health is far from used up): a body that is down is aimed at where it lies, lower, and
+    // that is `lying_rest.rs`'s to say.
     let mut rezeroed = launcher.clone();
     rezeroed.zero_m = Some(100.0);
     s.run(
