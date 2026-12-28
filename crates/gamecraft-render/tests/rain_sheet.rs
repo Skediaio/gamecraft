@@ -719,3 +719,193 @@ fn the_lines_across_the_water_of_a_slope_are_the_roads_of_the_pattern_through_th
         results[0]
     );
 }
+
+/// The count gate of the sheet (AGENTS.md rule 18): full rain on 8 km and on 2 km fills the
+/// sheet with 16,384 cells within seconds, spread over the whole map, and the simulation
+/// changes it at every step. A frame then looks at a bounded number of the sheet's cells,
+/// makes a bounded number of tiles and uploads a bounded number of vertices, whatever the
+/// sheet holds; and once the sheet stands still, what is drawn is the whole of it, as a
+/// renderer that makes it at once draws it. The bounds are the layer's own
+/// ([`LOOK_CELLS_PER_SYNC`], [`LOOK_TILES_PER_SYNC`], [`REDRAW_TILES_PER_SYNC`],
+/// [`REDRAW_CELLS_PER_SYNC`]): the sheet's tiles are walked like the layer's.
+#[test]
+fn a_full_sheet_under_rain_is_followed_a_bounded_part_at_a_frame() {
+    use gamecraft_render::runoff::{
+        LOOK_CELLS_PER_SYNC, LOOK_TILES_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC,
+        TILE_CELLS,
+    };
+    let Some((_gpu, device, queue)) = gpu() else {
+        return;
+    };
+    for size_m in [2048.0, 8192.0] {
+        let mut sim = Sim::new(world_of(size_m, 513, |_, _| 0.0)).unwrap();
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        r.set_quality(Quality::High);
+        r.resize(320, 180);
+        let _ = r.sync(sim.world(), None);
+        r.advance_view(&CameraView::from(cameras([0.0, 0.0])[0]), 0.0)
+            .unwrap();
+        rain_on(&mut sim, 1.0);
+        for _ in 0..120 {
+            sim.step(1);
+        }
+        let (mut most_looked, mut most_tiles, mut most_read, mut most_vertices) =
+            (0u64, 0u64, 0u64, 0u64);
+        let (mut sheets, mut revision) = (0u32, 0u64);
+        // Ten seconds of rain stand under the 5 mm that is drawn; 300 s bring the sheet to
+        // some 11 mm, so the tiles are made and the frame's uploads are counted too.
+        let ticks = 300 * 60_u32;
+        for tick in 1..=ticks {
+            sim.step(1);
+            if sim.runoff().revision() != revision {
+                revision = sim.runoff().revision();
+                sheets += 1;
+            }
+            let before = (
+                r.runoff_cells_looked(),
+                r.runoff_tiles_made(),
+                r.runoff_cells_read(),
+                r.runoff_triangles_uploaded(),
+            );
+            r.follow_runoff(Some(sim.runoff()));
+            let _ = r.sync(sim.world(), None);
+            r.advance_view(
+                &CameraView::from(cameras([0.0, 0.0])[0]),
+                f64::from(tick) / 60.0,
+            )
+            .unwrap();
+            most_looked = most_looked.max(r.runoff_cells_looked() - before.0);
+            most_tiles = most_tiles.max(r.runoff_tiles_made() - before.1);
+            most_read = most_read.max(r.runoff_cells_read() - before.2);
+            most_vertices = most_vertices.max(r.runoff_triangles_uploaded() - before.3);
+            if tick <= 6 || tick == ticks || tick % 1800 == 0 {
+                let deepest = sim
+                    .runoff()
+                    .sheet_read()
+                    .map(|c| c.depth_m)
+                    .fold(0.0, f64::max)
+                    * 1000.0;
+                println!(
+                    "COUNT sheet {size_m} m frame {tick}: looked {}, made {}, read {}, waiting \
+                     {}; the deepest sheet cell {deepest:.2} mm",
+                    r.runoff_cells_looked() - before.0,
+                    r.runoff_tiles_made() - before.1,
+                    r.runoff_cells_read() - before.2,
+                    r.runoff_tiles_waiting()
+                );
+            }
+        }
+        let held = sim.runoff().sheet_len();
+        let deepest = sim
+            .runoff()
+            .sheet_read()
+            .map(|c| c.depth_m)
+            .fold(0.0, f64::max)
+            * 1000.0;
+        let tile_reads = ((TILE_CELLS + 2) * (TILE_CELLS + 2)) as u64;
+        println!(
+            "COUNT full sheet {size_m} m: {ticks} frames, {sheets} sheets of at last {held} \
+             cells; a frame looked at at most {most_looked} cells, made at most {most_tiles} \
+             tiles from at most {most_read} cells, uploaded at most {most_vertices} triangles; \
+             the bounds: {LOOK_CELLS_PER_SYNC} + {tile_reads} looked, {LOOK_TILES_PER_SYNC} \
+             tiles looked, {REDRAW_TILES_PER_SYNC} tiles made, {REDRAW_CELLS_PER_SYNC} cells \
+             made; in all looked at {}, made {} tiles",
+            r.runoff_cells_looked(),
+            r.runoff_tiles_made()
+        );
+        assert!(held > 0, "the sheet holds water");
+        assert!(
+            sheets >= ticks / 3,
+            "the sheet changes at every step: {sheets}"
+        );
+        assert!(
+            most_vertices > 0,
+            "the sheet's tiles are made once its film is drawn: the deepest cell {deepest:.2} \
+             mm, {most_vertices} triangles uploaded"
+        );
+        // A tile of the sheet is at most (16 + 2) by (16 + 2) sub-cells of the terrain's
+        // samples, two triangles each: the most a tile uploads.
+        let tile_triangles = 18 * 18 * 2 * (TILE_CELLS as u64).max(1);
+        assert!(
+            most_vertices <= tile_triangles * REDRAW_TILES_PER_SYNC as u64,
+            "a frame uploads a bounded number of triangles: {most_vertices}"
+        );
+        assert!(
+            most_looked <= LOOK_CELLS_PER_SYNC as u64 + tile_reads,
+            "a frame looks at a bounded part of the sheet, not at its {held} cells: \
+             {most_looked}"
+        );
+        assert!(
+            most_tiles <= REDRAW_TILES_PER_SYNC as u64,
+            "a frame makes a bounded number of tiles: {most_tiles}"
+        );
+        // The sheet stands still: the frames bring what is drawn level with all of it.
+        let mut frames = 0;
+        while r.runoff_tiles_waiting() > 0 {
+            r.follow_runoff(Some(sim.runoff()));
+            let _ = r.sync(sim.world(), None);
+            frames += 1;
+            assert!(
+                frames < 20_000,
+                "the tiles come level: {}",
+                r.runoff_tiles_waiting()
+            );
+        }
+        let mut whole = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+        whole.set_runoff(sim.runoff_view());
+        let _ = whole.sync(sim.world(), None);
+        println!(
+            "COUNT full sheet {size_m} m: level {frames} frames after the last step; drawn \
+             (water, damp) {:?}, made at once {:?}; items {} against {}",
+            r.runoff_cells_drawn(),
+            whole.runoff_cells_drawn(),
+            r.runoff_items(),
+            whole.runoff_items()
+        );
+        // Which tiles differ: the live one's tiles against the whole's.
+        {
+            use std::collections::BTreeSet;
+            let live_tiles: BTreeSet<(bool, [i64; 2])> = r
+                .runoff_tiles_drawn()
+                .into_iter()
+                .map(|(sheet, at, _)| (sheet, at))
+                .collect();
+            let whole_tiles: BTreeSet<(bool, [i64; 2])> = whole
+                .runoff_tiles_drawn()
+                .into_iter()
+                .map(|(sheet, at, _)| (sheet, at))
+                .collect();
+            let live_water: std::collections::BTreeMap<(bool, [i64; 2]), usize> = r
+                .runoff_tiles_drawn()
+                .into_iter()
+                .map(|t| ((t.0, t.1), t.2))
+                .collect();
+            let whole_water: std::collections::BTreeMap<(bool, [i64; 2]), usize> = whole
+                .runoff_tiles_drawn()
+                .into_iter()
+                .map(|t| ((t.0, t.1), t.2))
+                .collect();
+            let fewer: Vec<_> = live_water
+                .iter()
+                .filter(|(k, v)| whole_water.get(*k).is_some_and(|w| w > *v))
+                .map(|(k, v)| (*k, *v, whole_water[k]))
+                .collect();
+            let missing: Vec<_> = whole_tiles.difference(&live_tiles).collect();
+            let extra: Vec<_> = live_tiles.difference(&whole_tiles).collect();
+            println!(
+                "COUNT full sheet {size_m} m: the live one draws {} tiles, the whole {}: {} \
+                 missing (the first {:?}), {} extra (the first {:?}); tiles that draw fewer \
+                 cells than the whole's: {} (the first {:?})",
+                live_tiles.len(),
+                whole_tiles.len(),
+                missing.len(),
+                missing.first(),
+                extra.len(),
+                extra.first(),
+                fewer.len(),
+                fewer.first()
+            );
+        }
+        assert_eq!(r.runoff_cells_drawn(), whole.runoff_cells_drawn());
+    }
+}

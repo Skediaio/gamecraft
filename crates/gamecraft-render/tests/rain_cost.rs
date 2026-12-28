@@ -435,18 +435,54 @@ fn wide() -> (World, gamecraft_world::EntityId) {
     (world, walker)
 }
 
-/// The count gate of a full layer (AGENTS.md rule 18): full rain on a world 8 km wide whose
-/// ground takes none of it fills the layer to its 32,768 cells within seconds, spread over
-/// the whole map, and the simulation changes it at every step. A frame then looks at a
-/// bounded part of the layer and makes a bounded number of tiles, whatever the layer holds;
-/// and once the layer stands still, what is drawn is the whole layer, as a renderer that
-/// makes it at once draws it.
+/// A world of [`wide`] whose document keeps a full layer: 32,768 films spread over the map
+/// (the first of every 2,482 cells by a stride of golden means, 2 to 15 mm deep), as a kept
+/// run leaves them. Under rain the layer holds them all and the sheet holds the rain's own
+/// water beside them, and the simulation changes both at every step.
+fn wide_with_kept_films() -> (World, gamecraft_world::EntityId) {
+    let (mut world, walker) = wide();
+    // The same spread as the simulation's tests (`tests/common`): the cells a full layer of
+    // a 2048 by 2048 map of 4 m holds, at most `RUNOFF_CELLS_MAX` of them.
+    let cells = 2048_u64 * 2048;
+    let stride = ((cells as f64 * 0.618) as u64).max(1) | 1;
+    let mut films = Vec::new();
+    for n in 1.. {
+        if films.len() == gamecraft_world::limits::RUNOFF_CELLS_MAX {
+            break;
+        }
+        let i = (n * stride) % cells;
+        let depth_m = if n % 256 == 0 {
+            0.005 + 0.01 * ((n / 256 % 11) as f64 / 10.0)
+        } else {
+            0.002 + 0.0029 * ((n % 16) as f64 / 15.0)
+        };
+        films.push(gamecraft_world::RunoffCell {
+            cell: [-1024 + (i % 2048) as i64, -1024 + (i / 2048) as i64],
+            depth_m,
+            wetness: 0.0,
+        });
+    }
+    films.sort_unstable_by_key(|cell| cell.cell);
+    world.runoff = Some(gamecraft_world::Runoff {
+        cells: films,
+        ..gamecraft_world::Runoff::default()
+    });
+    (world, walker)
+}
+
+/// The count gate of a full layer (AGENTS.md rule 18): a world 8 km wide whose document keeps
+/// a full layer of 32,768 films spread over the whole map, under rain that changes it and the
+/// sheet beside it at every step. A frame then looks at a bounded part of the layer and makes
+/// a bounded number of tiles, whatever the layer holds; and once the layer stands still, what
+/// is drawn is the whole layer, as a renderer that makes it at once draws it. (Before the
+/// sheet, full rain alone filled the layer within seconds; now the rain stands on the sheet,
+/// and the sheet has the same gate of its own in `tests/rain_sheet.rs`.)
 #[test]
 fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
     let Some((_gpu, device, queue)) = gpu() else {
         return;
     };
-    let (world, walker) = wide();
+    let (world, walker) = wide_with_kept_films();
     let mut sim = Sim::new(world).unwrap();
     let mut r = live(device.clone(), queue.clone());
     let _ = r.sync(sim.world(), None);
@@ -524,6 +560,77 @@ fn a_full_layer_under_rain_is_followed_a_bounded_part_at_a_frame() {
     assert!(whole.runoff_cells_drawn().0 > 0, "water is drawn");
     assert_eq!(r.runoff_cells_drawn(), whole.runoff_cells_drawn());
     assert_eq!(r.runoff_items(), whole.runoff_items());
+}
+
+/// A still brings every tile of a spread layer level in ONE sync (AGENTS.md rule 18): a
+/// document's layer of 32,768 films of 12 mm, every 2,482nd cell of a 2048 by 2048 map of
+/// 4 m (16,354 tiles of its own: more tiles than the sheet's square has, on a map of 8 km
+/// where the rain stands on the sheet too), drawn by a renderer for stills in one sync, draws
+/// every cell the renderer that makes the layer at once draws: 32,768 in 16,435 tiles, 81 of
+/// them the sheet's. A still walks no tiles (`plan_runoff` cuts the whole view at once); the
+/// walk's own bound on its asks, for a renderer that follows a running world, counts the
+/// layer's tiles and the sheet's, so it can never stop a frame short of them.
+#[test]
+fn a_still_brings_a_spread_layer_level_in_one_sync() {
+    let Some((_gpu, device, queue)) = gpu() else {
+        return;
+    };
+    let (mut world, _walker) = wide();
+    // The films deep enough to be drawn, 12 mm each, spread over the whole map: every cell
+    // in a tile of its own at the most.
+    let cells = 2048_u64 * 2048;
+    let stride = ((cells as f64 * 0.618) as u64).max(1) | 1;
+    let mut films = Vec::new();
+    for n in 1.. {
+        if films.len() == gamecraft_world::limits::RUNOFF_CELLS_MAX {
+            break;
+        }
+        let i = (n * stride) % cells;
+        films.push(gamecraft_world::RunoffCell {
+            cell: [-1024 + (i % 2048) as i64, -1024 + (i / 2048) as i64],
+            depth_m: 0.012,
+            wetness: 0.0,
+        });
+    }
+    films.sort_unstable_by_key(|cell| cell.cell);
+    world.runoff = Some(gamecraft_world::Runoff {
+        cells: films,
+        ..gamecraft_world::Runoff::default()
+    });
+    let mut sim = Sim::new(world).unwrap();
+    rain(&mut sim, 1.0);
+    for _ in 0..120 {
+        sim.step(1);
+    }
+    let mut still = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+    still.set_runoff(sim.runoff_view());
+    let _ = still.sync(sim.world(), None);
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    whole.set_runoff(sim.runoff_view());
+    let _ = whole.sync(sim.world(), None);
+    println!(
+        "COUNT spread layer in one sync: drawn (water, damp) {:?}, items {}; made at once \
+         {:?}, items {}; the layer {} cells in {} tiles, the sheet {} cells",
+        still.runoff_cells_drawn(),
+        still.runoff_items(),
+        whole.runoff_cells_drawn(),
+        whole.runoff_items(),
+        sim.runoff().len(),
+        still.runoff_tiles_drawn().iter().filter(|t| !t.0).count(),
+        sim.runoff().sheet_len()
+    );
+    let layer_tiles = still.runoff_tiles_drawn().iter().filter(|t| !t.0).count();
+    assert!(
+        layer_tiles > 10_000,
+        "the layer's cells lie spread over more tiles than the sheet has: {layer_tiles}"
+    );
+    assert_eq!(
+        still.runoff_cells_drawn().0,
+        gamecraft_world::limits::RUNOFF_CELLS_MAX,
+        "every film is drawn"
+    );
+    assert_eq!(still.runoff_cells_drawn(), whole.runoff_cells_drawn());
+    assert_eq!(still.runoff_items(), whole.runoff_items());
 }
 
 /// A flat field 2400 m square, and a world of it at noon.
