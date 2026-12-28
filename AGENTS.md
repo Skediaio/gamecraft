@@ -233,8 +233,8 @@ When you finish a roadmap item, update its status in `docs/roadmap.md` with the 
 
 | Tier | Command | When |
 |---|---|---|
-| T0 | `cargo xtask check` | After every edit round: apply fmt, then clippy. |
-| T1 | `cargo xtask ci-fast` | Before a commit: fmt check, clippy, non-GPU tests, layers and wasm. |
+| T0 | `cargo xtask check` | After every edit round: the lock file, then apply fmt, then clippy. |
+| T1 | `cargo xtask ci-fast` | Before a commit: the lock file, fmt check, clippy, non-GPU tests, layers and wasm. |
 | T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 

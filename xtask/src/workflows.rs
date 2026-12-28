@@ -1535,3 +1535,27 @@ fn the_windows_check_runs_in_the_quick_job_and_in_ci_with_the_window() {
         "`{WINDOWS_STEP_APP}` is not `{WINDOWS_STEP}` with `--app`"
     );
 }
+
+/// The job `quick` is the gate of every pull request, and it ran a day (2026-12-28) on a lock
+/// file that every `--locked` build refused: its steps format, lint and test without
+/// `--locked`, and only a release's build said so. Its first step is the lock check of
+/// `cargo xtask ci` and `cargo xtask check` ([`crate::check_lockfile`]), before the cache is
+/// written, so a cache of the fault is not kept either.
+#[test]
+fn the_quick_job_begins_with_the_lockfile() {
+    let quick = block(CI, 2, "quick");
+    let steps: Vec<&str> = quick
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- run: "))
+        .collect();
+    let first = steps
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("ci.yml: the job `quick` runs no `- run:` step:\n{quick}"));
+    assert_eq!(
+        first,
+        crate::LOCK_STEP,
+        "ci.yml: the first `- run:` step of the job `quick` is `{first}`, and the lock file \
+         is checked before all else:\n{quick}"
+    );
+}

@@ -31,8 +31,8 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 | Tier | Command | When |
 |---|---|---|
-| T0 | `cargo xtask check` | After every edit round: apply fmt, then clippy. |
-| T1 | `cargo xtask ci-fast` | Before a commit: fmt check, clippy, non-GPU tests, layers and wasm. |
+| T0 | `cargo xtask check` | After every edit round: the lock file, then apply fmt, then clippy. |
+| T1 | `cargo xtask ci-fast` | Before a commit: the lock file, fmt check, clippy, non-GPU tests, layers and wasm. |
 | T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
@@ -68,8 +68,11 @@ for tests and runs doc tests separately. Install it with `cargo install cargo-ne
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
 
-The first step of `cargo xtask ci` runs `cargo metadata --locked --format-version 1` to check
-`Cargo.lock`.
+The first step of `cargo xtask ci`, of `cargo xtask ci-fast` and of `cargo xtask check` runs
+`cargo metadata --locked --format-version 1` to check `Cargo.lock`, and it is the first step of
+the `quick` job of a pull request (ci.yml). A lock file out of date refuses every `--locked`
+build of a release while fmt, clippy and the tests stay green without it, so nothing may run
+before that check (2026-12-28).
 The `xtask` alias also uses `--locked`, so Cargo cannot silently update the lockfile before
 the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a build locally
 and commit `Cargo.lock`.
