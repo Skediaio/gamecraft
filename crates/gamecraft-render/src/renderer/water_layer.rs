@@ -248,7 +248,7 @@ impl WorldRenderer {
             cells_looked = cells_looked.saturating_add(cells.len());
             tiles_looked = tiles_looked.saturating_add(1);
             self.runoff.cells_looked = self.runoff.cells_looked.saturating_add(cells.len() as u64);
-            match tile_cut(cell_m, cells) {
+            match tile_cut(cell_m, tile.sheet, cells) {
                 None => self.drop_tile(tile),
                 Some(cut) => {
                     // Level while nothing in it moved by more than shows, measured
@@ -487,6 +487,7 @@ impl WorldRenderer {
             signature,
             cells,
             cell_m: _,
+            sheet: _,
         } = cells;
         if let Some(drawn) = self.runoff.tiles.remove(&tile) {
             self.free_tile(drawn);

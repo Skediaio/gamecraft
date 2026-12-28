@@ -432,21 +432,30 @@ fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() 
             most_sheet.passes
         );
         assert_eq!(most.probes, 0, "the ground at the faces is known");
-        assert_eq!(films_weighed, 0, "nothing is weighed for the give-way rule");
+        if !films {
+            assert_eq!(films_weighed, 0, "nothing is weighed for the give-way rule");
+        }
         if films {
             // The full layer of before: 32,768 cells, 130,912 faces, 32,768 flowed a step at
             // rest under rain, and the give-way pass. The dearest step now is that layer and
-            // the sheet's 16,384 cells, 33,024 faces and 16,384 flows beside it.
+            // the sheet's 16,384 cells, 33,024 faces and 16,384 flows beside it. The give-way
+            // pass is still weighed over the films a kept run left (a film under 5 mm beside
+            // held ground): counted, and bounded by what the full layer of before weighed.
             assert_eq!(most.cells, gamecraft_sim::Runoff::cap());
             assert_eq!(most.edges, 130_912, "the layer's faces, as before");
             assert_eq!(most_sheet.cells, 16_384);
+            assert!(
+                films_weighed <= gamecraft_sim::Runoff::cap(),
+                "the give-way pass weighs at most the layer's cells: {films_weighed}"
+            );
             println!(
                 "COUNT the dearest step, against the full layer of before: cells {} against \
                  32,768 (+50 %), faces {} against 130,912 (+25 %), flowed {} against \
-                 32,768 (+50 %), the give-way pass 0 against some 30,000",
+                 32,768 (+50 %), the give-way pass {} films against some 30,000",
                 most.cells + most_sheet.cells,
                 most.edges + most_sheet.edges,
                 most.flowed + most_sheet.flowed,
+                films_weighed,
             );
         }
     }

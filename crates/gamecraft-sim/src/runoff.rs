@@ -554,7 +554,8 @@ struct SheetShape {
 /// leave; the sheet ([`Runoff::sheet`]) is a grid over the whole terrain, every cell of it
 /// held from the start, which never refuses and never lets one go. The step is the same
 /// over either ([`step_grid`]): what differs is the grid's data, its side, its area, its cap,
-/// whether its empty cells leave, and the ground each of its cells was read from.
+/// whether its empty cells leave, the ground each of its cells was read from, and whose depth
+/// the flow over a face goes with ([`Grid::upstream`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Grid {
     /// The side of a cell, metres.
@@ -568,6 +569,14 @@ struct Grid {
     leaves: bool,
     /// The sheet's cells over the terrain's square; `None` for the layer.
     span: Option<SheetShape>,
+    /// Whether the flow over a face goes with the depth of the cell that gives (the sheet)
+    /// or with the mean of both cells' depths (the layer, the law as it was pinned). With
+    /// the mean, "every cell alike" and "two cells alternating" carry the same flux over a
+    /// face, and near an edge the alternating state stands, held by the film (`lipripple`,
+    /// `docs/design/run-water.md`); with the giver's depth a deep cell gives more than a
+    /// shallow one and the alternation dies out. The steady depth of the closed form is the
+    /// same either way.
+    upstream: bool,
     /// The cells, by their index: visited in that order.
     cells: BTreeMap<[i64; 2], Live>,
     /// The flow's transfers of the step, in the order they were found, and what each cell of
@@ -1095,6 +1104,7 @@ impl Runoff {
             cap: SHEET_CELLS_MAX,
             leaves: false,
             span: Some(shape),
+            upstream: true,
             ..Grid::default()
         });
         let spilt = self.sheet_read_the_ground(world, heights, &landed);
@@ -2095,7 +2105,14 @@ impl Runoff {
                         (
                             i,
                             face_volume(
-                                depth_a, ground_a, manning_a, head_b, depth_b, area, cell_m,
+                                depth_a,
+                                ground_a,
+                                manning_a,
+                                head_b,
+                                depth_b,
+                                area,
+                                cell_m,
+                                grid.upstream,
                             ),
                             other,
                         )
@@ -2103,7 +2120,14 @@ impl Runoff {
                         (
                             other,
                             face_volume(
-                                depth_b, ground_b, manning_b, head_a, depth_a, area, cell_m,
+                                depth_b,
+                                ground_b,
+                                manning_b,
+                                head_a,
+                                depth_a,
+                                area,
+                                cell_m,
+                                grid.upstream,
                             ),
                             i,
                         )
@@ -2171,6 +2195,7 @@ impl Runoff {
                         0.0,
                         area,
                         cell_m,
+                        grid.upstream,
                     );
                     if volume > 0.0 {
                         fluxes.push(Flux {
@@ -2187,7 +2212,16 @@ impl Runoff {
                 if full {
                     continue;
                 }
-                let volume = face_volume(depth_a, ground_a, manning_a, ground_b, 0.0, area, cell_m);
+                let volume = face_volume(
+                    depth_a,
+                    ground_a,
+                    manning_a,
+                    ground_b,
+                    0.0,
+                    area,
+                    cell_m,
+                    grid.upstream,
+                );
                 if volume <= 0.0 {
                     continue;
                 }
@@ -3067,6 +3101,7 @@ fn neighbours(order: &[[i64; 2]], around: &mut Vec<[u32; 4]>) {
 /// when the surface beside is not lower; else what the uniform-flow law carries, never more
 /// than half of what would level the two. A cell's own limit of what it holds is not here:
 /// the step shares it out over its faces.
+#[allow(clippy::too_many_arguments)]
 fn face_volume(
     depth_a: f64,
     ground_a: f64,
@@ -3075,6 +3110,7 @@ fn face_volume(
     depth_b: f64,
     area: f64,
     cell_m: f64,
+    upstream: bool,
 ) -> f64 {
     if depth_a < FILM_M || !manning_n.is_finite() || manning_n <= 0.0 {
         return 0.0;
@@ -3083,7 +3119,13 @@ fn face_volume(
     if !dh.is_finite() || dh <= 0.0 {
         return 0.0;
     }
-    let h = 0.5 * (depth_a + depth_b);
+    // The depth the flow goes with: the giver's (the sheet), or the mean of both cells'
+    // (the layer, as pinned).
+    let h = if upstream {
+        depth_a
+    } else {
+        0.5 * (depth_a + depth_b)
+    };
     let q = cell_m * (CHEZY_PER_MANNING / manning_n) * h * (h * dh / cell_m).sqrt();
     let volume = (q * RUNOFF_STEP_DT).min(0.5 * dh * area);
     if volume.is_finite() && volume > 0.0 {

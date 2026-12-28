@@ -331,17 +331,18 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   1.9 km (2 % under it from 1.7 km down), the sheet on 64 m over 8 km 10.2 mm at 576 m and
   11.90 mm from 1.1 to 7.2 km (99 % of it). No stripe crosses the slope proper: within a row
   the cells stand within a visit's depth of one another (11.98 to 12.03 mm on 2 km).
-- **The lip's ripple** (`lipripple`, open): the last rows before the terrain's edge alternate
-  deep and shallow, a standing wave two cells long: 10.0 and 7.6 mm on the layer of 4 m over
-  512 m (an 8 m wave), 20.5 and 3.2 mm on the sheet over 2 km (32 m), 22.5 and 4.3 over 8 km
-  (128 m), after 600 s. It is the flow law's, not the sheet's: the flow over a face goes with
-  the sum of the two cells' depths, so "every cell alike" and "two cells alternating" carry
-  the same flux, and the alternating state is held fast when the lower cell of each pair sits
-  at the film ([`RUNOFF_FILM_M`], 2 mm, below which a cell gives nothing). On the layer a visit
-  of the rain brings every cell over the film every 64 steps and damps it; on the sheet a visit
-  is a twentieth of a millimetre and the wave stands whole. The law is shared and pinned, so
-  it is not changed by this card; the last cell still piles up (22 mm on 2 km, 32 on 8 km, the
-  layer 10.9 on 512 m): the lip takes the whole slope's inflow.
+- **The lip's ripple** (`lipripple`, mended on the sheet): with the mean of both depths in
+  the flux the last rows before the terrain's edge alternated deep and shallow, a standing
+  wave two cells long (20.5 and 3.2 mm over 2 km after 600 s, 41 beside 4 after twenty
+  minutes, reaching 440 m inland): the flow over a face went with the sum of the two cells'
+  depths, so "every cell alike" and "two cells alternating" carried the same flux, and the
+  film ([`RUNOFF_FILM_M`], 2 mm, below which a cell gives nothing) held the alternating state
+  fast. The sheet now takes the giver's depth in its flux ([`gamecraft_sim::runoff`]'s
+  `Grid::upstream`]), a deep cell giving more than a shallow one; the steady depth of the
+  closed form is the same. Measured: every row within 1 % of the closed form at its own `X`
+  over an hour of rain, neighbouring rows within 0.2 %, the deepest cell 12.04 mm after 600 s.
+  The layer of 4 m keeps the mean (its pins) and the ripple, damped: 10.0 and 7.6 mm over 512
+  m.
 - **Not in this card: the join**, the sheet's water going into fine cells at a hollow. Placed
   water, pumps, a burst dam: the layer, as now. `depth_at` is the fine cell's where held, else
   the sheet's.
@@ -349,7 +350,21 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   off + refused, within the roundings of a cell's volume over the steps (6e-5 m³ on 50,000 m³
   after 4,200 steps on 2 km).
 - **The picture**: the sheet's film is drawn by what draws the layer's, interpolated between
-  its cells so that no square shows (`gamecraft-render`, `runoff`).
+  its cells so that no square shows (`gamecraft-render`, `runoff`). **A film is draped**: a
+  cell of the sheet whose water is less than the ground's relief within it (the most less the
+  least of the terrain's own samples over an 8 by 8 grid through the cell, [`relief_m`]) is a
+  film, and its surface at every sample is the real ground there plus the depth there (the
+  depth interpolated between the cells around the sample), so no bank shows dry where the
+  depth is a film's and no hollow is hidden under a level that is not there (measured on the
+  valley of the stills: 4.2 million vertices within 2e-6 m of the ground plus 12 mm, 115,000 of
+  them on the banks). Only the fine layer's cells, and water of the sheet deeper than the
+  relief within its cell, lie level as before; the layer keeps its shore.
+- **The film's waves**: until card `filmwater` (`docs/decisions.md`, 2026-12-28) a film is
+  drawn with deep water's waves: the layer is VisionCraft's flat water, whose surface has the
+  wind's waves whatever its depth, so a centimetre of rain over a large map looks like a sea
+  from a standing eye, with a band of specks where the waves pass under a pixel. The measure
+  is taken (`tests/rain_sheet.rs`: neighbouring pixels' spread of brightness under the
+  horizon 9.3 wet against 1.0 dry on a slope); the cure is the renderer's, in VisionCraft.
 
 ## Lakes, rivers and the sea
 

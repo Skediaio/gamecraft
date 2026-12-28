@@ -43,12 +43,27 @@ the flow law), the length below the top is. On a 5 % plane with `n` 0.016 after 
 stands at 12 mm, the rain's own depth, from 448 m down; the sheet on 8 km stands at 11.90 mm
 (99 % of it) over 7 km, the sheet on 2 km within 2 % from 1.7 km down and 20 to 37 % under it
 nearer the top, and the layer on 4 m on 512 m 20 % under it from 2 mm at 100 m, the film below
-which nothing flows. The last rows before the terrain's edge alternate deep and shallow, a
-standing wave two cells long (10.0 and 7.6 mm on the layer over 512 m, 20.5 and 3.2 on the
-sheet over 2 km, 22.5 and 4.3 over 8 km): the flux over a face goes with the sum of the two
-depths, so the alternating state carries what the level one does, and the film of 2 mm holds
-it fast where the lower cell sits at it. The law is the layer's own and pinned; the ripple is
-left as it is and named (`lipripple`, `design/run-water.md`, *The lip's ripple*).
+which nothing flows. Near the terrain's edge the rows alternated deep and shallow, a standing
+wave two cells long (with the mean of both depths in the flux "every cell alike" and "two
+cells alternating" carry the same flow, and the film of 2 mm holds the alternating state fast
+where the lower cell sits at it: 41 mm beside 4 after twenty minutes, reaching 440 m inland).
+The sheet takes the giver's depth in its flux (`Grid::upstream`), the textbook mend: a deep
+cell gives more than a shallow one, the alternation dies out, and the steady depth of the
+closed form is the same. Measured over an hour: every row within 1 % of the closed form at
+its own `X`, neighbouring rows within 0.2 %. The layer of 4 m keeps the mean and its pins,
+and the ripple, damped (10.0 and 7.6 mm over 512 m): `lipripple`, in `design/run-water.md`.
+
+The sheet's film is draped: where a cell's water is less than the ground's relief within the
+cell, its surface is the real ground at every sample plus the depth there, so a bank shows
+no dry band and a hollow is not hidden under a level that is not there. The layer's cells and
+water deeper than the relief lie level as before.
+
+**The picture of a film** is not this decision's: the layer is drawn as VisionCraft's flat
+water, with the wind's waves whatever the depth, and on a map the sheet keeps wet that shows
+(a centimetre of rain looks like a sea). It goes into VisionCraft as card `filmwater`
+(AGENTS.md rule 13: a renderer feature the game needs is built there), for the same release:
+the waves' tilt goes with the depth, none under some 20 mm, and the detail goes out where a
+pixel covers more than half its wavelength.
 
 **Options set aside.** (a) A finer layer on large maps: 4 million cells, out of the question.
 (b) Giving every visit of the fine sweep to the sheet's cell it lands in: even, but each sheet

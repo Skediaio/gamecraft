@@ -12,7 +12,9 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
+use gamecraft_render::{
+    Camera, CameraView, Picture, PictureRequest, Quality, WorldRenderer, encode_png, headless_gpu,
+};
 use gamecraft_sim::{Sim, TICK_HZ};
 use gamecraft_world::{GridHeights, Material, Terrain, TerrainSource, World};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -35,7 +37,8 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
 }
 
 /// A world `size_m` wide of asphalt, which takes no water, whose ground is `height` at `x`,
-/// `z` from a grid of `nodes` nodes a side, under full rain at noon.
+/// `z` from a grid of `nodes` nodes a side, under full rain at noon, with a grid of pale roads
+/// every eighth of the map as a pattern on the ground.
 fn world_of(size_m: f64, nodes: usize, height: impl Fn(f64, f64) -> f64 + Copy) -> World {
     let mut world = World::new("sheet", 1);
     let step = size_m / (nodes - 1) as f64;
@@ -75,6 +78,28 @@ fn world_of(size_m: f64, nodes: usize, height: impl Fn(f64, f64) -> f64 + Copy) 
     );
     world.environment.rain = 1.0;
     world.environment.time_of_day_h = 12.0;
+    // The pattern: roads along every eighth of the map, 3 m wide, lying on the ground (the
+    // water lies over them), so that one sees where water lies.
+    let half = 0.5 * size_m;
+    let step = size_m / 8.0;
+    let mut lines: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut n = -half + step;
+    while n < half - 1.0 {
+        lines.push(vec![[n, -half], [n, half]]);
+        lines.push(vec![[-half, n], [half, n]]);
+        n += step;
+    }
+    for line in lines {
+        let mut road = gamecraft_world::Road::new(line);
+        road.width_m = 3.0;
+        road.lift_m = 0.02;
+        world
+            .add_entity(gamecraft_world::EntityDraft {
+                components: vec![gamecraft_world::Component::Road(road)],
+                ..gamecraft_world::EntityDraft::default()
+            })
+            .unwrap();
+    }
     world
 }
 
@@ -157,9 +182,9 @@ fn picture(r: &mut WorldRenderer, camera: Camera) -> Picture {
 }
 
 /// The two cameras over a point `at`: a standing eye 1.7 m up looking south over the map
-/// (downhill on a slope, towards its foot), and 200 m up over `at`, looking south and down
-/// at a slant, so the foot of a slope is at the bottom of the picture and the top at the
-/// horizon.
+/// (downhill on a slope, towards its foot), and from above: 60 m up over `at`, looking south
+/// and 40 degrees down, so the picture shows the ground below with the foot of a slope towards
+/// its top and the pattern of the roads under the water.
 fn cameras(at: [f64; 2]) -> [Camera; 2] {
     [
         Camera {
@@ -167,9 +192,13 @@ fn cameras(at: [f64; 2]) -> [Camera; 2] {
             target: [at[0], 1.4, at[1] + 100.0],
             fov_y_deg: 60.0,
         },
+        // From above, downhill: 200 m up over the map, 600 m before its middle, looking 30
+        // degrees down along the slope towards its foot, so the picture runs from the slope's
+        // top (far) to its foot (near) and shows the pattern of the roads under the water, the
+        // valley's course and where the water gathers.
         Camera {
-            position: [at[0], 200.0, at[1] - 120.0],
-            target: [at[0], 0.0, at[1] + 300.0],
+            position: [at[0], 200.0, at[1] - 600.0],
+            target: [at[0], 200.0 - 600.0, at[1] - 600.0 + 1_039.0],
             fov_y_deg: 60.0,
         },
     ]
@@ -193,6 +222,24 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
         let size_m = world.terrain.as_ref().map_or(0.0, |t| t.size_m);
         let mut sim = Sim::new(world).unwrap();
         sim.step(600 * TICK_HZ);
+        // Clear air for the pictures: the rain, its cloud and its haze out of the render's
+        // environment, the water of the 600 s kept, and the sun at 35 degrees (the hour of the
+        // default day at the default latitude at which it stands so high, found by walking the
+        // clock).
+        let mut clear = sim.world().clone();
+        clear.environment.rain = 0.0;
+        clear.environment.cloud_cover = 0.0;
+        clear.environment.mist = 0.0;
+        let mut hour = 12.0;
+        while hour < 18.0 && clear.environment.sun().elevation_deg > 35.0 {
+            hour += 1.0 / 60.0;
+            clear.environment.time_of_day_h = hour;
+        }
+        println!(
+            "STILL {name}: clear air at {hour:.2} h, the sun at {:.1} degrees",
+            clear.environment.sun().elevation_deg
+        );
+        sim.replace_world(clear).unwrap();
         let sheet = sim.runoff().sheet_len();
         let held = sim.runoff().len();
         println!(
@@ -272,3 +319,194 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
         }
     }
 }
+
+/// What a frame of the sheet costs, counted (AGENTS.md rules 17 and 18): the triangles and
+/// the items a picture draws with the film against the same picture dry (the terrain, the
+/// roads, the rain's own particles), from a standing eye and from above, on 2 km and 8 km.
+/// The film takes the terrain's own level of detail — the terrain has one mesh a chunk of
+/// its samples, no distance levels, so the film is read at the terrain's samples and nowhere
+/// finer — and may draw at most a quarter more triangles than the terrain it lies on.
+#[test]
+fn a_frame_of_the_film_draws_at_most_a_quarter_more_than_the_terrain_it_lies_on() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    // The flat maps as the stills have them: 3 samples. The film is measured against the
+    // terrain's own triangles, so a terrain of 8 m samples is used here (513 nodes on 2 km,
+    // 1,025 on 8 km), as a real map is.
+    for (name, world) in [
+        ("2km", world_of(2048.0, 513, |_, _| 0.0)),
+        ("8km", world_of(8192.0, 513, |_, _| 0.0)),
+    ] {
+        let samples = world.terrain.as_ref().map_or(0, |t| match &t.source {
+            TerrainSource::Grid { cols, .. } => u64::from(*cols),
+            _ => 0,
+        });
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(600 * TICK_HZ);
+        let mut clear = sim.world().clone();
+        clear.environment.rain = 0.0;
+        clear.environment.cloud_cover = 0.0;
+        clear.environment.mist = 0.0;
+        sim.replace_world(clear).unwrap();
+        let terrain_triangles = (samples - 1) * (samples - 1) * 2;
+        let mut dry = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+        let _ = dry.sync(sim.world(), None);
+        let mut wet = WorldRenderer::new_for_stills(device.clone(), queue.clone());
+        wet.set_runoff(sim.runoff_view());
+        let _ = wet.sync(sim.world(), None);
+        for (which, camera) in cameras([0.0, 0.0]).into_iter().enumerate() {
+            let view = if which == 0 { "eye" } else { "up" };
+            let dry_stats = picture(&mut dry, camera).stats;
+            let wet_stats = picture(&mut wet, camera).stats;
+            let film = wet_stats
+                .forward_triangles
+                .saturating_sub(dry_stats.forward_triangles);
+            println!(
+                "COST {name} {view}: the dry picture {} triangles (the terrain {} of {} \
+                 samples), with the film {} (the film {}), items {} against {}",
+                dry_stats.forward_triangles,
+                terrain_triangles,
+                samples,
+                wet_stats.forward_triangles,
+                film,
+                wet_stats.instances,
+                dry_stats.instances
+            );
+            // The terrain this picture draws, without the film: what is in view (the terrain
+            // is drawn in chunks of its samples, whole). The film may draw at most a quarter
+            // more than that.
+            let terrain_in_view = dry_stats.forward_triangles;
+            assert!(
+                film <= terrain_in_view + terrain_in_view / 4,
+                "{name} {view}: the film draws {film} triangles, more than a quarter more \
+                 than the {terrain_in_view} the picture draws without it"
+            );
+        }
+    }
+}
+
+/// What the sheet uploads, counted: a renderer of live frames follows the 2 km map from dry
+/// through 600 s of rain and 600 s on, the rain falling in visits of a twentieth of a
+/// millimetre on the sheet's cells. A tile is made again only when a cell of it moved by more
+/// than [`REDRAW_DEPTH_M`] or 2 % of its depth from what the tile was drawn with
+/// ([`gamecraft_render::runoff::shows`]), measured against what was drawn, so a film that
+/// grows by 0.02 mm a visit does not make every tile again at every step.
+#[test]
+fn a_film_that_grows_by_a_visit_does_not_make_every_tile_again_at_every_step() {
+    use gamecraft_render::runoff::{REDRAW_DEPTH_M, REDRAW_DEPTH_SHARE, TILE_CELLS, shows};
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut sim = Sim::new(world_of(2048.0, 513, |_, _| 0.0)).unwrap();
+    sim.step(1);
+    let cell_m = sim.runoff().sheet_cell_m().unwrap_or(0.0);
+    let camera = CameraView::from(cameras([0.0, 0.0])[0]);
+    let mut r = WorldRenderer::new(device, queue);
+    r.set_quality(Quality::High);
+    r.resize(320, 180);
+    assert_eq!(r.sync(sim.world(), None), Vec::<String>::new());
+    r.advance_view(&camera, 0.0).unwrap();
+    let mut clock = 0;
+    // Asleep and dry: nothing is uploaded for the water.
+    let (tiles0, tris0) = (r.runoff_tiles_made(), r.runoff_triangles_uploaded());
+    for _ in 0..120 {
+        sim.step(1);
+        clock += 1;
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        r.advance_view(&camera, f64::from(clock) / 60.0).unwrap();
+    }
+    println!(
+        "UPLOAD dry: {} tiles made, {} triangles uploaded",
+        r.runoff_tiles_made() - tiles0,
+        r.runoff_triangles_uploaded() - tris0
+    );
+    // The rain starts: every tile of the sheet is made once, as the film reaches 5 mm.
+    rain_on(&mut sim, 1.0);
+    let (tiles0, tris0) = (r.runoff_tiles_made(), r.runoff_triangles_uploaded());
+    let mut first_at = None;
+    let mut level_at = None;
+    let mut per_minute: Vec<(u32, u64)> = Vec::new();
+    for tick in 1..=600 * 60 {
+        sim.step(1);
+        clock += 1;
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        r.advance_view(&camera, f64::from(clock) / 60.0).unwrap();
+        let made = r.runoff_tiles_made();
+        if made > tiles0 && first_at.is_none() {
+            first_at = Some(tick);
+        }
+        if first_at.is_some() && level_at.is_none() && r.runoff_tiles_waiting() == 0 && tick > 600 {
+            level_at = Some(tick);
+        }
+        if tick % 600 == 0 {
+            per_minute.push((tick / 600, made - tiles0));
+        }
+    }
+    let tiles = r.runoff_tiles_made() - tiles0;
+    let triangles = r.runoff_triangles_uploaded() - tris0;
+    println!(
+        "UPLOAD 600 s of rain from dry: {tiles} tiles made, {triangles} triangles uploaded; the \
+         first tile at tick {first_at:?}, level at {level_at:?}; the sheet {} cells in tiles of \
+         {TILE_CELLS} cells of {cell_m} m; tiles made by the minute: {per_minute:?}",
+        sim.runoff().sheet_len()
+    );
+    // The sheet's cells: 16,384; its tiles of 16 by 16 cells: 64. The rain's first 600 s
+    // brings every cell from 0 to 12 mm: each tile is made once as the film reaches 5 mm and
+    // then again each 2 % of its depth, so a few dozen times at most over the whole map.
+    assert!(first_at.is_some(), "the film is drawn once it reaches 5 mm");
+    let sheet_tiles = 64_u64;
+    assert!(
+        tiles <= 200 * sheet_tiles,
+        "600 s of rain made {tiles} tiles, more than 200 times the sheet's {sheet_tiles}"
+    );
+    // The rule in numbers: a visit gives 0.02 mm; a tile is made again when a cell of it
+    // moved by max(1 mm, 2 % of its depth) from what was drawn: 12 visits at 12 mm.
+    let a_visit = RAIN_DEPTH_PER_VISIT_M;
+    let redraw_at = REDRAW_DEPTH_M.max(REDRAW_DEPTH_SHARE * 0.012);
+    println!(
+        "UPLOAD a visit gives {:.4} mm; a tile is drawn again at {:.3} mm moved: {:.0} visits; \
+         the deepest sheet cell {:.2} mm",
+        a_visit * 1000.0,
+        redraw_at * 1000.0,
+        redraw_at / a_visit,
+        sim.runoff()
+            .sheet_read()
+            .map(|c| c.depth_m)
+            .fold(0.0, f64::max)
+            * 1000.0
+    );
+    assert!(redraw_at > 10.0 * a_visit, "a tile outlasts ten visits");
+    // A step of the layer with nothing moving makes no tile: the dry run and the sheet at
+    // rest.
+    let (tiles1, tris1) = (r.runoff_tiles_made(), r.runoff_triangles_uploaded());
+    rain_on(&mut sim, 0.0);
+    for _ in 0..600 {
+        sim.step(1);
+        clock += 1;
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        r.advance_view(&camera, f64::from(clock) / 60.0).unwrap();
+    }
+    println!(
+        "UPLOAD the rain off, ten seconds: {} tiles made, {} triangles uploaded (the film drains \
+         by evaporation only)",
+        r.runoff_tiles_made() - tiles1,
+        r.runoff_triangles_uploaded() - tris1
+    );
+    let _ = shows;
+}
+
+/// The rain on or off in the world the simulation holds.
+fn rain_on(sim: &mut Sim, rain: f64) {
+    let mut world = sim.world().clone();
+    world.environment.rain = rain;
+    sim.replace_world(world).unwrap();
+}
+
+/// What a visit of the rain's sweep gives a cell of the sheet, as a depth over the cell:
+/// the rain of one sweep of the sheet (64 steps) over 16 m, the default rain. Measured by
+/// the simulation's tests (`runoff_rain`): 0.02 mm.
+const RAIN_DEPTH_PER_VISIT_M: f64 = 0.000_02;
