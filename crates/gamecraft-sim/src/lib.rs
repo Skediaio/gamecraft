@@ -1682,9 +1682,6 @@ pub struct Sim {
     /// What the avoidance has asked so far: the looks at another body and the point tests on
     /// them ([`avoid::AvoidWork`]; [`Sim::avoid_looks`], [`Sim::avoid_points`]).
     avoid_work: avoid::AvoidWork,
-    /// The bodies that lie each character that walks the mesh steps over, as (walker, body)
-    /// ([`avoid`]): kept from tick to tick while the walker is still at the body. No state.
-    stepped_over: BTreeSet<(EntityId, EntityId)>,
     /// The work of the last tick stepped ([`Sim::tick_work`]).
     tick_work: TickWork,
     /// The work of the physics of every tick since the start, summed tick by tick
@@ -2275,7 +2272,6 @@ impl Sim {
             held_looks: 0,
             held_solid_tests: 0,
             avoid_work: avoid::AvoidWork::default(),
-            stepped_over: BTreeSet::new(),
             tick_work: TickWork::ZERO,
             physics_work: physics::Work::ZERO,
             layers_crossed: 0,
@@ -6529,16 +6525,11 @@ impl Sim {
                 &self.characters,
                 &self.steering,
                 &self.loads,
-                &self.stepped_over,
             );
-            match &crowd {
-                Some(crowd) => {
-                    let work = crowd.work();
-                    self.avoid_work.looks = self.avoid_work.looks.saturating_add(work.looks);
-                    self.avoid_work.points = self.avoid_work.points.saturating_add(work.points);
-                    self.stepped_over = crowd.stepped_over().clone();
-                }
-                None => self.stepped_over.clear(),
+            if let Some(crowd) = &crowd {
+                let work = crowd.work();
+                self.avoid_work.looks = self.avoid_work.looks.saturating_add(work.looks);
+                self.avoid_work.points = self.avoid_work.points.saturating_add(work.points);
             }
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;

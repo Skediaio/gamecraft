@@ -160,9 +160,10 @@ pub(crate) struct Crowd {
     courses: BTreeMap<EntityId, Course>,
     /// What finding the courses asked ([`AvoidWork`]).
     work: AvoidWork,
-    /// The bodies that lie which a walker steps over, as (walker, body): the walker goes
-    /// straight on and the push keeps it out of nothing of the body ([`course_of`]); it goes
-    /// on from tick to tick while the walker is still at the body.
+    /// The bodies that lie which a walker steps over this tick, as (walker, body): decided
+    /// anew from the geometry each tick ([`course_of`]), so a simulation that starts from the
+    /// world as it stands (a joiner, a kept run played on) finds the same. The walker goes
+    /// straight on and is pushed out of nothing of the body.
     stepped_over: BTreeSet<(EntityId, EntityId)>,
 }
 
@@ -170,12 +171,6 @@ impl Crowd {
     /// What finding the courses asked, for the tick's work ([`crate::TickWork::avoid_looks`]).
     pub(crate) fn work(&self) -> AvoidWork {
         self.work
-    }
-
-    /// The bodies that lie that are stepped over, as (walker, body), for the next tick
-    /// ([`Crowd::gather`]).
-    pub(crate) fn stepped_over(&self) -> &BTreeSet<(EntityId, EntityId)> {
-        &self.stepped_over
     }
 }
 
@@ -360,9 +355,10 @@ pub struct AvoidWork {
 
 /// The course of the character at `me` when it gives way to the movers around it (the crate
 /// docs), `None` when it does not move this tick. `work` counts what was asked. A body that
-/// lies, which this one cannot clear in time and which lies still, is noted in `stepped_over`:
-/// from then on in this tick it is asked as the disc at its feet, so this one steps over it
-/// and goes on where the way round is too narrow.
+/// lies still which this one is against already, or cannot clear in time, is stepped over:
+/// noted in `stepped_over` for this tick, so nothing pushes this one out of it ([`Crowd`]),
+/// and it goes on where the way round is too narrow. Decided from the geometry alone, each
+/// tick: what a joiner finds is what the first found.
 fn course_of(
     me: &Mover,
     movers: &[Mover],
@@ -394,9 +390,6 @@ fn course_of(
             continue;
         }
         work.looks = work.looks.saturating_add(1);
-        if stepped_over.contains(&(me.id, other.id)) {
-            continue;
-        }
         let (px, pz) = (d.x - me.disc.x, d.z - me.disc.z);
         let w = [vx - other.vx, vz - other.vz];
         // The threat as a disc at its feet: where it is and how near it comes.
@@ -407,6 +400,7 @@ fn course_of(
         // A body that lies: its length, in this one's frame; the nearest point of it to this
         // one says which side it is on. Asked by its bounding disc first, and by its length
         // only where that may conflict.
+        let still = other.vx == 0.0 && other.vz == 0.0;
         let lying = d.lying.map(|l| {
             let a = [l.ax - me.disc.x, l.az - me.disc.z];
             let b = [l.bx - me.disc.x, l.bz - me.disc.z];
@@ -414,6 +408,18 @@ fn course_of(
                 0.5 * (((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt());
             (a, b, half)
         });
+        // Against it already: this one's disc is within [AGAINST_M] of touching the body's
+        // capsule (the push leaves it there where a wall squeezes them together). A body
+        // that lies still is then stepped over, whatever the look ahead says.
+        if still
+            && lying.is_some_and(|(a, b, _)| {
+                let (qx, qz) = nearest_on([0.0, 0.0], (a[0], a[1]), (b[0], b[1]));
+                (qx * qx + qz * qz).sqrt() <= d.radius + me.disc.radius + AGAINST_M
+            })
+        {
+            stepped_over.insert((me.id, other.id));
+            continue;
+        }
         let segment = lying.and_then(|(a, b, half)| {
             let middle = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
             work.points = work.points.saturating_add(1);
@@ -457,15 +463,10 @@ fn course_of(
             1.0
         };
         let need = (reach - miss) / tau;
-        // A body that lies still which this one cannot clear in time, or is against already
-        // (within [AGAINST_M] of its capsule: the push keeps them just apart), is stepped over
-        // (the crate docs): no threat from now on in this tick, and the push keeps this one
-        // out of the disc at its feet only, as it did before a body could lie.
-        let touching = segment.is_some_and(|(a, b, _)| {
-            let (qx, qz) = nearest_on([0.0, 0.0], (a[0], a[1]), (b[0], b[1]));
-            (qx * qx + qz * qz).sqrt() <= d.radius + me.disc.radius + AGAINST_M
-        });
-        if segment.is_some() && (need > speed || touching) && other.vx == 0.0 && other.vz == 0.0 {
+        // A body that lies still which this one cannot clear in time is stepped over (the
+        // crate docs): no threat from now on in this tick, and nothing pushes this one out
+        // of it, as nothing did before a body could lie.
+        if segment.is_some() && still && need > speed {
             stepped_over.insert((me.id, other.id));
             continue;
         }
@@ -531,7 +532,6 @@ impl Crowd {
         characters: &[EntityId],
         giving_way: &BTreeMap<EntityId, Option<EntityId>>,
         loads: &BTreeMap<EntityId, gamecraft_world::LoadFactors>,
-        stepped_over: &BTreeSet<(EntityId, EntityId)>,
     ) -> Option<Crowd> {
         if giving_way.is_empty() {
             return None;
@@ -586,25 +586,7 @@ impl Crowd {
         }
         let mut courses = BTreeMap::new();
         let mut work = AvoidWork::default();
-        // What was stepped over last tick goes on while the walker is still at the body.
-        let mut stepped_over: BTreeSet<(EntityId, EntityId)> = stepped_over
-            .iter()
-            .filter(|(walker, body)| {
-                let (Some(me), Some(other)) = (
-                    movers.iter().find(|m| m.id == *walker),
-                    movers.iter().find(|m| m.id == *body),
-                ) else {
-                    return false;
-                };
-                other.disc.lying.is_some_and(|l| {
-                    let (qx, qz) = nearest_on([me.disc.x, me.disc.z], (l.ax, l.az), (l.bx, l.bz));
-                    ((qx - me.disc.x) * (qx - me.disc.x) + (qz - me.disc.z) * (qz - me.disc.z))
-                        .sqrt()
-                        <= other.disc.radius + me.disc.radius + AVOID_CLEARANCE_M + AGAINST_M
-                })
-            })
-            .copied()
-            .collect();
+        let mut stepped_over = BTreeSet::new();
         for me in &movers {
             if me.avoids
                 && let Some(walk) = course_of(me, &movers, &mut work, &mut stepped_over)

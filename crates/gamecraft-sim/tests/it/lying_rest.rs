@@ -1,8 +1,8 @@
 //! A lying body is where it lies, for everything that asks (`docs/decisions.md`, 2026-12-28).
 //! A man who is down sees from his head where it lies and is seen where his chest lies, and a
 //! shot is heard from the head of a body that lies, and walkers go round the whole of a body
-//! that lies and step over it where there is no room. The default character is 1.8 m tall and
-//! 0.3 m wide.
+//! that lies and step over it where there is no room.
+//! The default character is 1.8 m tall and 0.3 m wide.
 
 #![allow(
     clippy::unwrap_used,
@@ -430,6 +430,32 @@ fn a_walker_steps_over_a_prone_body_that_blocks_a_narrow_passage() {
         "West never came home: it froze at a body it cannot pass"
     );
     assert!(ticks < 40 * 60, "home at tick {ticks}");
+}
+
+/// What a walker steps over is decided from the geometry alone, each tick, so a simulation
+/// made from the world as it stands (a joiner, a kept run played on: nothing the first kept)
+/// goes on as the first did. A walker beside a body across a narrow corridor, against the
+/// wall and within a hand of its capsule, and one half over its footprint: both were pushed
+/// back there by a push out of the whole body, and froze. A joiner finds them there and walks
+/// them on, home.
+#[test]
+fn a_joiner_finds_a_walker_at_a_body_and_walks_it_on() {
+    for at in [[0.52, 0.0, 0.7], [-0.2, 0.0, 0.66]] {
+        // The corridor 2 m wide; the body from z = 0.4 to z = -0.8 at x = 0, lying still.
+        let (mut sim, west, body, gun) = corridor_with(2.0, |w| dead_at(w, [0.0, 0.0, 0.9], 270.0));
+        let (a, b, _) = lying_line(&sim, body);
+        assert!(
+            to_segment([at[0], at[2]], a, b) < 0.65,
+            "{at:?}: not at the body"
+        );
+        // The joiner: West where the first left it, in the world and nowhere else.
+        let mut next = sim.world().clone();
+        next.entity_mut(west).unwrap().position = at;
+        sim.replace_world(next).unwrap();
+        let (home, ticks, _) = walk_home(&mut sim, west, body, gun);
+        assert!(home, "{at:?}: the walker froze at the body");
+        assert!(ticks < 40 * 60, "{at:?}: home at tick {ticks}");
+    }
 }
 
 /// What avoidance costs in a crowd of 500 with 50 lying, counted (AGENTS.md rule 18): the
