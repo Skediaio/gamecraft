@@ -80,9 +80,7 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
         .journal()
         .ok_or_else(|| failed("the simulation has no journal"))?;
     if journal.truncated {
-        return Err(failed(
-            "the journal was truncated; this run cannot be saved",
-        ));
+        return Err(failed(journal.cut_short_sentence()));
     }
     if let Some(epoch) = &journal.epoch {
         return Err(failed(format!(

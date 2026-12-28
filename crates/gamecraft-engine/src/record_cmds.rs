@@ -84,25 +84,42 @@ impl Records {
         self.values.get(name).copied()
     }
 
-    /// Offers `value` to the record `name` under `keep`: the record's value after, and
-    /// whether the offer became it.
-    pub(crate) fn set(&mut self, name: &str, value: f64, keep: Keep) -> (f64, bool) {
-        let kept = match self.values.get(name).copied() {
+    /// Whether `value` becomes the record under `keep`, given what the record was (`None`:
+    /// there was none): the decision of a write ([`Records::set_over`]).
+    fn takes(old: Option<f64>, value: f64, keep: Keep) -> bool {
+        match old {
             None => true,
             Some(now) => match keep {
                 Keep::Min => value < now,
                 Keep::Max => value > now,
                 Keep::Set => value != now,
             },
-        };
-        if kept {
-            self.values.insert(name.to_owned(), value);
-            self.revision = self.revision.saturating_add(1);
         }
-        (self.values.get(name).copied().unwrap_or(value), kept)
     }
 
-    /// Takes the record `name` away; whether there was one.
+    /// Offers `value` to the record `name` under `keep`, decided by `old`, what a script of
+    /// the run read the record was ([`crate::session::Session::record_before_write`]): the
+    /// record's value after, and whether the offer became it. The store is only written: in
+    /// a replay it may say another thing than `old`, and the write decides as the run did.
+    pub(crate) fn set_over(
+        &mut self,
+        name: &str,
+        old: Option<f64>,
+        value: f64,
+        keep: Keep,
+    ) -> (f64, bool) {
+        let kept = Self::takes(old, value, keep);
+        let now = if kept {
+            self.values.insert(name.to_owned(), value);
+            self.revision = self.revision.saturating_add(1);
+            value
+        } else {
+            old.unwrap_or(value)
+        };
+        (now, kept)
+    }
+
+    /// Takes the record `name` away; whether there was one in the store.
     pub(crate) fn remove(&mut self, name: &str) -> bool {
         let was = self.values.remove(name).is_some();
         if was {
@@ -202,7 +219,12 @@ fn set(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let keep = Keep::named(p.str("keep")?.unwrap_or("set"))
         .ok_or_else(|| bad("`keep` must be \"min\", \"max\" or \"set\""))?;
-    let (now, kept) = session.records_mut().set(&name, value, keep);
+    // A write with `keep` reads the record to decide, and the answer is read by a script
+    // too: the old value goes through the session's gate as a read, before the write, so a
+    // replay decides from what the run read and not from its own store.
+    let old = session.record_before_write(&name);
+    let (now, kept) = session.records_mut().set_over(&name, old, value, keep);
+    session.record_written(&name, Some(now));
     Ok(json!({"name": name, "value": now, "keep": keep.name(), "kept": kept}))
 }
 
@@ -263,8 +285,11 @@ fn remove_spec() -> CommandSpec {
 
 fn remove(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let name = check_name(p.str("name")?.unwrap_or_default())?.to_owned();
-    let removed = session.records_mut().remove(&name);
-    Ok(json!({"name": name, "removed": removed}))
+    // Whether there was one is a read too ([`set`]).
+    let was = session.record_before_write(&name).is_some();
+    session.records_mut().remove(&name);
+    session.record_written(&name, None);
+    Ok(json!({"name": name, "removed": was}))
 }
 
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -276,16 +301,49 @@ mod tests {
     fn a_record_keeps_by_its_rule_and_counts_its_changes() {
         let mut records = Records::default();
         assert_eq!(records.get("best_s"), None);
-        assert_eq!(records.set("best_s", 90.0, Keep::Min), (90.0, true));
-        assert_eq!(records.set("best_s", 95.0, Keep::Min), (90.0, false));
-        assert_eq!(records.set("best_s", 83.5, Keep::Min), (83.5, true));
+        // A write decides by what the run read the record was (`old`), and only writes.
+        assert_eq!(
+            records.set_over("best_s", None, 90.0, Keep::Min),
+            (90.0, true)
+        );
+        assert_eq!(
+            records.set_over("best_s", records.get("best_s"), 95.0, Keep::Min),
+            (90.0, false)
+        );
+        assert_eq!(
+            records.set_over("best_s", records.get("best_s"), 83.5, Keep::Min),
+            (83.5, true)
+        );
         assert_eq!(records.revision(), 2);
-        assert_eq!(records.set("score", 3.0, Keep::Max), (3.0, true));
-        assert_eq!(records.set("score", 3.0, Keep::Max), (3.0, false));
-        assert_eq!(records.set("score", 7.0, Keep::Max), (7.0, true));
-        assert_eq!(records.set("last_s", 90.0, Keep::Set), (90.0, true));
-        assert_eq!(records.set("last_s", 90.0, Keep::Set), (90.0, false));
-        assert_eq!(records.set("last_s", 91.0, Keep::Set), (91.0, true));
+        assert_eq!(records.set_over("score", None, 3.0, Keep::Max), (3.0, true));
+        assert_eq!(
+            records.set_over("score", records.get("score"), 3.0, Keep::Max),
+            (3.0, false)
+        );
+        assert_eq!(
+            records.set_over("score", records.get("score"), 7.0, Keep::Max),
+            (7.0, true)
+        );
+        assert_eq!(
+            records.set_over("last_s", None, 90.0, Keep::Set),
+            (90.0, true)
+        );
+        assert_eq!(
+            records.set_over("last_s", records.get("last_s"), 90.0, Keep::Set),
+            (90.0, false)
+        );
+        assert_eq!(
+            records.set_over("last_s", records.get("last_s"), 91.0, Keep::Set),
+            (91.0, true)
+        );
+        // A replay's store may say another thing than the run read: the write decides as
+        // the run did, and the answer is the run's, not the store's.
+        assert_eq!(records.get("best_s"), Some(83.5));
+        assert_eq!(
+            records.set_over("best_s", Some(80.0), 90.0, Keep::Min),
+            (80.0, false)
+        );
+        assert_eq!(records.get("best_s"), Some(83.5));
         // Six offers became a record: two best, two scores, two lasts.
         assert_eq!(records.revision(), 6);
         assert!(records.remove("score"));

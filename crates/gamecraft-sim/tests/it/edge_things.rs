@@ -716,28 +716,327 @@ fn the_floor_follows_the_ground_as_it_is_now() {
         "{at:?}: at the floor of the world, not under the pit"
     );
 
-    // A terrain taken away by a whole take-over. The simulation keeps the ground it had (the
-    // rebuild of a world without a terrain is "keep the current ground": a take-over cannot
-    // take a terrain away today, found here), so the floor keeps following that ground; what
-    // the document says and what the physics holds are the matter of another change. Said as
-    // it is: the floor is a function of the ground the simulation has.
+    // A terrain taken away by a whole take-over: the ground goes with it, so the floor is
+    // the world's own. (Until 2026-12-28 the simulation kept the ground it had: the rebuild
+    // of a world without a terrain read as "keep the current ground", found here.)
     let (mut sim, the_crate) = crate_at_the_floor(-1200.0);
     let mut next = sim.world().clone();
     next.terrain = None;
     next.entity_mut(the_crate).unwrap().position = [0.0, -999.0, 0.0];
     sim.replace_world(next).unwrap();
     let kept = sim.heights().is_some();
+    assert!(
+        !kept,
+        "a take-over to a world without a terrain takes the ground away"
+    );
     let (tick, at) = until_on_the_floor(&mut sim, the_crate, 60 * 60)
-        .expect("it falls and stops at the floor of the ground the simulation has");
+        .expect("it falls and stops at the floor of the world");
     println!(
         "the terrain taken from the document: the simulation keeps its ground {kept}; the crate \
-         stopped at tick {tick} at {at:?}"
+         stopped at tick {tick} at {at:?}; the floor of the world is {FALL_FLOOR_M}"
     );
     assert!(
-        kept,
-        "a take-over keeps the ground it had (not this card's to change)"
+        at[1] >= FALL_FLOOR_M && at[1] <= FALL_FLOOR_M + 2.0,
+        "{at:?}: the world's floor, not a bound under a ground that is gone"
     );
-    assert!(at[1] <= -2200.0 + 1.2 && at[1] > -2201.0, "{at:?}");
+}
+
+/// A take-over to a world without a terrain takes the ground away with it, both ways
+/// (`Sim::replace_world` and `Sim::replace_world_whole`): the document says none, so the
+/// simulation has none. A character, a loose thing, a vehicle and a corpse on that ground
+/// fall from the next tick and stop at the floor of the world; the ground is nowhere for a
+/// ray; the water the document laid on it, the ruts and the fields that hung on the terrain
+/// are gone. And back again: a terrain after none is ground again, as a start builds it,
+/// and what fell stands where the take-over puts it.
+#[test]
+fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
+    use gamecraft_world::{Lies, LiesOn, Runoff, RunoffCell};
+
+    fn scene() -> (Sim, [EntityId; 4]) {
+        let mut world = dumper_at_the_edge();
+        let at = world.entity(DUMPER).map_or([0.0; 3], |e| e.position);
+        let man = a_man(&mut world, "man", [at[0] - 4.0, 0.0, at[2]]);
+        let the_crate = a_crate(&mut world, "crate", [at[0] + 4.0, 0.5, at[2]], 120.0);
+        let lies = Lies {
+            fall: None,
+            on: LiesOn::Side,
+            at: [at[0], 0.3, at[2] + 4.0],
+            rotation: [
+                0.0,
+                0.0,
+                std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ],
+            size: [0.25, 1.8, 0.5],
+        };
+        let corpse = world
+            .add_entity(EntityDraft {
+                name: "corpse".into(),
+                position: [at[0], 0.0, at[2] + 4.0],
+                components: vec![
+                    Component::Character(Character {
+                        collapse: Some(Default::default()),
+                        lies: Some(lies),
+                        ..Character::falling()
+                    }),
+                    Component::Health(common::health(0.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        // A metre of water in the cell at the origin.
+        world.runoff = Some(Runoff {
+            cells: vec![RunoffCell {
+                cell: [0, 0],
+                depth_m: 1.0,
+                wetness: 0.5,
+            }],
+            ..Runoff::default()
+        });
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(60);
+        (sim, [man, the_crate, DUMPER, corpse])
+    }
+
+    /// Where each of the four is, metres.
+    fn places_of(sim: &Sim, ids: &[EntityId; 4]) -> Vec<[f64; 3]> {
+        ids.iter()
+            .map(|id| {
+                sim.world()
+                    .entity(*id)
+                    .map_or([f64::NAN; 3], |e| e.position)
+            })
+            .collect()
+    }
+
+    fn heights_of(places: &[[f64; 3]]) -> Vec<f64> {
+        places.iter().map(|at| at[1]).collect()
+    }
+
+    for whole in [false, true] {
+        let (mut sim, ids) = scene();
+        let places_before = places_of(&sim, &ids);
+        let before = heights_of(&places_before);
+        println!("on the ground, whole {whole}: {before:?}");
+        assert!(
+            before.iter().all(|y| *y > -1.0 && *y < 3.0),
+            "{before:?}: all four on the ground"
+        );
+        assert!(sim.ground().is_some());
+        assert!(
+            sim.physics()
+                .ray_against_terrain([0.0, 50.0, 0.0], [0.0, -1.0, 0.0], 200.0)
+                .is_some(),
+            "the terrain is in the physics"
+        );
+        assert!(
+            sim.runoff_depth_at(2.0, 2.0) > 0.0 || sim.runoff().depth_at(0.0, 0.0) > 0.0,
+            "the water the document laid is on the ground"
+        );
+
+        // The terrain taken away. (The site's soils name its terrain's layers, which a world
+        // without a terrain cannot have: they go with it, or the world is not valid.)
+        let mut next = sim.world().clone();
+        next.terrain = None;
+        next.soils.clear();
+        if whole {
+            sim.replace_world_whole(next).unwrap();
+        } else {
+            sim.replace_world(next).unwrap();
+        }
+        assert!(
+            sim.ground().is_none() && sim.heights().is_none(),
+            "whole {whole}: no ground, as the document says"
+        );
+        assert!(
+            sim.physics()
+                .ray_against_terrain([0.0, 50.0, 0.0], [0.0, -1.0, 0.0], 200.0)
+                .is_none(),
+            "whole {whole}: the terrain is gone from the physics"
+        );
+        assert!(
+            sim.ruts_view().is_none(),
+            "whole {whole}: no ruts on a ground that is gone"
+        );
+        assert_eq!(
+            sim.runoff_depth_at(2.0, 2.0),
+            0.0,
+            "whole {whole}: the water went with the ground"
+        );
+        // From the next tick they fall: the loose things, the vehicle and the corpse move
+        // at once; a character leaves the ground it stood on in that tick and moves from
+        // the one after, as it does walking off an edge (`motion.rs`).
+        sim.step(1);
+        let after_one = heights_of(&places_of(&sim, &ids));
+        println!("one tick after, whole {whole}: {after_one:?}");
+        for ((what, was), now) in ["the crate", "the dumper", "the corpse"]
+            .into_iter()
+            .zip(before.iter().skip(1))
+            .zip(after_one.iter().skip(1))
+        {
+            assert!(
+                *now < *was - 1e-6,
+                "whole {whole}, {what}: {now} against {was}: it falls from the next tick"
+            );
+        }
+        assert_eq!(after_one[0], before[0], "the man stands that one tick");
+        sim.step(1);
+        let man = sim
+            .world()
+            .entity(ids[0])
+            .map_or(f64::NAN, |e| e.position[1]);
+        println!("two ticks after, whole {whole}: the man at {man}");
+        assert!(
+            man < before[0] - 1e-6,
+            "whole {whole}, the man: {man} against {}: it falls from the next tick",
+            before[0]
+        );
+        // And they end at the floor of the world: the loose thing and the vehicle are said
+        // to have come to it and leave the physics, and the character is put to rest where a
+        // character falls to (`FALL_FLOOR_M`). A corpse falls too, and rests where its own
+        // rule says: what is not at rest within `SETTLING_TICKS_MAX` ticks rests where it is,
+        // a body beyond the edge of the world included (2026-12-27), so it does not reach
+        // the floor.
+        fn at_floor(sim: &Sim, id: EntityId) -> bool {
+            sim.world()
+                .entity(id)
+                .is_some_and(|e| e.position[1] <= FALL_FLOOR_M + 4.0)
+        }
+        let mut said = Vec::new();
+        let mut ticks = 0;
+        loop {
+            let done = at_floor(&sim, ids[0])
+                && [ids[1], ids[2]]
+                    .into_iter()
+                    .all(|id| sim.physics().is_dynamic(id) != Some(true))
+                && sim.fallen(ids[3]).is_some_and(|f| f.rested);
+            if done || ticks >= 60 * 60 * 5 {
+                break;
+            }
+            sim.step(1);
+            ticks += 1;
+            for event in sim.take_events() {
+                if let EventKind::CameToFloor { target, .. } = event.kind {
+                    said.push(target);
+                }
+            }
+        }
+        for (what, id) in ["the man", "the crate", "the dumper"].into_iter().zip(ids) {
+            let at = sim.world().entity(id).map_or([f64::NAN; 3], |e| e.position);
+            println!(
+                "whole {whole}, {what}: at {at:?} after {ticks} ticks, dynamic {:?}, down {}",
+                sim.physics().is_dynamic(id),
+                sim.downed(id).is_some()
+            );
+            assert!(
+                at[1] >= FALL_FLOOR_M - 4.0 && at[1] <= FALL_FLOOR_M + 4.0,
+                "whole {whole}, {what}: {at:?}: it falls to the floor of the world"
+            );
+        }
+        let corpse_at = sim
+            .world()
+            .entity(ids[3])
+            .map_or([f64::NAN; 3], |e| e.position);
+        println!(
+            "whole {whole}, the corpse: at {corpse_at:?} after {ticks} ticks, rested {:?}",
+            sim.fallen(ids[3]).map(|f| (f.stage, f.rested))
+        );
+        assert!(
+            corpse_at[1] < before[3] - 100.0,
+            "whole {whole}, the corpse: {corpse_at:?}: it falls"
+        );
+        assert!(
+            sim.fallen(ids[3]).is_some_and(|f| f.rested),
+            "whole {whole}, the corpse rests where its rule says"
+        );
+        // Said once each: the crate, the dumper and whatever part of it fell its own way; the
+        // character and the corpse never, a character's fall is not said that way.
+        let mut once = said.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(
+            once.len(),
+            said.len(),
+            "whole {whole}: every body said once: {said:?}"
+        );
+        assert!(said.contains(&ids[1]) && said.contains(&ids[2]), "{said:?}");
+        assert!(
+            !said.contains(&ids[0]) && !said.contains(&ids[3]),
+            "{said:?}"
+        );
+        assert!(
+            said.iter()
+                .all(|id| sim.world().entity(*id).is_some_and(|e| e.body().is_some())),
+            "whole {whole}: only bodies are said to have come to the floor: {said:?}"
+        );
+        assert_ne!(sim.physics().is_dynamic(ids[1]), Some(true));
+        assert_ne!(sim.physics().is_dynamic(ids[2]), Some(true));
+
+        // And back again: a terrain after none. The ground is there, as a start builds it;
+        // the man stands where the take-over puts him; the crate and the dumper lie at the
+        // floor as the document has them and are said no more; a corpse lies where its record
+        // has it over what the document says of its place (`edge_fall.rs`), let go again by
+        // the change; a crate placed on the new ground rests on it.
+        let mut next = sim.world().clone();
+        next.terrain = Some(Terrain {
+            size_m: 400.0,
+            cell_m: 2.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        next.entity_mut(ids[0]).unwrap().position = places_before[0];
+        next.entity_mut(ids[3]).unwrap().position = places_before[3];
+        let corpse_was = common::pos(&sim, ids[3]);
+        let fresh = a_crate(&mut next, "fresh", [0.0, 0.5, 0.0], 120.0);
+        let at_the_floor = [common::pos(&sim, ids[1]), common::pos(&sim, ids[2])];
+        sim.replace_world(next).unwrap();
+        assert!(sim.ground().is_some(), "whole {whole}: ground again");
+        assert!(
+            sim.physics()
+                .ray_against_terrain([0.0, 50.0, 0.0], [0.0, -1.0, 0.0], 200.0)
+                .is_some(),
+            "whole {whole}: the terrain is in the physics again"
+        );
+        for _ in 0..120 {
+            sim.step(1);
+            for event in sim.take_events() {
+                assert!(
+                    !matches!(event.kind, EventKind::CameToFloor { .. }),
+                    "whole {whole}: nothing at the floor is said to come to it again: {:?}",
+                    event.kind
+                );
+            }
+        }
+        for (what, id, was) in [
+            ("the man", ids[0], places_before[0]),
+            ("the fresh crate", fresh, [0.0; 3]),
+        ] {
+            let at = common::pos(&sim, id);
+            println!("whole {whole}, {what}, back on the ground: {at:?} (put at {was:?})");
+            assert!(
+                at[1] > -1.0 && at[1] < 3.0,
+                "whole {whole}, {what}: {at:?}: it stands on the ground again"
+            );
+        }
+        for (what, id, was) in [
+            ("the crate", ids[1], at_the_floor[0]),
+            ("the dumper", ids[2], at_the_floor[1]),
+        ] {
+            let at = common::pos(&sim, id);
+            println!("whole {whole}, {what}, still at the floor: {at:?}");
+            assert!(
+                (at[1] - was[1]).abs() < 1.0,
+                "whole {whole}, {what}: {at:?} against {was:?}"
+            );
+        }
+        let corpse_at = common::pos(&sim, ids[3]);
+        println!("whole {whole}, the corpse, still down: {corpse_at:?} (was {corpse_was:?})");
+        assert!(
+            corpse_at[1] < -400.0,
+            "whole {whole}, the corpse: {corpse_at:?}: it lies where its record has it"
+        );
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+    }
 }
 
 /// A body under −1,000 m whose x or z is beyond the coordinate limit is the problem it

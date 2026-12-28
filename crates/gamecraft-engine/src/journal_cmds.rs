@@ -43,7 +43,7 @@ fn get_spec() -> CommandSpec {
             param("limit", T::Integer, "Most entries listed, 1 to 10000.").default(json!(1000)),
         ],
         "{recording: bool, world: name, entry_count, matched, entries: [{index, tick, command, \
-         params, end_tick? (sim.step), hash}], final: {tick, hash} | null, truncated}; \
+         params, end_tick? (sim.step), hash, reads?}], final: {tick, hash} | null, truncated, cut_short}; \
          recording is false and entries empty before the first sim.start",
         json!({"from_tick": 0, "limit": 100}),
     )
@@ -74,6 +74,7 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "entries": [],
             "final": Value::Null,
             "truncated": false,
+            "cut_short": null,
             "started_from": Value::Null,
         }));
     };

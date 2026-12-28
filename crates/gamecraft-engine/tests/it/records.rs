@@ -334,3 +334,290 @@ fn a_hud_widget_and_a_menu_show_a_record() {
     let said = checked.to_string();
     assert!(said.contains("a menu's text takes plain values"), "{said}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// What a run read of a record is part of the run: a save loads with it (2026-12-28)
+
+use gamecraft_world::VarValue;
+
+/// A game whose rules read the record `best_s` where they wait for the start and once more
+/// in the middle (when `go` changes), the store saying 100. The run begins, the record
+/// becomes 90 meanwhile (by the host here, by another session in the tests below), and the
+/// middle read sees 90.
+fn reading() -> Session {
+    let mut s = common::example();
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "at_start", "when": {"event": "start"}, "do": [
+            {"command": "var.set", "params": {"name": "best",
+             "value": {"expr": "record(\"best_s\")"}}}
+        ]}),
+    );
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "midway", "when": {"event": "var", "name": "go"}, "once": false, "do": [
+            {"command": "var.set", "params": {"name": "mid",
+             "value": {"expr": "record(\"best_s\")"}}}
+        ]}),
+    );
+    s.set_records(std::collections::BTreeMap::from([(
+        "best_s".to_owned(),
+        100.0,
+    )]));
+    s
+}
+
+fn store(value: f64) -> std::collections::BTreeMap<String, f64> {
+    std::collections::BTreeMap::from([("best_s".to_owned(), value)])
+}
+
+/// The reads the journal of `save` kept: those of the start and those of each entry, in order.
+fn reads_of(save: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    if let Some(reads) = save["journal"].get("start_reads") {
+        out.push(reads.clone());
+    }
+    for entry in save["journal"]["entries"].as_array().into_iter().flatten() {
+        if let Some(reads) = entry.get("reads") {
+            out.push(reads.clone());
+        }
+    }
+    out
+}
+
+fn loaded(save: &Value, records: std::collections::BTreeMap<String, f64>) -> Session {
+    let mut again = common::example();
+    again.set_records(records);
+    again
+        .run("sim.load", &json!({"save": save}))
+        .unwrap_or_else(|e| panic!("sim.load: {e}"));
+    again
+}
+
+#[test]
+fn a_run_that_read_a_record_loads_with_what_it_read_then() {
+    let mut s = reading();
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "record.set",
+        json!({"name": "best_s", "value": 90.0}),
+    );
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 5}));
+    // What the run read: 100 at the start, 90 in the middle.
+    assert_eq!(var(&s, "best"), VarValue::Number(100.0));
+    assert_eq!(var(&s, "mid"), VarValue::Number(90.0));
+    let save = run(&mut s, "sim.save", json!({}));
+    // The save holds what its scripts read, the name and the value and nothing else: a
+    // record the run never read is not in it.
+    assert_eq!(
+        reads_of(&save),
+        vec![
+            json!([{"name": "best_s", "value": 100.0}]),
+            json!([{"name": "best_s", "value": 90.0}]),
+        ]
+    );
+    let text = serde_json::to_string(&save).unwrap();
+    assert!(!text.contains("never_read"), "{text}");
+
+    // The same store again: the load gives the scripts what they read then, and the run
+    // goes on from there to the same hashes.
+    let mut again = loaded(&save, store(90.0));
+    assert_eq!(var(&again, "best"), VarValue::Number(100.0));
+    assert_eq!(var(&again, "mid"), VarValue::Number(90.0));
+    assert_eq!(
+        serde_json::to_string(&run(&mut again, "sim.save", json!({}))).unwrap(),
+        text,
+        "a save of the loaded run is the save"
+    );
+    for _ in 0..10 {
+        let expected = run(&mut s, "sim.step", json!({"ticks": 1}))["hash"].clone();
+        let actual = run(&mut again, "sim.step", json!({"ticks": 1}))["hash"].clone();
+        assert_eq!(expected, actual);
+    }
+    // The replay of the journal, through the same path.
+    let replay = s.journal().unwrap().replay(None).unwrap();
+    assert!(replay.divergence.is_none(), "{:?}", replay.divergence);
+
+    // Another session changed the record between the save and the load: the load still
+    // gives what the run read then, and the store stays what the player has now.
+    let mut other = loaded(&save, store(50.0));
+    assert_eq!(var(&other, "best"), VarValue::Number(100.0));
+    assert_eq!(var(&other, "mid"), VarValue::Number(90.0));
+    assert_eq!(other.record_value("best_s"), Some(50.0));
+    // After the load the run reads the store as it is now, and writes to it as in any run.
+    run(&mut other, "var.set", json!({"name": "go", "value": 2}));
+    run(&mut other, "sim.step", json!({"ticks": 1}));
+    assert_eq!(var(&other, "mid"), VarValue::Number(50.0));
+    run(
+        &mut other,
+        "record.set",
+        json!({"name": "runs", "value": 7.0}),
+    );
+    assert_eq!(other.record_value("runs"), Some(7.0));
+}
+
+#[test]
+fn a_start_in_slices_keeps_what_its_scripts_read_too() {
+    let mut s = reading();
+    s.start_begin().unwrap();
+    let mut slices = 0;
+    let answer = loop {
+        slices += 1;
+        if let Some(answer) = s.start_some(&mut || slices % 2 == 0) {
+            break answer.unwrap();
+        }
+    };
+    assert_eq!(answer["tick"], json!(0));
+    assert!(slices >= 2, "{slices} slices");
+    assert_eq!(var(&s, "best"), VarValue::Number(100.0));
+    run(
+        &mut s,
+        "record.set",
+        json!({"name": "best_s", "value": 90.0}),
+    );
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    let again = loaded(&save, std::collections::BTreeMap::new());
+    assert_eq!(var(&again, "best"), VarValue::Number(100.0));
+    assert_eq!(var(&again, "mid"), VarValue::Number(90.0));
+}
+
+#[test]
+fn a_reads_of_the_host_is_not_kept_and_a_save_without_its_reads_says_what_is_missing() {
+    let mut s = reading();
+    run(
+        &mut s,
+        "record.set",
+        json!({"name": "never_read", "value": 1.0}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    // The host's own reads: by command and by a menu's condition. None is the run's.
+    run(&mut s, "record.get", json!({"name": "best_s"}));
+    run(&mut s, "record.list", json!({}));
+    let holds = s
+        .condition_holds(
+            "a menu's `opens`",
+            &gamecraft_world::Condition::Expr("record(\"best_s\") > 50".to_owned()),
+        )
+        .unwrap();
+    assert!(holds);
+    run(
+        &mut s,
+        "record.set",
+        json!({"name": "best_s", "value": 90.0}),
+    );
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    assert_eq!(
+        reads_of(&save),
+        vec![
+            json!([{"name": "best_s", "value": 100.0}]),
+            json!([{"name": "best_s", "value": 90.0}]),
+        ]
+    );
+
+    // A save written before reads were kept holds none. A run whose scripts read a record
+    // that was there cannot be given what they read then: refused, naming the record.
+    let mut old = save.clone();
+    if let Some(map) = old["journal"].as_object_mut() {
+        map.remove("start_reads");
+    }
+    for entry in old["journal"]["entries"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(map) = entry.as_object_mut() {
+            map.remove("reads");
+        }
+    }
+    assert!(reads_of(&old).is_empty());
+    let mut again = common::example();
+    again.set_records(store(90.0));
+    let err = again
+        .run("sim.load", &json!({"save": old}))
+        .unwrap_err()
+        .to_string();
+    println!("an older save: {err}");
+    assert!(err.contains("sim.load"), "{err}");
+    assert!(err.contains("`best_s`"), "{err}");
+    assert!(err.contains("no read"), "{err}");
+    assert!(
+        !again.is_playing(),
+        "a refused load leaves the session as it was"
+    );
+
+    // A window's journal, without a hash after every entry, keeps the reads the same, and
+    // loads; one written before reads were kept is refused with the divergence found at the
+    // end, and the same words about the record.
+    let mut s = reading();
+    s.set_journal_hashes(false);
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "record.set",
+        json!({"name": "best_s", "value": 90.0}),
+    );
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    let again = loaded(&save, store(90.0));
+    assert_eq!(var(&again, "best"), VarValue::Number(100.0));
+    assert_eq!(var(&again, "mid"), VarValue::Number(90.0));
+    let mut older = save;
+    if let Some(map) = older["journal"].as_object_mut() {
+        map.remove("start_reads");
+    }
+    for entry in older["journal"]["entries"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(map) = entry.as_object_mut() {
+            map.remove("reads");
+        }
+    }
+    let mut again = common::example();
+    again.set_records(store(90.0));
+    let err = again
+        .run("sim.load", &json!({"save": older}))
+        .unwrap_err()
+        .to_string();
+    println!("an older save without entry hashes: {err}");
+    assert!(err.contains("the replay ends at tick 3"), "{err}");
+    assert!(
+        err.contains("reads record `best_s`") && err.contains("no read of it"),
+        "{err}"
+    );
+
+    // A run whose scripts read a record that was not there loads as it did: the replay
+    // reads none, as the run did.
+    let mut s = common::example();
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "dash", "when": {"event": "start"}, "do": [
+            {"command": "var.set", "params": {"name": "there",
+             "value": {"expr": "has_record(\"nope\")"}}}
+        ]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    assert_eq!(var(&s, "there"), VarValue::Number(0.0));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    let mut older = save.clone();
+    if let Some(map) = older["journal"].as_object_mut() {
+        map.remove("start_reads");
+    }
+    let mut again = common::example();
+    again
+        .run("sim.load", &json!({"save": older}))
+        .unwrap_or_else(|e| panic!("an older save of a run that read no record: {e}"));
+    assert_eq!(var(&again, "there"), VarValue::Number(0.0));
+}

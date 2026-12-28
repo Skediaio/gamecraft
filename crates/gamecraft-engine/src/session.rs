@@ -10,7 +10,8 @@
 
 use crate::error::{CommandError, bad, failed};
 use crate::journal::{
-    CHECKPOINT_TICKS, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, hash_text,
+    CHECKPOINT_TICKS, How, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES,
+    MAX_JOURNAL_READS, RecordRead, hash_text,
 };
 use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
@@ -29,7 +30,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Most undo steps kept.
 pub const UNDO_LIMIT: usize = 100;
@@ -609,6 +610,9 @@ pub struct Session {
     journal_hashes: bool,
     /// The most entries one journal (one epoch) records ([`Session::set_journal_cap`]).
     journal_cap: usize,
+    /// The most reads of records one journal keeps
+    /// ([`Session::set_record_reads_cap`]).
+    record_reads_cap: usize,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
     journal_stash: Option<Option<Journal>>,
@@ -687,6 +691,12 @@ pub struct Session {
     /// The records of the player's runs beside the world: the player's own, outside the
     /// document, the hash and the journal (`record_cmds`).
     pub(crate) records: crate::record_cmds::Records,
+    /// How a script's read of a record is answered while a command runs
+    /// ([`crate::journal::RecordGate`]): kept for the journal entry of a recorded command,
+    /// answered from the run's reads in a replay, else the store's. Shared with every host
+    /// the expressions of the command are evaluated against; a copy of the session shares
+    /// it until its next command makes it its own.
+    record_gate: Arc<Mutex<crate::journal::RecordGate>>,
     /// Whether every tick is noted for [`Self::gaits`] ([`Self::keep_gaits`]).
     keeps_gaits: bool,
     /// Whether the running simulation's falls are given ([`Session::set_falls_given`]): kept
@@ -694,8 +704,14 @@ pub struct Session {
     falls_given: bool,
 }
 
-/// What a transaction remembers of the journal: its length, end and truncation.
-type JournalMark = Option<(usize, Option<JournalEnd>, bool)>;
+/// What a transaction remembers of the journal: its length, end, truncation and count of reads.
+type JournalMark = Option<(
+    usize,
+    Option<JournalEnd>,
+    bool,
+    Option<crate::journal::CutShort>,
+    usize,
+)>;
 
 impl Session {
     /// A session editing `world`, with the built-in commands registered.
@@ -740,6 +756,7 @@ impl Session {
             journal: None,
             journal_hashes: true,
             journal_cap: MAX_JOURNAL_ENTRIES,
+            record_reads_cap: MAX_JOURNAL_READS,
             journal_stash: None,
             depth: 0,
             validated: None,
@@ -761,6 +778,7 @@ impl Session {
             ui: crate::ui_cmds::Screen::default(),
             locale: crate::locale_cmds::Locale::default(),
             records: crate::record_cmds::Records::default(),
+            record_gate: Arc::default(),
             keeps_gaits: false,
             falls_given: false,
         }
@@ -1091,6 +1109,13 @@ impl Session {
         self.journal_cap
     }
 
+    /// The most reads of records one journal keeps ([`MAX_JOURNAL_READS`]): at most that,
+    /// and at least 1. A run that reaches it is cut short as past its entries; a test sets a
+    /// small one to show it.
+    pub fn set_record_reads_cap(&mut self, cap: usize) {
+        self.record_reads_cap = cap.clamp(1, MAX_JOURNAL_READS);
+    }
+
     /// Ends the journal's epoch and starts the next one where the run stands
     /// (`docs/design/journal.md`, *Epochs*): the journal ended is handed back, with its final
     /// tick and hash, for the host to write away (`journal.epoch`, `net.save`), and the
@@ -1125,8 +1150,9 @@ impl Session {
         self.journal_hashes
     }
 
-    /// Records a command that succeeded while playing, at `tick` (the tick before it ran).
-    fn record(&mut self, command: &str, params: &Value, tick: u64) {
+    /// Records a command that succeeded while playing, at `tick` (the tick before it ran),
+    /// with the records its scripts read meanwhile (`reads`, [`Self::record_gate`]).
+    fn record(&mut self, command: &str, params: &Value, tick: u64, reads: Vec<RecordRead>) {
         let Some(sim) = &self.live else {
             return;
         };
@@ -1138,19 +1164,28 @@ impl Session {
         }
         if journal.entries.len() >= self.journal_cap {
             journal.truncated = true;
+            journal.cut_short = Some(crate::journal::CutShort::Entries);
+            return;
+        }
+        if journal.record_reads().saturating_add(reads.len()) > self.record_reads_cap {
+            journal.truncated = true;
+            journal.cut_short = Some(crate::journal::CutShort::Reads);
             return;
         }
         let after = sim.tick();
         // Without per-entry hashes, one entry in CHECKPOINT_TICKS ticks carries one.
         let checkpoint = tick / CHECKPOINT_TICKS != after / CHECKPOINT_TICKS;
         let hash = (self.journal_hashes || checkpoint).then(|| hash_text(sim.state_hash()));
+        let kept = reads.len();
         journal.entries.push(JournalEntry {
             tick,
             command: command.to_string(),
             params: params.clone(),
             end_tick: (command == "sim.step").then_some(after),
             hash: hash.clone(),
+            reads,
         });
+        journal.reads_count = journal.reads_count.saturating_add(kept);
         journal.end = self
             .journal_hashes
             .then(|| hash.map(|hash| JournalEnd { tick: after, hash }))
@@ -1173,9 +1208,15 @@ impl Session {
     }
 
     fn journal_mark(&self) -> JournalMark {
-        self.journal
-            .as_ref()
-            .map(|j| (j.entries.len(), j.end.clone(), j.truncated))
+        self.journal.as_ref().map(|j| {
+            (
+                j.entries.len(),
+                j.end.clone(),
+                j.truncated,
+                j.cut_short,
+                j.reads_count,
+            )
+        })
     }
 
     /// The document being edited.
@@ -1457,6 +1498,22 @@ impl Session {
         }
         let outer = self.depth == 0;
         let tick = self.live.as_ref().map(Sim::tick);
+        if outer {
+            // A copy's gate is its own from now on, and what a script read in a command
+            // before (one that failed, one the journal does not record, steps from outside
+            // any command) is nobody's: the reads of this command start empty.
+            // A replay's gate is the replay's: the journal hands it the reads of each entry.
+            if !matches!(
+                crate::journal::lock(&self.record_gate).how,
+                How::Again { .. }
+            ) {
+                self.own_record_gate();
+                let mut gate = crate::journal::lock(&self.record_gate);
+                gate.how = How::Open;
+                gate.kept.clear();
+                gate.seen.clear();
+            }
+        }
         self.depth = self.depth.saturating_add(1);
         // The innermost command running names the change of the document it makes, for the
         // history to tell what a step took back.
@@ -1469,12 +1526,17 @@ impl Session {
         };
         self.running = outside;
         self.depth = self.depth.saturating_sub(1);
+        let reads = if outer {
+            self.take_record_reads()
+        } else {
+            Vec::new()
+        };
         if outer
             && recorded
             && outcome.is_ok()
             && let Some(tick) = tick
         {
-            self.record(command, params, tick);
+            self.record(command, params, tick, reads);
             gamecraft_sim::profile::mark("engine: the journal");
         }
         outcome.map_err(|e| e.for_command(command))
@@ -1766,13 +1828,88 @@ impl Session {
     }
 
     /// Marks the journal's end at the simulation's current tick and hash (after `sim.start`
-    /// and its triggers).
+    /// and its triggers), and keeps what the triggers and scripts that waited for the start
+    /// read of the records ([`Journal::start_reads`]).
     pub(crate) fn mark_journal_start(&mut self) {
+        let reads = self.take_record_reads();
         if let (Some(sim), Some(journal)) = (&self.live, &mut self.journal) {
+            if reads.len() > self.record_reads_cap {
+                journal.truncated = true;
+                journal.cut_short = Some(crate::journal::CutShort::Reads);
+            }
+            journal.reads_count = journal
+                .reads_count
+                .saturating_add(reads.len().saturating_sub(journal.start_reads.len()));
+            journal.start_reads = reads;
             journal.end = self.journal_hashes.then(|| JournalEnd {
                 tick: sim.tick(),
                 hash: hash_text(sim.state_hash()),
             });
+        }
+    }
+
+    /// The gate every expression evaluated against this session reads records through
+    /// ([`crate::journal::RecordGate`]).
+    pub(crate) fn record_gate(&self) -> Arc<Mutex<crate::journal::RecordGate>> {
+        Arc::clone(&self.record_gate)
+    }
+
+    /// Whether a script's read of a record from now on is kept: inside a command (a step's
+    /// or a start's triggers and scripts; a read from outside any command is the host's) of
+    /// a run whose journal can still be recorded in.
+    pub(crate) fn reads_are_kept(&self) -> bool {
+        self.depth > 0 && self.journal.as_ref().is_some_and(|j| !j.truncated)
+    }
+
+    /// The value of the record `name` as a script of the run reads it now, before the run
+    /// writes it ([`Self::record_written`]): through the gate, so it is kept when it says
+    /// something new and a replay answers from what the run read. From outside a command
+    /// (a host's `record.set`) it is the store's and nothing is kept: the write is not
+    /// journaled, so the first read after it is.
+    pub(crate) fn record_before_write(&mut self, name: &str) -> Option<f64> {
+        let value = self.records.get(name);
+        let mut gate = crate::journal::lock(&self.record_gate);
+        match gate.how {
+            How::Open => value,
+            _ => gate.read(name, self.records.values()),
+        }
+    }
+
+    /// The reads a script kept since the command began, leaving none.
+    fn take_record_reads(&mut self) -> Vec<RecordRead> {
+        let mut gate = crate::journal::lock(&self.record_gate);
+        if !matches!(gate.how, How::Again { .. }) {
+            gate.how = How::Open;
+        }
+        gate.seen.clear();
+        std::mem::take(&mut gate.kept)
+    }
+
+    /// What the run last read or wrote of the record `name` moved: `None` when it was taken
+    /// away. A read after a write of the same value says nothing new, so it is not kept
+    /// ([`crate::journal::RecordGate::written`]). Only a write inside a recorded command
+    /// (a trigger's or a script's `record.set`, which a replay makes again) counts: a
+    /// `record.set` sent from outside is not journaled, so a replay does not make it, and
+    /// the first read after it is kept whatever the write said. A replay's gate is the
+    /// replay's (the journal holds it): it is never made this session's own there, or the
+    /// reads it answers from would be lost.
+    pub(crate) fn record_written(&mut self, name: &str, now: Option<f64>) {
+        // A command's own handler runs at depth 1 ([`Self::run`]): a write of a trigger's or
+        // a script's command, which a replay makes again, is one nested deeper.
+        if self.depth < 2 || !self.reads_are_kept() {
+            return;
+        }
+        // The gate is the command's, made this session's own when the command began
+        // ([`Self::own_record_gate`]): it is never made a new one here, in the middle of a
+        // command, while the hosts of its expressions hold it and it holds the reads so far.
+        crate::journal::lock(&self.record_gate).written(name, now);
+    }
+
+    /// Makes the gate this session's alone: a copy of the session shares it until the copy's
+    /// or this one's next command, which begins with an empty gate anyway.
+    fn own_record_gate(&mut self) {
+        if Arc::strong_count(&self.record_gate) > 1 {
+            self.record_gate = Arc::default();
         }
     }
 
@@ -2949,10 +3086,14 @@ impl Session {
                 if let Some(old) = stash {
                     self.journal = old;
                 }
-                if let (Some(journal), Some((len, end, truncated))) = (&mut self.journal, mark) {
+                if let (Some(journal), Some((len, end, truncated, cut_short, reads_count))) =
+                    (&mut self.journal, mark)
+                {
                     journal.entries.truncate(len);
                     journal.end = end;
                     journal.truncated = truncated;
+                    journal.cut_short = cut_short;
+                    journal.reads_count = reads_count;
                 }
                 self.revision = revision;
                 self.view_revision = view_revision;

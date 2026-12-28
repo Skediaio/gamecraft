@@ -75,7 +75,8 @@ The top-level object contains `gamecraft_save`, `world`, `tick`, `time_s`, `inpu
 `hash` and `journal`. The world is the document as it stands at the saved tick. The
 journal is the versioned command history through that tick, including the initial
 world and what the packs gave the run: the ammunition catalog, the effect presets, the kinds of
-road marking and the state machines. The simulation derives its random draws from the world
+road marking and the state machines, and, since 2026-12-28, what the run's scripts read of the
+player's records (below). The simulation derives its random draws from the world
 seed and deterministic counters such as the tick, shot and projectile IDs.
 Object keys have a stable order.
 
@@ -165,6 +166,23 @@ per cell, only where it is not the mud's, so every document of before reads as i
 ## Records
 
 The records of the player's runs beside the world (`design/records.md`: a best time, a score)
-are not saves and not in a save: a host keeps them in their own file beside the saves of the
-world (`records.json` in the folder of the world, below) and hands them back when the world is
-opened again. A save loaded again starts with the records the player has now.
+are not saves: a host keeps the store of them in its own file beside the saves of the world
+(`records.json` in the folder of the world, above) and hands it back when the world is opened
+again. A load does not change that store, and the ticks after a load read it as it is then.
+
+**What a run read of a record is part of the run** (2026-12-28). A save holds, in its
+journal, what its triggers and scripts read of the records that said something new, with the
+entry it was made in: the record's name, the value read (`null` when there was none) and where
+in the entry a change applies (`after`), and nothing else (a record the run never read is not
+in the save, nor anything a record does not hold). A rule that reads the same record every tick
+keeps one read, so a save of half an hour's play is 10 KB and not 21 MB. The load replays the
+journal as ever and gives the scripts what they read then, not what the store says now: a run
+whose script read a record at the start and again in the middle, after the record changed,
+loads with the two values it read; and so does one whose record another session changed
+between the save and the load. Before, such a run could not be loaded: the replay read no
+record at all, and the state hash diverged at the first entry that read one.
+
+A save written before 2026-12-28 holds no reads. It loads as far as it did: its scripts read
+no record, or none that was there. When they read one that was there, `sim.load` refuses it
+with the sentence of the divergence and, at its end, which record the replay read where the
+save holds no read of it.

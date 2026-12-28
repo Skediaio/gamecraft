@@ -16386,3 +16386,69 @@ Why: rule 17 (the pictures were looked at: `fp-prone-*.png` before and after), r
 measure is the test: `prone_forearm.rs`, 33 moments, red before, green after), rule 8 (the
 numbers are constants with names), rule 4 (`view.render` says `lying {weapon_towards_eye_m,
 shoulder_sag_deg}`). The state hash and the simulation do not move.
+
+### 2026-12-28: What a run read of a record is part of the run; a save gives it back
+
+- **Chosen.** A read a trigger or a script makes of the player's records (`record`,
+  `has_record`) is kept in the journal with the entry it was made in (`reads`, and
+  `start_reads` for those that waited for the start) **only when it says something new**: the
+  first of a record, and each later one whose value differs from what the run last read or
+  wrote of it. The name and the value are kept, `null` when there was none, and `after`, how
+  many reads of the record came before it in the entry, so the change applies at the right
+  read also when a host changed the record in the middle of an entry. A replay, and so a
+  load, answers the scripts from those reads and never from the store. The replay and the
+  load go through the one path they always did (`Journal::replay_entries`), which hands each
+  entry its reads. A rule reading the same record every tick for half an hour keeps one read:
+  measured with four such rules, before the rule 108,000 reads and a save of 21 MB, after it
+  one read and 10 KB.
+- **A write of the run needs no read kept**: a trigger's or a script's `record.set` is made
+  again by the replay and moves what the run last read of it. A `record.set` from outside is
+  not journaled, so the first read after it is kept.
+- **A write with `keep` is a read as well** (review 2): `record.set` with `min` or `max` reads
+  the record to decide, and its answer is read by a script. The old value goes through the gate
+  as a read before the store is written, and `now` and `kept` follow from it in the run and in
+  the replay alike; `record.remove` the same for whether there was one. Before, a replay with
+  another store decided from its own store: `set 90 min` over an empty store gave 90 where the
+  run had kept 80, and the run went another way, silently.
+- **The gate is never made a new one in the middle of a command** (review 2): a write used to
+  make the session's gate its own, which threw away the reads kept so far in that command
+  whenever a host held the gate. A command begins with its own gate; the write needs none.
+- **The count of kept reads runs with the journal** (review 2): it was walked over every entry
+  at every recorded command, 681 µs at the 200,000th against 65 µs at the 1,000th; now 39
+  against 37. A file from outside with more than `MAX_JOURNAL_READS` reads is refused with a
+  sentence.
+- **A cap**, `MAX_JOURNAL_READS` (100,000): what reaches it is a record changed from outside
+  the run again and again. Past it the journal is cut short as past its entries, `cut_short`
+  says why, and the run cannot be saved.
+- **Not chosen.** Keeping the whole store at the start of a run, or a copy of it per entry:
+  it holds records the run never read, which is the player's and nobody else's, and a record
+  changed from outside the run between two reads would still come out wrong.
+- **What the run writes** goes to the store as in any run, after a load too; the reads of the
+  ticks after a load are of the store as it is then. A HUD widget and a menu's words read the
+  store, not the journal: they are the player's, not the world's.
+- **An older save** (written before 2026-12-28) holds no reads. It loads as far as it did:
+  its scripts read no record, or none that was there. When they read one that was, the load
+  is refused, and the sentence names the record and says the save holds no read of it. The
+  format stays version 1: the fields are written only when there is something in them.
+Why: rule 3 (a replay that ends on another hash is a bug: the replay read another store than
+the run, or none), rule 2 (what a run read cannot be derived from the document), rule 12 (the
+refusal is a sentence), and the privacy of the player's records: a save holds what the run
+read and nothing more.
+
+### 2026-12-28: A take-over to a world without a terrain takes the ground away
+
+- **Chosen.** `Sim::replace_world` and `Sim::replace_world_whole` to a world without a
+  terrain take the ground with it: the height fields, the ruts the wheels pressed into that
+  ground and the soil they packed; the water that lay on it is read again all over and
+  spilled, as there is no ground to stand on. A character, a loose thing, a vehicle and a
+  corpse on that ground fall from the next tick, each as it does off the edge of the world,
+  and a terrain after none is ground again, built as a start builds it.
+- **Found** by the floor tests of 2026-12-27 (`edge_things.rs`), which said it as it was: the
+  rebuild of a world without a terrain read as "keep the current ground", so the simulation
+  walked on a ground the document did not have, and the floor followed it.
+- **Said no more:** a vehicle or a jointed thing lying at the floor of the world is out of the
+  physics on purpose, and a take-over no longer says its vehicle or its joint was not made.
+  It is made at the take-over after a command moves it.
+
+Why: rule 2 (the document is the source of truth: a ground the document does not have is not
+simulated), rule 12 (a sentence, never a fault of the world that is none).

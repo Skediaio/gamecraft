@@ -8,8 +8,9 @@ back.
 A record is not a variable. A variable (`design/scenarios.md`) is part of the world while it
 plays: it is in the state hash, so a second run that starts with last run's best time in a
 variable is another world, and ends on another hash. A record is **the player's, beside the
-world**: it is in no document, in no state hash and in no journal. The same playthrough run
-twice ends on the same hash whatever was recorded meanwhile, and a save does not carry it.
+world**: the store of them is in no document and in no state hash. The same playthrough run
+twice, reading the same, ends on the same hash whatever was offered meanwhile. What a run's
+scripts *read* of a record is part of the run, and is in its journal (*A save*, below).
 
 ## The rule
 
@@ -35,8 +36,61 @@ value yet is absent: `record.get` reads `null`, an expression that reads it is a
 | `record.list {}` | every record, by name |
 | `record.remove {name}` | takes it away, so the next offer under any rule becomes it |
 
-They work while editing and while playing, and a trigger's step or a script can give them. They
-are play commands that are not recorded: a replay of a journal does not offer anything again.
+They work while editing and while playing, and a trigger's step or a script can give them.
+They are play commands that are not recorded: a replay of a journal does not offer anything
+again. What a script *reads* is kept (*A save*, below).
+
+## A save
+
+**What a run read of a record is part of the run** (2026-12-28). A trigger's `if`, a
+parameter given as an expression and a script read `record` and `has_record` through the
+session, and the journal keeps those reads with the entry they were made in: the record's
+name and the value read, `null` when there was none (`design/journal.md`). A replay of the
+journal, and so a load of a save (`design/save.md`), runs the same entries through the one
+path (`Journal::replay_entries`) and answers the scripts from those reads, never from the
+store: the load gives the script what it read then, not what the store says now, whether the
+record changed in the run, from outside it, or in another session between the save and the
+load.
+
+- **A read is kept only when it says something new**: the first of a record in the run, and
+  each later one whose value differs from what the run last read or wrote of it. A rule that
+  reads the same record every tick for half an hour keeps one read (before this rule, four
+  such rules kept 108,000 reads and a save of 21 MB; now one of 10 KB). A kept read says at
+  which read of its entry it applies (`after`: how many reads of the record came before it
+  there), so a record a host changed from outside in the middle of an entry replays right.
+- Only the reads a script made are kept, name and value, and nothing else: a record the run
+  never read is in no journal and in no save, and neither is anything a record does not hold
+  (a record is a number with a name).
+- **A write with `keep` is a read as well.** `record.set` with `min` or `max` reads the record
+  to decide whether the offer becomes it, and what it answers (`value`, `kept`) is read by a
+  script too; `record.remove` answers whether there was one. Inside a run the old value goes
+  through the gate as a read before the write, and `now` and `kept` follow from that old value,
+  in the run and in the replay alike: the store is only written. A load into an empty store, or
+  one that says 70 or 95, ends on the run's hash. A rule's write (`set`) keeps no read of what it
+  wrote: the reads after it say nothing new. A `record.set` sent from outside is not journaled,
+  so the first read after it is kept, whatever the write said. A script reads through the store
+  as it was when the script began (its commands run after it), so within one script a read after
+  its own write still sees the old value, in the run and in the replay.
+- **A cap** (`MAX_JOURNAL_READS`, 100,000 kept reads in a journal, its start's and its
+  entries' together): what reaches it is a record changed from outside the run again and
+  again. The count is kept running with the journal (`Journal::record_reads`), not walked over
+  the entries at every command: an hour of play is 216,000 entries, and a command at the
+  200,000th takes what the 1,000th does. Past it the journal is cut short as past its entries
+  (`journal.get` says `truncated: true` and `cut_short: "reads"`), the run can no longer be
+  saved, and the sentence of `sim.save` says why. A file from outside with more reads is
+  refused with a sentence, as one with too many entries is.
+- The reads of the ticks after a load are of the store as it is then, and what the run writes
+  (`record.set`, `record.remove`) goes to the store as in any run. A load does not change the
+  store.
+- A read from outside the commands of the run is the host's and is not kept: `record.get`,
+  `record.list`, a HUD widget's `record.<name>` and a menu's words read the store.
+- A save written before 2026-12-28 holds no reads. It loads as far as it did: a run whose
+  scripts read no record, or none that was there, plays as it did. When they read a record
+  that was there, the replay has nothing to give and the run goes another way, so the load
+  is refused as a diverging one, and the sentence names the record and says that the save
+  holds no read of it.
+- The journal, and so the save, stay at version 1: `reads` is written on an entry, and
+  `start_reads` on the journal, only when there is something in them.
 
 ## Reading a record
 
