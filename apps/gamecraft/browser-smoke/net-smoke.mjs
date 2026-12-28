@@ -4,9 +4,11 @@
 // (`gamecraft-cli serve --net`), serves a Trunk build and the same world file, opens the page
 // with `?world=` and `?net=` in headless Chromium on WebGPU, waits until the server gave the
 // page a seat, holds W, and fails on console errors, WebGPU validation messages, panics, the
-// page's error card, a page that is never seated, a walk that changes nothing. The server's
-// `net.state` must then know the seat and its inputs. Node 22 or later, no packages.
-// The scaffolding is that of smoke.mjs.
+// page's error card, a world that is never drawn, a page that is never seated, a walk that
+// changes nothing. The server's `net.state` must then know the seat and its inputs. Node 22 or
+// later, no packages. The scaffolding is that of smoke.mjs, and what is waited for is what the
+// page says (page-wait.mjs): it joins at its twelfth frame at the latest, under its loading
+// screen, whose frames say nothing of the world.
 //
 //   node apps/gamecraft/browser-smoke/net-smoke.mjs --dist apps/gamecraft/dist \
 //     --cli target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft \
@@ -20,6 +22,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PAGE_STATE, pageSays, sleep, waitFor, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -38,7 +41,6 @@ const WALK_MS = Number(opt('walk', 6000));
 const SOFTWARE_GPU = args.includes('--software-gpu');
 fs.mkdirSync(OUT, { recursive: true });
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...m);
 
@@ -170,35 +172,22 @@ const screenshot = async name => {
 const frames = () => evaluate('window.__gcFrames');
 // What the page says of its session (`window.__gcNet`, src/web.rs `net_state`).
 const net = () => evaluate("(() => { try { return JSON.parse(window.__gcNet); } catch { return null; } })()");
-const waitFor = async (probe, seconds) => {
-  const deadline = Date.now() + seconds * 1000;
-  let found;
-  while (Date.now() < deadline) {
-    found = await probe();
-    if (found) return found;
-    await sleep(250);
-  }
-  return found;
-};
 
 log('opening', PAGE);
 await cdp('Page.navigate', { url: PAGE });
-let state = { frames: 0, failed: false };
-try {
-  state = await waitFor(async () => {
-    const s = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })');
-    return s.failed || s.frames >= 10 ? s : null;
-  }, TIMEOUT_S);
-} catch { /* the page was not ready to answer yet */ }
-if (!state) {
-  // Neither frames nor the error card: say what the page is doing before the checks fail it.
-  const seen = await evaluate("({ ready: document.readyState, card: document.getElementById('gc-card').innerText, " +
-    "net: window.__gcNet ?? null, failed: window.__gcFailed ?? false, frames: window.__gcFrames ?? null })").catch(e => ({ error: String(e) }));
-  log('the page after the timeout:', JSON.stringify(seen).slice(0, 600));
-  state = { frames: Number(seen?.frames) || 0, failed: !!seen?.failed };
-}
-check('the page shows no error card', !state.failed,
-  state.failed ? await evaluate("document.getElementById('gc-card').innerText").catch(() => '') : '');
+// What the page says is waited for (page-wait.mjs), not ten frames: the loading screen presents
+// frames too, minutes of them where a software adapter compiles the pipelines, and the page joins
+// under it. A page that failed ends the wait at once; a wait that runs out says what the page was
+// doing.
+const waited = await waitForWorld({
+  evaluate, consoleLines, seconds: TIMEOUT_S,
+  say: async () => log('waiting for the world:', pageSays(await evaluate(PAGE_STATE).catch(e => ({ error: String(e) })), consoleLines)),
+});
+check('the page shows no error card', !waited.failed,
+  waited.failed ? await evaluate("document.getElementById('gc-card').innerText").catch(() => '') : '');
+check('the world was drawn', waited.drawn, waited.drawn
+  ? `${waited.at} frames until then, ${Math.round(waited.ms / 1000)} s`
+  : `not in ${TIMEOUT_S} s: ${waited.stage}`);
 const adapter = await evaluate("(async () => { const a = await navigator.gpu.requestAdapter(); " +
   "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');
 log('adapter:', adapter);

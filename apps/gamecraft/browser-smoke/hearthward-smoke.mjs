@@ -11,8 +11,10 @@
 // does not say is won, an interest check that differed and was not repaired, and a seat most
 // of whose inputs came after their tick. Exits 1 when a check failed, 2 when the round could
 // not be judged because the machine framed too slowly for a page to steer (below). Node 22 or
-// later, no packages.
-// The scaffolding is that of smoke.mjs and net-smoke.mjs.
+// later, no packages. The scaffolding is that of smoke.mjs and net-smoke.mjs, and what is
+// waited for is what each page says (page-wait.mjs): the line it writes when it first drew the
+// world, never a number of its frames (a page joins at its twelfth frame at the latest, under
+// its loading screen). The frames a page is asked for are counted from the world's first.
 //
 //   node apps/gamecraft/browser-smoke/hearthward-smoke.mjs --dist <an exported web bundle> \
 //     --cli target/debug/gamecraft-cli --file examples/hearthward/world.gamecraft \
@@ -29,6 +31,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PAGE_STATE, pageSays, sleep, waitFor, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -52,7 +55,6 @@ const TIMEOUT_S = Number(opt('timeout', 480));
 const SOFTWARE_GPU = args.includes('--software-gpu');
 fs.mkdirSync(OUT, { recursive: true });
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...m);
 
@@ -263,16 +265,6 @@ const frameRate = async (page, seconds = 10) => {
   const recent = times.filter(t => t >= since);
   return { per_s: recent.length / Math.max(seconds, (times.at(-1) - recent[0]) / 1000), ms: recent.length > 1 ? (times.at(-1) - recent[0]) / (recent.length - 1) : null, frames: times.length };
 };
-const waitFor = async (probe, seconds) => {
-  const deadline = Date.now() + seconds * 1000;
-  let found;
-  while (Date.now() < deadline) {
-    found = await probe();
-    if (found) return found;
-    await sleep(250);
-  }
-  return found;
-};
 const evaluateOn = (page, expression) => page.cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }).then(r => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
   return r.result.value;
@@ -305,25 +297,19 @@ for (const [i, keeper] of ['first-keeper', 'second-keeper'].entries()) {
 }
 await Promise.all(opened);
 
-let ready;
-try {
-  ready = await waitFor(async () => {
-    const s = await Promise.all(pages.map(page => evaluateOn(page, '({ frames: window.__gcFrames, failed: !!window.__gcFailed })')));
-    return s.every(x => x.failed || x.frames >= 10) ? s : null;
-  }, TIMEOUT_S);
-} catch { /* a page was not ready to answer yet */ }
-if (!ready) {
-  for (const [i, page] of pages.entries()) {
-    const seen = await evaluateOn(page, "({ ready: document.readyState, card: document.getElementById('gc-card').innerText, " +
-      "net: window.__gcNet ?? null, failed: window.__gcFailed ?? false, frames: window.__gcFrames ?? null })").catch(e => ({ error: String(e) }));
-    log(`page ${i + 1} after the timeout:`, JSON.stringify(seen).slice(0, 600));
-  }
-  ready = [];
-}
+// What each page says is waited for (page-wait.mjs), not ten frames of its loading screen: a
+// page that failed ends its wait at once, and a wait that runs out says what the page was doing.
+const worlds = await Promise.all(pages.map((page, i) => waitForWorld({
+  evaluate: expression => evaluateOn(page, expression), consoleLines: consoles[i], seconds: TIMEOUT_S,
+  say: async () => log(`page ${i + 1} waits for the world:`, pageSays(await evaluateOn(page, PAGE_STATE).catch(e => ({ error: String(e) })), consoles[i])),
+})));
 for (const [i, page] of pages.entries()) {
-  const failed = await evaluateOn(page, '!!window.__gcFailed').catch(() => true);
-  check(`page ${i + 1} shows no error card`, !failed,
-    failed ? await evaluateOn(page, "document.getElementById('gc-card').innerText").catch(() => '') : '');
+  const world = worlds[i];
+  check(`page ${i + 1} shows no error card`, !world.failed,
+    world.failed ? await evaluateOn(page, "document.getElementById('gc-card').innerText").catch(() => '') : '');
+  check(`page ${i + 1} drew its world`, world.drawn, world.drawn
+    ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
+    : `not in ${TIMEOUT_S} s: ${world.stage}`);
   const adapter = await evaluateOn(page, "(async () => { const a = await navigator.gpu.requestAdapter(); " +
     "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');
   log(`page ${i + 1} adapter:`, adapter);
@@ -431,7 +417,9 @@ await screenshot(pages[0], 'hearthward-pages-1-end.png');
 await screenshot(pages[1], 'hearthward-pages-2-end.png');
 for (const [i, page] of pages.entries()) {
   const rate = await frameRate(page, 20);
-  check(`page ${i + 1} kept drawing`, (await frames(page)) >= 20, `${await frames(page)} frames, ${rate ? `${rate.per_s.toFixed(2)} a second over the last 20 s (${rate.ms?.toFixed(0)} ms a frame)` : 'no rate'}`);
+  // From the world's first frame, not the page's: the loading screen's frames are not the game's.
+  const drew = (await frames(page)) - (worlds[i].at ?? (await frames(page)));
+  check(`page ${i + 1} kept drawing`, worlds[i].drawn && drew >= 20, `${drew} frames of the world, ${rate ? `${rate.per_s.toFixed(2)} a second over the last 20 s (${rate.ms?.toFixed(0)} ms a frame)` : 'no rate'}`);
 }
 
 // The server's view of the round: each seat's interest checks agreed (a page answers a
