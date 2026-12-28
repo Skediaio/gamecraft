@@ -8373,6 +8373,8 @@ impl Sim {
                     Some(world.rebuild_ground(&self.world, &before).map_err(to_sim)?)
                 }
                 (Some(_), _) => Some(world.build_ground().map_err(to_sim)?),
+                // A world without a terrain: rebuilt, to no ground. What hung on the ground
+                // goes with it (below, where the fields are taken over).
                 (None, _) => Some(None),
             }
         };
@@ -8846,6 +8848,9 @@ impl Sim {
             && self.heights.is_some()
             && !self.runoff.is_empty();
         let field_before = self.heights.clone();
+        // Rebuilt, to a ground or to none (a world without a terrain): the ground changed
+        // either way.
+        let rebuilt_ground = rebuilt.is_some();
         let rebuilt = rebuilt.flatten();
         let moved: Vec<gamecraft_world::MovedRect> = match (&rebuilt, field_before.as_deref()) {
             (Some(ground), Some(before)) if ground_only => {
@@ -8853,11 +8858,23 @@ impl Sim {
             }
             _ => Vec::new(),
         };
-        let rebuilt_ground = rebuilt.is_some();
         if let Some(ground) = rebuilt {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
             self.firm = ground.firm;
+        } else if rebuilt_ground {
+            // The terrain is gone, and the ground goes with it (2026-12-28: until then a
+            // take-over to a world without a terrain kept the ground it had, and the
+            // simulation walked on a ground the document did not have): the fields, the ruts
+            // the wheels pressed into that ground and the soil they packed. The water that
+            // lay on it is read again below, all of it, and spilled: there is no ground to
+            // stand on.
+            self.heights = None;
+            self.natural = None;
+            self.firm = None;
+            self.ruts = Ruts::empty();
+            self.ruts_view = None;
+            self.compaction.clear();
         }
         // Without those rectangles a rebuilt ground is read all over (a whole take-over, the
         // terrain or the surfaces changed, no ground before to compare, no water to read for).
@@ -10193,6 +10210,16 @@ impl Sim {
                 continue;
             };
             let other = joint.other;
+            // A joint of a thing at the floor of the world, or to one, is not made: the thing
+            // is out of the physics on purpose ([`Sim::stop_at_the_floor`]) until a command
+            // moves it, and that is no fault of the world to say. It stays one of the
+            // world's joints, and is made at the take-over after the move.
+            if self.at_the_floor.contains(&id)
+                || other.is_some_and(|o| self.at_the_floor.contains(&o))
+            {
+                kept.push(id);
+                continue;
+            }
             let again = !self.physics.has_joint(id)
                 || match touched {
                     Some(touched) => {
@@ -10304,6 +10331,12 @@ impl Sim {
                 self.unseat_riders_of(id);
                 continue;
             };
+            // A vehicle at the floor of the world has no body on purpose
+            // ([`Sim::stop_at_the_floor`]): there is nothing to make a vehicle of until a
+            // command moves it, and that is no fault of the world to say.
+            if self.at_the_floor.contains(&id) {
+                continue;
+            }
             if let Err(why) = self.physics.sync_vehicle(id, spec) {
                 // Said once for the same thing gone wrong; tried again next time.
                 self.problem(format!("entity {id}'s vehicle was not made: {why}"));
