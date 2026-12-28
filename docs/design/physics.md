@@ -413,18 +413,34 @@ the edge was at −15,777 m after a minute and at −231,752 m after ten minutes
 46 µs a tick; a dumper driven over it with a driver and a passenger at −194,686 m after ten
 minutes, two bodies awake, 217 µs a tick, its people still in their seats, never down.
 
-- **What passes the floor stops there.** In the tick a body's middle passes `FALL_FLOOR_M` it
-  is put with its lowest point on the floor, taken out of the physics and of the solids, and
+- **What passes the floor stops there.** In the tick a body's middle passes the floor it is
+  put with its lowest point on the floor, taken out of the physics and of the solids, and
   its entity lies there at rest and keeps its `body`: a body the world may move again. It
   costs nothing more (no body awake, no pose written), and `came_to_floor` says it once, with
-  the entity and where it stopped. The list of the bodies at the floor is in the state hash,
+  the entity and its place. The list of the bodies at the floor is in the state hash,
   under a mark of its own and only while any is, so a world where nothing fell off hashes as
   before. There is no clock in it: a save, an undo and a late joiner's replay end on the
   same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`).
+- **The floor is where there is no ground.** A terrain may lie anywhere down to 1,000,000 m:
+  on a flat terrain at −1,200 m a crate lies there, a body as any other, and is not said to
+  come to the floor. The floor under a world with a terrain is the lower of `FALL_FLOOR_M` and
+  its lowest point less 1,000 m (`FLOOR_UNDER_TERRAIN_M`, read once a ground): a crate pushed
+  over the edge of that terrain stops there, and one that sank under a terrain it is above in
+  x and z (it fell for ever before) stops there too. Without a terrain the floor is
+  `FALL_FLOOR_M`.
 - **A command that puts the thing back makes it move again as before**: `entity.set` of its
   place, `body.teleport`, a game master's hand. The body is built again where the world puts
   it, with the ground and the fixed colliders a world keeps while it has a dynamic body, which
-  went when the last one stopped at the floor.
+  went when the last one stopped at the floor. A whole take-over (another terrain, other
+  measured assets) that puts the entity elsewhere builds it again too; one that kept the
+  entity leaves it at the floor. A thing that is removed, or whose `body` is taken off, leaves
+  the list (and the hash) at the next take-over.
+- **Said once in a play.** A save made after the stop loads on the same hashes and says the
+  floor no more in the ticks after the load (the load replays the journal from tick 0, and that
+  replay says it once, as the play it repeats did). A kept world started again (`sim.stop
+  {keep: true}`, `sim.start`) has the thing as a body of the document at its place above the
+  floor, out of the list: it falls its box's height and is said once more. A new play says it
+  once more; the same play never.
 - **The people in a vehicle** meet what a character at that floor meets today: when the
   vehicle stops they stand where their seats left them, above the floor, and fall the rest;
   they land on it with the speed of the fall (1,000 m: 134 m/s), the landing is a `fall` of

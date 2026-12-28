@@ -542,8 +542,11 @@ fn a_whole_take_over_that_moves_a_thing_at_the_floor_makes_it_fall_again() {
     sim.replace_world(next).unwrap();
     assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
     assert_eq!(said_since(&mut sim, the_crate, 10), 0, "no second event");
-    let place = common::pos(&sim, the_crate);
-    assert!(place[1] >= FALL_FLOOR_M, "{place:?}: still at the floor");
+    assert_eq!(
+        sim.at_the_floor().collect::<Vec<_>>(),
+        vec![the_crate],
+        "still at the floor"
+    );
 }
 
 /// A thing that is gone, or whose body was taken off, while at the floor leaves the list (and
@@ -551,13 +554,19 @@ fn a_whole_take_over_that_moves_a_thing_at_the_floor_makes_it_fall_again() {
 #[test]
 fn a_thing_that_is_gone_leaves_the_floor_list() {
     let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    assert_eq!(sim.at_the_floor().collect::<Vec<_>>(), vec![the_crate]);
     let at_the_floor = sim.state_hash();
     // Its body taken off: no longer a body at the floor.
     let mut next = sim.world().clone();
     next.entity_mut(the_crate).unwrap().remove_component("body");
     sim.replace_world(next).unwrap();
     let without_body = sim.state_hash();
-    println!("hash at the floor {at_the_floor:016x}, without its body {without_body:016x}");
+    println!(
+        "hash at the floor {at_the_floor:016x}, without its body {without_body:016x}; the list \
+         now {:?}",
+        sim.at_the_floor().collect::<Vec<_>>()
+    );
+    assert_eq!(sim.at_the_floor().count(), 0, "the list forgot it");
     // The mark is gone with the list: a simulation made from this world's document (the
     // crate where it lies, without a body) and stepped as far has the same hash. It differs
     // in nothing: the same world, the same ticks.
@@ -585,6 +594,7 @@ fn a_thing_that_is_gone_leaves_the_floor_list() {
     sim.replace_world(next).unwrap();
     sim.step(10);
     assert!(sim.world().entity(the_crate).is_none());
+    assert_eq!(sim.at_the_floor().count(), 0, "the list forgot it");
     assert!(sim.problems().is_empty(), "{:?}", sim.problems());
 }
 
@@ -645,4 +655,22 @@ fn a_thing_at_the_floor_stays_there_and_is_not_said_again() {
         place[1] >= FALL_FLOOR_M && place[1] <= FALL_FLOOR_M + 2.0,
         "{place:?}"
     );
+}
+
+/// A `body.teleport` of a thing at the floor that is refused says an error and leaves it at
+/// the floor, in the list: the id leaves the list only once the body is built again (here
+/// the place is not finite, which the command refuses before it touches the floor).
+#[test]
+fn a_teleport_that_is_refused_leaves_the_thing_at_the_floor() {
+    let (mut sim, the_crate) = crate_at_the_floor(0.0);
+    let place = common::pos(&sim, the_crate);
+    let r = sim.teleport_body(the_crate, Some([f64::NAN, 0.0, 0.0]), None);
+    println!(
+        "teleport to a place that is not finite: {r:?}; the list {:?}",
+        sim.at_the_floor().collect::<Vec<_>>()
+    );
+    assert!(r.is_err(), "the command says an error");
+    assert_eq!(sim.at_the_floor().collect::<Vec<_>>(), vec![the_crate]);
+    assert_eq!(common::pos(&sim, the_crate), place);
+    assert_ne!(sim.physics().is_dynamic(the_crate), Some(true));
 }

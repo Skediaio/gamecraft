@@ -9113,7 +9113,7 @@ fn check_joint(id: EntityId, spec: &JointSpec) -> Result<(), SimError> {
 
 /// The pose of `pose` when a body may start there: every number finite, the position within
 /// the world's coordinate limit, the rotation a unit quaternion.
-fn check_pose(id: EntityId, pose: Pose) -> Result<Pose, SimError> {
+pub(crate) fn check_pose(id: EntityId, pose: Pose) -> Result<Pose, SimError> {
     let position = within(
         id,
         "position",

@@ -18,14 +18,20 @@ tick; a dumper with a driver and a passenger at −194,686 m, two awake, 217 µs
 people still in their seats at −194,684 m, never down.
 
 - **A floor under the world, as most engines have it, but nothing disappears in silence.**
-  What passes `FALL_FLOOR_M` stops there: out of the physics, an entity at rest at the floor
+  What passes the floor stops there: out of the physics, an entity at rest at the floor
   with its `body`, costing nothing, and `came_to_floor` says it once with the entity and the
   place. A command that puts it back (`entity.set`, `body.teleport`) makes it a body again,
-  with the ground and the fixed colliders the world drops while it has no dynamic body.
+  with the ground and the fixed colliders the world drops while it has no dynamic body. The
+  floor is only where there is no ground: a terrain may lie under `FALL_FLOOR_M`, and a crate
+  lies on one at −1,200 m as on any ground; under a terrain the floor is its lowest point
+  less 1,000 m, so a thing pushed over such a terrain's edge stops too (review 1, 3).
 - **In the state, no derived clock.** The list of bodies at the floor is hashed under its own
   mark, only while any is; the tick a body stopped at is nowhere, for nothing counts from it.
   A save made while a crate falls, an undo of the push done again, and a late joiner's replay
-  end on the same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`).
+  end on the same tick and hash (`gamecraft-engine`, `tests/it/edge_floor_state.rs`); a save
+  made after the stop loads on the same hashes (review 1, 4). The list holds only entities
+  that still have a body (review 1, 2), and a whole take-over builds a body again whose entity
+  it moved (review 1, 1).
 - **No wall for them**: a car may drive off the world, that is the level's business. The
   fall's walls are for the bodies of characters.
 - **The people in a vehicle** meet what a character at that floor meets today: out of their

@@ -730,6 +730,10 @@ const HASH_MARK_WETNESS: u64 = 0x8EE7_8EE7_01D5_01D5;
 /// The mark of the bodies at the floor of the world, written only while any is, so every
 /// world where nothing fell off hashes as before.
 const HASH_MARK_AT_THE_FLOOR: u64 = 0xF100_F100_5A0F_5A0F;
+/// How far under a terrain's lowest point a body that sank under the terrain (it is above it
+/// in x and z) stops: the floor of the world is 1,000 m under the sea, and a terrain may lie
+/// lower than that, so a bound of its own, well under anything a level builds.
+const FLOOR_UNDER_TERRAIN_M: f64 = 1000.0;
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -1970,6 +1974,9 @@ pub struct Sim {
     /// physics, their entities at rest at the floor, until a command moves one
     /// ([`Sim::settle_rigids`]).
     at_the_floor: BTreeSet<EntityId>,
+    /// The floor under a terrain's lowest point ([`FLOOR_UNDER_TERRAIN_M`]), read once a
+    /// ground; `None` without a terrain, and until the first ground is read.
+    floor_of_terrain: Option<f64>,
     /// The entities of the running world that have a parent, by parent: the children of
     /// each, in id order ([`hierarchy`]). Brought up to date for the entities a take-over
     /// touched, made again by a whole one.
@@ -2356,6 +2363,7 @@ impl Sim {
             physics: physics::Physics::new(),
             rigids: Derived::default(),
             at_the_floor: BTreeSet::new(),
+            floor_of_terrain: None,
             children: Derived::default(),
             carried_levels: Derived::default(),
             carries: BTreeMap::new(),
@@ -8834,6 +8842,10 @@ impl Sim {
         };
         let rebuilt_ground = rebuilt.is_some();
         if let Some(ground) = rebuilt {
+            // The floor under the terrain's lowest point, read once a ground: a terrain may
+            // lie lower than the floor of the world (`Sim::floor_under`).
+            self.floor_of_terrain =
+                Some(f64::from(ground.field.height_range().0) - FLOOR_UNDER_TERRAIN_M);
             self.heights = Some(ground.field);
             self.natural = ground.natural;
             self.firm = ground.firm;
@@ -9149,6 +9161,13 @@ impl Sim {
     /// What could not be done since the start, as sentences an agent can act on: a body
     /// that could not be built, a solid the physics has no room for, a body that left the
     /// world. Each is kept once, at most [`MAX_PROBLEMS`] of them, in order.
+    /// The bodies that passed the floor of the world and stopped there, in id order: out of
+    /// the physics, their entities at rest at the floor, until a command moves them
+    /// ([`EventKind::CameToFloor`]; `docs/design/physics.md`, *The edge of the world*).
+    pub fn at_the_floor(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.at_the_floor.iter().copied()
+    }
+
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
@@ -9242,9 +9261,17 @@ impl Sim {
         // A body at the floor of the world is not in the physics: the teleport lifts it off
         // the floor, and its body is built again where the world puts it, with the fixed
         // colliders a world keeps while it has a dynamic body.
-        if self.at_the_floor.remove(&id) {
+        if self.at_the_floor.contains(&id) {
+            // The place is checked before anything is built, so a refused teleport leaves
+            // the thing at the floor as it was.
+            physics::check_pose(id, pose)?;
             let before = self.world.clone();
             self.build_body(id);
+            if self.physics.is_dynamic(id) != Some(true) {
+                // Its body could not be built: it stays at the floor, and the command says so.
+                return Err(SimError::NoBody(id));
+            }
+            self.at_the_floor.remove(&id);
             self.ground_and_statics_again(&before, Some(std::slice::from_ref(&id)));
         }
         self.physics.teleport_still(id, pose, still)?;
@@ -9594,8 +9621,9 @@ impl Sim {
         let ids: Vec<EntityId> = self.physics.dynamic_ids().collect();
         for id in ids {
             match self.physics.pose(id) {
-                Ok(pose) if pose.position[1] <= FALL_FLOOR_M => {
-                    self.stop_at_the_floor(id, pose);
+                Ok(pose) if pose.position[1] <= self.floor_under() => {
+                    let floor = self.floor_under();
+                    self.stop_at_the_floor(id, floor, pose);
                 }
                 Ok(pose) if in_the_world(&pose) => {
                     if self.written.get(&id) != Some(&pose) {
@@ -9612,6 +9640,19 @@ impl Sim {
         }
     }
 
+    /// The floor under a body at `at`: the floor of the world where the terrain has no sample
+    /// under its middle (beyond its edge, or no terrain at all), and where it has one, a
+    /// bound under the terrain's lowest point: a terrain may lie anywhere down to 1,000,000 m,
+    /// and a crate that sank under one it is above in x and z fell for ever before. It stops
+    /// [`FLOOR_UNDER_TERRAIN_M`] under that lowest point, said as any other.
+    fn floor_under(&self) -> f64 {
+        // The range once a ground: never read per body or per tick.
+        match self.floor_of_terrain {
+            Some(floor) => FALL_FLOOR_M.min(floor),
+            None => FALL_FLOOR_M,
+        }
+    }
+
     /// What the edge of the world is for a thing ([`FALL_FLOOR_M`] docs; `docs/design/physics.md`,
     /// *The edge of the world*): a body whose middle passed the floor has no ground under it
     /// and stops there. It is put with its lowest point on the floor, taken out of the physics
@@ -9621,11 +9662,11 @@ impl Sim {
     /// with the entity and where it stopped ([`EventKind::CameToFloor`]). Who sat in it
     /// stands where they were, as when a vehicle's body goes for any reason, and meets the
     /// floor as a character does: it lands there, and the landing is a `fall` if it hurts.
-    fn stop_at_the_floor(&mut self, id: EntityId, pose: Pose) {
+    fn stop_at_the_floor(&mut self, id: EntityId, floor: f64, pose: Pose) {
         // Its underside on the floor, as a character's feet are.
         let under = self.physics.lowest_under(id).unwrap_or(0.0);
         let pose = Pose {
-            position: [pose.position[0], FALL_FLOOR_M + under, pose.position[2]],
+            position: [pose.position[0], floor + under, pose.position[2]],
             rotation: pose.rotation,
         };
         self.write_pose(id, pose);
@@ -9761,6 +9802,13 @@ impl Sim {
     /// in the same order for a change taken over as what it touched ([`touched`]) and for
     /// the whole world, so both give the same state to the bit.
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        // What no longer is an entity with a body is no body at the floor: the list and the
+        // hash forget it, and nothing builds it.
+        self.at_the_floor.retain(|id| {
+            self.world
+                .entity(*id)
+                .is_some_and(|entity| entity.body().is_some())
+        });
         self.sync_rigids(before, touched);
         self.sync_joints(before, touched);
         self.sync_fellings(touched);
@@ -9961,7 +10009,13 @@ impl Sim {
             // A body at the floor of the world stays there until a command moves its entity:
             // a change that touched it builds it again where the world puts it.
             if self.at_the_floor.contains(&id) {
-                let moved = touched.is_some_and(|touched| sorted_has(touched, id));
+                // A change that touched its entity, or a whole take-over that puts its entity
+                // elsewhere, builds it again where the world puts it; a whole take-over that
+                // kept its entity leaves it at the floor.
+                let moved = match touched {
+                    Some(touched) => sorted_has(touched, id),
+                    None => before.entity(id) != Some(entity),
+                };
                 if !moved {
                     kept.push(id);
                     continue;
