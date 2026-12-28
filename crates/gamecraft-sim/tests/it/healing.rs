@@ -15,6 +15,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::common::pos;
 use gamecraft_sim::{
     Event, EventKind, Input, InterruptReason, Sim, Stance, TICKS_PER_MINUTE, Treat, TreatKind,
     TreatPhase, Treating,
@@ -996,6 +997,76 @@ fn applying_is_interrupted_by_moving_firing_being_hit_and_losing_reach_and_the_p
     assert!(of_kind(&log, "treated").is_empty(), "{:?}", names(&log));
     assert_eq!(carried(&sim, medic), ["Dressing"]);
     assert_eq!(sim.dressings(target).count(), 0);
+}
+
+/// A body prone by will (no fall behind it) is reached along its length: a medic standing
+/// beside its back, beyond its head end, farther from its feet than it reaches, dresses its
+/// leg. Before 2026-12-28 such a body was the upright extent at its feet, and the medic was
+/// told to come within reach of a body it stood by.
+#[test]
+fn a_medic_reaches_a_body_that_is_prone_along_its_length() {
+    // The play: the target at [0, 0, -10], its thigh bleeding from a round; it lies down by
+    // will, facing north, so it lies from z = -10 to z = -11.2; the medic stands at
+    // (medic_x, 0, -12.1), past its head end. Returns what treating said and what happened.
+    let play = |medic_x: f64| {
+        let (mut w, gun, target, medic) = field(
+            vec![bleeding_thigh()],
+            blood(1000.0, 1000.0),
+            WITHIN_REACH_M,
+            &[],
+            &[("Dressing", Some(dressing()))],
+        );
+        let mut next = w.clone();
+        next.entity_mut(medic).unwrap().position = [medic_x, 0.0, -12.1];
+        w = next;
+        let mut sim = Sim::new(w).unwrap();
+        let mut log = Vec::new();
+        fire(&mut sim, gun, 0.0);
+        run(&mut sim, 601, &mut log);
+        assert_eq!(of_kind(&log, "hit").len(), 1, "{:?}", names(&log));
+        assert_eq!(sim.bleeding(target).unwrap().ml_per_min, 200.0);
+        assert!(!sim.world().entity(target).unwrap().is_down());
+        sim.set_input(
+            target,
+            Input {
+                stance: Stance::Prone,
+                stance_height: 1.0,
+                yaw_deg: 0.0,
+                ..Input::default()
+            },
+        )
+        .unwrap();
+        run(&mut sim, 240, &mut log);
+        assert!(sim.posture(target).unwrap().lying() > 0.999);
+        assert!(!sim.world().entity(target).unwrap().is_down());
+        assert_eq!(pos(&sim, target), [0.0, 0.0, -10.0], "it crept lying down");
+        log.clear();
+        let outcome = sim
+            .treat(
+                medic,
+                Treat::with_item(target, Some("leg_right"), "Dressing"),
+            )
+            .map_err(|e| e.to_string());
+        run(&mut sim, 240, &mut log);
+        (
+            outcome,
+            of_kind(&log, "treated").len(),
+            sim.dressings(target).next().map(str::to_owned),
+        )
+    };
+    // 1.84 m from its back, 2.83 m from its feet: dressed.
+    let (outcome, treated, dressings) = play(0.6);
+    outcome.unwrap_or_else(|e| panic!("the medic stands by the body: {e}"));
+    assert_eq!(treated, 1);
+    assert_eq!(dressings.as_deref(), Some("leg_right"));
+    // 2.58 m from its back too: out of reach, and it says so.
+    let (outcome, treated, dressings) = play(1.9);
+    let msg = outcome.expect_err("out of reach");
+    assert!(
+        msg.contains("m from the eye of entity") && msg.contains("come within reach"),
+        "{msg}"
+    );
+    assert_eq!((treated, dressings), (0, None));
 }
 
 #[test]

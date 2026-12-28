@@ -1378,7 +1378,11 @@ pack's, and applying any of them takes time during which the treater is busy.
    items, and takes no access time; `remove: true` with it **takes a tourniquet off**, in the
    seconds given. The two
    forms are not mixed. Self-aid needs no reach; another character is treated within the
-   treater's `reach_m` (2 m by default) of its eye to the treated body's axis. A treater
+   treater's `reach_m` (2 m by default) of its eye to the treated body's axis. Of a body that
+   lies the axis is where it lies, along its whole length, so a medic reaches it by its back
+   or its head as by its feet (since 2026-12-28, for a body down without a box of fall and
+   one prone by will; a body in its box of fall was met so before), and never farther than
+   the same body standing at its feet was. A treater
    whose input moves, jumps, vaults or fires, or that is in the air, treats nobody: the
    command is refused, and an application in progress is **interrupted**. A target at health 0
    is refused, as since the tourniquet, unless its `health` has its `incapacitation` block on:
