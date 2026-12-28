@@ -32,7 +32,7 @@ use gamecraft_math::StateHasher;
 use gamecraft_sim::{RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, Runoff};
 use gamecraft_world::{
     HeightField, Material, RAIN_M_PER_S_DEFAULT, RUNOFF_CELL_DEFAULT_M, Terrain, TerrainSource,
-    WaterArea, World,
+    WaterArea, World, limits::SHEET_CELLS_MAX,
 };
 
 /// The maps, metres to a side: 512 m holds 16,384 cells of the layer, under its cap; 2 km and
@@ -85,17 +85,20 @@ fn layer_of(world: &mut World, heights: &HeightField) -> (Runoff, Vec<WaterArea>
 struct Reading {
     /// Seconds into the rain.
     at_s: u64,
-    /// The water standing over the terrain, as a depth over its whole square, mm.
+    /// The water standing over the terrain, as a depth over its whole square, mm: the layer's
+    /// cells and the sheet's.
     mean_mm: f64,
     /// The rain that fell over the terrain by then, mm.
     fallen_mm: f64,
     /// The rain the layer refused, cubic metres, and its share of the rain that fell.
     refused_m3: f64,
     refused_share: f64,
-    /// The cells the layer holds.
+    /// The cells the layer holds, and those of the sheet that hold water or soak.
     cells: usize,
-    /// The most water one of them stands, mm.
+    sheet_cells: usize,
+    /// The most water one cell of the layer stands, and one of the sheet, mm.
     deepest_mm: f64,
+    sheet_deepest_mm: f64,
     /// The most water one visit of the rain gave by then, as a depth over a cell, mm.
     visit_mm: f64,
 }
@@ -108,6 +111,12 @@ struct Utmost {
     passes: usize,
     lookups: usize,
     visits: usize,
+    sheet_cells: usize,
+    sheet_passed: usize,
+    sheet_edges: usize,
+    sheet_fluxes: usize,
+    sheet_flowed: usize,
+    sheet_lookups: usize,
 }
 
 /// Steps the layer `steps` times and keeps the most of every count and of what a visit gave.
@@ -129,18 +138,33 @@ fn play(
         utmost.passes = utmost.passes.max(work.passes);
         utmost.lookups = utmost.lookups.max(work.lookups);
         utmost.visits = utmost.visits.max(work.visits);
+        utmost.sheet_cells = utmost.sheet_cells.max(work.sheet_cells);
+        utmost.sheet_passed = utmost.sheet_passed.max(work.sheet_passed);
+        utmost.sheet_edges = utmost.sheet_edges.max(work.sheet_edges);
+        utmost.sheet_fluxes = utmost.sheet_fluxes.max(work.sheet_fluxes);
+        utmost.sheet_flowed = utmost.sheet_flowed.max(work.sheet_flowed);
+        utmost.sheet_lookups = utmost.sheet_lookups.max(work.sheet_lookups);
     }
 }
 
 /// What the layer says now, after `at_s` seconds of rain over a map `size_m` wide, with the
-/// most a visit gave (`visit_most_m3`) so far.
+/// most a visit gave (`visit_most_m3`) so far, as a depth over the cell it was given to.
 fn read(layer: &Runoff, size_m: f64, at_s: u64, visit_most_m3: f64) -> Reading {
     let ledger = layer.ledger();
     let fallen_m3 = ledger.given_m3 + ledger.refused_m3;
     let terrain_m2 = size_m * size_m;
-    let cell_m2 = RUNOFF_CELL_DEFAULT_M * RUNOFF_CELL_DEFAULT_M;
+    // The cell a visit gives to: the layer's where the map has no sheet, the sheet's where
+    // it has one.
+    let cell_m = layer.sheet_cell_m().unwrap_or(layer.cell_m());
+    let cell_m2 = cell_m * cell_m;
     let deepest_m = layer
         .read()
+        .fold(0.0_f64, |most, read| most.max(read.depth_m));
+    // The sheet's cells that hold anything ([`Runoff::sheet_read`]): on the wide maps all the
+    // water stands there.
+    let sheet: Vec<_> = layer.sheet_read().collect();
+    let sheet_deepest_m = sheet
+        .iter()
         .fold(0.0_f64, |most, read| most.max(read.depth_m));
     Reading {
         at_s,
@@ -153,7 +177,9 @@ fn read(layer: &Runoff, size_m: f64, at_s: u64, visit_most_m3: f64) -> Reading {
             0.0
         },
         cells: layer.len(),
+        sheet_cells: sheet.len(),
         deepest_mm: deepest_m * 1000.0,
+        sheet_deepest_mm: sheet_deepest_m * 1000.0,
         visit_mm: visit_most_m3 / cell_m2 * 1000.0,
     }
 }
@@ -162,8 +188,10 @@ fn read(layer: &Runoff, size_m: f64, at_s: u64, visit_most_m3: f64) -> Reading {
 fn line(size_m: f64, reading: &Reading, utmost: &Utmost) -> String {
     format!(
         "RAIN {:>4} m {:>3} s: standing {:8.3} mm over the terrain, of {:7.3} mm fallen \
-         ({:5.1} %); refused {:12.3} m3 ({:5.1} %); {:5} cells, the deepest {:7.3} mm; a visit \
-         {:7.3} mm; the busiest step: {} cells, {} flowed, passed over {}, {} lookups, {} visits",
+         ({:5.1} %); refused {:12.3} m3 ({:5.1} %); {:5} cells, the deepest {:7.3} mm; the \
+         sheet {:5} cells, the deepest {:7.3} mm; a visit {:7.3} mm; the busiest step: {} \
+         cells, {} flowed, passed over {}, {} lookups, {} visits; the sheet {} cells, {} \
+         faces, {} fluxes, passed over {}, {} lookups",
         size_m as u64,
         reading.at_s,
         reading.mean_mm,
@@ -173,12 +201,19 @@ fn line(size_m: f64, reading: &Reading, utmost: &Utmost) -> String {
         100.0 * reading.refused_share,
         reading.cells,
         reading.deepest_mm,
+        reading.sheet_cells,
+        reading.sheet_deepest_mm,
         reading.visit_mm,
         utmost.cells,
         utmost.flowed,
         utmost.passes,
         utmost.lookups,
         utmost.visits,
+        utmost.sheet_cells,
+        utmost.sheet_edges,
+        utmost.sheet_fluxes,
+        utmost.sheet_passed,
+        utmost.sheet_lookups,
     )
 }
 
@@ -205,13 +240,16 @@ fn wrong_of(size_m: f64, reading: &Reading, reference: Option<&Reading>) -> Vec<
                 reference = reference.mean_mm
             ));
         }
-        if reading.deepest_mm > 2.0 * reference.deepest_mm {
+        // The deepest cell of either: what a player would step in.
+        let deepest = reading.deepest_mm.max(reading.sheet_deepest_mm);
+        let reference_deepest = reference.deepest_mm.max(reference.sheet_deepest_mm);
+        if deepest > 2.0 * reference_deepest {
             wrong.push(format!(
                 "the rain does not fall evenly: after {} s the deepest cell on {size_m} m \
                  stands {deepest:.3} mm, on 512 m {reference:.3} mm",
                 reading.at_s,
-                deepest = reading.deepest_mm,
-                reference = reference.deepest_mm
+                deepest = deepest,
+                reference = reference_deepest
             ));
         }
     }
@@ -269,6 +307,90 @@ fn the_same_rain_wets_maps_of_three_sizes_alike() {
             }
         }
     }
+}
+
+/// The cost of a step on 8 km under full rain, counted (AGENTS.md rule 18): before the sheet
+/// the layer was full, 32,768 cells and 130,912 faces, and the give-way pass went over some
+/// 30,000 films at every step. Now the layer holds no cell of the rain and the sheet is gone
+/// through once: its cells, its faces, its fluxes and its lookups are at most half as much
+/// again as the layer's were, and nothing is weighed for the give-way rule.
+#[test]
+fn a_step_on_8_km_under_rain_costs_at_most_half_as_much_again_as_the_full_layer_did() {
+    let (mut world, heights) = wide(8192.0);
+    let (mut layer, areas) = layer_of(&mut world, &heights);
+    // A minute of rain: the sheet holds water everywhere and flows.
+    let steps_of = |seconds: u64| (seconds as f64 / RUNOFF_STEP_DT) as u64;
+    let mut visit_most = 0.0;
+    let mut utmost = Utmost::default();
+    play(
+        &mut layer,
+        &world,
+        &heights,
+        &areas,
+        steps_of(60),
+        &mut visit_most,
+        &mut utmost,
+    );
+    let mut most = Utmost::default();
+    play(
+        &mut layer,
+        &world,
+        &heights,
+        &areas,
+        20,
+        &mut visit_most,
+        &mut most,
+    );
+    println!(
+        "COST a step on 8 km under rain: the layer {} cells, {} flowed, passed over {}, {} \
+         lookups; the sheet {} cells, {} faces, {} fluxes, {} flowed, passed over {}, {} \
+         lookups; {} visits",
+        utmost.cells,
+        utmost.flowed,
+        utmost.passes,
+        utmost.lookups,
+        utmost.sheet_cells,
+        utmost.sheet_edges,
+        utmost.sheet_fluxes,
+        utmost.sheet_flowed,
+        utmost.sheet_passed,
+        utmost.sheet_lookups,
+        utmost.visits,
+    );
+    // The full layer of before: 32,768 cells, 130,912 faces (32,768 cells, four faces each,
+    // a face between two held cells once), 32,768 flowed, 32,768 passed over a step at rest.
+    const CELLS: usize = 32_768;
+    const FACES: usize = 130_912;
+    let again = 1.5;
+    assert_eq!(utmost.cells, 0, "the layer holds no cell of the rain");
+    assert!(
+        utmost.sheet_cells as f64 <= again * CELLS as f64,
+        "sheet cells {} against {CELLS}",
+        utmost.sheet_cells
+    );
+    assert!(
+        utmost.sheet_edges as f64 <= again * FACES as f64,
+        "sheet faces {} against {FACES}",
+        utmost.sheet_edges
+    );
+    assert!(
+        utmost.sheet_passed as f64 <= again * CELLS as f64,
+        "sheet passes {} against {CELLS}",
+        utmost.sheet_passed
+    );
+    assert!(
+        utmost.sheet_flowed as f64 <= again * CELLS as f64,
+        "sheet flowed {} against {CELLS}",
+        utmost.sheet_flowed
+    );
+    assert!(
+        utmost.sheet_lookups + utmost.lookups <= 2 * RAIN_VISITS_PER_STEP,
+        "lookups {} + {}",
+        utmost.lookups,
+        utmost.sheet_lookups
+    );
+    assert_eq!(utmost.visits, RAIN_VISITS_PER_STEP);
+    assert_eq!(utmost.sheet_cells, SHEET_CELLS_MAX);
 }
 
 /// The sweep itself is right: over a sweep every cell of the terrain has the rain's depth,

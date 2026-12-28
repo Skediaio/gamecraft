@@ -18,7 +18,7 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_sim::Sim;
+use gamecraft_sim::{Sim, Work};
 use gamecraft_world::soil::{Amount, Footprint};
 use gamecraft_world::{
     Component, EntityDraft, GridHeights, Material, Terrain, TerrainLayer, TerrainSource, Water,
@@ -307,43 +307,88 @@ fn a_snapshot_put_back_goes_the_way_the_run_went() {
     assert_eq!(first, PIN_SNAPSHOT);
 }
 
-/// The count gate (AGENTS.md rule 18): a layer at its cap, 32,768 cells scattered over a
-/// world 8 km wide by full rain on ground that takes none of it. A step of it reaches its
-/// cells through its own order and asks the map of cells only where a cell is made, and
-/// reads the ground at a face only the first time it looks there.
+/// The count gate (AGENTS.md rule 18), on worlds under full rain on ground that takes none of
+/// it. On 8 km the layer holds no cell of the rain since the sheet (`docs/design/run-water.md`,
+/// *The sheet*): the rain stands on the sheet, whose 16,384 cells a step goes through once, and
+/// the step asks the layer's map of cells for the rain's visits only and the sheet's for the
+/// cells the visits gave to; the ground at the faces is known; and with no lump deep enough to
+/// be drawn beside ground the layer holds no cell of, nothing is weighed for the give-way rule.
+/// On a map the layer can hold whole (720 m: 32,400 cells of 4 m, under the cap by 368) the
+/// rain still fills it as before the sheet, and a step of the full layer asks its map for the
+/// visits only.
 #[test]
-fn a_step_of_a_full_layer_asks_the_map_and_the_ground_for_what_is_new_only() {
-    let mut world = World::new("wide", 1);
-    world.terrain = Some(Terrain {
-        size_m: 8192.0,
-        cell_m: 8.0,
-        source: TerrainSource::Flat { height_m: 0.0 },
-        material: Some("asphalt".to_owned()),
-        ..Terrain::default()
-    });
-    world.materials.insert("asphalt".to_owned(), material());
-    world.environment.rain = 1.0;
-    let mut sim = Sim::new(world).unwrap();
-    sim.step(600);
-    let held = sim.runoff().len();
-    assert_eq!(held, gamecraft_sim::Runoff::cap(), "the layer is full");
-    let (mut most_lookups, mut most_probes, mut faces) = (0, 0, 0);
-    for _ in 0..30 {
-        sim.step(1);
-        let work = sim.runoff().work();
-        most_lookups = most_lookups.max(work.lookups);
-        most_probes = most_probes.max(work.probes);
-        faces = faces.max(work.edges);
+fn a_step_under_rain_passes_over_the_sheet_once_and_asks_for_what_is_new_only() {
+    for (size_m, whole) in [(8192.0, false), (720.0, true)] {
+        let mut world = World::new("wide", 1);
+        world.terrain = Some(Terrain {
+            size_m,
+            cell_m: 8.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            material: Some("asphalt".to_owned()),
+            ..Terrain::default()
+        });
+        world.materials.insert("asphalt".to_owned(), material());
+        world.environment.rain = 1.0;
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(600);
+        let held = sim.runoff().len();
+        let sheet = sim.runoff().sheet_len();
+        if whole {
+            assert_eq!(held, 32_400, "the layer holds every cell of the map");
+            assert!(
+                held <= gamecraft_sim::Runoff::cap(),
+                "under the cap: {held}"
+            );
+            assert_eq!(sheet, 0, "a map the layer holds whole has no sheet");
+        } else {
+            assert_eq!(held, 0, "the rain stands on the sheet, not on the layer");
+            assert_eq!(sheet, 16_384, "the sheet holds every cell of the terrain");
+        }
+        let (mut most, mut most_sheet) = (Work::default(), Work::default());
+        for _ in 0..30 {
+            sim.step(1);
+            let work = sim.runoff().work();
+            most.lookups = most.lookups.max(work.lookups);
+            most.probes = most.probes.max(work.probes);
+            most.edges = most.edges.max(work.edges);
+            most.films = most.films.max(work.films);
+            most_sheet.passes = most_sheet.passes.max(work.sheet_passed);
+            most_sheet.lookups = most_sheet.lookups.max(work.sheet_lookups);
+            most_sheet.edges = most_sheet.edges.max(work.sheet_edges);
+        }
+        println!(
+            "COUNT a step under rain on {size_m} m: the layer {held} cells and {faces} faces, \
+             at most {lookups} lookups in its map, {probes} probes of the ground, {films} \
+             films weighed for the give-way rule; the sheet {sheet} cells, passed over \
+             {passed}, {sheet_faces} faces, {sheet_lookups} lookups",
+            faces = most.edges,
+            lookups = most.lookups,
+            probes = most.probes,
+            films = most.films,
+            passed = most_sheet.passes,
+            sheet_faces = most_sheet.edges,
+            sheet_lookups = most_sheet.lookups,
+        );
+        // A full layer of a map the layer holds whole takes the visits' rain on held cells,
+        // each a lookup, and reads the ground under the new ones: at most twice the visits.
+        assert!(
+            most.lookups <= 2 * gamecraft_sim::RAIN_VISITS_PER_STEP,
+            "a step asks the layer for what is new only: {}",
+            most.lookups
+        );
+        assert!(
+            most_sheet.lookups <= gamecraft_sim::RAIN_VISITS_PER_STEP,
+            "and the sheet for the cells the visits gave to: {}",
+            most_sheet.lookups
+        );
+        assert!(
+            most_sheet.passes <= gamecraft_world::limits::SHEET_CELLS_MAX,
+            "the sheet is gone through once: {}",
+            most_sheet.passes
+        );
+        assert_eq!(most.probes, 0, "the ground at the faces is known");
+        assert_eq!(most.films, 0, "nothing is weighed for the give-way rule");
     }
-    println!(
-        "COUNT a step of a full layer of {held} cells and {faces} faces: at most \
-         {most_lookups} lookups in the map of cells and {most_probes} probes of the ground"
-    );
-    assert!(
-        most_lookups <= gamecraft_sim::RAIN_VISITS_PER_STEP,
-        "a step asks the map of cells for the rain's visits only: {most_lookups}"
-    );
-    assert_eq!(most_probes, 0, "the ground at the faces is known");
 }
 
 const PIN_ASPHALT: u64 = 0xc606_190f_8316_df7e;

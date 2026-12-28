@@ -2,14 +2,17 @@
 //! (a number for the report, not asserted: a shared build server's clock is not one).
 //!
 //! The case (`docs/decisions.md`, 2026-12-27: *A layer of thin films is passed over once a
-//! step*): full rain on a flat world 8 km wide whose ground takes none of it. The rain's
-//! sweep makes the layer's 32,768 cells within seconds, all over the map, and each gives to
-//! its four neighbours; after 15 s nearly all of them hold 2 to 5 mm of water, more than the
-//! film (2 mm, below which nothing flows) and less than is drawn (5 mm). Every face between
-//! two of them carries a thimbleful at every step, for as long as the rain falls and for two
-//! minutes after it, until the films have dried. A step of that layer goes through its cells
-//! once, to write back what changed; it does not copy them out, find their neighbours or
-//! look for empty ones again when the cells are those of the step before.
+//! step*): a layer of 32,768 films of 2 to 5 mm scattered over a flat world 8 km wide whose
+//! ground takes none of it, under full rain. Until the sheet (`docs/design/run-water.md`, *The
+//! sheet*) the rain's sweep made such a layer within seconds, every cell a lump and each
+//! giving to its four neighbours; now the rain stands on the sheet and the layer is what a
+//! pour, a source or a kept run leaves. So the films are written into the document as a kept
+//! run would have them, where the sweep visited first, and the rain falls on: on every held
+//! cell, every step. Every face between two films carries a thimbleful at every step, for as
+//! long as the rain falls and for two minutes after it, until the films have dried. A step of
+//! that layer goes through its cells once, to write back what changed; it does not copy them
+//! out, find their neighbours or look for empty ones again when the cells are those of the
+//! step before.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions.
@@ -20,40 +23,17 @@
     clippy::indexing_slicing
 )]
 
+use crate::common;
 use gamecraft_sim::{RAIN_VISITS_PER_STEP, RUNOFF_STEP_TICKS, Runoff, Sim, TICK_HZ, Work};
-use gamecraft_world::{Material, Terrain, TerrainSource, World, limits::RUNOFF_FILM_M};
+use gamecraft_world::{World, limits::RUNOFF_FILM_M};
 use std::time::Instant;
 
 /// Water from this deep is drawn (`gamecraft-render`, `runoff::DRAWS_FROM_M`).
 const DRAWN_FROM_M: f64 = 0.005;
 
-/// A material of a world under the name of one of the engine's surfaces.
-fn material() -> Material {
-    Material {
-        spall: None,
-        effect: None,
-        resistance_mpa: 5.0,
-        hard: false,
-        ricochet_deg: 0.0,
-        deflect_mrad_per_m: 0.0,
-        density_kg_m3: Some(1600.0),
-        wear: None,
-    }
-}
-
 /// A flat world 8 km wide of asphalt, which takes no water, at `rain`.
 fn wide(rain: f64) -> World {
-    let mut world = World::new("wide", 1);
-    world.terrain = Some(Terrain {
-        size_m: 8192.0,
-        cell_m: 8.0,
-        source: TerrainSource::Flat { height_m: 0.0 },
-        material: Some("asphalt".to_owned()),
-        ..Terrain::default()
-    });
-    world.materials.insert("asphalt".to_owned(), material());
-    world.environment.rain = rain;
-    world
+    common::wide_asphalt(8192.0, rain)
 }
 
 /// The rain of the running world, as a game master's command sets it.
@@ -159,9 +139,15 @@ fn counts(work: &Work) -> String {
     )
 }
 
-/// A simulation of the case, 15 s into the rain: the layer full, its films spread.
+/// A simulation of the case: the layer full of the films a kept run left, 15 s into the rain.
 fn full_of_films() -> Sim {
-    let mut sim = Sim::new(wide(1.0)).unwrap();
+    let mut world = wide(1.0);
+    let kept = gamecraft_world::Runoff {
+        cells: common::kept_films(&[]),
+        ..gamecraft_world::Runoff::default()
+    };
+    world.runoff = Some(kept);
+    let mut sim = Sim::new(world).unwrap();
     sim.step(15 * TICK_HZ);
     sim
 }
