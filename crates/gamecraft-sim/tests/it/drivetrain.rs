@@ -38,6 +38,10 @@ const IDLE_RPM: f64 = 800.0;
 const LIMITER_RPM: f64 = 6500.0;
 const FINAL_DRIVE: f64 = 3.9;
 const GEAR_RATIOS: [f64; 5] = [3.5, 2.0, 1.4, 1.0, 0.8];
+/// The drag of the car of the gears test: 0.1, the largest of the steps tried (0.3, 0.2, 0.1)
+/// that takes the fifth gear on the ground in its forty seconds; 0.2 stalled in the fourth at
+/// 45 m/s, as the 0.5 of every other car does.
+const DRAG_ON_THE_GROUND: f64 = 0.1;
 /// The default engine's peak power, watt: 105 N·m at 6000 rpm.
 const PEAK_POWER_W: f64 = 105.0 * 6000.0 * RAD_S_PER_RPM;
 
@@ -266,9 +270,13 @@ fn a_parked_car_with_an_engine_holds_still_exactly_like_one_without() {
 
 #[test]
 fn the_car_accelerates_through_its_gears_and_the_engine_follows_the_wheels() {
+    // On a world of 1,024 m this car drove off the edge at tick 1,300 at full throttle and
+    // fell while the test went on: its fourth shift was the engine running up over wheels that
+    // hung in the air, not a gear change on the road. So: 4,096 m at the same cell, the car
+    // still on the terrain at the end, and a drag that takes the fifth gear on the ground.
     let (mut sim, car) = sim_at(
-        flat(1024.0, 8.0),
-        powered(0.5),
+        flat(4096.0, 8.0),
+        powered(DRAG_ON_THE_GROUND),
         [0.0, REST_M + RADIUS_M, 0.0],
     );
     drive(
@@ -367,6 +375,13 @@ fn the_car_accelerates_through_its_gears_and_the_engine_follows_the_wheels() {
     assert!(
         top_speed > 25.0,
         "{top_speed} m/s: fifth gear pulls past 90 km/h"
+    );
+    // Still on the terrain at the end: the car is a vehicle, not a thing at the floor of the
+    // world (`edge_things.rs`).
+    let at = common::pos(&sim, car);
+    assert!(
+        at[1] > -1.0 && at[2].abs() < 2048.0,
+        "{at:?}: on the terrain, within its edge"
     );
 }
 
