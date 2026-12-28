@@ -201,10 +201,10 @@ server's session, a client's and a peer's.
 
 | Command | In a session of peers |
 |---|---|
-| `net.open {peers? = 2, input_delay_ticks? = 2, entities?, pace? = 2}` | Opens the session: this host is peer 0 and plays `entities` (default: the seat's character). The world plays already (`sim.start`), at tick 0, by the clock; a host in a session already refuses it (`net.leave` first). A step waits, refused and naming the peer, until every peer is told joined (`net.peer.joined`). `pace` is the session's pace (*As built: the session's pace and the empty record*). The answer is the peer's first `net.state`. |
-| `net.join {url?, seat?, peers?, input_delay_ticks?, entities?, pace? = 2}` | With `url`, the server's session as ever. Without, with `seat` 1 or more: joins the session of peers at that seat, playing `entities` (default: the seat's character), with the same `peers` and delay as the one who opened it, and the pace (`pace`). The handshake that tells a peer session from a server's *(planned)* with the sockets. |
-| `net.peer.joined {seat, entities?}` | The host's transport heard the peer at `seat` join: it plays `entities` or the seat's character. Refused for a seat that would play a character another seat plays. |
-| `net.peer.left {seat}` | The host's transport heard the peer leave: its characters keep their records, nothing waits for it, its seat is not given again. |
+| `net.open {peers? = 2, input_delay_ticks? = 2, entities?, pace? = 2, token?}` | Opens the session: this host is peer 0 and plays `entities` (default: the seat's character); `token` is the token of seat 0's welcome when this host comes back on it. The world plays already (`sim.start`), at tick 0, by the clock; a host in a session already refuses it (`net.leave` first). A step waits, refused and naming the peer, until every peer is told joined (`net.peer.joined`). `pace` is the session's pace (*As built: the session's pace and the empty record*). The answer is the peer's first `net.state`. |
+| `net.join {url?, seat?, peers?, input_delay_ticks?, entities?, pace? = 2, token?}` | With `url`, the server's session as ever. Without, with `seat` 1 or more: joins the session of peers at that seat, playing `entities` (default: the seat's character), with the same `peers` and delay as the one who opened it, and the pace (`pace`). `token` is the token of the seat's welcome: on the seat this peer left it comes back (*As built: a seat that is given again*). With neither `url` nor `seat`, back on the seat the host held last (the window's). The handshake that tells a peer session from a server's *(planned)* with the sockets. |
+| `net.peer.joined {seat, entities?}` | The host's transport heard the peer at `seat` join: it plays `entities` or the seat's character. Refused for a seat that would play a character another seat plays. A seat that is joined and left is given again: the link begins anew, one epoch more. |
+| `net.peer.left {seat}` | The host's transport heard the peer leave: nothing waits for it, and its characters stand still from the tick after its last word when the transport says one (a relay does: *As built: a seat that is given again*); without a word they keep their records. Its seat stays its holder's. |
 | `net.send {}` | Takes the packets made since the last call, one per peer per frame, each `{seat, packet}`. |
 | `net.receive {seat, packet}` | Hands in a packet that came from `seat`; read before the next step. |
 | `net.leave` | Ends the session here: the links go, and the world goes on playing here alone from where it stands. A peer that is not told of the leave (`net.peer.left`) waits for this one's inputs within the window, then refuses to step, naming it. |
@@ -294,8 +294,10 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 - **A late peer cannot join.** It would need the state at the current tick, which is a
   snapshot transfer (the server model's join); not built.
 - **A peer that leaves** is told by the host's transport (`net.peer.left`); one that is not
-  told is missed after the window and stops the others. The absent rule of the world's
-  `network` block, applied alike on every peer at a tick, *(planned)*.
+  told is missed after the window and stops the others. Over a relay the telling carries the
+  seat's last word and lets its characters go (*As built: a seat that is given again*), and
+  the seat is given again to its holder by the token of its welcome. The absent rule of the
+  world's `network` block, applied alike on every peer at a tick, *(planned)*.
 - **A game master's command** does not travel: a command that changes the world at a tick,
   ordered with the inputs, is the way (the server model has it by being the one simulation).
 - **The packet** is JSON of the typed records today: 479 bytes when a record changes, 80
@@ -968,3 +970,112 @@ when a command nested in a tick turns the character between the sampling and the
 both end on the hash of one session that gives the record at its tick. In `gamecraft-net`,
 over a link of no latency, the dig keeps the script's twelve records on both peers' logs, each
 at its tick, the watcher's peer none, and both end on the hash of `digger::alone`.
+
+## As built: a seat that is given again (2026-12-28)
+
+A player who drops out of a session of peers comes back on the seat they left. Until this day
+a seat that left was nobody's again, and the late join of a seat that was used before desynced
+the session: the records of its former holder were still in the others' rings, and the
+newcomer's first packets were taken as its former holder's.
+
+**The card.** A seat is its holder's. The relay draws a token for a seat at its first taking
+(`Rng::next_u64() | 1`, seeded), keeps it for the seat for as long as it runs, and says it in
+the `Welcome` and nowhere else: in no event, no state (`net.state` of the relay says only how
+many times the seat was taken, `held.takings`), no line and no error. A `Hello` carries the
+token (0: holds none). A hello on a seat that was taken before, with no token or another, is
+refused: *seat N is another player's: it was taken before, and only its holder comes back on
+it, with the token of their welcome (net.join {url, seat, peers, token}); take a seat nobody
+had.* While the relay still holds the seat (its connection is open), another is refused as for
+a taken seat. `net.open {token}` and `net.join {token}` take the token (`gamecraft-cli join
+--token N`); the window keeps the token of each seat it held, shown nowhere, and a `net.join`
+with no `url` and no `seat` comes back on the seat it held last (an error naming both
+parameters when it holds none); the example's join screen has a *Join again* button that runs
+it.
+
+**Each taking of a seat counts one epoch**, from 1. Every packet says its sender's epoch
+(`PeerPacket::epoch`, serde default 1, so a packet of an older build reads as the seat's first
+holder); a link keeps the epoch of the holder it knows, and `take_packet` refuses a packet of
+another epoch before anything of it is read (`former_packets`). So the frames of the former
+holder that are still under way when the seat is given again cannot give the new holder's
+character the old record.
+
+```text
+seat 2            epoch 1 (Ben)                 epoch 2 (Ben again, or Cy)
+                 ───────────────────────────────┬─────────────────────────────
+Joined       ·──┐                               │ link begins anew: ack, hashes,
+record 144    │ ├── tick 144..160 stepped       │ known tick, clock, repeats
+Left ─────────┘ │  word: tick 160, final 162   │ (records to the head stay)
+                │  let go at 163: released      │
+                │                               │ Joined (epoch 2, head 160)
+frames under way ─ ─ ─ ▓▓▓ epoch 1 ─ ─ ─ ─ ─ ─ ─┤  ▓ refused: Stale::Former
+                                                └── first packet, epoch 2
+```
+
+`known_through(seat, head)` on a link that knew the seat says the new holder's inputs are
+known through the head: the records the former holder sent above the head count no more, a
+tick this peer stepped with one asks for a rollback to head + 1, and the hash caches forget the
+ticks above the head. A rollback into the ring's ticks steps them as they stepped, so the
+records to the head stay.
+
+**A leaving seat has one last word, the same for everybody.** The survivors of a peer whose
+last frames reach them unevenly (a packet lost on one leg, not on the other) used to step the
+same tick on different last records of the seat: a left seat's tick is confirmed without asking
+it, and a packet tells one hash, so the tick was never compared again. The relay keeps, per
+seated peer, its newest packet to each receiver (bounded by what a packet may carry, forgotten
+with the seat), and `Left {seat, last}` carries their union as one packet of the holder: what it
+said last (the tick it stepped to, the tick its input is final through, its frame), with the
+records of them all, where two say another record for one tick the later sampled one counts;
+`None` for a seat that said nothing yet. `Rollback::peer_left(seat, last)` takes the word
+through the very checks and the very path of a packet of the holder, the epoch included, so a
+tick stepped on another prediction of a record steps again; from then on a frame of the seat
+still under way is refused as a former holder's. Without a relay a host says `None`, and the
+last packets under way are taken as they were before.
+
+**The word ends with letting go.** For every character of the seat, the record of the tick
+after the word's `final_tick` is the released record of its newest one: the very record a peer
+that catches up gives (`give_empty`). It comes from the same word on every survivor, so it is
+the same tick and the same record everywhere, and it is in the log as a peer's record is. It is
+what the server's default does with an absent seat (`AbsentRule::Neutral`), so the two kinds of
+session agree, and it is the better game: who drops out stands still. Until this day the
+characters kept their last record: who dropped out while running ran on for ever, and the one
+who came back said *every control let go* for the ticks it caught up in; those two differed, so
+its records were news, and old news beyond the window. The newest record is the one the word
+says, else the newest the link kept at or before the word's `final_tick` (acknowledged by every
+peer, or the holder would have sent it again, to all), else what the simulation stored at the
+tick the peer stands; a record of the word above the let-go tick is dropped. Without a word (no
+relay) the characters keep their records: a host alone cannot know the tick after which every
+peer would let go, since the seat's `final_tick` is what its last packet said, and that packet
+need not have reached everybody. This moves the hashes of sessions somebody leaves; a session
+nobody leaves keeps its hashes.
+
+**The new holder plays only once every joined peer heard it.** Until then it lets go, as a
+peer that is behind does: a link is `answered` once a packet of the peer said it saw this
+peer's clock at or past the one it had when it became the seat's holder (`Link::answered`,
+`net.state`'s `heard_this`; a first holder is heard from the start). `plays_now` says so,
+`sim.input` is refused with a sentence naming the peers, and a host that reads `plays_now`
+gives none meanwhile. The others step its characters on the released record, so its first real
+record is no older than the rollback window when it comes; from `Joined` on the others are held
+by `waiting_for` at the window as for any late joiner. Measured over the harness of the relay
+tests (latency 2, loss 50 %): the relay says `Joined` only at the returning holder's `Ready`,
+after its replay, 19 ticks of the others past the head; before this rule the new holder's
+first records were 18 and 19 ticks old, `beyond_window`, then `desync`.
+
+**Proof.** In `gamecraft-engine`'s `rollback` tests: a seat that left is given again to its
+holder as a late joiner, and all end on one hash; twice; a packet of a former holder under way
+is refused and counted; the former holder's records above the head count no more and the ticks
+step again as the returning peer did; the survivors of a peer whose last frames reach them
+unevenly end on one hash with its last word and keep one log; the word at the longest lag the
+window allows (`RESIM_BUDGET_TICKS - 1`) still lets the released tick step again, and one tick
+later it is `beyond_window`; a holder that runs when it drops out, over a link with loss, comes
+back while the others roll back and all end on one hash; a player who looks at 137 degrees,
+changes nothing for a hundred ticks and drops out still looks there, standing still; a record
+of the word above the let-go tick is dropped. In `gamecraft-net`'s `tests/relay.rs`, over
+sockets with latency 2 and loss 50 %: a player who left comes back on its seat with its token;
+one whose line was cut without a word; twice; while the others roll back, the survivors on one
+hash and one log before the return; a holder that runs when it drops out comes back after two
+hundred ticks and its character stands still from its word on both, no `beyond_window`, equal
+logs; a hello without the token or with another is refused; a seat the relay still holds is
+taken again by its holder. In `apps/gamecraft`: a window that dropped out comes back with
+`net.join` and neither `url` nor `seat`, and through Kindle Isle's own menu (*Join again*,
+after `net.leave`, in the menu over the game) the guest plays its seat again with no desync on
+either side.
