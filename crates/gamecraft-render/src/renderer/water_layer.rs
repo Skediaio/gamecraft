@@ -228,10 +228,27 @@ impl WorldRenderer {
             (usize::MAX, usize::MAX)
         };
         let (mut cells_looked, mut tiles_looked) = (0usize, 0usize);
+        // A bound of its own, whatever `next_walking` answers, so a tile given again for ever
+        // can never hang a frame: at most as many asks as the layer's tiles and the sheet's
+        // can be. The layer holds at most `RUNOFF_CELLS_MAX` cells, each in a tile of its own
+        // at the most spread (`common::kept_films`), and a tile of it is asked once; the
+        // sheet's square spans its first cell's tile to its last cell's (at most
+        // `SHEET_CELLS_MAX` cells, so many tiles to a side, and two more for a start and an
+        // end in mid-tile). A renderer for stills and a first build have no bound in cells or
+        // tiles and bring everything level in ONE sync: this bound counts both, so nothing
+        // is left out.
+        let layer_asks = gamecraft_world::limits::RUNOFF_CELLS_MAX.saturating_mul(2);
+        let sheet_side = gamecraft_world::limits::SHEET_CELLS_MAX
+            .isqrt()
+            .div_ceil(TILE_CELLS as usize)
+            .saturating_add(2);
+        let most_asks = layer_asks.saturating_add(sheet_side.saturating_mul(sheet_side));
+        let mut asks = 0usize;
         while let Some(from) = follow.next {
-            if cells_looked >= most_cells || tiles_looked >= most_tiles {
+            if cells_looked >= most_cells || tiles_looked >= most_tiles || asks >= most_asks {
                 break;
             }
+            asks = asks.saturating_add(1);
             let found = next_walking(layer, from);
             self.drop_tiles_between(follow.passed, found.as_ref().map(|step| step.tile));
             let Some(Step {
@@ -245,6 +262,13 @@ impl WorldRenderer {
                 follow.level_at = (follow.began_at == layer.revision()).then_some(follow.began_at);
                 break;
             };
+            // The bound holds before a tile is read, not after: a tile of the sheet reads
+            // its ring (324 cells), and a loop that only stopped once over the bound read
+            // twelve of them in a frame (4,045 cells). The first tile is read whatever its
+            // size, so a frame always moves.
+            if tiles_looked > 0 && cells_looked.saturating_add(cells.len()) > most_cells {
+                break;
+            }
             cells_looked = cells_looked.saturating_add(cells.len());
             tiles_looked = tiles_looked.saturating_add(1);
             self.runoff.cells_looked = self.runoff.cells_looked.saturating_add(cells.len() as u64);
@@ -312,6 +336,17 @@ impl WorldRenderer {
         for tile in gone {
             self.drop_tile(tile);
         }
+    }
+
+    /// The tiles that stand, as (whether of the sheet, its place), with how many cells each
+    /// draws as water: a measurement for tests.
+    #[doc(hidden)]
+    pub fn runoff_tiles_drawn(&self) -> Vec<(bool, [i64; 2], usize)> {
+        self.runoff
+            .tiles
+            .iter()
+            .map(|(tile, drawn)| (tile.sheet, tile.at, drawn.water_cells))
+            .collect()
     }
 
     /// How many cells the tiles that stand draw as water, and how many as damp ground.
@@ -688,33 +723,49 @@ fn next_walking(layer: &gamecraft_sim::Runoff, from: TileKey) -> Option<Step> {
 
 /// The tile of the sheet's grid at or after `from` (the first when `from` is the least), with
 /// the cells its meshes read; `None` past the sheet's last tile or where the map has none.
+/// The order of the tiles is [`next_sheet_at`]'s.
 fn next_sheet_tile(layer: &gamecraft_sim::Runoff, from: [i64; 2]) -> Option<Step> {
     let (first, side) = layer.sheet_span()?;
-    let per_side = side.div_ceil(TILE_CELLS as usize) as i64;
-    let first_tile = tile_of(first);
-    let mut at = from;
-    if at[0] < first_tile[0] {
-        at[0] = first_tile[0];
-    }
-    if at[1] < first_tile[1] {
-        at[1] = first_tile[1];
-    }
-    let (in_x, in_z) = (at[0] - first_tile[0], at[1] - first_tile[1]);
-    if in_x >= per_side {
-        return None;
-    }
-    let tile = [
-        first_tile[0] + in_x,
-        first_tile[1] + if in_z < per_side { in_z } else { 0 },
+    let last = [
+        first[0].saturating_add(side as i64 - 1),
+        first[1].saturating_add(side as i64 - 1),
     ];
+    let at = next_sheet_at(tile_of(first), tile_of(last), from)?;
     Some(Step {
-        tile: TileKey {
-            sheet: true,
-            at: tile,
-        },
+        tile: TileKey { sheet: true, at },
         cell_m: layer.sheet_cell_m().unwrap_or(layer.cell_m()),
-        cells: sheet_cells_read_by(layer, tile),
+        cells: sheet_cells_read_by(layer, at),
     })
+}
+
+/// The tile at or after `from` of the sheet's square of tiles, from `first_tile` to
+/// `last_tile` on each axis (the cells of a sheet start and end anywhere in a tile, so the
+/// square is as many tiles as those two span), in the order of their indices (along a column
+/// of tiles, then the next column). A `from` before the square on either axis starts at the
+/// square's first tile on that axis, whatever its other coordinate: one left of the square
+/// with a z inside it starts at the first row of the first column, not at that z. A `from`
+/// past the last row of its column is the first row of the column after it; one past the
+/// last column is none.
+fn next_sheet_at(first_tile: [i64; 2], last_tile: [i64; 2], from: [i64; 2]) -> Option<[i64; 2]> {
+    let per_x = last_tile[0].saturating_sub(first_tile[0]).saturating_add(1);
+    let per_z = last_tile[1].saturating_sub(first_tile[1]).saturating_add(1);
+    let in_x = from[0].saturating_sub(first_tile[0]);
+    let in_z = from[1].saturating_sub(first_tile[1]);
+    let (col, row) = match (in_x < 0, in_z < 0) {
+        // Left of the square: its first tile, whatever the row asked for.
+        (true, _) => (0, 0),
+        // Inside or right of it in x, above it in z: the first row of that column.
+        (false, true) => (in_x, 0),
+        // Inside both: that tile; past the last row: the next column's first row.
+        (false, false) => {
+            if in_z >= per_z {
+                (in_x.checked_add(1)?, 0)
+            } else {
+                (in_x, in_z)
+            }
+        }
+    };
+    (col < per_x).then(|| [first_tile[0] + col, first_tile[1] + row])
 }
 
 /// The cells of the sheet that the meshes of the tile `tile` of its grid read, as they stand:
@@ -797,4 +848,68 @@ fn cells_read_by(
         }));
     }
     cells
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_sheet_at, tile_of};
+
+    /// The walk over the sheet's tiles visits every tile of the square exactly once, in the
+    /// order of their indices, and then gives none: from the least possible `from`, asking
+    /// again from just past each answer (the row after it, as the walk does), and at most as
+    /// many asks as there are tiles (a walk that is given the same tile again and again hangs
+    /// a frame: the 37c5328 one gave a column's last tile for ever). A `from` left of the
+    /// square starts at the square's first tile whatever its row; one right of it, or above or
+    /// under it on the same column, is where the walk goes next. The square spans the first
+    /// cell's tile to the last cell's: a sheet's cells end anywhere in a tile, and a walk of
+    /// eight tiles to a side over 128 cells from -64 never drew the last eight cells of a row
+    /// or column, a dry strip of 128 m along two sides of every map with a sheet.
+    #[test]
+    fn the_walk_over_the_sheet_s_tiles_visits_each_once_in_order_and_then_none() {
+        // A sheet of 128 cells from cell -64 (2 km on 16 m): the cells end at 63, in tile 4,
+        // so the square is -4 to 4 on each axis, nine to a side.
+        let first = [-64, -64];
+        let side = 128usize;
+        let first_tile = tile_of(first);
+        let last_tile = tile_of([first[0] + side as i64 - 1, first[1] + side as i64 - 1]);
+        assert_eq!(first_tile, [-4, -4]);
+        assert_eq!(last_tile, [4, 4]);
+        let tiles = 81usize;
+        let mut from = [i64::MIN, i64::MIN];
+        let mut visited = Vec::new();
+        let most_asks = tiles + 1;
+        for _ in 0..most_asks {
+            let Some(at) = next_sheet_at(first_tile, last_tile, from) else {
+                break;
+            };
+            visited.push(at);
+            from = [at[0], at[1].saturating_add(1)];
+        }
+        assert!(
+            visited.len() < most_asks,
+            "the walk asks more than its {tiles} tiles: it is given a tile again ({visited:?})",
+        );
+        let expected: Vec<[i64; 2]> = (-4..=4)
+            .flat_map(|x| (-4..=4).map(move |z| [x, z]))
+            .collect();
+        assert_eq!(visited, expected, "every tile once, in order");
+        assert_eq!(visited.len(), 81);
+        // Left of the square, with a row inside it: the first tile, not that row.
+        assert_eq!(
+            next_sheet_at(first_tile, last_tile, [-5, 2]),
+            Some([-4, -4])
+        );
+        // Right of the square: none, whatever the row.
+        assert_eq!(next_sheet_at(first_tile, last_tile, [5, -4]), None);
+        assert_eq!(next_sheet_at(first_tile, last_tile, [i64::MAX, 0]), None);
+        // Above the square on a column inside it: that column's first row.
+        assert_eq!(
+            next_sheet_at(first_tile, last_tile, [0, i64::MIN]),
+            Some([0, -4])
+        );
+        // Under the square on a column inside it: the next column's first row.
+        assert_eq!(next_sheet_at(first_tile, last_tile, [0, 5]), Some([1, -4]));
+        // The last tile's row after: the end.
+        assert_eq!(next_sheet_at(first_tile, last_tile, [4, 5]), None);
+    }
 }
