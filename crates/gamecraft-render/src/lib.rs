@@ -156,6 +156,7 @@ pub mod terrain_surface;
 pub mod theme;
 pub mod tracks;
 mod ui;
+pub mod variants_ahead;
 mod water;
 pub mod wheels;
 
@@ -205,6 +206,9 @@ pub use playback::{
 pub use reload::ReloadPose;
 pub use renderer::WorldRenderer;
 pub use renderer::{ModelAhead, read_model_ahead, read_model_ahead_with_parts};
+pub use variants_ahead::{
+    Cuts, Dressed, GearFile, VariantAhead, VariantsAhead, cut_of, dressed_of, read_dressed_ahead,
+};
 /// Most sprites a picture draws; what is over it is left out and said at the sync.
 pub const MAX_SPRITES: usize = visioncraft_render::MAX_SPRITES;
 /// Streaming cells near the viewer (`docs/design/streaming.md`): the rule and its settings

@@ -620,6 +620,18 @@ pub enum Make {
     /// ([`crate::read_model_ahead_with_parts`]): what a build reads once for the room the
     /// model takes and once for its upload, when the world gives the model parts of its own.
     Read { asset: String, parts: Vec<String> },
+    /// The variants of an entity's model, read as its build reads them
+    /// ([`crate::variants_ahead::read_dressed_ahead`]): what a character's body and the items
+    /// it wears are drawn without, found from the gear's files; and the model without the
+    /// nodes the mounts on it hide (`mounts_hidden`), with the nodes `parts` apart as the
+    /// build reads it. Its own job, after the files' ([`crate::variants_ahead`]).
+    Variants {
+        model: gamecraft_world::Model,
+        mounts_hidden: Vec<String>,
+        /// The separable nodes of the outfit's models, by asset, as their builds read them
+        /// ([`crate::renderer::separable_of`]); known over a look at the whole world alone.
+        parts: BTreeMap<String, Vec<String>>,
+    },
 }
 
 impl Make {
@@ -629,6 +641,7 @@ impl Make {
             Make::Surface(surface) => surface.files().map(str::to_string).collect(),
             Make::Layer(material) => material.images().map(str::to_string).collect(),
             Make::Read { asset, .. } => vec![asset.clone()],
+            Make::Variants { model, .. } => crate::variants_ahead::outfit_files(model),
         }
     }
 
@@ -640,18 +653,22 @@ impl Make {
             Make::Surface(surface) => surface_cost(surface, files),
             Make::Layer(material) => layer_cost(material, files),
             Make::Read { .. } => None,
+            Make::Variants { .. } => None,
         }
     }
 }
 
 /// What a reader's threads can make of what `look` is over ([`gamecraft_world::named::Look`]):
 /// the road surfaces its entities' roads show, each once ([`crate::roads::surfaces_of`]); the
-/// images of the terrain's layers when the look says they may have changed; and, over a look
+/// images of the terrain's layers when the look says they may have changed; the variants of
+/// the models its entities show, each outfit once ([`Make::Variants`]: what their mounts and
+/// their gear hide of them, found from the gear's files when the job runs); and, over a look
 /// at the whole world alone, the models with parts of their own, read as their build reads
 /// them ([`crate::renderer::separable_of`]: the parts are a union over every entity that
-/// shows the model, so a look at what changed cannot know them). Plain data, decided over the
-/// look's entities and no others: what the build of them would bake, read and decode on its
-/// frame.
+/// shows the model, so a look at what changed cannot know them, and a variant read over such
+/// a look names none: the build reads the model itself where it has some). Plain data,
+/// decided over the look's entities and no others: what the build of them would bake, read
+/// and decode on its frame.
 pub fn makes_of(look: &Look<'_>) -> Vec<Make> {
     let mut makes: Vec<Make> = crate::roads::surfaces_of(look.entities().iter().copied())
         .into_iter()
@@ -668,15 +685,54 @@ pub fn makes_of(look: &Look<'_>) -> Vec<Make> {
                 .map(Make::Layer),
         );
     }
+    // The separable nodes of the world's models, known over a look at the whole world alone.
+    let mut separable: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if look.whole {
         let world = look.world();
         let held = crate::held_item::separable(world);
-        makes.extend(
-            crate::renderer::separable_of(world, &held)
-                .into_iter()
-                .filter(|(_, parts)| !parts.is_empty())
-                .map(|(asset, parts)| Make::Read { asset, parts }),
-        );
+        separable = crate::renderer::separable_of(world, &held);
+        makes.extend(separable.iter().filter(|(_, parts)| !parts.is_empty()).map(
+            |(asset, parts)| Make::Read {
+                asset: asset.clone(),
+                parts: parts.clone(),
+            },
+        ));
+    }
+    // The variants of the models the entities show: a character's body and worn items
+    // without what the gear hides and covers, and a model without what the mounts on it
+    // hide. Each outfit and each mounted model once, whatever the number of entities.
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    if !look.entities().is_empty() {
+        let world = look.world();
+        let sockets = world.all_model_sockets();
+        for e in look.entities() {
+            let Some(m) = e.visible_model() else {
+                continue;
+            };
+            let mounts_hidden = gamecraft_world::attachments::hidden_nodes(m, sockets, &[]);
+            let dressed = e.character().is_some() && !m.wears.is_empty();
+            if !dressed && mounts_hidden.is_empty() {
+                continue;
+            }
+            let files = crate::variants_ahead::outfit_files(m);
+            let parts: BTreeMap<String, Vec<String>> = separable
+                .iter()
+                .filter(|(asset, nodes)| !nodes.is_empty() && files.contains(*asset))
+                .map(|(asset, nodes)| (asset.clone(), nodes.clone()))
+                .collect();
+            let make = Make::Variants {
+                model: m.clone(),
+                mounts_hidden,
+                parts,
+            };
+            // Each outfit once: what decides its reads is the body, what is mounted on it
+            // and the worn list, not the component's scale or distances.
+            let key = crate::variants_ahead::outfit_key(&make);
+            if !keys.contains(&key) {
+                keys.insert(key);
+                makes.push(make);
+            }
+        }
     }
     makes
 }

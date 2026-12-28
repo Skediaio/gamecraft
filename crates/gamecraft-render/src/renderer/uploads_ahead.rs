@@ -138,6 +138,7 @@ impl WorldRenderer {
                         files,
                         &uploads.separable,
                         &self.models_ahead,
+                        &mut self.variants_ahead,
                     ));
                 }
             }
@@ -161,6 +162,7 @@ impl WorldRenderer {
                     &mut 0,
                     &mut self.models_ahead,
                     decoded,
+                    &mut self.variants_ahead,
                 );
                 self.problems_ahead.extend(problems);
             }
@@ -174,6 +176,7 @@ impl WorldRenderer {
                         files,
                         &mut self.problems_ahead,
                         &mut 0,
+                        &mut self.variants_ahead,
                     );
                 }
             }
