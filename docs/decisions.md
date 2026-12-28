@@ -8,6 +8,116 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-28: What is put under the ground comes up, and what falls past it lies on the floor of the world
+
+The people of a vehicle that stopped at the floor of the world (2026-12-27) landed with
+134.7 m/s and died, and their bodies were then drawn and kept at the rim, y = 0, a kilometre
+over the floor. Measured (`gamecraft-sim`, `tests/it/rim_body.rs`): the dumper leaves the
+edge, falls with its people, stops at the floor at tick 2,193 with its people unseated at
+−1,001.9 m; one tick later both are at y = −0.0002, the landing said at 134.7 m/s, `down`,
+and the bodies rest at the rim, z = −199.87. Two faults, one source: the character's step
+landed a body that was under the ground on the ground above it (`y <= ground`), and the
+collapse's swing put the sole on the terrain's height under it however far above its reach
+it was. Both read the terrain as a ground however high it was over the feet; only the solids
+obeyed the reach.
+
+- **The rule** (`motion.rs` docs): what is put under the ground comes up; what falls past
+  the ground falls on. A character in the air under the terrain is *beneath* the ground
+  (`Surroundings::beneath`) only when its feet are near the floor of the world
+  (`NEAR_THE_FLOOR_M`, 5 m: the people's seats leave them 1.92 m over it) or it falls faster
+  than `FELL_PAST_MPS`, 10 m/s. Everything else reads the surface (`Surroundings::surface`),
+  the terrain however high, as it ever did: a character put under the ground at rest (`y = 0`
+  on a hill, a level, a tool that raises the ground over a character in a jump) comes up on
+  the ground, unhurt, in one tick and the scene hashes as in main (1 m, 5 m and 200 m under,
+  and a raise of 5 m over a jumper: `what_is_put_under_the_ground_at_rest_comes_up_as_before`);
+  a character that stands on the ground rises with it (rule 7, the crater test); a jumper
+  steps into a steep bank as before; a swimmer's bank is the surface ahead; a vault lands on
+  the ground beyond; the head of a lying body reads the slope. 10 m/s is the fall from 5.1 m:
+  over the fastest fall of a jump (its own speed back, 4.5 m/s for the engine's character),
+  under the 19.8 m/s of who gets out of a vehicle that fell 20 m. The near and the fast
+  count for one in the air only: a character that stands on a terrain within 5 m over the
+  floor rises with the ground raised under it, as one anywhere else does.
+- **Asked once, at the start of the tick, for where the body was** (its x and z clamped into
+  the square, so one beyond the edge reads the rim): who was over the ground at the start of
+  a tick lands on the ground, whatever the tick's way did. A first mend asked again after the
+  move and killed: a character thrown at 20 m/s sideways goes 0.33 m a tick, and a bank
+  rising more than a step over that took it for one that fell past the ground, and it fell
+  through the hill to its death (every fall at 12 and 40 m/s into a plane of 80 degrees, and
+  five of two thousand seeded falls over rough land; review 2). Main lifts it on the surface,
+  and it takes the fall's damage there.
+- **Why not a bound for every body in the air**: tried first, refused in review. A character
+  put under the ground by a command fell a kilometre and died, where it came up before, and
+  a wall for a step whose ground is more than a step over the feet held a sprinter at a bank
+  he cleared before (the raise over a jumper: in main he moved 2.7 cm in that tick, bound he
+  moved none, and the hash moved with it).
+- **What is beneath reads the ground within reach only** (`Surroundings::ground`): the
+  terrain, like the solids, at most `STEP_HEIGHT_M` over its feet; with nothing within reach,
+  the floor of the world under the point (`floor_of_the_world`, once `Sim::floor_under`: the
+  floor under a terrain that lies lower than `FALL_FLOOR_M` is 1,000 m under its ground). It
+  lands on the floor where it fell, and it is in no water over the terrain: it does not float
+  up to the surface of a pond over the rim, nor does its body (`collapse.rs`, `at_the_floor`,
+  `Room::read_for`). As it is asked at the start of the tick only, a body that comes down
+  more than a step under a bed in one tick is not taken for one under the ground: a swimmer
+  dropped from 2 km enters with 198 m/s (3.3 m a tick) and is taken at the surface, where the
+  entry kills it, and its body floats back there; one dropped from 20 m enters with 19.8 m/s,
+  hurt and alive, and swims (`a_fast_fall_into_deep_water_lands_on_the_surface`).
+- **A character put beyond the edge** comes to the rim (the clamp, rule 8) and lands on the
+  terrain if it is at its level or under it by a step, else on the floor.
+- **A terrain below −1,000 m** is ground as any other: a character stands and walks on it, a
+  corpse lies on it, a character put 2 m under it at rest comes up on it, one put beyond its
+  edge comes to its rim, and one put under its floor comes up to that floor, 1,000 m under
+  its ground (−2,200 m under a terrain at −1,200 m), not to −1,000 m, which is over it.
+  Before, `ground` fell back on `FALL_FLOOR_M` for a body under such a terrain and put it a
+  kilometre *up*.
+- **The fall's swing reads the same**: a body on the ground reads the surface (the ground its
+  head comes to on a slope, the lift out of the ground under its corners), a body at the
+  floor the ground within reach (`collapse.rs`, `Room::read_for`), and it rests when its feet
+  are at the floor. The choice and the swing still refuse a place any corner of whose box
+  lies beyond the square (2026-12-27), so a body that falls inside the terrain stays inside it.
+- **The floor of the world is in the fall's world too** (`fall_world.rs`,
+  `lay_the_floor`): for a body within reach of the floor, a cuboid as wide as the square
+  with its top on the floor under it, and along a border within reach the wall below the
+  ground's lowest sample down to it. The people's bodies are let go upright at the rim (the
+  swing refuses every place with a corner beyond the square), the wall below the ground
+  pushes them inside as the wall above did when they lay at y = 0, and they come to lie on
+  the floor: feet at −1000.00003, z = −199.875, 26 ticks after the stop (measured). Before
+  the floor was laid, with the rule alone, they sank into it until their middle passed
+  `FALL_FLOOR_M` and rested upright 0.86 m in it. Nothing is laid for a body higher than a
+  reach over the floor, so a world where nobody is at the floor keeps its fall world as it
+  was, to the bit; the range of the ground is read only once a border is near, as above.
+  A body downed at the floor 3 cm from the rim, on the rim and in a corner stays inside on
+  every tick and lies on the floor (`a_body_at_the_floor_near_the_rim_stays_inside_and_lies_on_the_floor`).
+  Known limit: the floor is laid once, at the first body's floor. Under a terrain at or below
+  −1,000 m the floor is another at each point (1,000 m under the ground there), so a second
+  body elsewhere finds the first one's. Nothing is at that floor twice today.
+- **In no water over the ground** (`Waters::submerged`): a point under the ground by more
+  than a step is in no water, so a character at the floor under a pond keeps its breath, and
+  the people of the dumper driven through a pond at the rim lie at the floor under it, not
+  swimming, not lifted to its surface (`a_body_at_the_floor_under_water_stays_at_the_floor`).
+  Before the guard their bodies floated at the surface a kilometre over them.
+- **Someone out of the falling dumper**: `vehicle.exit` refuses at 3, 20, 100 and 500 m down
+  (no free ground within 2.5 m of the exit point). One whose seat is gone under it stands
+  where it was: at 3 m down (8.5 m/s) it comes up on the rim, hurt (48) and alive; at 20, 100
+  and 500 m down (20, 44 and 97 m/s) it falls on, lands on the floor at 140 m/s, dies, and
+  its body lies on the floor (`someone_out_of_the_falling_dumper_falls_on_or_comes_up_by_its_speed`).
+- **Hashes**: the scenes where nobody leaves the terrain hash as they did (a walker on a
+  slope of 34 degrees, a death on it, a swimmer in a pond, a raise under a standing
+  character: `scenes_where_nobody_leaves_the_terrain_hash_as_before`), the four scenes of a
+  body put under the ground hash as in main, so do the eight groups of fast falls into steep
+  banks (50, 60 and 80 degrees and a step of 20 m, at 12 and at 40 m/s, thirty phases each:
+  `a_fast_fall_into_a_steep_bank_lands_on_the_surface_as_before`) and the ten groups of two
+  hundred seeded falls over rough land, places chosen for their slope, none of which ends in
+  the hill (`two_thousand_seeded_falls_over_rough_land_end_on_the_ground_and_hash_as_main`);
+  and the whole gate's pins (`wasm-hash`, `hash_pins`) did not move.
+- **A body carried** goes where what carries it goes: a seated character's centre is kept
+  inside the square by its own step even while it is seated, so the people of the dumper were
+  left at the rim when it stopped (the dumper itself went 253 m on beyond the edge). A
+  character carried as a child of what moves (`carry_children`) is put where its parent has
+  it and then lands as any body in the air. What a character holds it lets go of when it
+  goes down (`fumbles`, `settle_dropped`): a dropped item is a loose thing and stops at the
+  floor with `came_to_floor`, a body that is down swings where it was let go. Said from the
+  code; the people are measured, the rest is not.
+
 ### 2026-12-27: What passes the floor of the world stops there, and is said
 
 A loose thing, a vehicle, a trunk or a piece that went over the edge of the terrain fell for
@@ -41,9 +151,9 @@ people still in their seats at −194,684 m, never down.
 - **The people in a vehicle** meet what a character at that floor meets today: out of their
   seats when the vehicle stops, they fall the rest, land at 134 m/s, and the landing kills
   them. Their body then lies where the collapse's swing puts it, which is at the rim when the
-  seat was over the edge: a fault of the swing, found here and left for `design/death.md`'s
-  next change (the swing reads the ground under the sole's x and z, and the terrain there is
-  1,000 m up).
+  seat was over the edge: a fault of the swing, found here (the swing reads the ground under
+  the sole's x and z, and the terrain there is 1,000 m up), mended the next day (2026-12-28:
+  what is put under the ground comes up, and what falls past it lies on the floor).
 - **UNSURE**: a level's own kill plane as data (a thing that falls is taken away, or moved
   somewhere) is not here; a trigger on `came_to_floor` does both today. Revisit when a level
   asks for it.

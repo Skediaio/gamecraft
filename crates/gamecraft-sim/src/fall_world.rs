@@ -20,6 +20,14 @@
 //! over the edge. Nothing of the ground is read for it before a border is near. Until
 //! 2026-12-27 nothing held it: a body whose middle went beyond the last cell fell to
 //! [`crate::FALL_FLOOR_M`], a kilometre down, and settled for 857 ticks.
+//!
+//! **The floor of the world is here too** for a body that is at it (2026-12-28): the people of
+//! a vehicle that stopped at the floor under the rim, a character put under the ground. A
+//! cuboid as wide as the square with its top on the floor under the body, and the walls below
+//! the ground's lowest sample down to it, are laid only within reach of such a body, so the
+//! body lands on the floor and lies there, kept inside the square, and a world where nobody is
+//! at the floor keeps its fall world as it was. Until then the settling had no floor: a body
+//! let go at the floor sank into it until its middle passed [`crate::FALL_FLOOR_M`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -42,6 +50,14 @@ const MOVES_A_BODY_KG: f64 = 40.0;
 const TILE_BIT: u64 = 1 << 61;
 /// The bit of the body numbers of the four walls at the borders of the terrain.
 const WALL_BIT: u64 = 1 << 60;
+/// The numbers, under [`WALL_BIT`], of the four walls below the ground and of the floor of the
+/// world (the walls at the borders are 0 to 3).
+const DEEP_WALL_FIRST: u64 = 4;
+const FLOOR_NUMBER: u64 = 8;
+/// How thick the floor of the world is, metres: its top is the floor. Thick enough that a
+/// body let go in the air above it (one that died falling) cannot pass through it in a
+/// substep: the fastest fall, 134 m/s, is 0.56 m a substep.
+const FLOOR_THICK_M: f64 = 100.0;
 /// How thick a wall at a border is, metres: it stands just outside the ground.
 const WALL_THICK_M: f64 = 0.1;
 /// How far a wall reaches over the highest sample of the terrain, metres: more than a body
@@ -97,6 +113,12 @@ pub(crate) struct FallWorld {
     ground: Option<Arc<HeightField>>,
     /// The walls at the four borders of the ground (west, east, north, south), where they stand.
     walls: [Option<EntityId>; 4],
+    /// The floor of the world under a body at it ([`FallWorld::lay_the_floor`]), where it
+    /// stands.
+    floor: Option<EntityId>,
+    /// The walls below the ground (west, east, north, south), down to the floor of the world,
+    /// where they stand: for a body at the floor only.
+    deep_walls: [Option<EntityId>; 4],
     /// The lowest and highest sample of the ground the walls were made from, and whether that
     /// is the ground here now (`false` after a change: read again at the next wall).
     walls_range: Option<(f64, f64, bool)>,
@@ -188,9 +210,16 @@ impl FallWorld {
                 for wall in self.walls.into_iter().flatten() {
                     physics.remove(wall);
                 }
+                for deep in self.deep_walls.iter().flatten() {
+                    physics.remove(*deep);
+                }
+                if let Some(floor) = self.floor.take() {
+                    physics.remove(floor);
+                }
             }
             self.tiles.clear();
             self.walls = [None; 4];
+            self.deep_walls = [None; 4];
             if let Some((_, _, same)) = self.walls_range.as_mut() {
                 *same = false;
             }
@@ -200,6 +229,7 @@ impl FallWorld {
             return;
         };
         self.lay_walls(field, at);
+        self.lay_the_floor(field, at);
         let side = field.cell_m() * (2 * PATCH_CELLS) as f64;
         let [x0, z0] = field.min();
         let tile = |v: f64, from: f64| ((v - from) / side).floor();
@@ -297,6 +327,103 @@ impl FallWorld {
             }
             let physics = self.physics.get_or_insert_with(Physics::new);
             let id = EntityId(WALL_BIT | side as u64);
+            let pose = Pose {
+                position: centre,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            if physics.add_fixed_cuboid(id, pose, half, material()).is_ok() {
+                *slot = Some(id);
+            }
+        }
+    }
+
+    /// Puts the floor of the world here, and the walls below the ground, for a body within
+    /// reach of that floor ([module docs](self)): a cuboid as wide as the square, its top on
+    /// the floor under the body ([`crate::floor_of_the_world`]: a terrain that lies lower than
+    /// [`crate::FALL_FLOOR_M`] has its floor 1,000 m under its ground), and along a border
+    /// within reach a wall from the floor to the foot of the wall that stands there, so a body
+    /// at the rim is kept inside as a body on the ground is. Nothing is laid for a body higher
+    /// than a reach over the floor: a world where nobody is at the floor keeps its fall world
+    /// as it was, to the bit.
+    fn lay_the_floor(&mut self, field: &Arc<HeightField>, at: [f64; 3]) {
+        if !at.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let floor = crate::floor_of_the_world(Some(field.as_ref()), at);
+        if !(floor.is_finite() && at[1] <= floor + FALL_REACH_M) {
+            return;
+        }
+        let [x0, z0] = field.min();
+        let [x1, z1] = field.max();
+        if !(x0 <= x1 && z0 <= z1) {
+            return;
+        }
+        let t = WALL_THICK_M;
+        let (half_x, half_z) = (0.5 * (x1 - x0) + 2.0 * t, 0.5 * (z1 - z0) + 2.0 * t);
+        let (middle_x, middle_z) = (0.5 * (x0 + x1), 0.5 * (z0 + z1));
+        // The walls below the ground, where a border is near: from a metre under the floor to
+        // the foot of the wall of that border. The range of the ground is read only once a
+        // border is near, as for the walls above.
+        let near = Self::borders_near(field, at);
+        let deep = near
+            .iter()
+            .any(|side| *side)
+            .then(|| {
+                let (low, _) = self.range(field);
+                let (deep_low, deep_high) = (floor - 1.0, low - 1.0);
+                (deep_low.is_finite() && deep_high.is_finite() && deep_high > deep_low)
+                    .then_some((0.5 * (deep_high - deep_low), 0.5 * (deep_high + deep_low)))
+            })
+            .flatten();
+        let walls = deep.map(|(half_high, middle_y)| {
+            [
+                (
+                    [x0 - 0.5 * t, middle_y, middle_z],
+                    [0.5 * t, half_high, half_z],
+                ),
+                (
+                    [x1 + 0.5 * t, middle_y, middle_z],
+                    [0.5 * t, half_high, half_z],
+                ),
+                (
+                    [middle_x, middle_y, z0 - 0.5 * t],
+                    [half_x, half_high, 0.5 * t],
+                ),
+                (
+                    [middle_x, middle_y, z1 + 0.5 * t],
+                    [half_x, half_high, 0.5 * t],
+                ),
+            ]
+        });
+        let floor_wanted = self.floor.is_none();
+        let mut walls_wanted: Vec<(usize, [f64; 3], [f64; 3])> = Vec::new();
+        for (side, (centre, half)) in walls.into_iter().flatten().enumerate() {
+            let border_near = near.get(side).copied().unwrap_or(false);
+            let stands = self.deep_walls.get(side).copied().flatten().is_some();
+            if border_near && !stands {
+                walls_wanted.push((side, centre, half));
+            }
+        }
+        if !floor_wanted && walls_wanted.is_empty() {
+            return;
+        }
+        let physics = self.physics.get_or_insert_with(Physics::new);
+        if floor_wanted {
+            let id = EntityId(WALL_BIT | FLOOR_NUMBER);
+            let pose = Pose {
+                position: [middle_x, floor - 0.5 * FLOOR_THICK_M, middle_z],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            let half = [half_x, 0.5 * FLOOR_THICK_M, half_z];
+            if physics.add_fixed_cuboid(id, pose, half, material()).is_ok() {
+                self.floor = Some(id);
+            }
+        }
+        for (side, centre, half) in walls_wanted {
+            let Some(slot) = self.deep_walls.get_mut(side) else {
+                continue;
+            };
+            let id = EntityId(WALL_BIT | (DEEP_WALL_FIRST + side as u64));
             let pose = Pose {
                 position: centre,
                 rotation: [0.0, 0.0, 0.0, 1.0],

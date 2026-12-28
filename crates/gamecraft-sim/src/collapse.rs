@@ -16,6 +16,13 @@
 //!   ticks alone. Settling: a dynamic box among the solids near it ([`crate::fall_world`]).
 //!   Resting: no physics at all, until what it lies on goes or something comes onto it.
 //!   Floating: in deep water, where it is carried as a body that is down always was.
+//! - **The ground it reads** ([`Room::read_for`]). A body on the ground reads the surface:
+//!   the ground its head comes to on a slope, however high, and what its corners are lifted
+//!   out of. A body at the floor of the world ([`at_the_floor`]) reads the ground within reach
+//!   of it only, as a character in the air does (`motion.rs`): the terrain a kilometre over
+//!   it is nothing to it, its swing lies on the floor where it fell, and it is in no water
+//!   over that terrain. Until 2026-12-28 the swing put the sole of the people of a vehicle
+//!   that stopped at the floor on the terrain over them, and their bodies lay at the rim.
 //!
 //! A fallen body blocks nobody and moves nothing. Nothing here draws a random number but the
 //! order of falls that suit equally well, from the world's seed, the entity and the tick.
@@ -37,7 +44,7 @@ use crate::motion::Surroundings;
 use crate::physics::{Groups, Pose, Velocity};
 use crate::stance::{Laid, Posture, Stance};
 use crate::water::{Waters, refused};
-use crate::{DT, EventKind, FALL_FLOOR_M, STEP_HEIGHT_M, Sim};
+use crate::{DT, EventKind, FALL_FLOOR_M, STEP_HEIGHT_M, Sim, floor_of_the_world};
 
 /// How thick the box of the engine's own fall is, back to chest, metres.
 pub const CORPSE_THICKNESS_M: f64 = 0.25;
@@ -742,13 +749,36 @@ fn ordered(
     keyed.into_iter().map(|(_, fall)| fall).collect()
 }
 
+/// Whether a body at `at` (its sole, its middle) is at the floor of the world: at or under
+/// the floor under it. Such a body fell beyond the edge of the world, or was put under the
+/// ground: the terrain over it is nothing to it.
+fn at_the_floor(heights: Option<&HeightField>, at: DVec3) -> bool {
+    at.y <= FALL_FLOOR_M && at.y <= floor_of_the_world(heights, at.to_array())
+}
+
 /// What the choice and the swing read.
 struct Room<'a> {
     around: Around<'a>,
+    /// The ground within reach of a body ([`motion::Surroundings::ground`]): for one at the
+    /// floor of the world.
     ground: &'a dyn Fn(f64, f64, f64) -> f64,
+    /// The surface however high ([`motion::Surroundings::surface`]): for a body on the ground.
+    surface: &'a dyn Fn(f64, f64, f64) -> f64,
 }
 
 impl Room<'_> {
+    /// What the fall of a body whose sole (middle) is `at` reads under any point: the surface,
+    /// as it ever did, for a body on the ground; the ground within reach only for one at the
+    /// floor of the world, whose swing then lies on the floor where it fell and is not lifted
+    /// to the terrain over it.
+    fn read_for(&self, at: DVec3) -> &dyn Fn(f64, f64, f64) -> f64 {
+        if at_the_floor(self.around.heights.map(Arc::as_ref), at) {
+            self.ground
+        } else {
+            self.surface
+        }
+    }
+
     /// The swing of `fall` with its head to `to_deg`: how it leans at the end follows from the
     /// ground its head comes to.
     fn swing(&self, going: &Going, candidate: &Candidate, to_deg: f64) -> Swing {
@@ -757,8 +787,9 @@ impl Room<'_> {
         let end = self.went_to(going);
         let [_, length, _] = candidate.size;
         let head = way(to_deg) * length;
-        let rise = (self.ground)(end[0] + head.x, end[1] + head.z, sole[1] + STEP_HEIGHT_M)
-            - (self.ground)(end[0], end[1], sole[1] + STEP_HEIGHT_M);
+        let ground = self.read_for(DVec3::from_array(sole));
+        let rise = ground(end[0] + head.x, end[1] + head.z, sole[1] + STEP_HEIGHT_M)
+            - ground(end[0], end[1], sole[1] + STEP_HEIGHT_M);
         let most = SLOPE_MAX * length;
         let slope = gamecraft_math::rad_to_deg(rise.clamp(-most, most).patan2(length));
         let prone = going.stance == FallStance::Prone;
@@ -802,7 +833,8 @@ impl Room<'_> {
     ) -> Option<Blocked> {
         let [dx, dz] = swing.went(share * swing.down_s);
         let at = [swing.sole[0] + dx, swing.sole[2] + dz];
-        let (placed, lifted) = swing.place(share, at, self.ground);
+        let ground = self.read_for(DVec3::from_array(swing.sole));
+        let (placed, lifted) = swing.place(share, at, ground);
         let [from, to] = swing.tilt_deg;
         let at_deg = from + (to - from) * share * share;
         if lifted > LIFT_MAX_M || !inside_the_world(self.around.heights, &placed) {
@@ -1127,6 +1159,7 @@ impl Sim {
             runoff: &self.runoff,
         };
         let ground = |x: f64, z: f64, reach: f64| surroundings.ground(x, z, reach);
+        let surface = |x: f64, z: f64, reach: f64| surroundings.surface(x, z, reach);
         let groups_of = |entity: &Entity| self.groups_of(entity);
         f(&Room {
             around: Around {
@@ -1139,6 +1172,7 @@ impl Sim {
                 groups_of: &groups_of,
             },
             ground: &ground,
+            surface: &surface,
         })
     }
 
@@ -1327,7 +1361,10 @@ impl Sim {
             position: entity.position,
         };
         let on_feet = body.grounded || body.swimming;
-        if self.deep(going.sole) {
+        // A body at the floor of the world is under no water: the water over the terrain a
+        // kilometre over it is nothing to it.
+        let at_the_floor = at_the_floor(self.heights.as_deref(), DVec3::from_array(going.sole));
+        if !at_the_floor && self.deep(going.sole) {
             record.stage = FallStage::Floating;
         } else if !on_feet {
             // Off the ground: it falls as it is, at its full length, turning over.
@@ -1352,7 +1389,10 @@ impl Sim {
             let placed = self.with_room(|room| {
                 let [dx, dz] = record.swing.went(share * record.swing.down_s);
                 let at = [going.sole[0] + dx, going.sole[2] + dz];
-                record.swing.place(share, at, room.ground).0
+                record
+                    .swing
+                    .place(share, at, room.read_for(DVec3::from_array(going.sole)))
+                    .0
             });
             record.put(placed);
             if begun {
@@ -1508,8 +1548,9 @@ impl Sim {
         let here = before.feet();
         let [dx, dz] = record.swing.went(at_s);
         let on = [sole[0] + dx, sole[2] + dz];
+        let ground = room.read_for(DVec3::from_array(sole));
         let free = |at: [f64; 2]| {
-            let (placed, lifted) = record.swing.place(share, at, room.ground);
+            let (placed, lifted) = record.swing.place(share, at, ground);
             let whole = placed.is_finite()
                 && lifted <= LIFT_MAX_M
                 && inside_the_world(room.around.heights, &placed);
@@ -1521,7 +1562,7 @@ impl Sim {
             (whole && !met).then_some(placed)
         };
         // Over an edge the ground is gone from under it.
-        let under = (room.ground)(on[0], on[1], sole[1] + STEP_HEIGHT_M);
+        let under = ground(on[0], on[1], sole[1] + STEP_HEIGHT_M);
         let over_an_edge = under < here[1] - STEP_HEIGHT_M;
         let next = if over_an_edge {
             None
@@ -1571,7 +1612,8 @@ impl Sim {
         record.put(placed);
         record.position = entity.position;
         let ground = self.with_room(|room| {
-            (room.ground)(entity.position[0], entity.position[2], entity.position[1])
+            let at = DVec3::from_array(entity.position);
+            (room.read_for(at))(at.x, at.z, at.y)
         });
         if !self.deep([entity.position[0], ground, entity.position[2]]) {
             self.settle_again(record);
@@ -1664,8 +1706,15 @@ impl Sim {
             turn: DQuat::from_array(pose.rotation),
             size: record.size,
         };
-        if !now.is_finite() || now.centre.y <= FALL_FLOOR_M {
+        if !now.is_finite() {
             // Out of the world: it stays where it last was in it.
+            self.rest(room, fall_world, id, record, groups);
+            return;
+        }
+        if at_the_floor(self.heights.as_deref(), DVec3::from_array(now.feet())) {
+            // On the floor of the world: it rests where it is, on the floor. (Until 2026-12-28
+            // a body whose middle was under FALL_FLOOR_M rested where it was, in the air too,
+            // on a terrain lower than that.)
             self.rest(room, fall_world, id, record, groups);
             return;
         }
@@ -1676,14 +1725,26 @@ impl Sim {
             self.rest(room, fall_world, id, record, groups);
             return;
         }
-        let ground = (room.ground)(now.centre.x, now.centre.z, now.centre.y);
-        let depth = Waters::depth_with(
-            &self.water,
-            &self.runoff,
+        let ground = (room.read_for(DVec3::from_array(now.feet())))(
             now.centre.x,
             now.centre.z,
-            ground,
+            now.centre.y,
         );
+        // A body at the floor of the world is under no water (as in `fall`): the water over
+        // the terrain over it is nothing to it, and it is not lifted to that surface. Its
+        // feet say whether it is there, not its middle: a body stood on its end there has
+        // its middle a metre over the floor.
+        let depth = if at_the_floor(self.heights.as_deref(), DVec3::from_array(now.feet())) {
+            None
+        } else {
+            Waters::depth_with(
+                &self.water,
+                &self.runoff,
+                now.centre.x,
+                now.centre.z,
+                ground,
+            )
+        };
         if refused(depth) && depth.is_some_and(|d| ground + d > now.centre.y) {
             fall_world.take(id);
             record.stage = FallStage::Floating;

@@ -126,7 +126,8 @@ fn free_ground(
         for n in 1..=steps as u64 {
             let share = n as f64 / steps;
             let (x, z) = (exit[0] + dx * share, exit[2] + dz * share);
-            let ground = around.ground(x, z, exit[1] + STEP_HEIGHT_M);
+            // The surface along the way, however high it rises: a push at its height.
+            let ground = around.surface(x, z, exit[1] + STEP_HEIGHT_M);
             if !ground.is_finite() || around.push_out([x, z], ground, &slim, posture) != [x, z] {
                 return false;
             }

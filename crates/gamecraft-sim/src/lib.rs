@@ -190,10 +190,15 @@
 //!    circle still rests on (a box's or a cylinder's top at its feet) when a solid would push
 //!    it at the lower level: it stays on that edge until its circle leaves it or the ground
 //!    under its centre comes up to it.
+//!    What is put under the ground comes up on it; what falls past the ground (near the floor
+//!    of the world, or faster than 10 m/s) reads the ground within reach of it only and
+//!    lands on the floor of the world (`motion.rs` docs, 2026-12-28).
 //! 8. **The edge of the world.** With a terrain, the centre stays inside the terrain square.
-//!    Without any ground beneath, a character falls to [`FALL_FLOOR_M`] and rests there.
-//!    Positions also stay within the world document's coordinate limit, and no non-finite
-//!    number is ever written.
+//!    Without any ground within reach beneath, a character falls to [`FALL_FLOOR_M`] (the
+//!    floor under a terrain that lies lower) and rests there, and the terrain over it is
+//!    nothing to it: who falls beyond the edge lies on the floor where they fell. Positions
+//!    also stay within the world document's coordinate limit, and no non-finite number is
+//!    ever written.
 //!
 //! 9. **Posture.** Before it moves, a character's posture moves towards what its input asks
 //!    ([`stance`] docs): the stance and its height, the lean and where the head looks, each at
@@ -548,7 +553,10 @@ pub const MAX_STEP_TICKS: u32 = 36_000;
 pub const STEP_HEIGHT_M: f64 = 0.35;
 /// Most rounds of pushing a character out of solid shapes per tick.
 pub const MAX_PUSH_ITERATIONS: u32 = 4;
-/// Without any ground beneath, a character falls until here and is put to rest, metres.
+/// Without any ground within reach beneath it, a character falls until here and is put to
+/// rest, metres: beyond the edge of a terrain, without one, or under it for a body that fell
+/// past the ground (a terrain that lies lower than this has its floor 1,000 m under its
+/// ground, `floor_of_the_world`).
 pub const FALL_FLOOR_M: f64 = -1000.0;
 /// Most events kept until [`Sim::take_events`], with the sounds on their way to an ear; later
 /// ones are dropped and counted ([`Sim::dropped_events`]).
@@ -734,6 +742,33 @@ const HASH_MARK_AT_THE_FLOOR: u64 = 0xF100_F100_5A0F_5A0F;
 /// in x and z) stops: the floor of the world is 1,000 m under the sea, and a terrain may lie
 /// lower than that, so a bound of its own, well under anything a level builds.
 const FLOOR_UNDER_TERRAIN_M: f64 = 1000.0;
+
+/// The floor of the world under `at`, a function of the ground as it is now (nothing of it is
+/// remembered, so a tool that digs and a ground command that digs give the same answer, and
+/// no hot path reads the whole field): the ground is the terrain's height at the point
+/// nearest to `at` in x and z, clamped into its square, one sample; `FALL_FLOOR_M` without a
+/// terrain. That ground above `FALL_FLOOR_M`: the floor is `FALL_FLOOR_M`, as in every
+/// ordinary world and as for a character. Else it is the ground less
+/// [`FLOOR_UNDER_TERRAIN_M`]: a terrain may lie anywhere down to 1,000,000 m, and a crate
+/// that sank under one it is above in x and z fell for ever before. Asked only for a body at
+/// or under `FALL_FLOOR_M` ([`Sim::floor_under`], [`motion::Surroundings::at_the_floor`]):
+/// nothing is read in an ordinary world.
+pub(crate) fn floor_of_the_world(heights: Option<&HeightField>, at: [f64; 3]) -> f64 {
+    let Some(field) = heights else {
+        return FALL_FLOOR_M;
+    };
+    let [x0, z0] = field.min();
+    let [x1, z1] = field.max();
+    let (x, z) = (at[0].clamp(x0, x1), at[2].clamp(z0, z1));
+    let Some(ground) = field.height_at(x, z) else {
+        return FALL_FLOOR_M;
+    };
+    if ground > FALL_FLOOR_M {
+        FALL_FLOOR_M
+    } else {
+        ground - FLOOR_UNDER_TERRAIN_M
+    }
+}
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -9656,32 +9691,10 @@ impl Sim {
         }
     }
 
-    /// The floor under a body at `at`, a function of the ground as it is now (nothing of it is
-    /// remembered, so a tool that digs and a ground command that digs give the same answer,
-    /// and no hot path reads the whole field): the ground is the terrain's height at the
-    /// point nearest to `at` in x and z, clamped into its square, one sample; `FALL_FLOOR_M`
-    /// without a terrain. That ground above `FALL_FLOOR_M`: the floor is `FALL_FLOOR_M`, as in
-    /// every ordinary world and as for a character. Else it is the ground less
-    /// [`FLOOR_UNDER_TERRAIN_M`]: a terrain may lie anywhere down to 1,000,000 m, and a crate
-    /// that sank under one it is above in x and z fell for ever before.
+    /// The floor under a body at `at` (`floor_of_the_world`): asked only for a middle at or under
+    /// `FALL_FLOOR_M`, so nothing is read in an ordinary world.
     fn floor_under(&self, at: [f64; 3]) -> f64 {
-        // Asked only for a middle at or under FALL_FLOOR_M, so nothing is read in an
-        // ordinary world. One sample: the ground nearest to the middle, clamped into the
-        // terrain's square.
-        let Some(field) = self.heights.as_deref() else {
-            return FALL_FLOOR_M;
-        };
-        let [x0, z0] = field.min();
-        let [x1, z1] = field.max();
-        let (x, z) = (at[0].clamp(x0, x1), at[2].clamp(z0, z1));
-        let Some(ground) = field.height_at(x, z) else {
-            return FALL_FLOOR_M;
-        };
-        if ground > FALL_FLOOR_M {
-            FALL_FLOOR_M
-        } else {
-            ground - FLOOR_UNDER_TERRAIN_M
-        }
+        floor_of_the_world(self.heights.as_deref(), at)
     }
 
     /// What the edge of the world is for a thing ([`FALL_FLOOR_M`] docs; `docs/design/physics.md`,

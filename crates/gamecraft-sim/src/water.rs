@@ -348,9 +348,11 @@ impl Waters {
     /// The water a point lies in: the surface that counts at its (`x`, `z`)
     /// ([`gamecraft_world::surface_at`]) when the point lies at or below it and the ground
     /// there lies below the surface (`heights`, where there is a terrain: without one the
-    /// whole area is water, as for a [`Waters::crossing`]). The rule of `query.ground`, for a
-    /// point of the air as much as of the ground: where it says water, a round flies through
-    /// water. `None` in the air, and for a point that is not finite.
+    /// whole area is water, as for a [`Waters::crossing`]) and the point is not under that
+    /// ground by more than a step: a body at the floor of the world under a pond is in none
+    /// of its water (2026-12-28). The rule of `query.ground`, for a point of the air as much
+    /// as of the ground: where it says water, a round flies through water. `None` in the air,
+    /// under the ground, and for a point that is not finite.
     pub(crate) fn submerged(
         &self,
         position: [f64; 3],
@@ -363,8 +365,9 @@ impl Waters {
         let surface = gamecraft_world::surface_at(&self.areas, x, z)?;
         (y <= surface.level
             && heights.is_none_or(|h| {
-                h.height_at(x, z)
-                    .is_none_or(|ground| ground < surface.level)
+                h.height_at(x, z).is_none_or(|ground| {
+                    ground < surface.level && ground <= y + crate::STEP_HEIGHT_M
+                })
             }))
         .then_some(surface.area)
     }
