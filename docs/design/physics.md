@@ -447,12 +447,23 @@ minutes, two bodies awake, 217 µs a tick, its people still in their seats, neve
   {keep: true}`, `sim.start`) has the thing as a body of the document at its place above the
   floor, out of the list: it falls its box's height and is said once more. A new play says it
   once more; the same play never.
-- **The people in a vehicle** meet what a character at that floor meets today: when the
-  vehicle stops they stand where their seats left them, above the floor, and fall the rest;
-  they land on it with the speed of the fall (1,000 m: 134 m/s), the landing is a `fall` of
-  the whole of their health, and they go down. Their body is then the collapse's: it lies
-  where the fall's swing puts it, which today is at the rim when the seat was over the edge
-  (the swing reads the ground under the sole's x and z, and the terrain there is 1,000 m up).
+- **The people in a vehicle** meet what a character at that floor meets: when the vehicle
+  stops they stand where their seats left them, above the floor, and fall the rest; they land
+  on it with the speed of the fall (1,000 m: 134 m/s), the landing is a `fall` of the whole of
+  their health, and they go down. Their body is then the collapse's, and it lies on the floor
+  where they landed. Until 2026-12-28 they landed at y = 0, on the ground a kilometre over the
+  floor, and their bodies lay at the rim: the step and the swing both read the terrain as a
+  ground however far over the feet it was.
+- **A ground is a ground for a body only within reach of it** (2026-12-28,
+  `docs/decisions.md`): the terrain, like the solids, counts for a body in the air only at
+  most `STEP_HEIGHT_M` over its feet (`motion.rs`, `Surroundings::ground`). What is under the
+  ground falls on to the floor and lands there, and what is at the floor under the terrain
+  stays there, in no water over it (`Surroundings::beneath`). A character that stands on the
+  ground rises with it as ever (`Surroundings::surface`), and the fall's swing reads the one
+  or the other as the body does (`collapse.rs`, `Room::read_for`). A terrain below
+  `FALL_FLOOR_M` is ground as any other: a body under it falls to the floor under that
+  terrain. The fall's world lays that floor under a body at it, and the walls below the
+  ground (`fall_world.rs`, `lay_the_floor`), so its body lies on the floor, inside the square.
 - **No wall for them.** A car may drive off the world: that is the level's business. The
   walls the fall's world lays are for the bodies of characters only (`design/death.md`).
 - **Not here**: a level's own kill plane as data, which takes a thing away or moves it
