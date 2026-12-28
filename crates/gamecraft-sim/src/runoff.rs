@@ -398,7 +398,7 @@ pub struct Ledger {
 }
 
 /// The work of the last step, counted: what a test bounds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Work {
     /// The cells the layer held.
     pub cells: usize,
@@ -430,6 +430,11 @@ pub struct Work {
     /// [`Arrays::yielding`]):
     /// a layer that is not full, or one the rain alone fills, makes none.
     pub gave_way: usize,
+    /// The most water one visit of the rain gave in the step, cubic metres, 0 where none
+    /// did: a visit gives the rain of a whole sweep at once, so this grows with the size of
+    /// the terrain (`docs/design/run-water.md`, *The sweep*). How much, not how many: the
+    /// lump a cell on a large map gets where the rain falls evenly on a small one.
+    pub visit_most_m3: f64,
 }
 
 /// A cell of the layer as it stands, for a reader.
@@ -1239,6 +1244,7 @@ impl Runoff {
                 self.work.lookups += 1;
                 if let Some(live) = self.cells.get_mut(&cell) {
                     live.volume_m3 += per_visit;
+                    self.work.visit_most_m3 = self.work.visit_most_m3.max(per_visit);
                     self.ledger.given_m3 += per_visit;
                     changed = true;
                     self.arrays.touched.push(cell);
@@ -1267,6 +1273,9 @@ impl Runoff {
                     changed = true;
                     continue;
                 }
+                // The ground is there, under no water, and the layer has room: the visit
+                // makes the cell ([`Self::give`]).
+                self.work.visit_most_m3 = self.work.visit_most_m3.max(per_visit);
                 changed |= self.offer(
                     world,
                     heights,
@@ -2658,6 +2667,7 @@ mod tests {
                 flowed: 0,
                 passes: 0,
                 gave_way: 0,
+                visit_most_m3: 0.0,
             }
         );
         assert_eq!(
