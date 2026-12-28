@@ -7001,6 +7001,118 @@ mod tests {
             .expect("the log replays to the hash of the head");
     }
 
+    /// The word at the longest lag the window allows: it comes to a survivor when that
+    /// stands `RESIM_BUDGET_TICKS - 1` ticks past the tick the seat lets go on, the last lag
+    /// at which the tick is still stepped again. Before `Left` such a tick cannot have been
+    /// confirmed (the seat's `final_tick` held it back), so the ring still holds it: the tick
+    /// steps again on the released record, the rollback is counted, and the survivor ends on
+    /// the hash of one that had the word at once. One tick later it is beyond the window, and
+    /// said so (`beyond_window`): the window's promise, kept to the tick.
+    #[test]
+    fn the_word_at_the_longest_lag_the_window_allows_still_lets_the_tick_step_again() {
+        for lag in [RESIM_BUDGET_TICKS - 1, RESIM_BUDGET_TICKS] {
+            let settings = again_settings();
+            let mut t = three(settings, true);
+            for _ in 1..=30 {
+                frame_three(&mut t, true);
+            }
+            let word = {
+                // The word as the relay makes it: `c`'s newest packet, with its records.
+                let at = t.c.rollback().unwrap().tick();
+                let records = (at.saturating_sub(3)..=at.saturating_add(2))
+                    .filter_map(|tick| {
+                        t.c.rollback()
+                            .unwrap()
+                            .log_since(tick)
+                            .into_iter()
+                            .find(|kept| kept.tick == tick)
+                            .map(|kept| TickInputs {
+                                tick,
+                                records: kept
+                                    .records
+                                    .iter()
+                                    .filter(|record| record.entity == t.cara)
+                                    .cloned()
+                                    .collect(),
+                            })
+                    })
+                    .filter(|kept| !kept.records.is_empty())
+                    .collect();
+                PeerPacket {
+                    tick: at,
+                    epoch: 1,
+                    final_tick: at + 2,
+                    frame: 100,
+                    clock: 100,
+                    seen: None,
+                    held: false,
+                    paced: false,
+                    waited: 0,
+                    ack: 0,
+                    inputs: records,
+                    confirmed: None,
+                }
+            };
+            let let_go = word.final_tick + 1;
+            // Both are told the seat left; `b` gets the word at once, `a` steps the released
+            // tick without it and `lag` ticks more: the word comes when `a` stands `lag` ticks
+            // past it (a relay's Left reaches the two on different legs).
+            t.b.rollback_peer_left_with(2, Some(word.clone())).unwrap();
+            t.a.rollback_peer_left(2).unwrap();
+            t.c_plays = false;
+            while t.a.rollback().unwrap().tick() < let_go {
+                stepped!(t, a, 1);
+                stepped!(t, b, 1);
+            }
+            let before = t.a.rollback().unwrap().hash_of_tick(let_go);
+            for _ in 1..=lag {
+                stepped!(t, a, 1);
+                stepped!(t, b, 1);
+            }
+            let rollbacks = counted(&t.a, "rollbacks");
+            assert_eq!(
+                t.a.rollback().unwrap().tick(),
+                let_go + lag,
+                "a stands `lag` ticks past the released tick"
+            );
+            t.a.rollback_peer_left_with(2, Some(word)).unwrap();
+            // The frame that reads the word asks for the rollback; the next step runs it.
+            stepped!(t, a, 0);
+            assert!(
+                before.is_some(),
+                "lag {lag}: the ring holds the released tick"
+            );
+            let late = counted(&t.a, "late_inputs");
+            let beyond = t.a.rollback().unwrap().beyond_window();
+            stepped!(t, a, 1);
+            let after = t.a.rollback().unwrap().hash_of_tick(let_go);
+            if lag < RESIM_BUDGET_TICKS {
+                assert!(
+                    counted(&t.a, "rollbacks") > rollbacks,
+                    "lag {lag}: the tick steps again: late {late} asked {:?}",
+                    t.a.rollback().unwrap().asked(),
+                );
+                assert!(
+                    late > 0,
+                    "lag {lag}: the released record was a late input: {}",
+                    t.a.rollback().unwrap().json()
+                );
+                assert_ne!(before, after, "lag {lag}: on the released record");
+                assert_eq!(
+                    after,
+                    t.b.rollback().unwrap().hash_of_tick(let_go),
+                    "lag {lag}: as `b` did"
+                );
+                assert!(beyond.is_none(), "lag {lag}: {beyond:?}");
+            } else {
+                assert!(
+                    beyond.is_some(),
+                    "lag {lag}: the tick is beyond the window, and said so"
+                );
+            }
+        }
+    }
+
     fn again_settings() -> RollbackSettings {
         RollbackSettings {
             peers: 3,
