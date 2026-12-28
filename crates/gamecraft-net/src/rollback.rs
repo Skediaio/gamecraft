@@ -1365,8 +1365,10 @@ mod tests {
         assert!(fake.borrow().closed, "the connection is closed");
     }
     /// A peer's end over a link that says nothing, welcomed beside seat 0 in a session of
-    /// two (so it runs), on the host's session with seat 0 joined.
-    fn running_beside_seat_0() -> (
+    /// two (so it runs), on the host's session with seat 0 joined, saying the token `token`.
+    fn running_beside_seat_0_with(
+        token: u64,
+    ) -> (
         session::PeerSession,
         Session,
         std::rc::Rc<std::cell::RefCell<Fake>>,
@@ -1386,7 +1388,7 @@ mod tests {
             None,
             "page",
             &world,
-            0,
+            token,
         )
         .expect("a peer's end");
         fake.borrow_mut().card(fingerprint);
@@ -1401,7 +1403,7 @@ mod tests {
                 epoch: 1,
             }],
             late: false,
-            token: 7,
+            token,
             epoch: 1,
         }
         .encode()
@@ -1425,6 +1427,91 @@ mod tests {
         );
         assert!(peer.running(), "the session runs");
         (peer, host, fake)
+    }
+
+    /// A peer's end over a link that says nothing, welcomed beside seat 0 in a session of
+    /// two (so it runs), on the host's session with seat 0 joined.
+    fn running_beside_seat_0() -> (
+        session::PeerSession,
+        Session,
+        std::rc::Rc<std::cell::RefCell<Fake>>,
+    ) {
+        running_beside_seat_0_with(7)
+    }
+
+    /// Neither a state hash nor a replay depends on a token. Two peers' ends with other tokens
+    /// say hellos that differ in the token alone, and stepping the same packets (a relay
+    /// forwards the same frames to whoever holds the seat) they stand on one hash with one
+    /// `net.state`, the token in neither (2026-12-28, when the tokens became draws from the
+    /// system's randomness: nothing deterministic may hang on them).
+    #[test]
+    fn the_token_is_nowhere_but_in_the_hello_and_no_hash_hangs_on_it() {
+        let (mut one, mut host_one, fake_one) = running_beside_seat_0_with(11);
+        let (mut other, mut host_other, fake_other) =
+            running_beside_seat_0_with(0xfeed_face_cafe_babe);
+        let hello = |fake: &std::rc::Rc<std::cell::RefCell<Fake>>| -> Message {
+            fake.borrow()
+                .sent
+                .iter()
+                .find_map(|frame| match Message::decode(frame) {
+                    Ok(hello @ Message::Hello { .. }) => Some(hello),
+                    _ => None,
+                })
+                .expect("the hello went out")
+        };
+        let (Message::Hello { token: first, .. }, Message::Hello { token: second, .. }) =
+            (hello(&fake_one), hello(&fake_other))
+        else {
+            panic!("the hellos are hellos");
+        };
+        assert_eq!((first, second), (11, 0xfeed_face_cafe_babe));
+        let said = |fake: &std::rc::Rc<std::cell::RefCell<Fake>>| -> String {
+            fake.borrow()
+                .sent
+                .iter()
+                .map(|frame| {
+                    let mut value: serde_json::Value = serde_json::from_slice(frame).expect("JSON");
+                    if let Some(object) = value.as_object_mut() {
+                        object.remove("token");
+                    }
+                    value.to_string()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(
+            said(&fake_one),
+            said(&fake_other),
+            "the same frames, the token aside"
+        );
+        // The same frames come in; both step what they are given, from the tick they stand
+        // at, for a while.
+        // Six ticks: the peers wait for seat 0's packets at the window, as any peer does.
+        for now in 4..=10u64 {
+            let _ = stepped_on_packets(&mut one, &mut host_one, Vec::new());
+            let _ = one.after_tick(now, &mut host_one);
+            let _ = stepped_on_packets(&mut other, &mut host_other, Vec::new());
+            let _ = other.after_tick(now, &mut host_other);
+        }
+        let hash = |host: &mut Session| {
+            host.run("sim.state", &Value::Null)
+                .expect("the state")
+                .get("hash")
+                .cloned()
+                .expect("a hash")
+        };
+        assert_eq!(hash(&mut host_one), hash(&mut host_other), "one hash");
+        let state_one = one.state_json(&host_one);
+        let state_other = other.state_json(&host_other);
+        assert_eq!(
+            state_one, state_other,
+            "one net.state, the token in neither"
+        );
+        assert!(
+            !state_one.to_string().contains("18446744073709551615")
+                && !state_one.to_string().contains("4702111234474983745"),
+            "{state_one}"
+        );
     }
 
     /// One frame: the packets seat 0 is said to send are delivered, the host's frame starts

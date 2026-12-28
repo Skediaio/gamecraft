@@ -307,7 +307,8 @@ seeded generator, seed 1, the same first token on every server and computable fr
 other); `net.join {token}` returns a player to its seat and its character. Neither a state
 hash nor a replay depends on a token. A hello that is refused (a token no seat has, a full
 server, another world) leaves the connection open for a better one until its fifth: then the
-connection is let go and the host closes it (`MAX_REFUSED_HELLOS`).
+connection is let go and the host closes it (`MAX_REFUSED_HELLOS`). Neither a state hash nor a
+replay depends on a token.
 
 **A player who drops.** No packet for `timeout_s` (10) makes the seat `absent`, and its
 character follows the document's `absent` rule: `neutral` (the default: a neutral input once,

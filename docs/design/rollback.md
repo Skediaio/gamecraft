@@ -987,7 +987,8 @@ as it runs, and says it in the `Welcome` and nowhere else. Until 2026-12-28 both
 the server's sessions drew from the engine's `Rng` with seed 1: the same first token on every
 relay in the world, and as the generator runs backwards, who held one token could compute
 everybody else's. Neither a state hash nor a replay depends on a token
-(`two_runs_with_other_tokens_end_on_the_same_hash`). A hello whose token is no seat's is
+(`rollback.rs` unit: two peers' ends with other tokens say hellos that differ in the token
+alone, and step the same frames to one hash with one `net.state`). A hello whose token is no seat's is
 refused; the relay closes the connection with its refusal, the server's session counts five
 and lets the connection go (`MAX_REFUSED_HELLOS`). The token: in no event, no state (`net.state` of the relay says only how
 many times the seat was taken, `held.takings`), no line and no error. A `Hello` carries the
