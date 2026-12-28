@@ -83,21 +83,9 @@ fn reads_of(save: &Value) -> Vec<Value> {
 
 /// `s`, stepped ten more ticks, and `again` the same: the hashes must be the same.
 fn ten_more(s: &mut Session, again: &mut Session) {
-    for tick in 0..10 {
+    for _ in 0..10 {
         let expected = run(s, "sim.step", json!({"ticks": 1}))["hash"].clone();
-        let actual = match again.run("sim.step", &json!({"ticks": 1})) {
-            Ok(value) => value["hash"].clone(),
-            Err(why) => panic!("the step of the loaded run: {why}"),
-        };
-        if expected != actual {
-            println!(
-                "tick {tick}: {expected} against {actual}; seen {:?} / {:?}; store {:?} / {:?}",
-                var(s, "seen"),
-                var(again, "seen"),
-                s.record_value("best_s"),
-                again.record_value("best_s")
-            );
-        }
+        let actual = run(again, "sim.step", json!({"ticks": 1}))["hash"].clone();
         assert_eq!(expected, actual);
     }
 }
@@ -286,4 +274,236 @@ fn past_the_cap_the_journal_is_cut_short() {
     );
     // And the save is as it was: nothing was recorded past the cap.
     let _ = &save;
+}
+
+/// A world with a rule that, when `go` changes, offers `value` to `best_s` with `keep`, and
+/// then reads the record into `after`: what a script makes of what it wrote.
+fn offering(keep: &str, value: f64) -> Session {
+    let mut s = common::example();
+    run(
+        &mut s,
+        "script.add",
+        json!({"id": "offer", "when": {"event": "var", "name": "go"},
+        "source": format!(
+            r#"emit("record.set", #{{name: "best_s", value: {value}, keep: "{keep}"}}); emit("var.set", #{{name: "after", value: record("best_s")}})"#
+        )}),
+    );
+    s
+}
+
+#[test]
+fn a_write_with_keep_min_or_max_is_a_read_as_well() {
+    // The run: the store says 80, the script offers 90 with keep min: now is 80. A script
+    // reads through the store as it was when the script began, so `after` is 80 whatever the
+    // write did; the tick after it reads 80 too (kept nothing new). The write with keep reads
+    // the store to decide; a replay with an empty store (or another one) must decide the
+    // same, from the old value through the gate, and not from its own store: else the read
+    // of the tick after says something new there and the run goes another way.
+    let mut s = offering("min", 90.0);
+    s.set_records(store(80.0));
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    assert_eq!(s.record_value("best_s"), Some(80.0));
+    assert_eq!(var(&s, "after"), VarValue::Number(80.0));
+    // The ticks after the write read 80: nothing new, so ONE read in all.
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    let reads = reads_of(&save);
+    println!("the reads of a write with keep min: {reads:?}");
+    assert_eq!(reads, vec![json!({"name": "best_s", "value": 80.0})]);
+    let hash_of = |s: &mut Session| -> Value {
+        s.run("sim.state", &json!({})).map_or_else(
+            |why| panic!("sim.state: {why}"),
+            |state| state["hash"].clone(),
+        )
+    };
+    let run_hash = hash_of(&mut s);
+    for store_value in [None, Some(80.0), Some(70.0), Some(95.0)] {
+        let mut again = common::example();
+        if let Some(value) = store_value {
+            again.set_records(store(value));
+        }
+        run(
+            &mut again,
+            "sim.load",
+            json!({"save": serde_json::from_str::<Value>(&serde_json::to_string(&save).unwrap()).unwrap()}),
+        );
+        assert_eq!(
+            var(&again, "after"),
+            VarValue::Number(80.0),
+            "store {store_value:?}"
+        );
+        let hash = hash_of(&mut again);
+        println!("loaded with store {store_value:?}: {hash} (the run's: {run_hash})");
+        assert_eq!(hash, run_hash, "store {store_value:?}");
+        // The store is the host's, and the replay's write did not touch it.
+        assert_eq!(
+            again.record_value("best_s"),
+            store_value,
+            "store {store_value:?}"
+        );
+    }
+    // And the same for remove: whether there was one is a read too. A script reads through
+    // the store as it was when the script began (its commands run after it), so in the run
+    // `has_record` and `record` still see 80 after the remove; the replay must give the
+    // script the same, from the run's read, and the write must decide from it too.
+    let mut s = common::example();
+    run(
+        &mut s,
+        "script.add",
+        json!({"id": "takes", "when": {"event": "var", "name": "go"},
+            "source": r#"emit("record.remove", #{name: "best_s"}); emit("var.set", #{name: "there", value: has_record("best_s")}); emit("var.set", #{name: "after", value: record("best_s")})"#}),
+    );
+    s.set_records(store(80.0));
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    assert_eq!(s.record_value("best_s"), None);
+    assert_eq!(var(&s, "there"), VarValue::Number(1.0));
+    assert_eq!(var(&s, "after"), VarValue::Number(80.0));
+    let save = run(&mut s, "sim.save", json!({}));
+    println!("the reads of a remove: {:?}", reads_of(&save));
+    let run_hash = hash_of(&mut s);
+    for store_value in [None, Some(80.0), Some(70.0)] {
+        let mut again = common::example();
+        if let Some(value) = store_value {
+            again.set_records(store(value));
+        }
+        run(
+            &mut again,
+            "sim.load",
+            json!({"save": serde_json::from_str::<Value>(&serde_json::to_string(&save).unwrap()).unwrap()}),
+        );
+        assert_eq!(
+            var(&again, "there"),
+            VarValue::Number(1.0),
+            "store {store_value:?}"
+        );
+        assert_eq!(
+            var(&again, "after"),
+            VarValue::Number(80.0),
+            "store {store_value:?}"
+        );
+        assert_eq!(hash_of(&mut again), run_hash, "store {store_value:?}");
+        // The store is the host's: a load does not touch it.
+        assert_eq!(
+            again.record_value("best_s"),
+            store_value,
+            "store {store_value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_write_in_the_middle_of_a_command_keeps_what_was_read_before_it() {
+    // One command, one script: it reads a, writes b (set 20 over 2), reads a again and c.
+    // The entry keeps a once, c once, and b once: the write reads the old value of b to
+    // decide (a read the replay must answer the same), and the second read of a says nothing
+    // new. The write in the middle does not throw away what was read before it: a gate is
+    // never made a new one while a command runs.
+    let mut s = common::example();
+    s.set_records(
+        [
+            ("a".to_owned(), 1.0),
+            ("b".to_owned(), 2.0),
+            ("c".to_owned(), 3.0),
+        ]
+        .into(),
+    );
+    run(
+        &mut s,
+        "script.add",
+        json!({"id": "four", "when": {"event": "var", "name": "go"},
+            "source": r#"emit("var.set", #{name: "x", value: record("a")}); emit("record.set", #{name: "b", value: 20.0}); emit("var.set", #{name: "x2", value: record("a")}); emit("var.set", #{name: "y", value: record("c")})"#}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    assert_eq!(var(&s, "x"), VarValue::Number(1.0));
+    assert_eq!(var(&s, "x2"), VarValue::Number(1.0));
+    assert_eq!(var(&s, "y"), VarValue::Number(3.0));
+    assert_eq!(s.record_value("b"), Some(20.0));
+    let save = run(&mut s, "sim.save", json!({}));
+    let reads = reads_of(&save);
+    println!("the reads of a script that reads a, writes b, reads a and c: {reads:?}");
+    assert_eq!(
+        reads,
+        vec![
+            json!({"name": "a", "value": 1.0}),
+            json!({"name": "c", "value": 3.0}),
+            json!({"name": "b", "value": 2.0}),
+        ]
+    );
+    // And the load, from a store without them, gives the same world.
+    let mut again = common::example();
+    run(
+        &mut again,
+        "sim.load",
+        json!({"save": serde_json::from_str::<Value>(&serde_json::to_string(&save).unwrap()).unwrap()}),
+    );
+    assert_eq!(var(&again, "x"), VarValue::Number(1.0));
+    assert_eq!(var(&again, "x2"), VarValue::Number(1.0));
+    assert_eq!(var(&again, "y"), VarValue::Number(3.0));
+}
+
+#[test]
+fn the_count_of_reads_is_kept_running_not_walked() {
+    // `Journal::record_reads` is the running count: equal to the walk at every command, and
+    // taken in the same time at the 1,000th and at the 200,000th command.
+    let mut s = ticking(100.0);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let journal = s.journal().unwrap();
+    let walked = journal
+        .entries
+        .iter()
+        .map(|entry| entry.reads.len())
+        .sum::<usize>()
+        + journal.start_reads.len();
+    assert_eq!(journal.record_reads(), walked);
+    // A walk of 200,000 entries at every command is the fault: time the 200,000th.
+    let mut s = ticking(100.0);
+    s.set_journal_cap(1_000_000);
+    run(&mut s, "sim.start", json!({}));
+    let began = std::time::Instant::now();
+    for _ in 0..1_000 {
+        run(&mut s, "var.set", json!({"name": "n", "value": 1}));
+    }
+    let thousand = began.elapsed();
+    let began = std::time::Instant::now();
+    for _ in 0..199_000 {
+        run(&mut s, "var.set", json!({"name": "n", "value": 1}));
+    }
+    let two_hundred_thousand = began.elapsed() / 199_000;
+    println!(
+        "the 1,000th command: {thousand:?}; one of the last 199,000: {two_hundred_thousand:?}"
+    );
+    assert!(
+        two_hundred_thousand.as_secs_f64() < 2.0 * thousand.as_secs_f64() / 1000.0,
+        "a command at 200,000 entries takes {two_hundred_thousand:?}, the thousandth {thousand:?}"
+    );
+}
+
+#[test]
+fn a_file_with_more_reads_than_the_cap_is_refused_with_a_sentence() {
+    let mut s = ticking(100.0);
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 3}));
+    let save = run(&mut s, "sim.save", json!({}));
+    let mut journal = save["journal"].clone();
+    // Give it one more kept read than the cap allows, in the start's reads.
+    let cap = gamecraft_engine::journal::MAX_JOURNAL_READS;
+    let mut reads = Vec::new();
+    for index in 0..=cap {
+        reads.push(json!({"name": format!("r{index}"), "value": 1.0}));
+    }
+    journal["start_reads"] = Value::Array(reads);
+    let text = serde_json::to_string(&journal).unwrap();
+    let err = gamecraft_engine::journal::Journal::from_json(&text)
+        .err()
+        .unwrap_or_default();
+    println!("a file with {} reads: {err}", cap + 1);
+    assert!(err.contains("reads"), "{err}");
+    assert!(err.contains("at most"), "{err}");
 }
