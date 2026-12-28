@@ -756,6 +756,15 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
         let mut world = dumper_at_the_edge();
         let at = world.entity(DUMPER).map_or([0.0; 3], |e| e.position);
         let man = a_man(&mut world, "man", [at[0] - 4.0, 0.0, at[2]]);
+        // One that no fall kills: it has no health, so it lives at the floor of the world.
+        world
+            .add_entity(EntityDraft {
+                name: "the hardy one".into(),
+                position: [at[0] - 8.0, 0.0, at[2]],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
         let the_crate = a_crate(&mut world, "crate", [at[0] + 4.0, 0.5, at[2]], 120.0);
         let lies = Lies {
             fall: None,
@@ -817,6 +826,13 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
         let (mut sim, ids) = scene();
         let places_before = places_of(&sim, &ids);
         let before = heights_of(&places_before);
+        let hardy = sim
+            .world()
+            .entities()
+            .find(|e| e.name == "the hardy one")
+            .map(|e| e.id)
+            .expect("the hardy one");
+        let hardy_before = common::pos(&sim, hardy);
         println!("on the ground, whole {whole}: {before:?}");
         assert!(
             before.iter().all(|y| *y > -1.0 && *y < 3.0),
@@ -906,6 +922,7 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
         let mut ticks = 0;
         loop {
             let done = at_floor(&sim, ids[0])
+                && at_floor(&sim, hardy)
                 && [ids[1], ids[2]]
                     .into_iter()
                     .all(|id| sim.physics().is_dynamic(id) != Some(true))
@@ -973,10 +990,20 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
         assert_ne!(sim.physics().is_dynamic(ids[2]), Some(true));
 
         // And back again: a terrain after none. The ground is there, as a start builds it;
-        // the man stands where the take-over puts him; the crate and the dumper lie at the
-        // floor as the document has them and are said no more; a corpse lies where its record
-        // has it over what the document says of its place (`edge_fall.rs`), let go again by
-        // the change; a crate placed on the new ground rests on it.
+        // the one that lives stands where the take-over puts it; the crate and the dumper lie
+        // at the floor as the document has them and are said no more; a corpse lies where its
+        // record has it over what the document says of its place (`edge_fall.rs`), let go
+        // again by the change, and so does the man, whom the fall of a kilometre killed: he
+        // lies at the floor of the world and is not lifted on the ground over him; a crate
+        // placed on the new ground rests on it.
+        assert!(
+            sim.is_dead(ids[0]),
+            "whole {whole}: the fall killed the man"
+        );
+        assert!(
+            !sim.is_dead(hardy) && sim.fallen(hardy).is_none(),
+            "whole {whole}: the hardy one lives and is on its feet"
+        );
         let mut next = sim.world().clone();
         next.terrain = Some(Terrain {
             size_m: 400.0,
@@ -985,6 +1012,7 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
             ..Terrain::default()
         });
         next.entity_mut(ids[0]).unwrap().position = places_before[0];
+        next.entity_mut(hardy).unwrap().position = hardy_before;
         next.entity_mut(ids[3]).unwrap().position = places_before[3];
         let corpse_was = common::pos(&sim, ids[3]);
         let fresh = a_crate(&mut next, "fresh", [0.0, 0.5, 0.0], 120.0);
@@ -1008,7 +1036,7 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
             }
         }
         for (what, id, was) in [
-            ("the man", ids[0], places_before[0]),
+            ("the hardy one", hardy, hardy_before),
             ("the fresh crate", fresh, [0.0; 3]),
         ] {
             let at = common::pos(&sim, id);
@@ -1029,6 +1057,12 @@ fn a_take_over_to_a_world_without_a_terrain_takes_the_ground_with_it() {
                 "whole {whole}, {what}: {at:?} against {was:?}"
             );
         }
+        let man_at = common::pos(&sim, ids[0]);
+        println!("whole {whole}, the man, dead at the floor: {man_at:?}");
+        assert!(
+            (man_at[1] - FALL_FLOOR_M).abs() < 1.0,
+            "whole {whole}, the man: {man_at:?}: he lies at the floor of the world"
+        );
         let corpse_at = common::pos(&sim, ids[3]);
         println!("whole {whole}, the corpse, still down: {corpse_at:?} (was {corpse_was:?})");
         assert!(
