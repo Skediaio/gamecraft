@@ -507,3 +507,54 @@ fn a_file_with_more_reads_than_the_cap_is_refused_with_a_sentence() {
     assert!(err.contains("reads"), "{err}");
     assert!(err.contains("at most"), "{err}");
 }
+
+#[test]
+fn the_writes_a_load_replays_do_not_land_in_the_player_s_store() {
+    // A run whose rule wrote the record (80 over 100); the player's store said something else
+    // since (70). After the load the store still says 70: the replay makes the rule's write
+    // in its own bare session, which is thrown away, and gives the scripts what the run read.
+    let mut s = offering("set", 80.0);
+    // A rule that reads the record every tick into `now`: what the ticks after the write see.
+    run(
+        &mut s,
+        "script.add",
+        json!({"id": "each_tick", "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"emit("var.set", #{name: "now", value: record("best_s")})"#}),
+    );
+    s.set_records(store(100.0));
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "var.set", json!({"name": "go", "value": 1}));
+    run(&mut s, "sim.step", json!({"ticks": 5}));
+    assert_eq!(s.record_value("best_s"), Some(80.0));
+    // The writing script read through the store as it was when it began (100); the ticks
+    // after its write read 80.
+    assert_eq!(var(&s, "after"), VarValue::Number(100.0));
+    assert_eq!(var(&s, "now"), VarValue::Number(80.0));
+    let save = run(&mut s, "sim.save", json!({}));
+    let run_hash = s.run("sim.state", &json!({})).map_or_else(
+        |why| panic!("sim.state: {why}"),
+        |state| state["hash"].clone(),
+    );
+    let mut again = common::example();
+    again.set_records(store(70.0));
+    run(
+        &mut again,
+        "sim.load",
+        json!({"save": serde_json::from_str::<Value>(&serde_json::to_string(&save).unwrap()).unwrap()}),
+    );
+    // The loaded world is the run's, the store is the player's.
+    assert_eq!(
+        again.run("sim.state", &json!({})).map_or_else(
+            |why| panic!("sim.state: {why}"),
+            |state| state["hash"].clone()
+        ),
+        run_hash
+    );
+    assert_eq!(var(&again, "after"), VarValue::Number(100.0));
+    assert_eq!(var(&again, "now"), VarValue::Number(80.0));
+    assert_eq!(again.record_value("best_s"), Some(70.0));
+    // And the ticks after the load read 70, the store as it is then.
+    run(&mut again, "sim.step", json!({"ticks": 1}));
+    assert_eq!(var(&again, "now"), VarValue::Number(70.0));
+    assert_eq!(again.record_value("best_s"), Some(70.0));
+}
