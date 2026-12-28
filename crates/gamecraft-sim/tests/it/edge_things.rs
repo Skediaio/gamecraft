@@ -739,3 +739,52 @@ fn the_floor_follows_the_ground_as_it_is_now() {
     );
     assert!(at[1] <= -2200.0 + 1.2 && at[1] > -2201.0, "{at:?}");
 }
+
+/// A body under −1,000 m whose x or z is beyond the coordinate limit is the problem it
+/// always was: it leaves the physics, a sentence says so, and it is not said to have come to
+/// the floor, nor is that place written into the world.
+#[test]
+fn a_body_under_the_floor_and_beyond_the_world_leaves_it_as_before() {
+    let edge = gamecraft_world::limits::MAX_COORDINATE_M;
+    let mut world = ground_at(0.0);
+    let the_crate = a_crate(&mut world, "crate", [0.0, 0.5, 0.0], 120.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(30);
+    // Just inside the edge of the world, a metre over the floor, and flying out of it and
+    // down at 280 m/s either way (396 m/s: 4.7 m in a tick, so past the edge and under the
+    // floor in the same tick).
+    sim.teleport_body(the_crate, Some([edge - 0.5, FALL_FLOOR_M + 1.0, 0.0]), None)
+        .unwrap();
+    sim.set_body_velocity(the_crate, [280.0, -280.0, 0.0], [0.0; 3])
+        .unwrap();
+    let mut said = 0;
+    let mut problems = Vec::new();
+    for _ in 0..3 {
+        sim.step(1);
+        said += sim
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e.kind, EventKind::CameToFloor { .. }))
+            .count();
+        problems = sim.problems().to_vec();
+    }
+    let place = sim.world().entity(the_crate).map(|e| e.position);
+    let dynamic = sim.physics().is_dynamic(the_crate);
+    println!(
+        "said {said}; dynamic {dynamic:?}; problems {problems:?}; the entity at {place:?}; the \
+         list {:?}",
+        sim.at_the_floor().collect::<Vec<_>>()
+    );
+    assert_eq!(said, 0, "not said to have come to the floor");
+    assert_eq!(sim.at_the_floor().count(), 0);
+    assert_ne!(
+        dynamic,
+        Some(true),
+        "out of the physics, as a body beyond the world always was"
+    );
+    assert!(!problems.is_empty(), "a sentence says it left the world");
+    assert!(
+        place.is_some_and(|p| p.iter().all(|v| v.is_finite() && v.abs() <= edge)),
+        "{place:?}: nothing beyond the world written"
+    );
+}
