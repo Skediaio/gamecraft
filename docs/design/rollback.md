@@ -532,7 +532,24 @@ it plays, step, send.
 
 **A late join** is a snapshot of a confirmed tick and the records of every confirmed tick to
 it (`Log` chunks, from a peer the relay asks), replayed from tick 0 to the head's hash; a
-replay that ends on another hash is refused whole and nothing of it stands. Then the joiner
+replay that ends on another hash is refused whole and nothing of it stands. The relay asks the
+lowest peer that was there from the start and caught up, then a peer that joined late and
+caught up: since 2026-12-27 a peer that joined late holds the log of every tick it replayed
+and of its own since, so a session can be joined as long as anyone in it holds the whole log;
+a peer still catching up is never asked, and without any a late join is refused ("no peer that
+holds the session's log is left"). The newcomer is told the seats nobody holds after its
+welcome, as the start tells them to the peers present then: a seat that was open from the
+start, or that left since, is not one to wait for (2026-12-28: until then a late joiner in a
+session with an open seat waited for that seat for ever, and the others for it). A tick's entry
+in the log says what it stepped with the last time it stepped: a tick can be confirmed and
+then stepped again on a record that came after all the same, a peer's last packets arriving
+once it left (the relay's telling of a leaving goes one leg, a peer's packet two), and until
+2026-12-28 the first entry stayed, so the next late joiner's replay of that log ended on
+another hash than the peer that served it (`gamecraft-net` `tests/relay.rs`,
+`a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left`;
+`gamecraft-engine` `rollback` unit,
+`a_tick_stepped_again_after_it_was_confirmed_is_kept_in_the_log_as_it_stepped_the_last_time`).
+Then the joiner
 is behind the present, and catches up as above: over the relay of the tests (three ticks of
 latency, a tick of jitter, 5 % loss, 5 % duplication) three peers end on one hash at tick 300
 with the joiner sixty ticks late, and two peers play the rollback-seesaw scene to its pinned

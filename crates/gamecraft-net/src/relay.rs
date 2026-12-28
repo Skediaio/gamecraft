@@ -696,16 +696,25 @@ impl Relay {
         let original = self.started.is_none();
         let joining = self.started.is_some();
         // The records of the confirmed ticks come from the lowest peer that was there from
-        // the start; without one a late joiner is refused.
+        // the start and caught up; then from a peer that joined late and caught up, which
+        // holds the log of every tick it replayed and of its own since (2026-12-27: until
+        // then only a peer from the start was asked, and a late joiner was refused when none
+        // was left). A peer still catching up is never asked. Without any, a late joiner is
+        // refused.
         let snapshot_from = self
             .peers
             .iter()
             .find(|(_, peer)| peer.original && !peer.joining)
+            .or_else(|| {
+                self.peers
+                    .iter()
+                    .find(|(_, peer)| !peer.original && !peer.joining)
+            })
             .map(|(seat, _)| *seat);
         if joining && snapshot_from.is_none() {
-            let reason = "nobody is left who holds the records of this session from its \
-                          start, so a peer cannot join it late"
-                .to_string();
+            let reason =
+                "no peer that holds the session's log is left, so a peer cannot join it late"
+                    .to_string();
             self.refuse(pending, Some(seat), reason, events);
             return;
         }
@@ -749,6 +758,21 @@ impl Relay {
                 bad_packets: 0,
             },
         );
+        // The seats nobody holds are told to a late joiner after its welcome, as the start
+        // tells them to the peers present then: a seat that was open from the start, or that
+        // left since, is not one to wait for. Until 2026-12-28 a late joiner was told only who
+        // was present, and in a session with an open seat it waited for that seat for ever,
+        // and the others for it. A peer of the waiting room is told nothing: its fellows are
+        // still on their way, and the start tells the absent ones.
+        if joining {
+            let absent: Vec<u8> = (0..self.seats)
+                .filter(|absent| !self.peers.contains_key(absent))
+                .collect();
+            for absent in absent {
+                let told = Message::Left { seat: absent }.encode().unwrap_or_default();
+                self.send_to(seat, told);
+            }
+        }
         if joining && let Some(from) = snapshot_from {
             self.stats.snapshots_asked = self.stats.snapshots_asked.saturating_add(1);
             self.send_to(

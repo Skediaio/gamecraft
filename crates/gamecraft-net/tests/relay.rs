@@ -54,6 +54,21 @@ fn walkers() -> World {
     world
 }
 
+/// [`walkers`] with a fourth character, for a session of four seats.
+fn walkers_four() -> World {
+    let mut world = walkers();
+    world
+        .add_entity(EntityDraft {
+            name: "dee".into(),
+            position: [78.0, 0.0, 60.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.validate().unwrap();
+    world
+}
+
 fn playing(world: &World) -> Session {
     let mut session = Session::new(world.clone());
     session.run("sim.start", &Value::Null).unwrap();
@@ -91,18 +106,30 @@ impl End {
 
 impl End {
     fn connect(relay: &Relay, world: &World, seat: u8, own: &str, seed: u64) -> End {
+        End::connect_in(relay, world, seat, own, seed, settings())
+    }
+
+    /// [`End::connect`] in a session of `settings` (`peers`), for one of more than three.
+    fn connect_in(
+        relay: &Relay,
+        world: &World,
+        seat: u8,
+        own: &str,
+        seed: u64,
+        settings: RollbackSettings,
+    ) -> End {
         let own = entity(world, own);
         let mut session = playing(world);
         if seat == 0 {
-            session.open_rollback(settings(), Some(vec![own])).unwrap();
+            session.open_rollback(settings, Some(vec![own])).unwrap();
         } else {
             session
-                .join_rollback(settings(), usize::from(seat), Some(vec![own]))
+                .join_rollback(settings, usize::from(seat), Some(vec![own]))
                 .unwrap();
         }
         let peer = PeerSession::connect(
             &relay.url(),
-            settings(),
+            settings,
             seat,
             Some(vec![own]),
             &format!("peer{seat}"),
@@ -868,4 +895,403 @@ fn a_peer_whose_relay_is_a_server_is_told_so_and_ends() {
                 || matches!(event, PeerEvent::Refused(_))),
         "{events:?}"
     );
+}
+
+/// Waits until what was sent over the sockets has arrived, by counts (as `relay_dig` does):
+/// the relay has read every frame the peers wrote, and every peer every frame the relay wrote
+/// it. The relay is pumped on a clock of its own; the peers' tick stands while they wait. The
+/// limit is of waiting without progress.
+fn settle(
+    now: u64,
+    relay_now: &mut u64,
+    relay: &mut Relay,
+    ends: &mut [&mut End],
+    said: &mut Vec<String>,
+) {
+    let whole = std::time::Instant::now();
+    let mut started = std::time::Instant::now();
+    let mut before = String::new();
+    loop {
+        // The session's bound: nothing goes on for this long, counted or not.
+        if whole.elapsed() > std::time::Duration::from_secs(60) {
+            panic!(
+                "the frames kept coming for 60 s: the relay read {} and sent {}, the peers read \
+                 {}; relay: {}",
+                relay.counters().packets_received,
+                relay.counters().packets_sent,
+                ends.iter()
+                    .map(|end| end.peer.counters().packets_received)
+                    .sum::<u64>(),
+                relay.state_json()
+            );
+        }
+        *relay_now += 1;
+        for event in relay.pump(*relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        for end in ends.iter_mut() {
+            end.events
+                .extend(end.peer.before_tick(now, &mut end.session));
+        }
+        // An end the relay has absent counts no more: its frames are closed with it.
+        let absent = |relay: &Relay, seat: u8| {
+            relay.state_json()["peers"]
+                .as_array()
+                .and_then(|peers| peers.get(usize::from(seat)))
+                .is_some_and(|peer| peer["state"] == "absent")
+        };
+        let live = |end: &End| !absent(relay, end.peer.seat());
+        let sent_to_relay: u64 = ends
+            .iter()
+            .filter(|end| live(end))
+            .map(|end| end.peer.counters().packets_sent)
+            .sum();
+        let read_by_relay = relay.counters().packets_received;
+        let sent_by_relay = relay.counters().packets_sent;
+        let read_by_peers: u64 = ends
+            .iter()
+            .filter(|end| live(end))
+            .map(|end| end.peer.counters().packets_received)
+            .sum();
+        if read_by_relay == sent_to_relay && read_by_peers == sent_by_relay {
+            break;
+        }
+        let now_seen = format!(
+            "{read_by_relay}/{sent_to_relay} {read_by_peers}/{sent_by_relay} {:?}",
+            ends.iter().map(|end| end.tick()).collect::<Vec<_>>()
+        );
+        if now_seen != before {
+            before = now_seen;
+            started = std::time::Instant::now();
+        } else if started.elapsed() > std::time::Duration::from_secs(10) {
+            panic!(
+                "the frames did not arrive in 10 s without progress: the relay read \\
+                 {read_by_relay} of {sent_to_relay}, the peers read {read_by_peers} of \\
+                 {sent_by_relay} ({})",
+                ends.iter()
+                    .map(|end| {
+                        format!(
+                            "seat {}: sent {} read {} tick {}",
+                            end.peer.seat(),
+                            end.peer.counters().packets_sent,
+                            end.peer.counters().packets_received,
+                            end.tick()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}
+
+/// A late joiner that caught up may serve the next one when nobody who was there from the
+/// start is left: a session of four, two seats open; `a` and `b` start it, `c` joins late on
+/// seat 2, `a` and `b` leave, and `d` joins late on seat 3, which nobody ever had, on the log
+/// of `c`. Until 2026-12-27 the relay asked only a peer that was there from the start for the
+/// log, and refused `d`.
+#[test]
+fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left() {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    relay.faults(Profile {
+        latency_ticks: 2,
+        jitter_ticks: 1,
+        loss_per_mille: 50,
+        duplicate_per_mille: 10,
+    });
+    // The session starts once both peers said hello, with its two other seats open.
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    let mut late: Option<End> = None;
+    let mut fourth: Option<End> = None;
+    let mut started_at: Option<u64> = None;
+    let mut originals_left_at: Option<u64> = None;
+    // The last loop in which a peer's tick moved: a session in which nobody steps any more is
+    // stuck, and the test says who waits for whom.
+    let mut progressed_at: u64 = 0;
+    let mut ticks_then: Vec<u64> = Vec::new();
+    let confirmed = |end: &End| {
+        end.state()["confirmed_tick"]
+            .as_u64()
+            .is_some_and(|tick| tick >= end_ticks())
+    };
+    loop {
+        now += 1;
+        relay_now += 1;
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        if started_at.is_none()
+            && *a.peer.phase() == Phase::Waiting
+            && *b.peer.phase() == Phase::Waiting
+        {
+            relay.start_wait(0);
+        }
+        // Once the relay has the originals absent, they are stepped and counted no more.
+        let originals_gone = relay.state_json()["peers"]
+            .as_array()
+            .is_some_and(|peers| peers.iter().take(2).all(|peer| peer["state"] == "absent"));
+        let brief = |end: &End| {
+            let state = end.state();
+            format!(
+                "tick {} phase {} waiting {:?} confirmed {}",
+                end.tick(),
+                state["phase"],
+                end.session
+                    .rollback()
+                    .map(|r| r.waiting_for(end.tick() + 1)),
+                state["confirmed_tick"]
+            )
+        };
+        let ticks: Vec<u64> = [Some(&a), Some(&b), late.as_ref(), fourth.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|end| end.tick())
+            .collect();
+        if ticks != ticks_then {
+            ticks_then = ticks;
+            progressed_at = now;
+        }
+        assert!(
+            now - progressed_at < 3000,
+            "nobody stepped for 3000 loops: a [{}] b [{}] c [{}] d [{}]; relay said: {said:#?}",
+            brief(&a),
+            brief(&b),
+            late.as_ref().map_or("-".to_owned(), brief),
+            fourth.as_ref().map_or("-".to_owned(), brief)
+        );
+        if !originals_gone {
+            a.frame(now);
+            b.frame(now);
+        }
+        if let Some(late) = late.as_mut() {
+            late.frame(now);
+        }
+        if let Some(fourth) = fourth.as_mut() {
+            fourth.frame(now);
+        }
+        if started_at.is_none() && a.peer.running() {
+            started_at = Some(now);
+        }
+        if let Some(started_at) = started_at
+            && now == started_at + LATE_AFTER
+        {
+            late = Some(End::connect_in(&relay, &world, 2, "cyd", 3, four));
+        }
+        // The originals leave once the late joiner caught up and played a while with them.
+        if originals_left_at.is_none()
+            && late
+                .as_ref()
+                .is_some_and(|late| *late.peer.phase() == Phase::Running && late.tick() >= 120)
+        {
+            a.peer.leave();
+            b.peer.leave();
+            originals_left_at = Some(now);
+        }
+        // A hundred ticks later a fourth comes, on the seat nobody ever had.
+        if let Some(left_at) = originals_left_at
+            && now == left_at + 100
+        {
+            fourth = Some(End::connect_in(&relay, &world, 3, "dee", 4, four));
+        }
+        // A fourth that was refused counts no more: the relay closed its connection.
+        if fourth
+            .as_ref()
+            .is_some_and(|fourth| matches!(fourth.peer.phase(), Phase::Refused(_)))
+        {
+            break;
+        }
+        match (late.as_mut(), fourth.as_mut()) {
+            (Some(late), Some(fourth)) if originals_gone => settle(
+                now,
+                &mut relay_now,
+                &mut relay,
+                &mut [late, fourth],
+                &mut said,
+            ),
+            (Some(late), Some(fourth)) => settle(
+                now,
+                &mut relay_now,
+                &mut relay,
+                &mut [&mut a, &mut b, late, fourth],
+                &mut said,
+            ),
+            (Some(late), None) if originals_gone => {
+                settle(now, &mut relay_now, &mut relay, &mut [late], &mut said)
+            }
+            (Some(late), None) => settle(
+                now,
+                &mut relay_now,
+                &mut relay,
+                &mut [&mut a, &mut b, late],
+                &mut said,
+            ),
+            _ => settle(
+                now,
+                &mut relay_now,
+                &mut relay,
+                &mut [&mut a, &mut b],
+                &mut said,
+            ),
+        }
+        let failed = !a.errors.is_empty() || !b.errors.is_empty();
+        let fourth_done = fourth
+            .as_ref()
+            .is_some_and(|fourth| fourth.peer.running() && confirmed(fourth));
+        if failed || fourth_done {
+            break;
+        }
+        if fourth
+            .as_ref()
+            .is_some_and(|fourth| matches!(fourth.peer.phase(), Phase::Failed(_)))
+        {
+            break;
+        }
+        assert!(
+            originals_left_at.is_none_or(|left| now < left + 3000),
+            "the fourth was not served or refused; relay said: {said:#?}; fourth {:?}",
+            fourth.as_ref().map(|fourth| fourth.peer.phase())
+        );
+    }
+    a.refused_nothing("a");
+    b.refused_nothing("b");
+    let mut fourth = fourth.expect("the fourth connected");
+    let phase = fourth.peer.phase();
+    assert!(
+        matches!(phase, Phase::Running),
+        "the fourth was not served: {phase:?}; relay said: {said:#?}; fourth {:?}",
+        fourth.state()
+    );
+    let mut late = late.expect("the late joiner connected");
+    late.refused_nothing("c");
+    fourth.refused_nothing("d");
+    assert!(
+        said.iter().any(|line| {
+            line.contains("Peer 2 is asked for the records peer 3 replays")
+                || line.contains("asked for the records peer 3 replays")
+        }),
+        "{said:#?}"
+    );
+    // The hashes of the last tick as each stepped it, as relay_dig reads them.
+    let hash_at_end = |end: &mut End| -> String {
+        let hash = end
+            .session
+            .rollback()
+            .and_then(|rollback| rollback.hash_of_tick(end_ticks()))
+            .expect("the hash of the last tick is kept");
+        format!("{hash:016x}")
+    };
+    let hash_c = hash_at_end(&mut late);
+    let hash_d = hash_at_end(&mut fourth);
+    assert_eq!(
+        hash_c, hash_d,
+        "the fourth ended on another hash; relay said: {said:#?}"
+    );
+    for (who, end) in [("c", &late), ("d", &fourth)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["beyond_window"], Value::Null, "{who}: {state}");
+        assert!(
+            state["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= end_ticks()),
+            "{who}: {state}"
+        );
+    }
+    assert_eq!(relay.stats().refused, 0, "{said:#?}");
+}
+
+/// Before the start nobody is told a seat is left: the first peers of a waiting room are not
+/// told `Left` for the players still on their way. The start tells the absent ones. Until
+/// 2026-12-28 a newcomer was told the absent seats whatever the phase, and the first peer of a
+/// waiting room heard that every other seat had left.
+#[test]
+fn before_the_start_nobody_is_told_a_seat_is_left_the_start_tells_the_absent_ones() {
+    let world = walkers();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for _ in 0..20 {
+        now += 1;
+        a.frame(now);
+        settle(now, &mut relay_now, &mut relay, &mut [&mut a], &mut said);
+    }
+    assert!(
+        a.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { seat: 0, late: false })),
+        "{:?}",
+        a.events
+    );
+    assert!(
+        !a.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+        "the first peer is told nobody left before the start: {:?}",
+        a.events
+    );
+    let mut b = End::connect(&relay, &world, 1, "ben", 2);
+    for _ in 0..20 {
+        now += 1;
+        a.frame(now);
+        b.frame(now);
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+    }
+    // (Who joined is told at the start too: in the waiting room a peer hears only welcomes.)
+    for (who, end) in [("a", &a), ("b", &b)] {
+        assert!(
+            end.events.iter().any(|event| matches!(event, PeerEvent::Welcomed { .. })),
+            "{who}: {:?}",
+            end.events
+        );
+        assert!(
+            !end.events.iter().any(|event| matches!(event, PeerEvent::Left { .. })),
+            "{who} is told nobody left before the start: {:?}",
+            end.events
+        );
+    }
+    // The start is let go: the absent seat is told then, and the session starts.
+    assert!(!relay.started().is_some(), "held until now");
+    relay.start_wait(0);
+    for _ in 0..40 {
+        now += 1;
+        a.frame(now);
+        b.frame(now);
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+    }
+    assert!(relay.started().is_some(), "{said:#?}");
+    for (who, end) in [("a", &a), ("b", &b)] {
+        assert!(
+            end.events
+                .iter()
+                .any(|event| matches!(event, PeerEvent::Left { seat: 2 })),
+            "{who}: the start tells the absent seat: {:?}",
+            end.events
+        );
+        assert!(*end.peer.phase() == Phase::Running, "{who}: {:?}", end.peer.phase());
+    }
+    a.refused_nothing("a");
+    b.refused_nothing("b");
 }

@@ -2201,7 +2201,9 @@ impl Rollback {
     }
 
     /// The records of `tick` to write before it steps: this peer's own and every peer's that
-    /// came. A peer whose input for the tick is not known predicts: nothing is written.
+    /// came, in id order ([`TickInputs::records`], as every peer keeps a tick whatever its own
+    /// seat: a late joiner's log was another's with the own records first). A peer whose input
+    /// for the tick is not known predicts: nothing is written.
     pub(crate) fn inputs_for(&self, tick: u64) -> Vec<EntityInput> {
         let mut out: Vec<EntityInput> = Vec::new();
         if let Some(own) = self.own_changes.get(&tick) {
@@ -2212,6 +2214,7 @@ impl Rollback {
                 out.extend(changes.iter().cloned());
             }
         }
+        out.sort_by_key(|record| record.entity);
         out
     }
 
@@ -2324,11 +2327,16 @@ impl Rollback {
                 continue;
             };
             self.confirmed = Some(ConfirmedHash { tick, hash });
-            // The tick is final: what it stepped with is kept for a peer that joins late.
+            // The tick is final: what it stepped with is kept for a peer that joins late. The
+            // last time it stepped: a tick can be confirmed, and then stepped again on a
+            // record that came after all the same (a peer's last packets, arriving once it
+            // left and nothing waits for it), and the log says what it stepped with then.
+            // Until 2026-12-28 the first entry stayed, and a late joiner's replay of such a
+            // log ended on another hash than the peer that served it.
             if log_keeps(tick)
                 && let Some(records) = self.stepped.get(&tick)
             {
-                self.log.entry(tick).or_insert_with(|| records.clone());
+                self.log.insert(tick, records.clone());
             }
         }
         // What the peers told of a tick every peer's input is final for is compared with
@@ -6244,5 +6252,225 @@ mod tests {
         let hash_b = hash_of(&mut p.b);
         assert_eq!(hash_a, hash_b);
         assert_eq!(hash_a, hash_of(&mut expected));
+    }
+    /// A late joiner's log is an original's, entry for entry, at a tick both confirmed: the
+    /// records it replayed are kept as every peer keeps a confirmed tick's (2026-12-27), its own
+    /// from its start tick on, and those of a peer that left, and in id order on every peer
+    /// (until 2026-12-27 `inputs_for` put a peer's own records first, so a late joiner's log was
+    /// another's with the order of a tick's records turned). That a late joiner may serve the
+    /// next one is `gamecraft-net`'s `tests/relay.rs`.
+    #[test]
+    fn a_late_joiner_holds_the_log_of_an_original_entry_for_entry() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        };
+        let mut t = three_in(three_characters(), settings, false);
+        let mut wire: Wire = Vec::new();
+        let mut frame = 0_u64;
+        let record = |who: char, at: u64| match who {
+            'a' => Some(records(at).0),
+            'b' => records(at).1,
+            'c' => Some(record_c(at)),
+            _ => panic!("no such peer"),
+        };
+        for _ in 1..=30 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
+        }
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        let mut c = Session::new(t.world.clone());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_peer_joined(1, None).unwrap();
+        c.rollback_catch_up(log, head)
+            .expect("the snapshot replays to its hash");
+        t.a.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.b.rollback_peer_joined(2, Some(vec![t.cara])).unwrap();
+        t.a.rollback_known_through(2, head.tick).unwrap();
+        t.b.rollback_known_through(2, head.tick).unwrap();
+        t.c = c;
+        t.c_plays = true;
+        const UNTIL: u64 = 100;
+        for _ in 31..=37 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, false, u64::MAX, &record);
+        }
+        while t.a.rollback().unwrap().tick() < UNTIL
+            || t.b.rollback().unwrap().tick() < UNTIL
+            || t.c.rollback().unwrap().tick() < UNTIL
+        {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, UNTIL, &record);
+        }
+        for _ in 0..12 {
+            frame += 1;
+            for which in ['a', 'b', 'c'] {
+                let mut own = match which {
+                    'a' => std::mem::replace(&mut t.a, Session::new(three_characters())),
+                    'b' => std::mem::replace(&mut t.b, Session::new(three_characters())),
+                    'c' => std::mem::replace(&mut t.c, Session::new(three_characters())),
+                    _ => panic!("no such peer"),
+                };
+                own.run("sim.step", &json!({"ticks": 0})).unwrap();
+                let from = own.rollback().unwrap().seat();
+                for (seat, packet) in own.rollback_take_outbox() {
+                    push_wired(&mut wire, frame, from, seat, packet);
+                }
+                match which {
+                    'a' => t.a = own,
+                    'b' => t.b = own,
+                    'c' => t.c = own,
+                    _ => {}
+                }
+            }
+            deliver_wired(&mut t, &mut wire, frame);
+        }
+        // The late joiner's log is the original's, entry for entry, to the tick both confirmed,
+        // the records of a tick in id order on both.
+        let head_a = t.a.rollback().unwrap().confirmed().expect("a confirmed");
+        let head_c = t.c.rollback().unwrap().confirmed().expect("c confirmed");
+        let both = head_a.tick.min(head_c.tick);
+        let a_log: Vec<TickInputs> =
+            t.a.rollback()
+                .unwrap()
+                .log_since(0)
+                .into_iter()
+                .filter(|kept| kept.tick <= both)
+                .collect();
+        let c_log: Vec<TickInputs> =
+            t.c.rollback()
+                .unwrap()
+                .log_since(0)
+                .into_iter()
+                .filter(|kept| kept.tick <= both)
+                .collect();
+        assert!(
+            a_log.iter().any(|kept| kept.records.len() > 1),
+            "a tick with two records"
+        );
+        assert_eq!(
+            a_log.len(),
+            c_log.len(),
+            "entry for entry: a {:?} against c {:?}",
+            a_log.iter().map(|kept| kept.tick).collect::<Vec<_>>(),
+            c_log.iter().map(|kept| kept.tick).collect::<Vec<_>>()
+        );
+        for (a, c) in a_log.iter().zip(c_log.iter()) {
+            assert_eq!(a.tick, c.tick);
+            assert_eq!(a.records.len(), c.records.len(), "tick {}", a.tick);
+            for (x, y) in a.records.iter().zip(c.records.iter()) {
+                assert_eq!(x.entity, y.entity, "tick {}", a.tick);
+                assert_eq!(x.input, y.input, "tick {}", a.tick);
+            }
+        }
+    }
+    /// A tick that was confirmed and then stepped again on a record that came after all the same
+    /// — a peer's last packets, arriving once it left and nothing waits for it — is kept in the
+    /// log as it stepped the last time. Until 2026-12-28 the first entry stayed, and a late
+    /// joiner's replay of the log ended on another hash than the peer that served it (8 runs of
+    /// 10 in `gamecraft-net`'s `tests/relay.rs`, once the originals left).
+    #[test]
+    fn a_tick_stepped_again_after_it_was_confirmed_is_kept_in_the_log_as_it_stepped_the_last_time()
+    {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        };
+        let mut t = three_in(three_characters(), settings, true);
+        let mut wire: Wire = Vec::new();
+        let mut frame = 0_u64;
+        let record = |who: char, at: u64| match who {
+            'a' => Some(records(at).0),
+            'b' => records(at).1,
+            'c' => Some(record_c(at)),
+            _ => panic!("no such peer"),
+        };
+        for _ in 1..=25 {
+            frame += 1;
+            frame_all(&mut t, &mut wire, frame, true, u64::MAX, &record);
+        }
+        // Every packet due is delivered: `b` holds `c`'s record for the tick it is about to step.
+        deliver_wired(&mut t, &mut wire, frame + 10);
+        // `a`'s last packet, with its record for the tick `b` is about to step: still on the way
+        // when `a` leaves (the relay's telling of the leaving goes one leg, a peer's packet two).
+        let tick = t.b.rollback().unwrap().tick() + 1;
+        let last = said(
+            tick - 3,
+            tick,
+            frame + 1,
+            false,
+            vec![scout_at(
+                tick,
+                t.scout,
+                Input {
+                    forward: 1.0,
+                    right: 0.5,
+                    yaw_deg: 15.0,
+                    ..Input::default()
+                },
+            )],
+        );
+        t.b.rollback_peer_left(0).unwrap();
+        // `b` steps the tick without `a`'s record, and confirms and logs it: nothing waits for `a`.
+        t.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let head = t.b.rollback().unwrap().confirmed().expect("b confirmed");
+        assert_eq!(
+            head.tick,
+            tick,
+            "the tick is final at once: {}",
+            t.b.rollback().unwrap().json()
+        );
+        let before = t.b.rollback().unwrap().hash_of_tick(tick).expect("hashed");
+        let logged = t.b.rollback().unwrap().log_since(tick);
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert!(
+            logged[0].records.iter().any(|kept| kept.entity == t.cara),
+            "stepped on c's record: {logged:?}"
+        );
+        assert!(
+            !logged[0].records.iter().any(|kept| kept.entity == t.scout),
+            "stepped without a's record: {logged:?}"
+        );
+        // Then `a`'s last packet comes: the record is late within the window, and the tick steps
+        // again on it.
+        t.b.rollback_deliver(0, last);
+        t.b.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let after =
+            t.b.rollback()
+                .unwrap()
+                .hash_of_tick(tick)
+                .expect("hashed again");
+        assert_ne!(before, after, "the tick stepped again on a's record");
+        // The log says so: a fresh session replays it to the hash `b` holds of its head.
+        let rollback = t.b.rollback().unwrap();
+        let head = rollback.confirmed().expect("b confirmed");
+        let log = rollback.log_since(0);
+        let kept = log
+            .iter()
+            .find(|kept| kept.tick == tick)
+            .expect("the tick is in the log");
+        assert!(
+            kept.records.iter().any(|kept| kept.entity == t.scout),
+            "the log keeps the record the tick stepped with the last time: {kept:?}"
+        );
+        let mut fresh = Session::new(t.world.clone());
+        fresh.run("sim.start", &Value::Null).unwrap();
+        fresh
+            .join_rollback(settings, 2, Some(vec![t.cara]))
+            .unwrap();
+        fresh.rollback_peer_joined(0, None).unwrap();
+        fresh.rollback_peer_joined(1, None).unwrap();
+        fresh
+            .rollback_catch_up(log, head)
+            .expect("the log replays to the hash of the head");
     }
 }
