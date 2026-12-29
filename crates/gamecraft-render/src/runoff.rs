@@ -2849,6 +2849,7 @@ mod tests {
                     level_m: 0.012,
                     depth_m: 0.012,
                     wetness: 0.0,
+                    relief_m: gamecraft_sim::relief_m(&field, [ix, iz], 16.0),
                 });
             }
         }
