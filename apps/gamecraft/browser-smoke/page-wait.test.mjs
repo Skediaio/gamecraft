@@ -207,6 +207,13 @@ test("two pages' frames over a round: judged, not judged when too slow, and a fa
   // Both pages empty: both are named.
   const both = roundFrames([[], []], round, none0);
   assert.match(both.why, /^the round had no frames: page 1 and page 2 presented no frame/);
+  // A page with exactly one frame in the window: there is no span to take a share of, and one
+  // frame in a whole round is no round one can judge. Not judged, as the script gave it before
+  // the measurement moved here (review 3).
+  const one = roundFrames([[30_000], quick], round, none0);
+  assert.equal(one.verdict, 'not judged', one.why);
+  assert.match(one.why, /^page 1 drew 100 % of the round in frames over 800 ms .*page 1: 1 frames, the longest null ms; page 2: 801 frames, the longest 50 ms\)$/);
+  assert.equal(one.rounds[0].slow, 1);
   // A frame a page drew before the round began, or after it ended, is not in it: its round is
   // the window's, so here three frames of 100 ms, the other four its own business.
   const late = roundFrames([[500, 1000, 30_000, 30_100, 30_200, 41_000, 60_000], quick], [[30_000, 30_200], [1000, 41_000]], none0);

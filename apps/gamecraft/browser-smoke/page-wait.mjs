@@ -191,10 +191,12 @@ export const MOST_SLOW_SHARE = 0.25;
 /// `windows` the round's `[from, to]` on each page's own clock, `shots` for each page the
 /// `[from, to]` of every screenshot (a frame one fell in is the screenshot's, not the game's).
 /// Gives `{ verdict, why, rounds }`: `judged`; `not judged` when a page drew more than
-/// [`MOST_SLOW_SHARE`] of the round in frames over [`STEER_FRAME_MS`] (the machine's, exit 2);
-/// or `no frames` when a page presented no frame in the round's window, which is a failure of
-/// the script's own order (a page seated long before the other, its plan run out), never "not
-/// judged": so that fault cannot hide again.
+/// [`MOST_SLOW_SHARE`] of the round in frames over [`STEER_FRAME_MS`] (the machine's, exit 2),
+/// or drew just one frame in the whole window (no span to take a share of: one frame is no
+/// round one can judge, and the share is 1, as the script gave it); or `no frames` when a page
+/// presented no frame in the round's window, which is a failure of the script's own order (a
+/// page seated long before the other, its plan run out), never "not judged": so that fault
+/// cannot hide again.
 export const roundFrames = (times, windows, shots) => {
   const rounds = windows.map(([from, to], i) => {
     const all = times[i];
@@ -216,7 +218,7 @@ export const roundFrames = (times, windows, shots) => {
     const span = inRound.length > 1 ? inRound.at(-1) - inRound[0] : 0;
     return {
       page: i + 1, none: inRound.length === 0,
-      slow: span > 0 ? slow / span : 0, frames: inRound.length,
+      slow: span > 0 ? slow / span : 1, frames: inRound.length,
       longest_ms: longest || null, longFrames: longFrames.join(','),
     };
   });
