@@ -334,11 +334,29 @@ pub struct PeerPacket {
     pub inputs: Vec<TickInputs>,
     /// The sender's newest confirmed tick and the hash of it, once there is one.
     pub confirmed: Option<ConfirmedHash>,
+    /// How many holders of seats the sender counted when it confirmed and told what it
+    /// tells: the epochs of every seat summed, its own included, as it knows them. A told
+    /// hash is a word about a tick under a set of holders: once a seat is given again, the
+    /// ticks above the head it was given on may change, and a hash told under the former
+    /// holder is no word about them. Every peer hears the same `Joined`s, so two peers that
+    /// counted the same holders hold the same word. 0 in a packet of an older build, which
+    /// the protocol's version refuses before it is read: such a build would compare a word
+    /// told under holders that were given again.
+    #[serde(default)]
+    pub holders: u64,
 }
 
 /// The epoch a packet of an older build reads with: its seat's first holder.
 fn first_holder() -> u64 {
     1
+}
+
+/// A hash a peer told of a tick, with the holders of seats it counted when it did
+/// ([`PeerPacket::holders`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Told {
+    hash: u64,
+    holders: u64,
 }
 
 /// A difference found between two peers' hashes of one confirmed tick.
@@ -424,6 +442,10 @@ pub struct RollbackStats {
     pub bad_packets: u64,
     /// The packets of a tick a newer packet covered already.
     pub stale_packets: u64,
+    /// The hashes peers told of confirmed ticks under fewer holders of seats than this peer
+    /// counted ([`PeerPacket::holders`]): told while a seat was left for the teller that was
+    /// given again for this peer, so not kept and not compared.
+    pub stale_told: u64,
     /// The ticks a late joiner stepped again from the records of the confirmed ticks.
     pub catch_up_ticks: u64,
     /// The ticks this peer gave the empty record for, with the controls let go, because it
@@ -471,8 +493,10 @@ struct Link {
     acked_tick: Option<u64>,
     /// Its newest confirmed tick, as it told it.
     confirmed_tick: Option<u64>,
-    /// Its hashes by tick, those not compared yet.
-    hashes: BTreeMap<u64, u64>,
+    /// Its hashes by tick, those not compared yet, each with the holders of seats the peer
+    /// counted when it told it ([`PeerPacket::holders`]): compared only once this peer
+    /// counted the same ([`Rollback::settle`]).
+    hashes: BTreeMap<u64, Told>,
     /// Its records by tick that differ from the tick before, within the ring.
     changes: BTreeMap<u64, Vec<EntityInput>>,
     /// The frame of the peer's packet that set each held record ([`PeerPacket::frame`]): a
@@ -835,6 +859,17 @@ impl Rollback {
         };
         link.epoch = epoch.max(1);
         Ok(())
+    }
+
+    /// The characters this peer plays.
+    /// The holders of the seats this peer counted: the epochs of every seat, its own
+    /// included, summed. Every peer hears the same `Joined`s, so peers that heard as many
+    /// count the same; a hash told of a tick is a word under that count
+    /// ([`PeerPacket::holders`]).
+    pub(crate) fn holders(&self) -> u64 {
+        self.links
+            .iter()
+            .fold(self.epoch, |sum, link| sum.saturating_add(link.epoch))
     }
 
     /// The characters this peer plays.
@@ -1636,6 +1671,8 @@ impl Rollback {
             "packets_received": self.stats.packets_received,
             "bad_packets": self.stats.bad_packets,
             "stale_packets": self.stats.stale_packets,
+            "stale_told": self.stats.stale_told,
+            "holders": self.holders(),
         })
     }
 
@@ -2021,6 +2058,7 @@ impl Rollback {
                 self.asked = None;
             }
         }
+        let holders = self.holders();
         let link = self
             .links
             .get_mut(peer)
@@ -2079,14 +2117,29 @@ impl Rollback {
             link.answered = true;
         }
         if let Some(confirmed) = confirmed {
-            // The newest packet's hash of a tick is the one that stands: a peer tells the
-            // tick again after a rollback changed it. A stale packet's is older than one
-            // that came, and fills a gap only.
-            let hashes = &mut link.hashes;
-            if stale {
-                hashes.entry(confirmed.tick).or_insert(confirmed.hash);
+            // A told hash is a word about the tick under the holders the teller counted. Told
+            // under fewer than this peer counts, a seat was given again since (this peer heard
+            // of it and the teller did not): the ticks above that seat's head may change, and
+            // the word is no word about them, as the former holder's packets are none (counted
+            // so, not kept). Told under more: this peer did not hear of a giving again yet; the
+            // word is kept with its count and compared once this peer counts the same, and its
+            // own hashes of the ticks above that head were withdrawn by then ([`Rollback::known_through`]).
+            if packet.holders < holders {
+                self.stats.stale_told = self.stats.stale_told.saturating_add(1);
             } else {
-                hashes.insert(confirmed.tick, confirmed.hash);
+                let told = Told {
+                    hash: confirmed.hash,
+                    holders: packet.holders,
+                };
+                // The newest packet's hash of a tick is the one that stands: a peer tells the
+                // tick again after a rollback changed it. A stale packet's is older than one
+                // that came, and fills a gap only.
+                let hashes = &mut link.hashes;
+                if stale {
+                    hashes.entry(confirmed.tick).or_insert(told);
+                } else {
+                    hashes.insert(confirmed.tick, told);
+                }
             }
         }
         link.changes.retain(|kept, _| *kept > oldest);
@@ -2693,28 +2746,35 @@ impl Rollback {
         // this peer's hash of it, as it stands now: a late input of this frame rolled the
         // tick back before this, and a hash told of a tick a rollback still changes waits
         // (the peer that told it tells it again once it stepped the tick again).
+        let holders = self.holders();
         for peer in 0..self.links.len() {
-            let told: Vec<u64> = self
+            let told: Vec<(u64, Told)> = self
                 .links
                 .get(peer)
-                .map(|link| link.hashes.keys().copied().collect())
+                .map(|link| {
+                    link.hashes
+                        .iter()
+                        .map(|(kept, told)| (*kept, *told))
+                        .collect()
+                })
                 .unwrap_or_default();
-            for kept in told {
+            for (kept, word) in told {
                 if kept > confirmed {
                     continue;
                 }
-                let Some((mine, theirs)) = self
-                    .links
-                    .get(peer)
-                    .and_then(|link| link.hashes.get(&kept).copied())
-                    .and_then(|theirs| self.hash_of(kept).map(|mine| (mine, theirs)))
-                else {
+                // Told under other holders than this peer counts now, it waits: told under
+                // more, this peer has not heard of a giving again yet, and the ticks above
+                // that head are not final for it until it does.
+                if word.holders != holders {
+                    continue;
+                }
+                let Some(mine) = self.hash_of(kept) else {
                     continue;
                 };
                 if let Some(link) = self.links.get_mut(peer) {
                     link.hashes.remove(&kept);
                 }
-                self.compared(kept, peer, mine, theirs);
+                self.compared(kept, peer, mine, word.hash);
             }
         }
         // A peer's hash of a tick this peer no longer holds is late, not wrong.
@@ -2761,6 +2821,7 @@ impl Rollback {
         } else {
             self.sampled_through.unwrap_or(0).max(horizon)
         };
+        let holders = self.holders();
         for peer in 0..self.links.len() {
             if peer == self.seat {
                 continue;
@@ -2809,6 +2870,7 @@ impl Rollback {
                     ack: self.held_of(peer),
                     inputs,
                     confirmed: self.confirmed,
+                    holders,
                 },
             ));
             self.stats.packets_sent = self.stats.packets_sent.saturating_add(1);
@@ -3795,6 +3857,7 @@ mod tests {
             ack: 0,
             inputs,
             confirmed: None,
+            holders: 3,
         }
     }
 
@@ -4309,6 +4372,7 @@ mod tests {
             ack,
             inputs,
             confirmed,
+            holders: 3,
         };
         let bad = vec![
             // A record for a character the sender does not play.
@@ -4385,6 +4449,7 @@ mod tests {
             ack: 1,
             inputs: vec![],
             confirmed: None,
+            holders: 3,
         };
         p.a.rollback_deliver(1, packet.clone());
         p.a.rollback_deliver(1, packet);
@@ -6544,6 +6609,7 @@ mod tests {
                 ack: tick,
                 inputs: Vec::new(),
                 confirmed: None,
+                holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6580,6 +6646,7 @@ mod tests {
                 ack: tick,
                 inputs: Vec::new(),
                 confirmed: None,
+                holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6651,6 +6718,7 @@ mod tests {
                 ack: 0,
                 inputs: Vec::new(),
                 confirmed: None,
+                holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6704,6 +6772,7 @@ mod tests {
                 }],
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),
+            holders: 3,
         };
         let text = serde_json::to_string(&packet).unwrap();
         let back: PeerPacket = serde_json::from_str(&text).unwrap();
@@ -7279,6 +7348,7 @@ mod tests {
                     ack: 0,
                     inputs: records,
                     confirmed: None,
+                    holders: 3,
                 }
             };
             let let_go = word.final_tick + 1;
@@ -7786,6 +7856,7 @@ mod tests {
                 }],
             }],
             confirmed: None,
+            holders: 3,
         };
         let before = counted(&t.a, "former_packets");
         let received = counted(&t.a, "packets_received");
@@ -8055,5 +8126,174 @@ mod tests {
             t.a.rollback().unwrap().json()
         );
         assert!(former_at_rejoin > 0);
+    }
+    /// The holders a peer counts fold, whatever a relay says of a seat: an epoch near the
+    /// top of the range adds nothing it can overflow on (never panic, on any build).
+    #[test]
+    fn the_holders_a_peer_counts_do_not_overflow() {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![ids[0]])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![ids[1]])).unwrap();
+        a.rollback_peer_joined(2, Some(vec![ids[2]])).unwrap();
+        a.rollback_at_epoch(u64::MAX);
+        a.rollback_peer_epoch(1, u64::MAX - 1).unwrap();
+        a.rollback_peer_epoch(2, u64::MAX - 2).unwrap();
+        assert_eq!(a.rollback().unwrap().holders(), u64::MAX);
+        assert_eq!(a.rollback().unwrap().json()["holders"], u64::MAX);
+    }
+
+    /// One peer, `a`, and the packets of its peers made by hand: a told hash is a word
+    /// about a tick under the holders of seats the teller counted
+    /// ([`PeerPacket::holders`]). A seat that is left is skipped when ticks are called final,
+    /// so `b`, which did not hear of the seat's giving again, confirms and tells ticks above
+    /// the head the seat was given on; `a`, which heard of it, withdrew its own hashes of
+    /// them ([`Rollback::known_through`]). `b`'s word of such a tick, told under the former
+    /// holder, counts for nothing once `a` counts the new one: not kept, not compared
+    /// (`stale_told` says it), and `a` goes on to confirm the tick on the new holder's records
+    /// without being told parted. The same hash told under the new holders is a word, and a
+    /// wrong one is a parting still. Until 2026-12-29 the word was compared, and a peer was
+    /// told parted while both held one world (`out/captures/run-238`).
+    #[test]
+    fn a_hash_told_before_the_teller_heard_of_the_return_counts_for_nothing_once_it_did() {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        // Sixty ticks, every peer's record final for every tick: `a` confirms through 60 and
+        // tells it.
+        for tick in 1..=60_u64 {
+            for peer in [1, 2] {
+                let packet = word(tick, tick + 2, tick, 1, vec![], None, a_holders(&a));
+                a.rollback_deliver(peer, packet);
+            }
+            step_one(&mut a);
+        }
+        assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(60));
+        // Seat 2 leaves, is given again on head 40, and `a` hears of it: its confirmed ticks
+        // above the head are withdrawn, with the hashes it held of them.
+        a.rollback_peer_left(2).unwrap();
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        a.rollback_peer_epoch(2, 2).unwrap();
+        a.rollback_known_through(2, 40).unwrap();
+        assert!(a.rollback().unwrap().confirmed_tick().unwrap_or(0) <= 40);
+        let now_holders = a_holders(&a);
+        // `b`'s packet, sent before it heard of the giving again: it stepped to 61 and
+        // confirms 55, with a hash that is not `a`'s, told under the former holders.
+        let old_holders = now_holders - 1;
+        let wrong = ConfirmedHash {
+            tick: 55,
+            hash: 0xabcd_1234_5678_9abc,
+        };
+        assert_ne!(Some(wrong.hash), a.rollback().unwrap().hash_of_tick(55));
+        a.rollback_deliver(1, word(61, 63, 61, 1, vec![], Some(wrong), old_holders));
+        // The new holder speaks: its records are final through 61, and `a` confirms to 55
+        // and past it on them.
+        for tick in 61..=66_u64 {
+            let packet = word(tick, tick + 2, tick, 2, vec![], None, now_holders);
+            a.rollback_deliver(2, packet);
+            let final_tick = tick + 2;
+            let packet = word(tick, final_tick, tick, 1, vec![], None, now_holders);
+            a.rollback_deliver(1, packet);
+            step_one(&mut a);
+        }
+        assert!(
+            a.rollback()
+                .unwrap()
+                .confirmed_tick()
+                .is_some_and(|kept| kept > 55),
+            "a confirmed {:?}, not past the told tick",
+            a.rollback().unwrap().confirmed_tick()
+        );
+        assert!(
+            a.rollback().unwrap().desync().is_none(),
+            "a was told parted: {:?}",
+            a.rollback().unwrap().desync()
+        );
+        assert_eq!(
+            a.rollback().unwrap().stats().stale_told,
+            1,
+            "the word told under the former holder counts for nothing, and is said so"
+        );
+
+        // The mirror: the same wrong hash told under the holders `a` counts is a word, and
+        // a wrong one: a parting.
+        let mut b = Session::new(world.clone());
+        b.run("sim.start", &Value::Null).unwrap();
+        b.open_rollback(settings, Some(vec![scout])).unwrap();
+        b.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        b.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        for tick in 1..=60_u64 {
+            for peer in [1, 2] {
+                let packet = word(tick, tick + 2, tick, 1, vec![], None, a_holders(&b));
+                b.rollback_deliver(peer, packet);
+            }
+            step_one(&mut b);
+        }
+        let wrong = ConfirmedHash {
+            tick: 55,
+            hash: 0xabcd_1234_5678_9abc,
+        };
+        b.rollback_deliver(1, word(61, 63, 61, 1, vec![], Some(wrong), a_holders(&b)));
+        for tick in 61..=63_u64 {
+            b.rollback_deliver(
+                2,
+                word(tick, tick + 2, tick, 1, vec![], None, a_holders(&b)),
+            );
+            step_one(&mut b);
+        }
+        assert!(
+            b.rollback().unwrap().desync().is_some(),
+            "the same wrong hash under the same holders is a parting still"
+        );
+    }
+
+    /// A peer's packet as a test makes it: stepped to `tick`, inputs final through
+    /// `final_tick`, of the seat's `epoch`th holder, acknowledging `ack`, carrying `inputs`,
+    /// telling `confirmed` under `holders`.
+    #[allow(clippy::too_many_arguments)]
+    fn word(
+        tick: u64,
+        final_tick: u64,
+        ack: u64,
+        epoch: u64,
+        inputs: Vec<TickInputs>,
+        confirmed: Option<ConfirmedHash>,
+        holders: u64,
+    ) -> PeerPacket {
+        PeerPacket {
+            tick,
+            epoch,
+            final_tick,
+            frame: tick,
+            clock: tick,
+            seen: None,
+            held: false,
+            paced: false,
+            waited: 0,
+            ack,
+            inputs,
+            confirmed,
+            holders,
+        }
+    }
+
+    /// The holders `session` counts: its epoch and its links', as a packet of it says.
+    fn a_holders(session: &Session) -> u64 {
+        session.rollback().map_or(0, |rollback| rollback.holders())
+    }
+
+    /// One tick of `session` as its host steps it: the frame ends, what was said is compared.
+    fn step_one(session: &mut Session) {
+        session.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let _ = session.rollback_take_outbox();
     }
 }

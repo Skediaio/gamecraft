@@ -183,6 +183,18 @@ One packet per frame to every peer, over a link that may lose, repeat or overtak
 - `ack`: the newest tick of the *receiver's* inputs the sender holds, so the receiver stops
   repeating them (Fiedler's ack; the sliding window of Ford's talk).
 - `confirmed`: the sender's newest confirmed tick and the state hash of it, once there is one.
+- `holders`: how many holders of seats the sender counted when it told: the epochs of every
+  seat summed, its own included, as it knows them. A told hash is a word about a tick *under a
+  set of holders*: a seat that was left is skipped when ticks are called final, so a hash told
+  while a seat was left for the teller is no word about the ticks above the head that seat was
+  given again on, and the receiver counts it as the former holder's packets and keeps it not.
+  Told under more holders than the receiver counted, the receiver did not hear of the giving
+  again yet: the word is kept with its count and compared once the receiver counts the same
+  (then its own hashes of the ticks above that head were withdrawn by `net.peer.joined`'s
+  `known_through`). Every peer hears the same `Joined`s, so two peers that counted the same
+  hold the same word. 0 in a packet of an older build, read as the first holders of every seat
+  (2026-12-29; the protocol's version is 3 since: a build of version 2 would compare such a
+  word).
 
 A lost packet costs nothing: the next carries the same ticks again, from the acknowledgement.
 A packet over [`MAX_INPUT_TICKS_PER_PACKET`] (128, GGPO's input queue) carries the newest

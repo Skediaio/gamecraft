@@ -830,6 +830,7 @@ mod session {
                     late,
                     token,
                     epoch,
+                    empty,
                     ..
                 } if self.phase == Phase::Helloed => {
                     if seat != self.seat {
@@ -859,6 +860,24 @@ mod session {
                                 format!(
                                     "the relay says peer {} joined, and the session refuses it: {why}",
                                     other.seat
+                                ),
+                                events,
+                            );
+                            return;
+                        }
+                    }
+                    // The seats taken before and empty now: counted as the survivors
+                    // count them, so that a hash told under these holders is a word this
+                    // peer compares (a seat never taken is 0 on all, and nothing to set).
+                    for empty in &empty {
+                        if let Err(why) =
+                            session.rollback_peer_epoch(usize::from(empty.seat), empty.epoch)
+                        {
+                            self.fail(
+                                format!(
+                                    "the relay says seat {} was taken, and the session refuses \
+                                     it: {why}",
+                                    empty.seat
                                 ),
                                 events,
                             );
@@ -1155,6 +1174,7 @@ mod tests {
                 }],
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),
+            holders: 2,
         }
     }
 
@@ -1402,6 +1422,7 @@ mod tests {
                 entities: None,
                 epoch: 1,
             }],
+            empty: vec![],
             late: false,
             token,
             epoch: 1,
@@ -1577,6 +1598,7 @@ mod tests {
             ack: 0,
             inputs,
             confirmed: None,
+            holders: 2,
         };
         // Nothing is told while the session steps as it should: the scout walks from tick 3,
         // runs from tick 5 (a record the packets carry two ticks ahead of the tick stepped).
@@ -1646,6 +1668,7 @@ mod tests {
             0,
             PeerPacket {
                 confirmed: Some(ConfirmedHash { tick, hash: 1 }),
+                holders: 2,
                 ..said(tick, tick, tick + 2, vec![])
             },
         );
@@ -1709,6 +1732,7 @@ mod tests {
                 entities: None,
                 epoch: 1,
             }],
+            empty: vec![],
             late: false,
             token: 7,
             epoch: 1,

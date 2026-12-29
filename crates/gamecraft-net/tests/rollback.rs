@@ -627,13 +627,15 @@ fn a_frame_of_unchanged_input_is_a_small_packet() {
         bytes.len()
     };
     let first = frame_a(&mut p);
-    assert!(first < 600, "{first} bytes");
+    // Under 700 since 2026-12-29: the packet says the holders of seats its told hash stands
+    // under (a dozen bytes more).
+    assert!(first < 700, "{first} bytes");
     // `b` reads the first packet and acknowledges it.
     p.b.frame(p.now).unwrap();
     // The same input again: no change, so the packet carries no record once it is
     // acknowledged.
     let second = frame_a(&mut p);
-    assert!(second < 200, "{second} bytes");
+    assert!(second < 220, "{second} bytes");
 }
 
 /// The long runs over the links of the internet: 120 ms (7 ticks) with a tick of jitter and

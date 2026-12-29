@@ -89,8 +89,22 @@ pub struct Other {
     pub seat: u8,
     /// The characters it plays, when it named them (`None`: the seat's character).
     pub entities: Option<Vec<EntityId>>,
-    /// Which holder of its seat it is ([`Message::Welcome::epoch`]).
+    /// Which holder of its seat it is: the epoch last said of the seat in a `Joined`
+    /// ([`Message::Welcome::epoch`]), which is what its peers heard, not the count of its
+    /// takings (a joiner that broke off before `Ready` raised that, and nobody heard of it).
     #[serde(default = "first_holder")]
+    pub epoch: u64,
+}
+
+/// A seat that was taken before and is empty now, as a newcomer is told of it: the
+/// holders its peers counted for it, so that the newcomer counts the same
+/// (`PeerPacket::holders`). Its epoch is the one last said in a `Joined`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Empty {
+    /// The seat.
+    pub seat: u8,
+    /// The epoch last said of it.
     pub epoch: u64,
 }
 
@@ -135,6 +149,14 @@ pub enum Message {
         token: u64,
         #[serde(default = "first_holder")]
         epoch: u64,
+        /// The seats that were taken before and are empty now and whose epoch was said in a
+        /// `Joined`, with that epoch: a newcomer counts their holders as the survivors do, or
+        /// every hash it is told would be a word under other holders, and a parting between
+        /// them were never seen (2026-12-29). A seat whose taker broke off before its first
+        /// `Ready` is not among them: nobody heard of it, and it counts 0 on all. Empty in a
+        /// welcome of an older build.
+        #[serde(default)]
+        empty: Vec<Empty>,
     },
     /// The relay refuses the connection, saying why; it is closed after this.
     Refused { reason: String },
@@ -308,6 +330,10 @@ struct Hello {
 struct Held {
     token: u64,
     takings: u64,
+    /// The epoch last said of the seat in a `Joined` (or at the start): what its peers
+    /// counted. A takings that no `Joined` said yet (a joiner that broke off before `Ready`)
+    /// is not theirs to know. 0 while nothing was said.
+    said: u64,
 }
 
 /// Why the connection of a seat's former holder is ended when the holder comes back.
@@ -784,9 +810,7 @@ impl Relay {
                     peer.name
                 ));
             }
-        } else if let Some(held) = held
-            && held.token != token
-        {
+        } else if !holder && self.held.contains_key(&seat) {
             return Err(format!(
                 "seat {seat} is another player's: it was taken before, and only its holder \
                  comes back on it, with the token of their welcome (net.join {{url, seat, \
@@ -839,7 +863,14 @@ impl Relay {
             }
             None => {
                 let token = self.tokens.draw();
-                self.held.insert(seat, Held { token, takings: 1 });
+                self.held.insert(
+                    seat,
+                    Held {
+                        token,
+                        takings: 1,
+                        said: 0,
+                    },
+                );
                 1
             }
         };
@@ -876,6 +907,8 @@ impl Relay {
             self.refuse(pending, Some(seat), reason, events);
             return;
         }
+        // A present peer runs, so a `Joined` said its epoch (the start's, or its late one's).
+        let said_of = |seat: u8| self.held.get(&seat).map_or(1, |held| held.said.max(1));
         let others: Vec<Other> = self
             .peers
             .iter()
@@ -883,7 +916,22 @@ impl Relay {
             .map(|(seat, peer)| Other {
                 seat: *seat,
                 entities: peer.entities.clone(),
-                epoch: self.held.get(seat).map_or(1, |held| held.takings),
+                epoch: said_of(*seat),
+            })
+            .collect();
+        // The seats taken before and empty now whose epoch was said in a `Joined`: the
+        // newcomer counts their holders as the survivors do. A seat never taken is 0 on all,
+        // and so is one whose taker broke off before its first `Ready`: nobody heard of that
+        // taker, and its takings are not the peers' to know.
+        let empty: Vec<Empty> = self
+            .held
+            .iter()
+            .filter(|(taken, held)| {
+                !self.peers.contains_key(taken) && **taken != seat && held.said > 0
+            })
+            .map(|(taken, held)| Empty {
+                seat: *taken,
+                epoch: held.said,
             })
             .collect();
         let mut link = pending.link;
@@ -895,6 +943,7 @@ impl Relay {
             late: joining,
             token,
             epoch,
+            empty,
         };
         if link
             .send(now, welcome.encode().unwrap_or_default())
@@ -1077,11 +1126,16 @@ impl Relay {
                     return Taken::Bad;
                 }
                 let entities = self.peers.get(&seat).and_then(|peer| peer.entities.clone());
+                // The seat's epoch is said to all now, so it is what its peers count.
+                let said = self.held.get(&seat).map_or(1, |held| held.takings);
+                if let Some(held) = self.held.get_mut(&seat) {
+                    held.said = said;
+                }
                 let Ok(told) = Message::Joined {
                     seat,
                     entities,
                     tick,
-                    epoch: self.held.get(&seat).map_or(1, |held| held.takings),
+                    epoch: said,
                 }
                 .encode() else {
                     return Taken::Bad;
@@ -1275,11 +1329,15 @@ impl Relay {
         }
         for seat in &seats {
             let entities = self.peers.get(seat).and_then(|peer| peer.entities.clone());
+            let said = self.held.get(seat).map_or(1, |held| held.takings);
+            if let Some(held) = self.held.get_mut(seat) {
+                held.said = said;
+            }
             let told = Message::Joined {
                 seat: *seat,
                 entities,
                 tick: 0,
-                epoch: self.held.get(seat).map_or(1, |held| held.takings),
+                epoch: said,
             }
             .encode()
             .unwrap_or_default();
@@ -1342,6 +1400,7 @@ mod tests {
                     entities: None,
                     epoch: 1,
                 }],
+                empty: vec![],
                 late: false,
                 token: 7,
                 epoch: 1,
@@ -1375,6 +1434,7 @@ mod tests {
                     ack: 2,
                     inputs: vec![],
                     confirmed: None,
+                    holders: 3,
                 },
             },
             Message::Snapshot { seat: 2 },
@@ -1562,7 +1622,14 @@ mod tests {
             .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", 0)
             .expect("the first taking needs no token");
         let token = relay.tokens.draw();
-        relay.held.insert(1, Held { token, takings: 1 });
+        relay.held.insert(
+            1,
+            Held {
+                token,
+                takings: 1,
+                said: 0,
+            },
+        );
         assert_ne!(token, 0);
         assert!(!relay.state_json().to_string().contains(&token.to_string()));
         // The seat left (its holder's connection is gone: `peers` holds it no more; a seat

@@ -2017,6 +2017,263 @@ fn a_player_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
 /// hash it is told is compared, and the hash checks between it and each survivor grow. Until
 /// 2026-12-29 the newcomer counted 0 for seat 2 and the survivors 2, every word was told under
 /// other holders, and a parting between them were never seen (`net.state`'s `holders`).
+/// A seat that was taken and is empty now is counted by a newcomer as the survivors count
+/// it (`newcomer_beside_an_empty_seat`).
+#[test]
+fn a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count() {
+    newcomer_beside_an_empty_seat(false);
+}
+
+/// As [`a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count`], but a
+/// joiner was seated on the empty seat and broke off before its first `Ready`: its takings
+/// rose, and nobody heard of it, so its seat counts 0 on all, and the newcomer is told
+/// nothing of it. Until 2026-12-29 the welcome said 1 for such a seat, the newcomer's count
+/// was one too high for good, and no hash between it and a survivor was ever compared.
+#[test]
+fn a_seat_whose_only_taker_broke_off_before_its_ready_counts_no_holder_for_a_newcomer() {
+    newcomer_beside_an_empty_seat(true);
+}
+
+/// Four seats: `a` and `b` start, with seats 2 and 3 open. A newcomer takes seat 3 late, on
+/// `a`'s log, beside a seat that was taken and is empty now: seat 2, whose holder left for
+/// good (`broke_off` false: its epoch was said in a `Joined`), or whose only taker broke off
+/// before its first `Ready` (`broke_off` true: nobody ever heard of it). The relay's welcome
+/// tells the newcomer what the survivors count of seat 2, so the holders of the seats it
+/// counts equal the survivors': a hash it is told is compared, and the hash checks between it
+/// and each survivor grow. Until 2026-12-29 the newcomer counted 0 for seat 2 when a holder
+/// had left (no word between it and a survivor was ever compared), and 1 when a taker broke
+/// off (its count was one too high for good).
+fn newcomer_beside_an_empty_seat(broke_off: bool) {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    // The session starts once the two said hello, with its two other seats open.
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for end in [&mut a, &mut b] {
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, end, &mut said),
+            "a first peer was not welcomed: {:#?}",
+            said
+        );
+    }
+    relay.start_wait(0);
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+    );
+    let holders = |end: &End| end.state()["holders"].as_u64().unwrap_or(0);
+    // Two seats taken once: `a` and `b` each count 2.
+    assert_eq!(holders(&a), 2, "{}", a.state());
+    assert_eq!(holders(&b), 2, "{}", b.state());
+    if broke_off {
+        // A joiner is seated on seat 2 and breaks off before its `Ready`: its connection is
+        // dropped with the welcome read and no frame replayed. Nobody heard of it.
+        let mut quitter = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, &mut quitter, &mut said),
+            "the joiner that breaks off was not welcomed: {:#?}",
+            said
+        );
+        drop(quitter);
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+        assert_eq!(
+            relay.state_json()["peers"][2]["state"],
+            "absent",
+            "{}",
+            relay.state_json()
+        );
+        assert_eq!(
+            relay.state_json()["peers"][2]["held"]["takings"],
+            1,
+            "{}",
+            relay.state_json()
+        );
+    } else {
+        // `c` joins late, plays, and leaves for good: its seat is the relay's to give, and
+        // nobody comes back on it.
+        let mut c = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, &mut c, &mut said),
+            "the late joiner was not welcomed: {:#?}",
+            said
+        );
+        let mut progressed_at = 0;
+        let mut ticks_then: Vec<u64> = Vec::new();
+        loop {
+            now += 1;
+            relay_now += 1;
+            for event in relay.pump(relay_now) {
+                said.push(format!("now {now}: {}", event.line()));
+            }
+            let ticks: Vec<u64> = [&a, &b, &c].iter().map(|end| end.tick()).collect();
+            if ticks != ticks_then {
+                ticks_then = ticks.clone();
+                progressed_at = now;
+            }
+            assert!(
+                now - progressed_at < 3000,
+                "nobody stepped for 3000 loops: a [{}] b [{}] c [{}]; relay said: {said:#?}",
+                a.state()["phase"],
+                b.state()["phase"],
+                c.state()["phase"]
+            );
+            for end in [&mut a, &mut b, &mut c] {
+                end.frame(now);
+            }
+            if c.peer.running() && ticks.iter().all(|tick| *tick >= 60) {
+                break;
+            }
+        }
+        // Three seats taken once: all count 3.
+        assert_eq!(holders(&a), 3, "{}", a.state());
+        assert_eq!(holders(&b), 3, "{}", b.state());
+        assert_eq!(holders(&c), 3, "{}", c.state());
+        let confirmed_then = a.state()["confirmed_tick"].as_u64().unwrap_or(0);
+        c.peer.leave();
+        // The survivors go on past the seat's let-go and confirm there, so the log a late
+        // joiner replays carries the last word (a join on a head before it is another
+        // matter, mended with the seat's last word in the welcome).
+        let mut progressed_at = 0;
+        let mut ticks_then: Vec<u64> = Vec::new();
+        loop {
+            now += 1;
+            relay_now += 1;
+            for event in relay.pump(relay_now) {
+                said.push(format!("now {now}: {}", event.line()));
+            }
+            let ticks: Vec<u64> = [&a, &b].iter().map(|end| end.tick()).collect();
+            if ticks != ticks_then {
+                ticks_then = ticks.clone();
+                progressed_at = now;
+            }
+            assert!(
+                now - progressed_at < 3000,
+                "nobody stepped for 3000 loops: a [{}] b [{}]; relay said: {said:#?}",
+                a.state()["phase"],
+                b.state()["phase"]
+            );
+            for end in [&mut a, &mut b] {
+                end.frame(now);
+            }
+            if a.state()["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|tick| tick >= confirmed_then + 12)
+                && b.state()["confirmed_tick"]
+                    .as_u64()
+                    .is_some_and(|tick| tick >= confirmed_then + 12)
+            {
+                break;
+            }
+        }
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+        assert_eq!(
+            relay.state_json()["peers"][2]["state"],
+            "absent",
+            "{}",
+            relay.state_json()
+        );
+        assert_eq!(relay.state_json()["peers"][2]["held"]["takings"], 1);
+    }
+    // A newcomer takes the seat that was never taken, late, on `a`'s log.
+    let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
+        "the newcomer was not welcomed: {:#?}",
+        said
+    );
+    // Right after its welcome the newcomer counts the empty seat as the survivors do: 4
+    // (itself, a, b, and seat 2's holder said once) or 3 (a taker broke off before its
+    // `Ready`: nobody heard, and the seat counts nothing).
+    let counted = if broke_off { 3 } else { 4 };
+    assert_eq!(holders(&d), counted, "{}", d.state());
+    let checks = |end: &End| end.state()["hash_checks"].as_u64().unwrap_or(0);
+    let before: [u64; 3] = [checks(&a), checks(&b), checks(&d)];
+    // The newcomer replays to its head, says `Ready`, is told joined, and plays on with the
+    // survivors: bounded by 3000 loops without a tick moving anywhere.
+    let mut progressed_at = 0;
+    let mut ticks_then: Vec<u64> = Vec::new();
+    loop {
+        now += 1;
+        relay_now += 1;
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        let ticks: Vec<u64> = [&a, &b, &d].iter().map(|end| end.tick()).collect();
+        if ticks != ticks_then {
+            ticks_then = ticks.clone();
+            progressed_at = now;
+        }
+        assert!(
+            now - progressed_at < 3000,
+            "nobody stepped for 3000 loops: a [{}] b [{}] d [{}]; relay said: {said:#?}",
+            a.state()["phase"],
+            b.state()["phase"],
+            d.state()["phase"]
+        );
+        for end in [&mut a, &mut b, &mut d] {
+            end.frame(now);
+        }
+        if d.peer.running()
+            && ticks.iter().all(|tick| *tick >= end_ticks())
+            && checks(&d) > before[2] + 20
+        {
+            break;
+        }
+    }
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+    );
+    // All three count the same holders. Until 2026-12-29 the newcomer's count was another,
+    // and no word between it and a survivor was ever compared.
+    for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
+        assert_eq!(holders(end), counted, "{who}: {}", end.state());
+    }
+    let after: [u64; 3] = [checks(&a), checks(&b), checks(&d)];
+    for (who, (was, is)) in [
+        ("a", (before[0], after[0])),
+        ("b", (before[1], after[1])),
+        ("d", (before[2], after[2])),
+    ] {
+        assert!(
+            is > was,
+            "{who}'s hash checks did not grow after the newcomer came: {was} then {is}"
+        );
+    }
+    for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        assert_eq!(state["holders"], counted, "{who}: {state}");
+    }
+}
+
 /// A seat that was taken before is its holder's: a hello without the token, or with another,
 /// is refused with a sentence that says so; with the token the holder is seated. While the
 /// seat is held, another is refused as for a taken seat.
