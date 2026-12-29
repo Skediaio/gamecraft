@@ -289,10 +289,34 @@ fn three_peers_case(case: Case) {
     a.end = end_ticks;
     b.end = end_ticks;
     assert_eq!(a.peer.phase().name(), "connecting");
-    let mut said = Vec::new();
+    let mut said: Vec<String> = Vec::new();
     let mut late: Option<End> = None;
     let mut trace = Vec::new();
     let mut now = 0;
+    // Both are seated BEFORE `now` runs: the relay's clock is the `now` it is pumped with,
+    // and a peer that connects gives up after `HELLO_WAIT_TICKS` (300) of it. On a loaded
+    // machine the connection's thread took longer than that to bring the hello, and the
+    // peer ended refused or failed before the session began (2026-12-29: this whole file
+    // under load, 2 of 60). `now` stays frozen until the relay said both are seated,
+    // bounded by wall time; then it runs, as in the hostile-frames test below.
+    let seated_by = std::time::Instant::now();
+    while !(said.iter().any(|line| line.contains("(`peer0`) is seated"))
+        && said.iter().any(|line| line.contains("(`peer1`) is seated")))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        // Each says its hello at its first frame; connecting, they step nothing.
+        a.frame(now);
+        b.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        assert!(
+            seated_by.elapsed() < std::time::Duration::from_secs(30),
+            "both were not seated: a ended {:?}, b ended {:?}; relay said: {said:#?}",
+            a.peer.ended(),
+            b.peer.ended()
+        );
+    }
     let mut compared_to = 0;
     let mut first_parted: Option<u64> = None;
     let mut a_left_at: Option<u64> = None;
@@ -321,6 +345,18 @@ fn three_peers_case(case: Case) {
         if late.is_none() && a.tick() >= join_at {
             let mut c = End::connect(&relay, &world, 2, "cyd", 3);
             c.end = end_ticks;
+            // Its hello has the same patience: welcomed with `now` frozen, as the first
+            // peers are seated (bounded by wall time), before the clock runs on.
+            assert!(
+                welcomed(now, &mut now, &mut relay, &mut c, &mut said),
+                "the late joiner was not welcomed: ended {:?}, its events {:?}; relay said: \
+                 {said:#?}",
+                c.peer.ended(),
+                c.events
+                    .iter()
+                    .map(|event| event.line())
+                    .collect::<Vec<_>>()
+            );
             late = Some(c);
         }
         // A held key: `a` gives no new input for two hundred ticks around the join, so its
