@@ -2251,7 +2251,12 @@ fn a_newcomer_right_after_the_start_beside_an_empty_seat_ends_on_one_hash() {
 /// the relay's clock starting at `relay_from`: the let-go's tick steps on one hash on all
 /// three. The word carries the newest record of the seat's character; the relay keeps it for
 /// good, and its records from the seats' final ticks, never from its own clock.
-fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
+fn newcomer_beside_a_seat_that_held_its_key(
+    holds: bool,
+    still_for: u64,
+    relay_from: u64,
+    stays: bool,
+) {
     let world = walkers_four();
     let four = RollbackSettings {
         peers: 4,
@@ -2302,8 +2307,9 @@ fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
         &mut said,
         60,
     );
-    // `c` holds its record still for sixty ticks, so everything it said is acknowledged.
-    c.still = true;
+    // `c` holds its record still (`holds`), so everything it said is acknowledged; or keeps
+    // changing it every tick (the harness's walk), as a player who plays does.
+    c.still = holds;
     let still_to = c.tick() + still_for;
     play_until(
         &mut now,
@@ -2314,25 +2320,28 @@ fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
         still_to,
     );
     let left_at = c.tick();
-    c.peer.leave();
-    settle(
-        now,
-        &mut relay_now,
-        &mut relay,
-        &mut [&mut a, &mut b],
-        &mut said,
-    );
-    // The word carries the seat's newest record of its character, for as long as the seat
-    // was held: a newcomer lets the character go on it, as a survivor does on what its
-    // simulation stored. (Until 2026-12-29 a record held longer than the relay's window was
-    // dropped from the word, and the character walked on where the survivors let it go.)
-    assert!(
-        relay.state_json()["peers"][2]["held"]["last_records"]
-            .as_u64()
-            .is_some_and(|records| records >= 1),
-        "{}",
-        relay.state_json()
-    );
+    if !stays {
+        c.peer.leave();
+        settle(
+            now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b],
+            &mut said,
+        );
+        // The word carries the seat's newest record of its character, for as long as the
+        // seat was held: a newcomer lets the character go on it, as a survivor does on what
+        // its simulation stored. (Until 2026-12-29 a record held longer than the relay's
+        // window was dropped from the word, and the character walked on where the survivors
+        // let it go.)
+        assert!(
+            relay.state_json()["peers"][2]["held"]["last_records"]
+                .as_u64()
+                .is_some_and(|records| records >= 1),
+            "{}",
+            relay.state_json()
+        );
+    }
     let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
     assert!(
         welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
@@ -2351,14 +2360,28 @@ fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
         "{}",
         d.state()
     );
-    play_until(
-        &mut now,
-        &mut relay_now,
-        &mut relay,
-        &mut [&mut a, &mut b, &mut d],
-        &mut said,
-        left_at + 20,
-    );
+    // Played on tick by tick, comparing the hash of every tick both confirmed, as it is
+    // confirmed: the first tick they differ on is the parting, and the stored input of the
+    // seat's character on both is written with it.
+    if stays {
+        play_until(
+            &mut now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b, &mut c, &mut d],
+            &mut said,
+            left_at + 20,
+        );
+    } else {
+        play_until(
+            &mut now,
+            &mut relay_now,
+            &mut relay,
+            &mut [&mut a, &mut b, &mut d],
+            &mut said,
+            left_at + 20,
+        );
+    }
     // The let-go's tick and the ticks after it step on one hash on all three: no parting,
     // and the ticks both still hold agree (the lesser of their confirmed heads, back to
     // the window).
@@ -2370,35 +2393,57 @@ fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
         .as_u64()
         .unwrap()
         .min(d.state()["confirmed_tick"].as_u64().unwrap());
+    let hash = |end: &End, tick: u64| end.session.rollback().and_then(|r| r.hash_of_tick(tick));
     let mut differing = Vec::new();
-    for tick in (lesser - 6)..=lesser {
-        if a.session.rollback().and_then(|r| r.hash_of_tick(tick))
-            != d.session.rollback().and_then(|r| r.hash_of_tick(tick))
-        {
+    for tick in (lesser.saturating_sub(6))..=lesser {
+        if hash(&a, tick) != hash(&d, tick) {
             differing.push(tick);
         }
     }
-    if !differing.is_empty() {
-        // The facts of the parting go to a file: a panic message is cut short.
-        let at = differing[0];
-        let facts = json!({
-            "differing": differing,
-            "a": parting_facts(&a, at),
-            "d": parting_facts(&d, at),
-            "a_link_2": a.state()["links"][2],
-            "d_link_2": d.state()["links"][2],
-            "word": relay.state_json()["peers"][2]["held"],
-            "a_log_260_266": a.session.rollback().map(|r| r.log_since(258)),
-            "d_log_260_266": d.session.rollback().map(|r| r.log_since(258)),
-        });
-        let _ = std::fs::write(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/heldkey-facts.json"),
-            serde_json::to_string_pretty(&facts).unwrap_or_default(),
-        );
-    }
+    // On a parting: the characters' places and stored inputs of both, and the ticks around the
+    // first one they differ on, from the ring (what each stepped the ticks with).
+    let characters = |end: &mut End| -> Value {
+        end.session
+            .run("sim.state", &Value::Null)
+            .ok()
+            .map(|state| state["characters"].clone())
+            .unwrap_or(Value::Null)
+    };
+    let (ca, cd) = (characters(&mut a), characters(&mut d));
+    let brief = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|c| json!({"id": c["id"], "position": c["position"], "velocity": c["velocity"], "heading": c["heading_deg"]}))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let first = differing.first().copied().unwrap_or(lesser);
+    let around = |end: &End| {
+        end.session
+            .rollback()
+            .map(|r| r.log_since(first.saturating_sub(3)))
+            .map(|log| {
+                log.into_iter()
+                    .take_while(|kept| kept.tick <= first)
+                    .map(|kept| json!({"tick": kept.tick, "records": kept.records}))
+                    .collect::<Vec<_>>()
+            })
+    };
     assert!(
         differing.is_empty(),
-        "a and d differ at {differing:?}: facts in out/heldkey-facts.json"
+        "a and d differ at {differing:?} (the lesser head {lesser}): a stands {} d {}; characters a \
+         {:#?} d {:#?}; around {first}: a {:#?} d {:#?}; a's link of 2 {:?} d's {:?}; the word {:?}",
+        a.tick(),
+        d.tick(),
+        brief(&ca),
+        brief(&cd),
+        around(&a),
+        around(&d),
+        a.state()["links"][2],
+        d.state()["links"][2],
+        relay.state_json()["peers"][2]["held"],
     );
 }
 
@@ -2410,26 +2455,45 @@ fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
 /// seat's character walk on where the survivors released it.
 #[test]
 fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_names_none() {
-    newcomer_beside_a_seat_that_held_its_key(60, 0);
+    newcomer_beside_a_seat_that_held_its_key(true, 60, 0, false);
 }
 
-/// The same with the key held for two hundred ticks: longer than the relay's window (a packet's
-/// worth of ticks, 128, and the idle margin) by far, within the session's three hundred. Red,
-/// and card 6 of the report: not the word (it carries the newest record, at tick 62) but the
-/// **replay**. A character whose player holds one key says no record after the first tick (the
-/// same record again is no news), and the simulation keeps the stored one; the log keeps what a
-/// tick stepped *with*, so it has the character on tick 62 and then not until the let-go at
-/// 262. The survivor, whose simulation stored the record, walks the character on from 62 to
-/// 262; the newcomer's replay steps those ticks with no record, which is idle, and the
-/// character stands elsewhere at the let-go: a and d have the same records from 258 on and
-/// another hash from 277 (the facts in `out/heldkey-facts.json`). The rule that closes it: a
-/// tick without a record for a character steps on the character's stored record, in a replay
-/// as in the running simulation; until then the test is `ignore`d, and says so.
+/// The same with the key held for two hundred ticks, so the newcomer arrives on a head about
+/// forty ticks below the survivors (the log of 260 ticks takes 44 frames to serve, and the
+/// survivors play on to the session's end meanwhile). Red, and card 2 of the report: the
+/// newcomer's head hash is accepted, the records of 258 to 287 and the logs are equal on
+/// both, and the first tick the hashes differ on is 261, the first the newcomer steps itself
+/// above its head. The held key is not in it: a player that changes its input every tick
+/// fails at that head too (it stands still), and both are green at a head of 120. Not mended;
+/// the test is `ignore`d, and says so.
 #[test]
-#[ignore = "card 6: a replay steps a tick without a record idle, where the simulation keeps the stored one"]
+#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors parts at the first tick it steps above its head (261), on equal records and an equal log; the held key is not in it (the changing player fails at that head too)"]
 fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_it_held_its_key_longer_than_the_window()
  {
-    newcomer_beside_a_seat_that_held_its_key(200, 0);
+    newcomer_beside_a_seat_that_held_its_key(true, 200, 0, false);
+}
+
+/// A player that holds one key for two hundred ticks and **stays**, and a newcomer that joins
+/// while the key is held: the seat is not left, there is no word, and the newcomer replays the
+/// served log. If this parts too, the fault is no matter of leaving (review 13).
+#[test]
+#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors, who reached the end of the session meanwhile, stands still (the held key is not in it: the changing player stands still too)"]
+fn a_newcomer_beside_a_seat_that_holds_its_key_for_two_hundred_ticks_and_stays_ends_on_one_hash() {
+    newcomer_beside_a_seat_that_held_its_key(true, 200, 0, true);
+}
+
+/// Four cases of a newcomer beside a seat, to tell the held key from the late head (review 13):
+/// `c` changes its input every tick or holds one key, and `d` joins at a head of about 120 or
+/// about 260. If the changing one parts at 260 too, it is the length, not the input.
+#[test]
+fn a_newcomer_beside_a_seat_that_changes_its_input_ends_on_one_hash_at_a_head_of_120() {
+    newcomer_beside_a_seat_that_held_its_key(false, 60, 0, false);
+}
+
+#[test]
+#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors, who reached the end of the session meanwhile, stands still; green at a head of 120"]
+fn a_newcomer_beside_a_seat_that_changes_its_input_ends_on_one_hash_at_a_head_of_260() {
+    newcomer_beside_a_seat_that_held_its_key(false, 200, 0, false);
 }
 
 /// The same with the relay's clock far on: the relay counts its pumps from when it began, and
@@ -2437,7 +2501,7 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_it_held_its_key
 /// kept from the ticks the seats said, never from the relay's clock.
 #[test]
 fn a_newcomer_beside_an_empty_seat_is_told_the_word_after_the_relay_waited_long_in_the_lobby() {
-    newcomer_beside_a_seat_that_held_its_key(60, 100_000);
+    newcomer_beside_a_seat_that_held_its_key(true, 60, 100_000, false);
 }
 
 /// What a peer stepped around `tick`, for a parting's report: the records of every tick from
