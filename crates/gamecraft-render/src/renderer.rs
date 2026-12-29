@@ -1836,12 +1836,19 @@ impl Source<'_> {
     }
 }
 
-/// What a character's placement depends on, of the body the host handed over: its fall, and
-/// whether it is in a seat ([`WorldRenderer::place_fallen`]).
+/// Where the body the host handed over has a character drawn otherwise than the document
+/// alone places it: the one thing that makes the character lists again between syncs
+/// ([`WorldRenderer::place_fallen`]). A body on its feet, one up in its seat and one that lies
+/// by the document's word without a record are where the document puts them, and need none.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PlacedFor {
-    fall: Option<collapse_pose::Fall>,
-    seated: bool,
+enum PlacedFor {
+    /// In the box of its fall ([`collapse_pose::Fall`]): what is posed on a skeleton takes the
+    /// box alone as its instance, a model without the engine's skeleton turns as a whole in
+    /// it.
+    Fall(collapse_pose::Fall),
+    /// Down in its seat, and upright there: not in a box and not lying on its side from the
+    /// seat's base, as the document alone would have it ([`drawn_in`]).
+    Seat,
 }
 
 /// One character item: the characters it draws, in instance order, and where it drew them.
@@ -3539,13 +3546,12 @@ pub struct WorldRenderer {
     /// measurements, no clock. A body that lies still needs it made once, not per picture.
     fallen_posed: std::cell::Cell<u64>,
     /// How many character groups [`WorldRenderer::place_fallen`] looked at again for a picture
-    /// while a body lay somewhere: a count for tests and measurements.
+    /// between two syncs: a count for tests and measurements.
     fallen_placed: std::cell::Cell<u64>,
-    /// The fallen bodies the characters were last placed for ([`WorldRenderer::place_fallen`]):
-    /// a picture in which none of their boxes moved places them again for nothing, and is
-    /// skipped. `None` after a sync, which places every character itself.
-    /// What the characters were last placed for: each body's fall and its seat, as the lists
-    /// of [`Self::move_characters`] were made ([`Self::place_fallen`]).
+    /// The bodies the character lists were last made for otherwise than the document alone
+    /// places them, by entity ([`WorldRenderer::placements_in`]): a sync ends with what its own
+    /// placing saw, and a picture in which the bodies say the same places them again for
+    /// nothing, and is skipped ([`WorldRenderer::place_fallen`]).
     placed_for: Option<BTreeMap<EntityId, PlacedFor>>,
     /// The entities of the mounted world that are vehicles, kept level with it by every sync
     /// from the entities that changed, as the lights are ([`update_vehicles`]): what a frame
@@ -5137,7 +5143,9 @@ impl WorldRenderer {
         if unchanged {
             self.move_characters(world);
             self.move_cables(world);
-            self.placed_for = None;
+            // Of the mounted world (`source`), which is what the renderer keeps
+            // ([`Self::last_world`]): the view of a streamed scene has not every entity.
+            self.placed_for = Some(self.placements_in(source));
         } else {
             // While cells are streamed and a view has placed them, the scene is in parts
             // (`renderer/stream_parts.rs`): a whole build makes them, and a change of the
@@ -5212,7 +5220,7 @@ impl WorldRenderer {
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
             self.move_cables(world);
-            self.placed_for = None;
+            self.placed_for = Some(self.placements_in(source));
         }
         if unchanged {
             // The tiles a command changed: the heads were the same, so nothing was rebuilt.
@@ -5254,6 +5262,7 @@ impl WorldRenderer {
     /// next [`WorldRenderer::sync`] looks at everything again and rebuilds the scene.
     pub fn release_world(&mut self) {
         self.last_world = None;
+        self.placed_for = None;
         self.preparation = None;
         self.foretold = None;
         self.foretold_shape = None;
@@ -6303,8 +6312,8 @@ impl WorldRenderer {
         self.hands = hands;
         if let Some(world) = self.last_world.take() {
             self.move_characters(&world);
+            self.placed_for = Some(self.placements_in(&world));
             self.last_world = Some(world);
-            self.placed_for = None;
         }
     }
 
@@ -7402,11 +7411,14 @@ impl WorldRenderer {
         let (view, proj, eye) = self.aim(camera_view, aspect, time_s, lod_scale, cascades);
         parts.aim_ms = lap();
         self.restore_poses();
+        // The characters a body has drawn elsewhere than the sync placed them, before what the
+        // viewer holds is put in its hands: the lists are made again from the body's sockets
+        // ([`Self::move_characters`]), and would undo that placing in the frame they are.
+        self.place_fallen();
         parts.restore_ms = lap();
         self.place_held(camera, time_s);
         parts.held_ms = lap();
         let lod_distance = LodDistance::for_projection(proj, eye);
-        self.place_fallen();
         let bone_frames = self.skin(time_s, lod_distance, lod_scale);
         parts.skin_ms = lap();
         self.pose(time_s);
@@ -7695,44 +7707,52 @@ impl WorldRenderer {
     }
 
     /// Places the characters again from the bodies the host handed over for this picture
-    /// ([`Self::set_bodies`]), when one of them has fallen: a fallen body is drawn in the box
-    /// of its fall ([`collapse_pose`]), and that box comes with the motion, after the sync
-    /// that places the instances. Without this a host that hands the bodies over after the
-    /// sync, as the docs say, would draw the body in the frame of the sync and the palette of
-    /// the motion: two frames. Writes nothing while every body rests where it did
-    /// ([`Self::move_characters`]).
+    /// ([`Self::set_bodies`]) when one of them is drawn otherwise than the document alone
+    /// places it: a fallen body in the box of its fall ([`collapse_pose`]), and that box comes
+    /// with the motion, after the sync that places the instances; a body down in its seat
+    /// upright there. Without this a host that hands the bodies over after the sync, as the
+    /// window does every frame, would draw the body in the frame of the sync and the palette of
+    /// the motion: two frames. Only those bodies count ([`Self::placements_in`]): while every
+    /// body is on its feet, up in its seat, or where the document has it, the lists stand as
+    /// the sync made them, whatever else the bodies say. Until 2026-12-29 every body was
+    /// counted, so the first picture after a sync made every list again and moved what the
+    /// frame had just put in the viewer's hands back onto the body's socket
+    /// ([`Self::place_held`], which runs after this for that reason too): a still showed no
+    /// weapon at all.
     fn place_fallen(&mut self) {
-        // What the characters were last placed for, by entity: each body's fall and whether
-        // it is in its seat (a body down in a seat is drawn upright there, not lying:
-        // `drawn_in`). The same as what the bodies say now, and no list is made again; else
-        // every list is made again, as the first one was from the document alone, before the
-        // host said of any body that it sits (`Self::sync` knows no body yet).
-        let now: BTreeMap<EntityId, PlacedFor> = self
-            .bodies
-            .iter()
-            .map(|(id, body)| {
-                (
-                    *id,
-                    PlacedFor {
-                        fall: body.fall,
-                        seated: body.seat.is_seated(),
-                    },
-                )
-            })
-            .collect();
-        if now.is_empty() {
-            self.placed_for = None;
-            return;
-        }
-        if self.placed_for.as_ref() == Some(&now) {
-            return;
-        }
         let Some(world) = self.last_world.take() else {
             return;
         };
+        let now = self.placements_in(&world);
+        if self.placed_for.as_ref() == Some(&now) {
+            self.last_world = Some(world);
+            return;
+        }
         self.move_characters(&world);
         self.last_world = Some(world);
         self.placed_for = Some(now);
+    }
+
+    /// The bodies of [`Self::bodies`] that `world` shows down and that are drawn otherwise
+    /// than the document alone places them, each with the place it is drawn in
+    /// ([`PlacedFor`]): the rule of [`drawn_in`] the other way round. A body that is not down
+    /// is where the document has it whatever record it carries (a fall is drawn for a body that
+    /// is down, [`character_pose_in`]); one that is down without a record lies on its side
+    /// where it went down, as the document alone draws it.
+    fn placements_in(&self, world: &World) -> BTreeMap<EntityId, PlacedFor> {
+        self.bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let e = world.entity(*id)?;
+                if !e.is_down() {
+                    return None;
+                }
+                if body.seat.is_seated() {
+                    return Some((*id, PlacedFor::Seat));
+                }
+                body.fall.map(|fall| (*id, PlacedFor::Fall(fall)))
+            })
+            .collect()
     }
 
     /// Moves every character item's instances to where its characters are now: the list
@@ -11390,9 +11410,10 @@ impl WorldRenderer {
             vc::Quality::HIGH.cascades,
         );
         self.restore_poses();
+        // Before what the viewer holds is put in its hands ([`Self::step_view`]).
+        self.place_fallen();
         self.place_held(&camera.camera, time_s);
         let lod_distance = LodDistance::for_projection(proj, eye);
-        self.place_fallen();
         let bone_frames = self.skin(time_s, lod_distance, field);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
@@ -11452,9 +11473,10 @@ impl WorldRenderer {
             vc::Quality::HIGH.cascades,
         );
         self.restore_poses();
+        // Before what the viewer holds is put in its hands ([`Self::step_view`]).
+        self.place_fallen();
         self.place_held(&camera.camera, request.time_s);
         let lod_distance = LodDistance::for_projection(proj, eye);
-        self.place_fallen();
         let bone_frames = self.skin(request.time_s, lod_distance, field);
         self.pose(request.time_s);
         // Where the weapons are drawn: before the lists have their own frames back.
@@ -11849,7 +11871,9 @@ impl WorldRenderer {
     }
 
     /// How many character groups [`Self::place_fallen`] looked at again since the renderer was
-    /// made: every group of the scene, for every picture, while one body lies somewhere.
+    /// made: every group of the scene, once for each picture in which a body is drawn
+    /// otherwise than the lists were made for it (a box that moved, a body down in its seat or
+    /// up from it); none while every body lies still.
     pub fn fallen_placed(&self) -> u64 {
         self.fallen_placed.get()
     }

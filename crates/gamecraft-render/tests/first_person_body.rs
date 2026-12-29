@@ -6,7 +6,8 @@
 //! where the body is), with the hands on the weapon; through a sight that magnifies the
 //! viewer's own body, hands, gear and weapon draw nothing; and another character drawn with
 //! the viewer's model keeps its head in the viewer's own view. The stills `fp-look-down.png`,
-//! `fp-scope-4x.png` and `fp-scope-dot.png` are written to `out/` (or `GAMECRAFT_OUT_DIR`).
+//! `fp-scope-dot.png`, `fp-going-down.png` and `fp-going-down-still.png` are written to `out/`
+//! (or `GAMECRAFT_OUT_DIR`).
 //! The tests skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`. What the
 //! view leaves free is `tests/first_person_view.rs`; the stills of every state are
 //! `tests/first_person_stills.rs`.
@@ -535,6 +536,7 @@ fn going_down_the_picture_is_free_of_the_own_body_in_a_window_and_in_a_still() {
     )));
     still.sync(&world, Some(&hf));
     let taken = picture(&mut still, camera, t);
+    save("fp-going-down-still.png", &taken);
 
     // The hand on the handguard is in the middle, standing too: the body keeps its place under
     // the eye, so as much of it is there and no more.
