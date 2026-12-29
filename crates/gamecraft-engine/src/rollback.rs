@@ -1309,12 +1309,15 @@ impl Rollback {
             ));
         }
         // The word is of the seat's holder as this peer knows it; what it acknowledges and
-        // confirms is nothing a left seat can say.
+        // confirms is nothing a left seat can say, and what it says of clocks is no
+        // measurement between a peer that never heard it and a holder that is gone (a
+        // newcomer beside the empty seat takes the word as the survivors made it).
         last.epoch = link.epoch;
         last.ack = self
             .tick()
             .saturating_add(u64::from(self.settings.input_delay_ticks));
         last.confirmed = None;
+        last.seen = None;
         // ... and it ends with letting go: the tick after the last one the holder's input is
         // final for, each character on the released record of its newest one. The word
         // carries only what was not acknowledged, and a host that gives the same record again

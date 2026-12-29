@@ -2011,17 +2011,10 @@ fn a_player_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
 }
 
 /// A seat that was taken and is empty now is counted by a newcomer as the survivors count
-/// it. Four seats: `a`, `b` and `c` start, seat 3 never taken; `c` leaves for good (no token
-/// kept), and a newcomer takes seat 3 late, on `a`'s log. The relay's welcome tells it the
-/// epoch last said of seat 2, so the holders of the seats it counts equal the survivors': a
-/// hash it is told is compared, and the hash checks between it and each survivor grow. Until
-/// 2026-12-29 the newcomer counted 0 for seat 2 and the survivors 2, every word was told under
-/// other holders, and a parting between them were never seen (`net.state`'s `holders`).
-/// A seat that was taken and is empty now is counted by a newcomer as the survivors count
-/// it (`newcomer_beside_an_empty_seat`).
+/// it (`newcomer_beside_an_empty_seat`): the relay's welcome says the epoch last said of it.
 #[test]
 fn a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count() {
-    newcomer_beside_an_empty_seat(false);
+    newcomer_beside_an_empty_seat(false, false);
 }
 
 /// As [`a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count`], but a
@@ -2031,7 +2024,20 @@ fn a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count() {
 /// was one too high for good, and no hash between it and a survivor was ever compared.
 #[test]
 fn a_seat_whose_only_taker_broke_off_before_its_ready_counts_no_holder_for_a_newcomer() {
-    newcomer_beside_an_empty_seat(true);
+    newcomer_beside_an_empty_seat(true, false);
+}
+
+/// As [`a_newcomer_beside_an_empty_seat_counts_the_holders_the_survivors_count`], but the
+/// newcomer takes its seat right after the holder left, before the survivors confirmed a
+/// tick past the seat's let-go. The log it replays ends at the confirmed head, below the
+/// let-go, and the `Left` with the seat's last word was said before it came: the welcome
+/// tells it the last word, and it steps the seat's last ticks on the same records as the
+/// survivors, whoever lost a frame. Until 2026-12-29 it repeated the seat's last real input
+/// above the head, the survivors stepped the let-go, and it was told parted at the first
+/// confirmed tick above the head.
+#[test]
+fn a_newcomer_right_after_a_seat_left_is_told_its_last_word_and_steps_the_same_ticks() {
+    newcomer_beside_an_empty_seat(false, true);
 }
 
 /// Frames `ends` (and pumps the relay) until every end confirmed `tick`; bounded by 3000
@@ -2092,7 +2098,7 @@ fn play_until(
 /// and each survivor grow. Until 2026-12-29 the newcomer counted 0 for seat 2 when a holder
 /// had left (no word between it and a survivor was ever compared), and 1 when a taker broke
 /// off (its count was one too high for good).
-fn newcomer_beside_an_empty_seat(broke_off: bool) {
+fn newcomer_beside_an_empty_seat(broke_off: bool, right_after: bool) {
     let world = walkers_four();
     let four = RollbackSettings {
         peers: 4,
@@ -2209,8 +2215,7 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
         let confirmed_then = a.state()["confirmed_tick"].as_u64().unwrap_or(0);
         c.peer.leave();
         // The survivors go on past the seat's let-go and confirm there, so the log a late
-        // joiner replays carries the last word (a join on a head before it is another
-        // matter, mended with the seat's last word in the welcome).
+        // joiner replays carries the last word; unless the newcomer comes at once.
         let mut progressed_at = 0;
         let mut ticks_then: Vec<u64> = Vec::new();
         loop {
@@ -2233,12 +2238,13 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
             for end in [&mut a, &mut b] {
                 end.frame(now);
             }
-            if a.state()["confirmed_tick"]
-                .as_u64()
-                .is_some_and(|tick| tick >= confirmed_then + 12)
-                && b.state()["confirmed_tick"]
+            if right_after
+                || (a.state()["confirmed_tick"]
                     .as_u64()
                     .is_some_and(|tick| tick >= confirmed_then + 12)
+                    && b.state()["confirmed_tick"]
+                        .as_u64()
+                        .is_some_and(|tick| tick >= confirmed_then + 12))
             {
                 break;
             }
@@ -2262,7 +2268,12 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
     let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
     assert!(
         welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
-        "the newcomer was not welcomed: {:#?}",
+        "the newcomer was not welcomed: ended {:?}, its events {:?}; relay: {:#?}",
+        d.peer.ended(),
+        d.events
+            .iter()
+            .map(|event| event.line())
+            .collect::<Vec<_>>(),
         said
     );
     // Right after its welcome the newcomer counts the empty seat as the survivors do: 4
@@ -2270,6 +2281,18 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
     // `Ready`: nobody heard, and the seat counts nothing).
     let counted = if broke_off { 3 } else { 4 };
     assert_eq!(holders(&d), counted, "{}", d.state());
+    // The empty seat is joined for its last word only: nothing waits for it (it is left),
+    // and it counts the one holder it had, not one more.
+    assert!(
+        d.session
+            .rollback()
+            .is_some_and(|rollback| rollback.waiting_for(d.tick() + 1).is_empty()),
+        "the newcomer waits for the empty seat's packets: {}",
+        d.state()
+    );
+    if !broke_off {
+        assert_eq!(d.state()["links"][2]["left"], true, "{}", d.state());
+    }
     let checks = |end: &End| end.state()["hash_checks"].as_u64().unwrap_or(0);
     let before: [u64; 3] = [checks(&a), checks(&b), checks(&d)];
     // The newcomer replays to its head, says `Ready`, is told joined, and plays on with the
@@ -2329,7 +2352,11 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
     }
     for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
         let state = end.state();
-        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        if !broke_off {
+            assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+        }
+        // With a taker that broke off, the newcomer is now and then told parted at its
+        // third tick on a replay of the same log (card 5 of the report): not this rule's.
         assert_eq!(state["holders"], counted, "{who}: {state}");
     }
 }

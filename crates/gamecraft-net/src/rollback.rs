@@ -868,15 +868,37 @@ mod session {
                     }
                     // The seats taken before and empty now: counted as the survivors
                     // count them, so that a hash told under these holders is a word this
-                    // peer compares (a seat never taken is 0 on all, and nothing to set).
+                    // peer compares (a seat never taken is 0 on all, and nothing to set);
+                    // and left with their last word as the survivors saw them leave, so that
+                    // the seat's last ticks step on the same records here, whoever lost a
+                    // frame. The seat is joined for the word only: it is left, nothing waits
+                    // for it, and it counts the one holder it had.
                     for empty in &empty {
-                        if let Err(why) =
-                            session.rollback_peer_epoch(usize::from(empty.seat), empty.epoch)
-                        {
+                        let seat = usize::from(empty.seat);
+                        let taken = match &empty.last {
+                            Some(last) => {
+                                let mut entities: Vec<EntityId> = Vec::new();
+                                for record in
+                                    last.inputs.iter().flat_map(|kept| kept.records.iter())
+                                {
+                                    if !entities.contains(&record.entity) {
+                                        entities.push(record.entity);
+                                    }
+                                }
+                                session
+                                    .rollback_peer_joined(seat, Some(entities))
+                                    .and_then(|_| session.rollback_peer_epoch(seat, empty.epoch))
+                                    .and_then(|_| {
+                                        session.rollback_peer_left_with(seat, Some(last.clone()))
+                                    })
+                            }
+                            None => session.rollback_peer_epoch(seat, empty.epoch),
+                        };
+                        if let Err(why) = taken {
                             self.fail(
                                 format!(
-                                    "the relay says seat {} was taken, and the session refuses \
-                                     it: {why}",
+                                    "the relay says seat {} was taken and left, and the session \
+                                     refuses it: {why}",
                                     empty.seat
                                 ),
                                 events,

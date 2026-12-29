@@ -99,13 +99,26 @@ pub struct Other {
 /// A seat that was taken before and is empty now, as a newcomer is told of it: the
 /// holders its peers counted for it, so that the newcomer counts the same
 /// (`PeerPacket::holders`). Its epoch is the one last said in a `Joined`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {
     /// The seat.
     pub seat: u8,
     /// The epoch last said of it.
     pub epoch: u64,
+    /// The seat's last word, as its leaving told the others ([`Message::Left`]): a newcomer
+    /// steps the seat's last ticks on the same records as they did, whoever lost a frame.
+    /// `None` when the seat left without one.
+    #[serde(default)]
+    pub last: Option<PeerPacket>,
+}
+
+/// Two tellings of an empty seat are equal by its seat and epoch: the last word is a
+/// packet's worth of records, compared by a test that looks at it.
+impl PartialEq for Empty {
+    fn eq(&self, other: &Self) -> bool {
+        self.seat == other.seat && self.epoch == other.epoch
+    }
 }
 
 /// What travels between a peer and the relay: one JSON message per WebSocket frame.
@@ -150,11 +163,12 @@ pub enum Message {
         #[serde(default = "first_holder")]
         epoch: u64,
         /// The seats that were taken before and are empty now and whose epoch was said in a
-        /// `Joined`, with that epoch: a newcomer counts their holders as the survivors do, or
-        /// every hash it is told would be a word under other holders, and a parting between
-        /// them were never seen (2026-12-29). A seat whose taker broke off before its first
-        /// `Ready` is not among them: nobody heard of it, and it counts 0 on all. Empty in a
-        /// welcome of an older build.
+        /// `Joined`, with that epoch and the seat's last word: a newcomer counts their holders
+        /// as the survivors do, or every hash it is told would be a word under other holders,
+        /// and a parting between them were never seen (2026-12-29); and it steps the seat's
+        /// last ticks on the word, as the survivors did. A seat whose taker broke off before
+        /// its first `Ready` is not among them: nobody heard of it, and it counts 0 on all.
+        /// Empty in a welcome of an older build.
         #[serde(default)]
         empty: Vec<Empty>,
     },
@@ -326,7 +340,7 @@ struct Hello {
 /// first taking and the same at every return, and how many times the seat was taken (its
 /// epoch: the first holder is 1).
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Held {
     token: u64,
     takings: u64,
@@ -334,6 +348,11 @@ struct Held {
     /// counted. A takings that no `Joined` said yet (a joiner that broke off before `Ready`)
     /// is not theirs to know. 0 while nothing was said.
     said: u64,
+    /// The seat's last word when it left, for a newcomer beside the empty seat
+    /// ([`Message::Welcome::empty`]): the log it replays ends at a confirmed head below the
+    /// let-go, and without the word it would repeat the seat's last real input above it.
+    /// `None` while the seat holds, or when it left without one.
+    last: Option<PeerPacket>,
 }
 
 /// Why the connection of a seat's former holder is ended when the holder comes back.
@@ -798,8 +817,7 @@ impl Relay {
                 ));
             }
         }
-        let held = self.held.get(&seat).copied();
-        let holder = held.is_some_and(|held| held.token == token);
+        let holder = self.held.get(&seat).is_some_and(|held| held.token == token);
         if let Some(peer) = self.peers.get(&seat) {
             // The seat is held. Its holder may come back on it, and then the connection
             // before is ended ([`Relay::supersede`]); anybody else is refused as for a taken
@@ -869,6 +887,7 @@ impl Relay {
                         token,
                         takings: 1,
                         said: 0,
+                        last: None,
                     },
                 );
                 1
@@ -932,6 +951,7 @@ impl Relay {
             .map(|(taken, held)| Empty {
                 seat: *taken,
                 epoch: held.said,
+                last: held.last.clone(),
             })
             .collect();
         let mut link = pending.link;
@@ -1251,6 +1271,9 @@ impl Relay {
     /// word, and says so.
     fn tell_left(&mut self, seat: u8, events: &mut Vec<Event>) {
         let last = self.last_word(seat);
+        if let Some(held) = self.held.get_mut(&seat) {
+            held.last = last.clone();
+        }
         let told = Message::Left { seat, last }.encode().unwrap_or_default();
         let others: Vec<u8> = self.peers.keys().copied().collect();
         for other in others {
@@ -1628,6 +1651,7 @@ mod tests {
                 token,
                 takings: 1,
                 said: 0,
+                last: None,
             },
         );
         assert_ne!(token, 0);
