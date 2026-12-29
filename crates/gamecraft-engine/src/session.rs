@@ -15,7 +15,7 @@ use crate::journal::{
 };
 use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
-use crate::rollback::{PeerPacket, Rollback, RollbackSettings};
+use crate::rollback::{PeerPacket, Rollback, RollbackSettings, TickInputs};
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
 use crate::walk;
@@ -2220,6 +2220,28 @@ impl Session {
 
     /// The records of the confirmed ticks from `from_tick` on, at most `most` entries, for
     /// a peer that joins late ([`Rollback::log_chunk`]); empty outside a session.
+    /// The records the seats that left hold above `head`, for a late joiner the host serves
+    /// the log to ([`crate::rollback::Rollback::left_records_above`]). Nothing outside a
+    /// session of peers.
+    pub fn rollback_left_records_above(&self, head: u64) -> Vec<(usize, Vec<TickInputs>)> {
+        self.rollback
+            .as_ref()
+            .map_or_else(Vec::new, |rollback| rollback.left_records_above(head))
+    }
+
+    /// Takes the records of the seats that left above the head a late joiner replayed to, as
+    /// the peer that served the log gave them
+    /// ([`crate::rollback::Rollback::take_left_records`]). Nothing happens outside a session.
+    pub fn rollback_take_left_records(
+        &mut self,
+        left: Vec<(usize, Vec<TickInputs>)>,
+    ) -> Result<(), String> {
+        let Some(rollback) = self.rollback.as_mut() else {
+            return Err("this host is in no session of peers; net.open or net.join first".into());
+        };
+        rollback.take_left_records(left)
+    }
+
     pub fn rollback_log_chunk(
         &self,
         from_tick: u64,

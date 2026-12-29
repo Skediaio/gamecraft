@@ -949,6 +949,7 @@ mod session {
                     head,
                     last,
                     refused,
+                    left,
                 } if self.phase == Phase::CatchingUp => {
                     if let Some(why) = refused {
                         self.fail(
@@ -981,7 +982,18 @@ mod session {
                     // (`gamecraft_engine::rollback::Rollback::catch_up_ticks`).
                     let log = std::mem::take(&mut self.log);
                     let present = std::mem::take(&mut self.present);
-                    let replayed = session.rollback_catch_up(log, head);
+                    // The records of the seats that left above the head, as the survivors
+                    // stepped the ticks above it: taken before the replay, kept for the
+                    // ticks to come. Not this peer's own seat: a holder that comes back on
+                    // a head takes the seat up anew, and the former holder's records above
+                    // the head count no more for anybody ([`Rollback::known_through`]).
+                    let left: Vec<(usize, Vec<TickInputs>)> = left
+                        .into_iter()
+                        .filter(|left| usize::from(left.seat) != usize::from(self.seat))
+                        .map(|left| (usize::from(left.seat), left.inputs))
+                        .collect();
+                    let taken = session.rollback_take_left_records(left);
+                    let replayed = taken.and_then(|()| session.rollback_catch_up(log, head));
                     let replayed = replayed.and_then(|()| {
                         Message::Ready { tick: head.tick }
                             .encode()
@@ -1089,6 +1101,7 @@ mod session {
                                 head: ConfirmedHash { tick: 0, hash: 0 },
                                 last: true,
                                 refused: Some(why),
+                                left: Vec::new(),
                             };
                             if let Ok(frame) = message.encode() {
                                 let _ = self.link.send(now, frame);
@@ -1149,6 +1162,20 @@ mod session {
             }
             let newest = inputs.last().map(|changes| changes.tick);
             let last = newest.is_none_or(|newest| newest >= serving.head.tick);
+            // The seats that left: their records above the head, which the joiner gets
+            // nowhere else ([`Message::Log::left`]).
+            let left = if last {
+                session
+                    .rollback_left_records_above(serving.head.tick)
+                    .into_iter()
+                    .map(|(seat, inputs)| crate::relay::LeftRecords {
+                        seat: seat as u8,
+                        inputs,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let message = Message::Log {
                 seat: serving.for_seat,
                 from_tick: serving.from_tick,
@@ -1156,6 +1183,7 @@ mod session {
                 head: serving.head,
                 last,
                 refused: None,
+                left,
             };
             self.link.send(now, message.encode()?)?;
             if !last {

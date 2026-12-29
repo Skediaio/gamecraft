@@ -119,6 +119,17 @@ pub struct Empty {
     pub last: Option<PeerPacket>,
 }
 
+/// The records a seat that left holds above the head a late joiner replays to, as the peer
+/// that serves the log holds them ([`Message::Log::left`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeftRecords {
+    /// The seat that left.
+    pub seat: u8,
+    /// Its records above the head, by tick.
+    pub inputs: Vec<TickInputs>,
+}
+
 /// What travels between a peer and the relay: one JSON message per WebSocket frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -208,6 +219,13 @@ pub enum Message {
         head: ConfirmedHash,
         last: bool,
         refused: Option<String>,
+        /// On the last chunk: the records of every seat that left above `head`, as the
+        /// sender's links hold them: the survivors stepped the ticks above the head with
+        /// them, and neither the served log nor the seats' last words carry them (the log
+        /// ends at the head; a word carries what no survivor acknowledged). A late joiner
+        /// that got none steps a tick the survivors confirmed on another record (2026-12-29).
+        #[serde(default)]
+        left: Vec<LeftRecords>,
     },
     /// The late peer replayed its snapshot and stands at `tick`.
     Ready { tick: u64 },
@@ -624,8 +642,13 @@ impl Relay {
                     json!({
                         "takings": held.takings,
                         "said": held.said,
-                        // How many records the seat's last word carries (null: none kept).
+                        // The seat's last word: how many records it carries and through which tick
+                        // the holder's input was final (null: no word kept).
                         "last_records": held.last.as_ref().map(|last| last.inputs.len()),
+                        "last_final": held.last.as_ref().map(|last| last.final_tick),
+                        "last_ticks": held.last.as_ref().map(|last| {
+                            last.inputs.iter().map(|kept| kept.tick).collect::<Vec<u64>>()
+                        }),
                     })
                 });
                 let Some(peer) = self.peers.get(&seat) else {
@@ -1518,6 +1541,7 @@ mod tests {
                 head: ConfirmedHash { tick: 30, hash: 7 },
                 last: true,
                 refused: None,
+                left: Vec::new(),
             },
             Message::Ready { tick: 30 },
         ];

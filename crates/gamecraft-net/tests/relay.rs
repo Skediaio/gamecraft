@@ -356,7 +356,13 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         "the late joiner ended on another hash; relay said: {said:#?}"
     );
     for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
-        assert_eq!(end.tick(), end_ticks(), "{who}");
+        // Confirmed the end tick, and at it or a tick further: a host steps on until the
+        // loop sees every peer confirmed, and under load one frame more is a tick more.
+        assert!(
+            end.tick() >= end_ticks(),
+            "{who} stands at {} before the end tick",
+            end.tick()
+        );
         let sim = end.session.live().unwrap();
         let walked: Vec<EntityId> = sim
             .world()
@@ -465,7 +471,7 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
     while !(stranger.ended_refused() && taken.ended_refused() && a.tick() >= 10) {
         assert!(
             std::time::Instant::now() < deadline,
-            "not done within 30 s: a {}, stranger {}, taken {}",
+            "not done within 30 s: a {}, stranger {}, taken {}; relay said {said:#?}",
             a.state(),
             stranger.state(),
             taken.state()
@@ -906,7 +912,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
     a.refused_nothing("a");
     assert!(
         state["bad_packets"].as_u64().unwrap() >= 3,
-        "the peer counted what the rogue sent: {state}"
+        "the peer counted what the rogue sent: {state}; relay said {said:#?}"
     );
     assert!(state["desync"].is_null(), "{state}");
     let links = state["links"].as_array().unwrap();
@@ -2354,6 +2360,68 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
     }
 }
 
+/// What a peer stepped around `tick`, for a parting's report: the records of every tick from
+/// three before to three after it (from the log while it keeps them), its links of the seats
+/// that left, and the tick each left seat's let-go fell on (the last `final_tick` it heard of
+/// the seat, plus one).
+fn parting_facts(end: &End, tick: u64) -> Value {
+    let state = end.state();
+    let stepped = end
+        .session
+        .rollback()
+        .map(|rollback| {
+            rollback
+                .log_since(tick.saturating_sub(3))
+                .into_iter()
+                .take_while(|kept| kept.tick <= tick + 3)
+                .map(|kept| {
+                    (
+                        kept.tick,
+                        kept.records
+                            .iter()
+                            .map(|record| {
+                                (
+                                    record.entity,
+                                    record.input.forward,
+                                    record.input.right,
+                                    record.input.yaw_deg,
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let left: Vec<Value> = state["links"]
+        .as_array()
+        .map(|links| {
+            links
+                .iter()
+                .filter(|link| link["left"] == Value::Bool(true))
+                .map(|link| {
+                    json!({
+                        "seat": link["seat"],
+                        "known_tick": link["known_tick"],
+                        "confirmed_tick": link["confirmed_tick"],
+                        "let_go_at": link["known_tick"].as_u64().map(|known| known + 1),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "tick": end.tick(),
+        "confirmed": state["confirmed_tick"],
+        "stepped": stepped,
+        "left_seats": left,
+        "rollbacks": state["rollbacks"],
+        "late_inputs": state["late_inputs"],
+        "stale_told": state["stale_told"],
+        "refused_words": state["refused_words"],
+    })
+}
+
 /// Four seats: `a` and `b` start, with seats 2 and 3 open. A newcomer takes seat 3 late, on
 /// `a`'s log, beside a seat that was taken and is empty now: seat 2, whose holder left for
 /// good (`broke_off` false: its epoch was said in a `Joined`), or whose only taker broke off
@@ -2617,11 +2685,16 @@ fn newcomer_beside_an_empty_seat(broke_off: bool, right_after: bool) {
     }
     for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
         let state = end.state();
-        if !broke_off {
-            assert_eq!(state["desync"], Value::Null, "{who}: {state}");
-        }
-        // With a taker that broke off, the newcomer is now and then told parted at its
-        // third tick on a replay of the same log (card 5 of the report): not this rule's.
+        let at = state["desync"]["tick"].as_u64().unwrap_or(end.tick());
+        assert!(
+            state["desync"] == Value::Null,
+            "{who} parted at {at}: {} -- facts a {:#?} b {:#?} d {:#?}; relay's held {:#?}",
+            state["desync"],
+            parting_facts(&a, at),
+            parting_facts(&b, at),
+            parting_facts(&d, at),
+            relay.state_json()["peers"][2]["held"],
+        );
         assert_eq!(state["holders"], counted, "{who}: {state}");
     }
 }
