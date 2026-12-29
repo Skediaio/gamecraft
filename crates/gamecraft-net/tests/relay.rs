@@ -215,10 +215,6 @@ impl End {
         self.session.live().map_or(0, |sim| sim.tick())
     }
 
-    fn hash(&mut self) -> String {
-        format!("{:016x}", self.session.live().unwrap().state_hash())
-    }
-
     fn state(&self) -> Value {
         self.peer.state_json(&self.session)
     }
@@ -342,12 +338,18 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
     a.refused_nothing("a");
     b.refused_nothing("b");
     c.refused_nothing("c");
-    let hash_a = a.hash();
-    let hash_b = b.hash();
-    let hash_c = c.hash();
+    // Compared at the end tick, which all three confirmed: the tick each stands on now may
+    // differ by one (a host that caught up stepped further), and the hash of "now" is not
+    // what the test asserts.
+    let hash_a = Again::hash_at_end(&mut a, end_ticks());
+    let hash_b = Again::hash_at_end(&mut b, end_ticks());
+    let hash_c = Again::hash_at_end(&mut c, end_ticks());
     assert_eq!(
-        hash_a, hash_b,
-        "a and b ended on another hash; relay said: {said:#?}"
+        hash_a,
+        hash_b,
+        "a and b ended on another hash; a {:?} b {:?}; relay said: {said:#?}",
+        a.state(),
+        b.state()
     );
     assert_eq!(
         hash_a, hash_c,
@@ -2108,12 +2110,13 @@ fn play_until(
 
 /// A late join within the first ticks beside an empty seat. Four seats: `a` and `b` start,
 /// seat 2 is left at the start and seat 3 never taken; a newcomer takes seat 3 right after
-/// the start, on a head at or near tick 0. Now and then (under load, a run in two) a peer is
-/// told parted at tick 3, the first tick another's input steps (the input delay plus one),
-/// and the worlds agree from about tick 5: the peers hold two hashes of one tick. Until this
-/// is mended the test is `ignore`d, and says so; it is the red of card 5 of the report.
+/// the start, on a head at or near tick 0. Until 2026-12-29 a peer was told parted at tick 3
+/// now and then under load (24 of 40 runs on a loaded build server): the welcome named
+/// seat 2 in neither of its lists (never taken, or its only taker broke off before `Ready`),
+/// so the newcomer waited for the packet of a seat nobody was coming on, stepped its first
+/// ticks late, and held another hash of tick 3 than the survivors. Such a seat is left for
+/// the newcomer as the survivors were told it left at the start.
 #[test]
-#[ignore = "card 5: a late join within the first ticks beside an empty seat parts at tick 3, now and then"]
 fn a_newcomer_right_after_the_start_beside_an_empty_seat_ends_on_one_hash() {
     let world = walkers_four();
     let four = RollbackSettings {

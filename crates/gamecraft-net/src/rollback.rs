@@ -826,12 +826,13 @@ mod session {
                 }
                 Message::Welcome {
                     seat,
+                    peers,
+                    input_delay_ticks: _,
                     others,
                     late,
                     token,
                     epoch,
                     empty,
-                    ..
                 } if self.phase == Phase::Helloed => {
                     if seat != self.seat {
                         self.fail(
@@ -874,6 +875,28 @@ mod session {
                     // lost a frame, or without one, when they knew no let-go either. The
                     // seat is joined for the word only: it is left, nothing waits for it,
                     // and it counts the one holder it had. Its characters are the hello's.
+                    // A seat the welcome names in neither list was never taken, or its only
+                    // taker broke off before its `Ready`: nobody is coming on it now, and
+                    // the newcomer waits for no packet of it (the survivors were told it
+                    // left at the start). Joined for nothing, left without a word.
+                    for seat in 0..usize::from(peers) {
+                        if seat == usize::from(self.seat)
+                            || others.iter().any(|other| usize::from(other.seat) == seat)
+                            || empty.iter().any(|empty| usize::from(empty.seat) == seat)
+                        {
+                            continue;
+                        }
+                        if let Err(why) = session.rollback_peer_left_with(seat, None) {
+                            self.fail(
+                                format!(
+                                    "the relay named no holder of seat {seat}, and the session \
+                                     refuses its leaving: {why}"
+                                ),
+                                events,
+                            );
+                            return;
+                        }
+                    }
                     for empty in &empty {
                         let seat = usize::from(empty.seat);
                         let taken = session
