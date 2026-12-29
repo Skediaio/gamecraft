@@ -477,6 +477,9 @@ pub struct RollbackStats {
     /// or below the tick through which this peer forgot its own records (a joiner that is
     /// far behind on a long session). The packet went out vouching for nothing above the gap.
     pub unserved_records: u64,
+    /// The kept words of seats that left during a late join's replay that the session
+    /// refused once the replay ended: counted and named, never a stop of the join.
+    pub refused_kept_words: u64,
     /// The packets of a tick a newer packet covered already.
     pub stale_packets: u64,
     /// The hashes peers told of confirmed ticks under fewer holders of seats than this peer
@@ -726,6 +729,8 @@ pub struct Rollback {
     /// The fault of a seat said by the last packet that could not be filled for it, for
     /// `net.state` and the warning, so that it is never silent.
     unserved: Option<String>,
+    /// The sentence of the last kept word the session refused (`refused_kept_words`).
+    kept_word_error: Option<String>,
     /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
     /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
     stepped: BTreeMap<u64, Vec<EntityInput>>,
@@ -839,6 +844,7 @@ impl Rollback {
             replayed_through: 0,
             forgotten_through: 0,
             unserved: None,
+            kept_word_error: None,
             stepped: BTreeMap::new(),
             log: BTreeMap::new(),
             inbox: Vec::new(),
@@ -1165,7 +1171,17 @@ impl Rollback {
         for seat in 0..self.links.len() {
             let word = self.links.get(seat).and_then(|link| link.left_word.clone());
             if let Some(word) = word {
-                let _ = self.peer_left(seat, Some(word));
+                // One bad word does not end the join: the joiner stands on its head with the
+                // others' hash, the seat is left and nothing waits for it, so at most the
+                // tick the characters let go on is not the survivors'. Counted and named in
+                // `net.state` (until 2026-12-29 the error was swallowed here, as the net
+                // crate's was).
+                if let Err(why) = self.peer_left(seat, Some(word)) {
+                    self.stats.refused_kept_words = self.stats.refused_kept_words.saturating_add(1);
+                    self.kept_word_error = Some(format!(
+                        "the word of seat {seat}, kept while this peer replayed, the session refuses: {why}"
+                    ));
+                }
                 if let Some(link) = self.links.get_mut(seat) {
                     link.left_word = None;
                 }
@@ -1850,6 +1866,13 @@ impl Rollback {
             if let Some(unserved) = &self.unserved {
                 fields.insert("unserved".into(), json!(unserved));
             }
+            fields.insert(
+                "refused_kept_words".into(),
+                json!(self.stats.refused_kept_words),
+            );
+            if let Some(why) = &self.kept_word_error {
+                fields.insert("kept_word_error".into(), json!(why));
+            }
         }
         shown
     }
@@ -1961,6 +1984,12 @@ impl Rollback {
             return Some(format!(
                 "a packet to a seat could not be filled: {unserved}. The seat's packet vouches \
                  for nothing above the gap; the game of this peer steps on."
+            ));
+        }
+        if let Some(why) = &self.kept_word_error {
+            return Some(format!(
+                "{why}. The seat is left and nothing waits for it; at most the tick its \
+                 characters let go on is not the survivors'. The join stands."
             ));
         }
         None
@@ -8983,6 +9012,73 @@ mod tests {
         assert!(
             refused.is_err(),
             "a word after a first tick is an error: {refused:?}"
+        );
+    }
+
+    /// A kept word the session refuses once the replay ended is counted and named, never a
+    /// stop of the join: the joiner stands on its head with the others' hash, the seat is
+    /// left, and nothing waits for it (review 34).
+    #[test]
+    fn a_kept_word_the_session_refuses_is_counted_and_named_and_the_join_stands() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        };
+        let mut t = three(settings, false);
+        for _ in 1..=30 {
+            frame_three(&mut t, false);
+        }
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        // A word that acknowledges more than the joiner ever gave: refused as any packet
+        // that does is.
+        let bad = word(30, 30, 900, 1, Vec::new(), None, 2);
+        let mut c = Session::new(three_characters());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        // The word is kept for a seat the replay will not make a joined one (a seat whose
+        // records the log holds none of): once the replay ended the word is refused.
+        let seats_in_log: Vec<usize> = log
+            .iter()
+            .flat_map(|kept| kept.records.iter())
+            .filter_map(|record| c.rollback().and_then(|r| r.peer_of(record.entity)))
+            .collect();
+        let stranger = (0..3)
+            .find(|seat| *seat != 2 && !seats_in_log.contains(seat))
+            .expect("a seat the log holds no records of");
+        c.rollback_peer_left_with(stranger, Some(bad)).unwrap();
+        c.rollback_catch_up(log, head)
+            .expect("the snapshot replays to its hash");
+        assert_eq!(c.rollback().unwrap().tick(), head.tick);
+        assert_eq!(c.live().unwrap().state_hash(), head.hash);
+        let state = c.rollback().unwrap().json();
+        assert_eq!(state["refused_kept_words"], 1, "{state}");
+        assert!(
+            state["kept_word_error"]
+                .as_str()
+                .is_some_and(|why| why.contains(&format!("seat {stranger}"))),
+            "{state}"
+        );
+        assert!(
+            c.rollback()
+                .unwrap()
+                .warning()
+                .is_some_and(|why| why.contains("The join stands")),
+            "{:?}",
+            c.rollback().unwrap().warning()
+        );
+        assert!(
+            !c.rollback()
+                .unwrap()
+                .waiting_for(head.tick + 1)
+                .contains(&stranger),
+            "nothing waits for the seat whose word was refused"
         );
     }
 

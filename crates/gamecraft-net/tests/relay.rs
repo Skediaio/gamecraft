@@ -970,6 +970,10 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
     // Bounded by wall time, not by a count of loops: on a loaded runner the relay's accept
     // and the rogue's hello cross later than a hundred loops of a millisecond (CI run of
     // 2026-12-29: the rogue still pending, and "it left before its hello" for another).
+    // The noise connection's bytes are read by the relay's thread in its own time: the wait
+    // is for the rogue's end AND for the fourth refusal, not for the rogue's end alone
+    // (until 2026-12-29 the count was read one thread too early, one run in thirty under
+    // load).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         for event in relay.pump(now) {
@@ -977,7 +981,11 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         }
         // The end of the connection is seen once its last frame is taken.
         let _ = rogue.receive(now);
-        if rogue.closed() {
+        if rogue.closed()
+            && relay.state_json()["refused"]
+                .as_u64()
+                .is_some_and(|refused| refused >= 4)
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1193,7 +1201,6 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
     let world = walkers();
     let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
     relay.start_wait(20);
-    let mut a = End::connect(&relay, &world, 0, "ana", 1);
     let mut rogue = SocketLink::connect(&relay.url(), 5).unwrap();
     let ana = entity(&world, "ana");
     let ben = entity(&world, "ben");
@@ -1214,6 +1221,30 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
             .unwrap(),
         )
         .unwrap();
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    // Both are seated BEFORE the start, and the relay's clock is the `now` it is pumped
+    // with: `now` stays frozen until the relay said both are seated (bounded by wall time),
+    // so neither can be the late one under load (the start wait counts from the first
+    // hello: until 2026-12-29 the rogue was connected after `a`, and seated after the
+    // start one run in thirty; a late joiner that never says Ready is told to nobody, and
+    // its packets rightly count nowhere).
+    let mut said: Vec<String> = Vec::new();
+    let seated_by = std::time::Instant::now();
+    let mut now = 0;
+    while !(said.iter().any(|line| line.contains("(`rogue`) is seated"))
+        && said.iter().any(|line| line.contains("(`peer0`) is seated")))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        // `a` says its hello at its first tick; it is connecting, so it steps nothing.
+        a.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        assert!(
+            seated_by.elapsed() < std::time::Duration::from_secs(20),
+            "both were not seated: {said:#?}"
+        );
+    }
     // The packet of a peer that steps with the other and says nothing: its inputs are final
     // through its tick, so the other steps on its predictions.
     let quiet = |tick: u64| {
@@ -1270,7 +1301,6 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
         .encode()
         .unwrap(),
     ];
-    let mut said = Vec::new();
     let mut sent = 0;
     // Bounded by waiting without progress, not by a count of rounds: a round is a
     // millisecond, and on a loaded machine the relay's reader may be starved for longer
@@ -1279,7 +1309,6 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
     let whole = std::time::Instant::now();
     let mut since = std::time::Instant::now();
     let mut before = (sent, a.tick());
-    let mut now = 0;
     loop {
         now += 1;
         assert!(
