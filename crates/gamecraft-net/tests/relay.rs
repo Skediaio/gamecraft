@@ -785,7 +785,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 ack: tick,
                 inputs: Vec::new(),
                 confirmed: None,
-                holders: 3,
+                holders: 2,
             },
         }
         .encode()
@@ -871,10 +871,23 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
         } else if since.elapsed() > std::time::Duration::from_secs(10) {
             panic!(
                 "nothing progressed for 10 s: {} of {} hostile frames sent, `a` at tick {}; \
-                 relay said: {said:#?}",
+                 a in phase {}, waits for {:?}, its links {:?}, holders {}, its errors {:?}, \
+                 sim tick {:?}, plays {:?}, pacing {:?}, its events {:?}; relay said: {said:#?}",
                 sent,
                 hostile_frames.len(),
-                a.tick()
+                a.tick(),
+                a.peer.phase().name(),
+                a.session.rollback().map(|r| r.waiting_for(a.tick() + 1)),
+                a.state()["links"],
+                a.state()["holders"],
+                a.errors,
+                a.session.live().map(|sim| sim.tick()),
+                a.session.rollback().map(|r| r.plays_now()),
+                a.state()["pacing_for"],
+                a.events
+                    .iter()
+                    .map(|event| event.line())
+                    .collect::<Vec<_>>(),
             );
         }
     }

@@ -446,6 +446,9 @@ pub struct RollbackStats {
     /// counted ([`PeerPacket::holders`]): told while a seat was left for the teller that was
     /// given again for this peer, so not kept and not compared.
     pub stale_told: u64,
+    /// The last words of seats that left which the packet's rules refused: the seat let go
+    /// without them, as a seat that left without a word does.
+    pub refused_words: u64,
     /// The ticks a late joiner stepped again from the records of the confirmed ticks.
     pub catch_up_ticks: u64,
     /// The ticks this peer gave the empty record for, with the controls let go, because it
@@ -1389,7 +1392,17 @@ impl Rollback {
         last.tick = last
             .tick
             .max(let_go.saturating_sub(1 + u64::from(self.settings.input_delay_ticks)));
-        self.take_packet(seat, last)?;
+        // A word the packet's rules refuse (a record of a character nobody plays, a tick
+        // beyond the window, a hostile relay's) is refused by every receiver the same way:
+        // the seat is gone all the same, and lets go without it, as a seat that left without
+        // a word does. Until 2026-12-29 the refusal came back as an error, `left` stayed
+        // false, and the pace held every frame for the gone seat for good.
+        match self.take_packet(seat, last) {
+            Ok(_) => {}
+            Err(_why) => {
+                self.stats.refused_words = self.stats.refused_words.saturating_add(1);
+            }
+        }
         let link = self
             .links
             .get_mut(seat)
@@ -1675,6 +1688,7 @@ impl Rollback {
             "bad_packets": self.stats.bad_packets,
             "stale_packets": self.stats.stale_packets,
             "stale_told": self.stats.stale_told,
+            "refused_words": self.stats.refused_words,
             "holders": self.holders(),
         })
     }
@@ -8130,6 +8144,57 @@ mod tests {
         );
         assert!(former_at_rejoin > 0);
     }
+    /// A seat that leaves lets go, whatever its last word says. A word the packet's rules
+    /// refuse (a record of a character the seat does not play, a hostile relay's) is refused
+    /// by every receiver the same way: the seat is left all the same, and the pace holds no
+    /// frame for it. Until 2026-12-29 the refusal came back as an error, `left` stayed false,
+    /// and a paced peer stood still for good (the hostile-frames test of the relay met it).
+    #[test]
+    fn a_seat_that_leaves_lets_go_though_its_last_word_is_refused() {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        for tick in 1..=30_u64 {
+            for peer in [1, 2] {
+                let packet = word(tick, tick + 2, tick, 1, vec![], None, a_holders(&a));
+                a.rollback_deliver(peer, packet);
+            }
+            step_one(&mut a);
+        }
+        assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(30));
+        // `b`'s last word carries a record of a character `b` does not play: refused.
+        let stranger = EntityInput {
+            entity: EntityId(99),
+            input: Input::default(),
+            look_follows: false,
+        };
+        let mut last = word(31, 33, 31, 1, vec![], None, a_holders(&a));
+        last.inputs = vec![TickInputs {
+            tick: 31,
+            records: vec![stranger],
+        }];
+        a.rollback_peer_left_with(1, Some(last))
+            .expect("the seat leaves");
+        let rollback = a.rollback().unwrap();
+        assert_eq!(
+            rollback.json()["links"][1]["left"],
+            Value::Bool(true),
+            "the seat is left though its word was refused: {}",
+            rollback.json()
+        );
+        assert_eq!(rollback.stats().refused_words, 1);
+        assert!(
+            rollback.pacing_for(31).is_empty(),
+            "the pace holds no frame for it"
+        );
+    }
+
     /// The holders a peer counts fold, whatever a relay says of a seat: an epoch near the
     /// top of the range adds nothing it can overflow on (never panic, on any build).
     #[test]
