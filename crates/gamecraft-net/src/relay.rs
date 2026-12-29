@@ -99,26 +99,24 @@ pub struct Other {
 /// A seat that was taken before and is empty now, as a newcomer is told of it: the
 /// holders its peers counted for it, so that the newcomer counts the same
 /// (`PeerPacket::holders`). Its epoch is the one last said in a `Joined`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Empty {
     /// The seat.
     pub seat: u8,
     /// The epoch last said of it.
     pub epoch: u64,
+    /// The characters its holder played, as its hello said them ([`Message::Hello::entities`]):
+    /// the seat is joined with them for its last word, whatever the word's records name (a
+    /// word with no records names nobody, and the seat's characters are let go all the same).
+    #[serde(default)]
+    pub entities: Option<Vec<EntityId>>,
     /// The seat's last word, as its leaving told the others ([`Message::Left`]): a newcomer
     /// steps the seat's last ticks on the same records as they did, whoever lost a frame.
-    /// `None` when the seat left without one.
+    /// `None` when the seat left without one: the newcomer then knows the let-go no more than
+    /// the survivors did (the seat is left, and its characters go on the record they stood on).
     #[serde(default)]
     pub last: Option<PeerPacket>,
-}
-
-/// Two tellings of an empty seat are equal by its seat and epoch: the last word is a
-/// packet's worth of records, compared by a test that looks at it.
-impl PartialEq for Empty {
-    fn eq(&self, other: &Self) -> bool {
-        self.seat == other.seat && self.epoch == other.epoch
-    }
 }
 
 /// What travels between a peer and the relay: one JSON message per WebSocket frame.
@@ -353,6 +351,12 @@ struct Held {
     /// let-go, and without the word it would repeat the seat's last real input above it.
     /// `None` while the seat holds, or when it left without one.
     last: Option<PeerPacket>,
+    /// The characters its holder played, as the hello of its last taking said them.
+    entities: Option<Vec<EntityId>>,
+    /// The newest record the holder said of each of its characters, with the tick it was
+    /// for: a last word carries only what was not acknowledged, and a newcomer beside the
+    /// empty seat has nothing else to let the character go on ([`Relay::last_word`]).
+    newest: Vec<(u64, EntityInput)>,
 }
 
 /// Why the connection of a seat's former holder is ended when the holder comes back.
@@ -619,6 +623,9 @@ impl Relay {
                 let held = self.held.get(&seat).map_or(json!(null), |held| {
                     json!({
                         "takings": held.takings,
+                        "said": held.said,
+                        // How many records the seat's last word carries (null: none kept).
+                        "last_records": held.last.as_ref().map(|last| last.inputs.len()),
                     })
                 });
                 let Some(peer) = self.peers.get(&seat) else {
@@ -877,6 +884,8 @@ impl Relay {
         let epoch = match self.held.get_mut(&seat) {
             Some(held) => {
                 held.takings = held.takings.saturating_add(1);
+                held.entities = entities.clone();
+                held.newest.clear();
                 held.takings
             }
             None => {
@@ -888,6 +897,8 @@ impl Relay {
                         takings: 1,
                         said: 0,
                         last: None,
+                        entities: entities.clone(),
+                        newest: Vec::new(),
                     },
                 );
                 1
@@ -951,6 +962,7 @@ impl Relay {
             .map(|(taken, held)| Empty {
                 seat: *taken,
                 epoch: held.said,
+                entities: held.entities.clone(),
                 last: held.last.clone(),
             })
             .collect();
@@ -1115,6 +1127,25 @@ impl Relay {
                         }
                     }
                 }
+                // The newest record of each of the seat's characters, for its last word.
+                if let Some(held) = self.held.get_mut(&seat) {
+                    for changes in &packet.inputs {
+                        for record in &changes.records {
+                            match held
+                                .newest
+                                .iter_mut()
+                                .find(|(_, kept)| kept.entity == record.entity)
+                            {
+                                Some((tick, kept)) if *tick >= changes.tick => {}
+                                Some((tick, kept)) => {
+                                    *tick = changes.tick;
+                                    *kept = record.clone();
+                                }
+                                None => held.newest.push((changes.tick, record.clone())),
+                            }
+                        }
+                    }
+                }
                 let Ok(frame) = Message::From { seat, packet }.encode() else {
                     self.stats.undeliverable = self.stats.undeliverable.saturating_add(1);
                     return Taken::Ok;
@@ -1259,10 +1290,29 @@ impl Relay {
             }
         }
         let mut last = newest?.clone();
-        last.inputs = records
+        // The newest record of a character the packets under way do not carry (all was
+        // acknowledged) goes with the word at its own tick: the receiver lets the character
+        // go on it, as a survivor does on what its simulation stored.
+        if let Some(held) = self.held.get(&seat) {
+            for (tick, record) in &held.newest {
+                let carried = records
+                    .get(tick)
+                    .is_some_and(|(_, kept)| kept.iter().any(|kept| kept.entity == record.entity));
+                if !carried {
+                    records
+                        .entry(*tick)
+                        .or_insert((0, Vec::new()))
+                        .1
+                        .push(record.clone());
+                }
+            }
+        }
+        let mut inputs: Vec<TickInputs> = records
             .into_iter()
             .map(|(tick, (_, records))| TickInputs { tick, records })
             .collect();
+        inputs.sort_by_key(|kept| kept.tick);
+        last.inputs = inputs;
         last.confirmed = None;
         Some(last)
     }
@@ -1652,6 +1702,8 @@ mod tests {
                 takings: 1,
                 said: 0,
                 last: None,
+                entities: None,
+                newest: Vec::new(),
             },
         );
         assert_ne!(token, 0);

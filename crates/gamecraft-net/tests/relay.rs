@@ -96,6 +96,9 @@ struct End {
     events: Vec<PeerEvent>,
     /// Every refusal of a command, to fail the test on the first.
     errors: Vec<String>,
+    /// Gives no input: its character stands on the record it has (a holder that holds one
+    /// input until everything of it is acknowledged, so its last word carries no record).
+    still: bool,
 }
 
 impl End {
@@ -154,6 +157,7 @@ impl End {
             yaw: f64::from(seat) * 90.0,
             events: Vec::new(),
             errors: Vec::new(),
+            still: false,
         }
     }
 
@@ -189,7 +193,7 @@ impl End {
             };
             // A holder that a joined peer did not hear yet gives no input (it lets go): as
             // a host that reads `plays_now` does.
-            if ticks == 1 && plays {
+            if ticks == 1 && plays && !self.still {
                 let input = json!({
                     "entity": self.own.0,
                     "forward": 1,
@@ -2087,6 +2091,138 @@ fn play_until(
         }
     }
     settle(*now, relay_now, relay, ends, said);
+}
+
+/// The characters an empty seat played are the hello's, not the last word's records. `c`
+/// holds one input until everything of it is acknowledged (a second of the same record), so
+/// its last word carries no record; it leaves, and a newcomer comes at once. The let-go's
+/// tick steps on one hash on all three: until 2026-12-29 the newcomer joined the seat with
+/// the characters the word's records named (none), and let the seat's character walk on
+/// where the survivors released it.
+#[test]
+fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_names_none() {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for end in [&mut a, &mut b] {
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, end, &mut said),
+            "a first peer was not welcomed: {:#?}",
+            said
+        );
+    }
+    relay.start_wait(0);
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+        20,
+    );
+    let mut c = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut c, &mut said),
+        "the late joiner was not welcomed: {:#?}",
+        said
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut c],
+        &mut said,
+        60,
+    );
+    // `c` holds its record still for sixty ticks, so everything it said is acknowledged.
+    c.still = true;
+    let still_to = c.tick() + 60;
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut c],
+        &mut said,
+        still_to,
+    );
+    let left_at = c.tick();
+    c.peer.leave();
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+    );
+    // The word carries the newest record of the seat's character at its own tick: a
+    // newcomer lets the character go on it, as a survivor does on what its simulation stored.
+    assert_eq!(
+        relay.state_json()["peers"][2]["held"]["last_records"],
+        json!(1),
+        "{}",
+        relay.state_json()
+    );
+    let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
+        "the newcomer was not welcomed: ended {:?}, its events {:?}; relay: {:#?}",
+        d.peer.ended(),
+        d.events
+            .iter()
+            .map(|event| event.line())
+            .collect::<Vec<_>>(),
+        said
+    );
+    // The seat's characters are the hello's: the newcomer knows cyd was the seat's.
+    assert_eq!(
+        d.state()["links"][2]["entities"],
+        json!([entity(&world, "cyd")]),
+        "{}",
+        d.state()
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+        left_at + 20,
+    );
+    // The let-go's tick and the ticks after it step on one hash on all three: no parting,
+    // and the ticks both still hold agree (the lesser of their confirmed heads, back to
+    // the window).
+    for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
+        let state = end.state();
+        assert_eq!(state["desync"], Value::Null, "{who}: {state}");
+    }
+    let lesser = a.state()["confirmed_tick"]
+        .as_u64()
+        .unwrap()
+        .min(d.state()["confirmed_tick"].as_u64().unwrap());
+    for tick in (lesser - 6)..=lesser {
+        assert_eq!(
+            a.session.rollback().and_then(|r| r.hash_of_tick(tick)),
+            d.session.rollback().and_then(|r| r.hash_of_tick(tick)),
+            "a and d at {tick}"
+        );
+    }
 }
 
 /// Four seats: `a` and `b` start, with seats 2 and 3 open. A newcomer takes seat 3 late, on
