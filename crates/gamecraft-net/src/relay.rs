@@ -56,7 +56,9 @@ use std::collections::BTreeMap;
 use gamecraft_engine::rollback::EntityInput;
 use gamecraft_engine::rollback::{ConfirmedHash, PeerPacket, TickInputs};
 #[cfg(not(target_arch = "wasm32"))]
-use gamecraft_engine::rollback::{MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS};
+use gamecraft_engine::rollback::{
+    MAX_INPUT_DELAY_TICKS, MAX_PEERS, MIN_PEERS, PACKET_RECORDS_BYTES,
+};
 use gamecraft_world::EntityId;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_world::World;
@@ -191,6 +193,11 @@ pub enum Message {
     /// the seat on the way; `None` when the seat said nothing yet (it left before it
     /// played). A frame of the seat still under way comes after this and is of no use.
     Left { seat: u8, last: Option<PeerPacket> },
+    /// Part of the records of the seat `seat`'s last word, sent before the [`Message::Left`]
+    /// it belongs to (a word holds up to [`RECENT_TICKS_MOST`] ticks, more than a frame
+    /// carries): the receiver puts the parts it holds of the seat into the word it receives
+    /// after them. The word's own `inputs` are empty; the parts are the word's records.
+    Records { seat: u8, inputs: Vec<TickInputs> },
     /// A peer's packet, to the peer at `seat`.
     To { seat: u8, packet: PeerPacket },
     /// A peer's packet, from the peer at `seat` (what the relay makes of a [`Message::To`]).
@@ -357,7 +364,9 @@ struct Held {
     /// on ([`Relay::recent_from`]): a last word carries only what no receiver acknowledged,
     /// and a newcomer beside the empty seat, or one that is joining while the seat is there
     /// and sees it leave before a packet of it came, has nothing else to step the ticks above
-    /// its head with ([`Relay::last_word`]). Bounded by [`RECENT_TICKS_MOST`].
+    /// its head with ([`Relay::last_word`]). Bounded by [`RECENT_TICKS_MOST`] (128 ticks): a
+    /// joiner whose replay takes longer than that than has a gap above its head when a seat
+    /// leaves meanwhile, counted in [`RelayStats::words_with_a_gap`].
     recent: BTreeMap<u64, Vec<EntityInput>>,
     /// The newest record the holder said of each of its characters, with the tick it was
     /// for, kept for as long as the seat is held: a player that holds one key for longer
@@ -411,6 +420,10 @@ struct Peer {
     /// The head of the log it replays, as the first chunk said it: from there a seat's
     /// records are kept for its last word while this peer joins ([`Relay::recent_from`]).
     log_head: Option<u64>,
+    /// The peer asked for this peer's records while it joins, once asked: asked again only
+    /// when that one leaves (a peer that does not serve leaving must not start the serving
+    /// anew: its chunks under way would come "out of order").
+    served_by: Option<u8>,
     since_tick: u64,
     bad_packets: u64,
 }
@@ -438,6 +451,17 @@ pub struct RelayStats {
     pub snapshots_asked: u64,
     /// The connections ended because the seat's holder said hello again with its token.
     pub superseded: u64,
+    /// Messages the relay could not write for a peer (too large for a frame, or not JSON):
+    /// said, counted, and the peer's connection is ended, never sent empty (until
+    /// 2026-12-29 a word too large for a frame went out as an empty frame, and the
+    /// receiver waited for a seat that was gone for ever).
+    pub unsaid: u64,
+    /// The last words whose records begin above the head of a joiner still being served:
+    /// its replay took longer than the [`RECENT_TICKS_MOST`] ticks the relay keeps of a
+    /// seat, so the ticks between its head and the oldest kept record are in no word. The
+    /// newcomer then lets the seat's characters go on the newest record it replayed, as a
+    /// survivor that lost a frame does; said, so that it is never silent.
+    pub words_with_a_gap: u64,
 }
 
 /// The relay, bound on a socket and pumped by its host's thread.
@@ -609,7 +633,28 @@ impl Relay {
         while let Some((_, mut link)) = self.listener.accept() {
             // Every connection is told at once what session this is.
             let card = self.card();
-            if link.send(now, card.encode().unwrap_or_default()).is_err() {
+            let frame = match card.encode() {
+                Ok(frame) => frame,
+                Err(error) => {
+                    // The card is the relay's own: it cannot be written, the connection is
+                    // ended saying so (a refusal written by hand, the only way left).
+                    self.stats.unsaid = self.stats.unsaid.saturating_add(1);
+                    let _ = link.send(
+                        now,
+                        Message::Refused {
+                            reason: format!("the relay could not write its card: {error}"),
+                        }
+                        .encode()
+                        .unwrap_or_default(),
+                    );
+                    link.close_saying(Some((
+                        1008,
+                        "the relay could not write its card".to_string(),
+                    )));
+                    continue;
+                }
+            };
+            if link.send(now, frame).is_err() {
                 continue;
             }
             self.pending.push(Pending {
@@ -695,6 +740,8 @@ impl Relay {
             "refused": self.stats.refused,
             "snapshots_asked": self.stats.snapshots_asked,
             "superseded": self.stats.superseded,
+            "unsaid": self.stats.unsaid,
+            "words_with_a_gap": self.stats.words_with_a_gap,
             "refusals": self.refused.iter().map(|(seat, reason)| json!({
                 "seat": seat,
                 "reason": reason,
@@ -954,16 +1001,7 @@ impl Relay {
         // then only a peer from the start was asked, and a late joiner was refused when none
         // was left). A peer still catching up is never asked. Without any, a late joiner is
         // refused.
-        let snapshot_from = self
-            .peers
-            .iter()
-            .find(|(_, peer)| peer.original && !peer.joining)
-            .or_else(|| {
-                self.peers
-                    .iter()
-                    .find(|(_, peer)| !peer.original && !peer.joining)
-            })
-            .map(|(seat, _)| *seat);
+        let snapshot_from = self.log_server();
         if joining && snapshot_from.is_none() {
             let reason =
                 "no peer that holds the session's log is left, so a peer cannot join it late"
@@ -987,17 +1025,25 @@ impl Relay {
         // newcomer counts their holders as the survivors do. A seat never taken is 0 on all,
         // and so is one whose taker broke off before its first `Ready`: nobody heard of that
         // taker, and its takings are not the peers' to know.
+        // The words of the empty seats go without their records (a welcome with two words of
+        // twenty ticks was 18 KB, more than a frame carries): the records go as parts before
+        // the welcome, and the newcomer puts them into the words it is welcomed with.
+        let mut empty_parts: Vec<(u8, Vec<Vec<TickInputs>>)> = Vec::new();
         let empty: Vec<Empty> = self
             .held
             .iter()
             .filter(|(taken, held)| {
                 !self.peers.contains_key(taken) && **taken != seat && held.said > 0
             })
-            .map(|(taken, held)| Empty {
-                seat: *taken,
-                epoch: held.said,
-                entities: held.entities.clone(),
-                last: held.last.clone(),
+            .map(|(taken, held)| {
+                let (last, parts) = Self::word_in_parts(held.last.clone());
+                empty_parts.push((*taken, parts));
+                Empty {
+                    seat: *taken,
+                    epoch: held.said,
+                    entities: held.entities.clone(),
+                    last,
+                }
             })
             .collect();
         let mut link = pending.link;
@@ -1011,10 +1057,43 @@ impl Relay {
             epoch,
             empty,
         };
-        if link
-            .send(now, welcome.encode().unwrap_or_default())
-            .is_err()
-        {
+        // The parts first, on the connection the welcome goes on: they are of the welcome.
+        // Written as every message is: a part that cannot be written refuses the connection.
+        let parts_written = empty_parts.iter().try_for_each(|(taken, parts)| {
+            parts.iter().try_for_each(|inputs| {
+                Message::Records {
+                    seat: *taken,
+                    inputs: inputs.clone(),
+                }
+                .encode()
+                .map(|frame| link.send(now, frame))
+                .and_then(|sent| sent)
+            })
+        });
+        let welcome_frame = match parts_written.and_then(|()| welcome.encode()) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.stats.unsaid = self.stats.unsaid.saturating_add(1);
+                let reason = format!("the relay could not write the welcome: {error}");
+                let _ = link.send(
+                    now,
+                    Message::Refused {
+                        reason: reason.clone(),
+                    }
+                    .encode()
+                    .unwrap_or_default(),
+                );
+                link.close_saying(Some((1008, reason.clone())));
+                self.stats.refused = self.stats.refused.saturating_add(1);
+                self.refused.push((Some(seat), reason.clone()));
+                events.push(Event::Refused {
+                    seat: Some(seat),
+                    reason,
+                });
+                return;
+            }
+        };
+        if link.send(now, welcome_frame).is_err() {
             events.push(Event::Left { seat });
             return;
         }
@@ -1031,6 +1110,7 @@ impl Relay {
                 original,
                 joining,
                 log_head: None,
+                served_by: None,
                 since_tick: now,
                 bad_packets: 0,
             },
@@ -1057,11 +1137,11 @@ impl Relay {
             }
         }
         if joining && let Some(from) = snapshot_from {
+            if let Some(peer) = self.peers.get_mut(&seat) {
+                peer.served_by = Some(from);
+            }
             self.stats.snapshots_asked = self.stats.snapshots_asked.saturating_add(1);
-            self.send_to(
-                from,
-                Message::Snapshot { seat }.encode().unwrap_or_default(),
-            );
+            self.say(from, &Message::Snapshot { seat }, events);
             events.push(Event::Snapshot {
                 from,
                 for_seat: seat,
@@ -1097,6 +1177,23 @@ impl Relay {
             && peer.link.send(self.now, frame).is_err()
         {
             // Closed on the write: its end is seen at its next pump.
+        }
+    }
+
+    /// Says a message to the peer `seat`: written as a frame, and refused, never sent
+    /// empty, when it cannot be (too large for a frame, or not JSON). The peer's connection
+    /// is ended with the reason, said and counted.
+    fn say(&mut self, seat: u8, message: &Message, events: &mut Vec<Event>) {
+        match message.encode() {
+            Ok(frame) => self.send_to(seat, frame),
+            Err(error) => {
+                self.stats.unsaid = self.stats.unsaid.saturating_add(1);
+                self.refuse_peer(
+                    seat,
+                    format!("the relay could not write a message for this peer: {error}"),
+                    events,
+                );
+            }
         }
     }
 
@@ -1210,14 +1307,30 @@ impl Relay {
                 self.stats.forwarded = self.stats.forwarded.saturating_add(1);
                 Taken::Ok
             }
-            Message::Log { seat: to, head, .. } => {
+            Message::Log {
+                seat: to,
+                head,
+                last,
+                ..
+            } => {
                 // The records of a late join are the peers' own: forwarded as they are, at
                 // once, for the WebSocket loses nothing. The head is the joiner's: from there
                 // the records of every seat are kept for a last word while it joins.
+                // The latest head a chunk named while the joiner is served: heads only rise,
+                // so the joiner's last head is never below it, and the server's log holds
+                // what lies under it. (A serving that begins again with another peer names a
+                // head a few ticks lower: `RECENT_TICKS_IDLE` is taken off the head when the
+                // seat's records are kept from it, which covers that.)
                 if let Some(peer) = self.peers.get_mut(&to)
                     && peer.joining
                 {
-                    peer.log_head = Some(head.tick);
+                    peer.log_head =
+                        Some(peer.log_head.map_or(head.tick, |kept| kept.max(head.tick)));
+                    // The last chunk went by: the serving is done, and a peer leaving after
+                    // it does not start another.
+                    if last {
+                        peer.served_by = None;
+                    }
                 }
                 if !self.peers.get(&to).is_some_and(|peer| peer.joining) {
                     self.stats.undeliverable = self.stats.undeliverable.saturating_add(1);
@@ -1388,8 +1501,6 @@ impl Relay {
         Some(last)
     }
 
-    /// Tells every other peer that `seat` left (it did, or it was refused), with its last
-    /// word, and says so.
     /// The lowest tick a late joiner still needs a seat's records from, counted in ticks of
     /// the simulation, never in the relay's clock (which counts its pumps since it began: a
     /// relay that waited in the lobby stands far above the session). A joiner whose log is
@@ -1415,17 +1526,138 @@ impl Relay {
         joining.unwrap_or(newest).saturating_sub(RECENT_TICKS_IDLE)
     }
 
+    /// A word without its records, and its records in parts each at most
+    /// [`PACKET_RECORDS_BYTES`]: the parts go before the word, and the receiver puts them
+    /// back. A tick's records over the bound on their own are a part of their own (said by
+    /// `say`, never dropped).
+    fn word_in_parts(last: Option<PeerPacket>) -> (Option<PeerPacket>, Vec<Vec<TickInputs>>) {
+        let Some(mut word) = last else {
+            return (None, Vec::new());
+        };
+        let inputs = std::mem::take(&mut word.inputs);
+        let mut parts: Vec<Vec<TickInputs>> = Vec::new();
+        let mut part: Vec<TickInputs> = Vec::new();
+        let mut bytes = 0_usize;
+        for changes in inputs {
+            let size = serde_json::to_vec(&changes).map_or(usize::MAX, |kept| kept.len());
+            if !part.is_empty() && bytes.saturating_add(size) > PACKET_RECORDS_BYTES {
+                parts.push(std::mem::take(&mut part));
+                bytes = 0;
+            }
+            bytes = bytes.saturating_add(size);
+            part.push(changes);
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        (Some(word), parts)
+    }
+
+    /// Tells every other peer that `seat` left (it did, or it was refused), with its last
+    /// word (its records in parts before it), and says so.
     fn tell_left(&mut self, seat: u8, events: &mut Vec<Event>) {
+        // A joiner still being served whose head lies below the oldest record kept of this
+        // seat: the word has a gap above its head (the replay took longer than
+        // `RECENT_TICKS_MOST`). Counted, and said in `net.state`.
+        let joining_heads: Vec<u64> = self
+            .peers
+            .values()
+            .filter(|peer| peer.joining)
+            .filter_map(|peer| peer.log_head)
+            .collect();
+        if let Some(held) = self.held.get(&seat)
+            && let Some(oldest) = held.recent.keys().next()
+            && joining_heads.iter().any(|head| *head < *oldest)
+        {
+            self.stats.words_with_a_gap = self.stats.words_with_a_gap.saturating_add(1);
+        }
         let last = self.last_word(seat);
         if let Some(held) = self.held.get_mut(&seat) {
             held.last = last.clone();
         }
-        let told = Message::Left { seat, last }.encode().unwrap_or_default();
+        // The word's records go in parts before it, each at most a packet's worth of bytes:
+        // a word of 128 ticks is some 57 KB against a frame's 16 (until 2026-12-29 the relay
+        // sent the word as an empty frame, and every receiver waited for the seat for ever).
+        let (last, parts) = Self::word_in_parts(last);
         let others: Vec<u8> = self.peers.keys().copied().collect();
-        for other in others {
-            self.send_to(other, told.clone());
+        for other in &others {
+            for inputs in &parts {
+                self.say(
+                    *other,
+                    &Message::Records {
+                        seat,
+                        inputs: inputs.clone(),
+                    },
+                    events,
+                );
+            }
+            self.say(
+                *other,
+                &Message::Left {
+                    seat,
+                    last: last.clone(),
+                },
+                events,
+            );
         }
         events.push(Event::Left { seat });
+        // A joiner whose server left loses the peer that served its records (until
+        // 2026-12-29 it stood in `CatchingUp` for ever): another peer is asked, and the
+        // joiner, told that that seat left, takes the new serving from the first tick. A
+        // joiner whose server is still there is left alone: its chunks under way are its
+        // serving, and a new one beside them would be "out of order".
+        let to_ask: Vec<u8> = self
+            .peers
+            .iter()
+            .filter(|(_, peer)| peer.joining && peer.served_by == Some(seat))
+            .map(|(seat, _)| *seat)
+            .collect();
+        for joiner in to_ask {
+            self.ask_for_records(joiner, events);
+        }
+    }
+
+    /// The peer to ask for a late joiner's records: one from the start that is not joining,
+    /// else any that is not joining; none when every peer is a joiner still catching up.
+    fn log_server(&self) -> Option<u8> {
+        self.peers
+            .iter()
+            .find(|(_, peer)| peer.original && !peer.joining)
+            .or_else(|| {
+                self.peers
+                    .iter()
+                    .find(|(_, peer)| !peer.original && !peer.joining)
+            })
+            .map(|(seat, _)| *seat)
+    }
+
+    /// Asks a peer for the records the joiner `seat` replays, and remembers which: asked
+    /// again only when that one leaves. Nobody left to ask: the joiner's connection is
+    /// refused with the hello's sentence, not left in silence.
+    fn ask_for_records(&mut self, seat: u8, events: &mut Vec<Event>) {
+        let Some(from) = self.log_server() else {
+            // Nobody left to ask: refused with the hello's sentence, not left in silence.
+            self.refuse_peer(
+                seat,
+                "no peer that holds the session's log is left, so a peer cannot join it late"
+                    .to_string(),
+                events,
+            );
+            return;
+        };
+        if let Some(peer) = self.peers.get_mut(&seat)
+            && peer.joining
+        {
+            peer.served_by = Some(from);
+        } else {
+            return;
+        }
+        self.stats.snapshots_asked = self.stats.snapshots_asked.saturating_add(1);
+        self.say(from, &Message::Snapshot { seat }, events);
+        events.push(Event::Snapshot {
+            from,
+            for_seat: seat,
+        });
     }
 
     /// The peer `seat`'s connection ended: the others are told.
@@ -1516,9 +1748,8 @@ impl Relay {
                 }
             }
         }
-        let start = Message::Start { tick: 0 }.encode().unwrap_or_default();
         for seat in &seats {
-            self.send_to(*seat, start.clone());
+            self.say(*seat, &Message::Start { tick: 0 }, events);
         }
         events.push(Event::Started { present: seats });
     }
@@ -1547,6 +1778,104 @@ mod tests {
             name: "window".into(),
             token: 0,
         }
+    }
+
+    /// A word of 128 full ticks (the most a packet carries) is more than a frame: its records
+    /// go in parts before it, each a frame, and the word without them is a frame too. Until
+    /// 2026-12-29 the relay wrote the word as an empty frame, and every receiver waited for
+    /// the seat for ever.
+    #[test]
+    fn a_word_of_128_full_ticks_travels_in_parts_and_never_as_an_empty_frame() {
+        let input = gamecraft_engine::rollback::EntityInput {
+            entity: gamecraft_world::EntityId(7),
+            input: gamecraft_sim::Input {
+                forward: 0.5,
+                right: 0.25,
+                yaw_deg: 123.0,
+                pitch_deg: -12.5,
+                head_yaw_deg: 3.0,
+                head_pitch_deg: 1.0,
+                pace: 1.0,
+                lean: 0.3,
+                ..Default::default()
+            },
+            look_follows: false,
+        };
+        let word = PeerPacket {
+            tick: 400,
+            epoch: 1,
+            final_tick: 400,
+            frame: 1,
+            clock: 1,
+            seen: None,
+            held: true,
+            paced: false,
+            waited: 0,
+            ack: 395,
+            confirmed: None,
+            holders: 2,
+            inputs: (273..=400)
+                .map(|tick| TickInputs {
+                    tick,
+                    records: vec![input.clone()],
+                })
+                .collect(),
+        };
+        // The word as one message is over a frame: that is the fault the parts mend.
+        assert!(
+            Message::Left {
+                seat: 1,
+                last: Some(word.clone())
+            }
+            .encode()
+            .is_err(),
+            "the word as one frame is too large"
+        );
+        let (bare, parts) = Relay::word_in_parts(Some(word.clone()));
+        let bare = bare.expect("a word stays a word");
+        assert!(bare.inputs.is_empty(), "the word goes without its records");
+        assert!(parts.len() >= 2, "in parts: {}", parts.len());
+        let mut put_back: Vec<TickInputs> = Vec::new();
+        for inputs in &parts {
+            let frame = Message::Records {
+                seat: 1,
+                inputs: inputs.clone(),
+            }
+            .encode()
+            .expect("each part is a frame");
+            match Message::decode(&frame).expect("each part decodes") {
+                Message::Records { inputs, .. } => put_back.extend(inputs),
+                other => panic!("a part came back as {other:?}"),
+            }
+        }
+        let frame = Message::Left {
+            seat: 1,
+            last: Some(bare),
+        }
+        .encode()
+        .expect("the word without its records is a frame");
+        let Message::Left {
+            last: Some(mut back),
+            ..
+        } = Message::decode(&frame).expect("the word decodes")
+        else {
+            panic!("the word came back as something else");
+        };
+        put_back.sort_by_key(|kept| kept.tick);
+        back.inputs = put_back;
+        assert_eq!(back.inputs.len(), 128);
+        assert_eq!(back.tick, word.tick);
+        assert_eq!(back.final_tick, word.final_tick);
+        assert_eq!(back.inputs.first().map(|kept| kept.tick), Some(273));
+        assert_eq!(back.inputs.last().map(|kept| kept.tick), Some(400));
+        // A word without records is one part less: the word alone.
+        let (bare, parts) = Relay::word_in_parts(Some(PeerPacket {
+            inputs: Vec::new(),
+            ..word
+        }));
+        assert!(bare.is_some_and(|kept| kept.inputs.is_empty()));
+        assert!(parts.is_empty());
+        assert!(Relay::word_in_parts(None).0.is_none());
     }
 
     #[test]

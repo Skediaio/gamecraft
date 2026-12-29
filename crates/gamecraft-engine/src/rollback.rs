@@ -90,17 +90,20 @@ pub(crate) fn catch_up_within(lowest_final: u64, window: u64, tick: u64, due: u6
     due.min(room)
 }
 
-/// How many ticks of its own records a peer keeps whatever its peers acknowledged: two
-/// seconds, far past the ring. A peer that joins late replays the confirmed ticks and then
-/// asks for the records of the ticks after its head with its first packets, a round trip
-/// or two later: those must still be there.
-pub const KEEP_OWN_TICKS: u64 = 120;
-
 /// How many ticks of its own records a peer keeps for a peer that acknowledged none of
 /// them, at most: twenty seconds, far past what the barrier lets a peer run ahead of
 /// another whose packets come; a peer whose acknowledgements alone are lost is not kept
 /// for ever.
-const KEEP_UNACKED_TICKS: u64 = 1200;
+pub const KEEP_UNACKED_TICKS: u64 = 1200;
+
+/// How many ticks of its own records a peer keeps whatever its peers acknowledged. Until
+/// 2026-12-29 it was 120, two seconds: enough for a joiner's first packets after its
+/// replay, not for the replay itself, which is one blocking call over every tick and takes
+/// time while the others step on and forget (a join after 1500 ticks found the records of
+/// the ticks above its head gone, and stood still). Now one bound, [`KEEP_UNACKED_TICKS`]:
+/// what is sent still begins at the acknowledgement, and about half a megabyte is kept at
+/// the worst.
+pub const KEEP_OWN_TICKS: u64 = KEEP_UNACKED_TICKS;
 
 /// The ticks a peer keeps the records of its confirmed ticks for, for a peer that joins
 /// late: ten minutes at sixty ticks a second. Past it the records are not kept and a late
@@ -513,6 +516,11 @@ struct Link {
     /// The seat left with its last word ([`Rollback::peer_left`]): a frame of it still under
     /// way says nothing the word did not.
     said_last: bool,
+    /// The word of a seat that left while the link was no seat's yet on this peer (a
+    /// newcomer hears it while it replays): taken once the replay ended, for until then the
+    /// word would be refused. Until 2026-12-29 it was dropped, and the joiner waited for the
+    /// empty seat for ever.
+    left_word: Option<PeerPacket>,
     /// Which holder of the seat this peer knows: 1 from the first joining, one more each time
     /// a seat that left is given again ([`Rollback::peer_joined`]), or what the host's
     /// transport said the relay told ([`Rollback::peer_epoch`]). A packet of another epoch is
@@ -598,6 +606,7 @@ impl Link {
             joined: false,
             left: false,
             said_last: false,
+            left_word: None,
             epoch: 0,
             entities: Vec::new(),
             known_tick: None,
@@ -967,6 +976,34 @@ impl Rollback {
         self.confirmed.map(|confirmed| confirmed.tick)
     }
 
+    /// Whether a joined seat says its input is final only through what this peer replayed
+    /// anyway, while it stands further: it went on without sending what it stepped on, so
+    /// this peer's barrier holds it for good (a joiner far behind on a long session whose
+    /// records the others forgot: 2026-12-29, a standstill in a circle). Named for
+    /// `net.state` and for a peer that waits for it to say why it gets nowhere.
+    pub fn held_by_a_seat_past_its_word(&self) -> Option<usize> {
+        // A late joiner only, one that replayed and never got beyond its head: a survivor
+        // whose seat says no news is held for a moment, not for good.
+        if self.replayed_through == 0 {
+            return None;
+        }
+        let through = self
+            .replayed_through
+            .max(self.confirmed_tick().unwrap_or(0));
+        self.links.iter().enumerate().find_map(|(seat, link)| {
+            (seat != self.seat
+                && link.joined
+                && !link.left
+                && link
+                    .final_tick
+                    .is_some_and(|final_tick| final_tick <= through)
+                && link
+                    .known_tick
+                    .is_some_and(|known| known > through + ROLLBACK_WINDOW_TICKS))
+            .then_some(seat)
+        })
+    }
+
     /// The newest confirmed tick with the state hash of it: what a late joiner replays to.
     pub fn confirmed(&self) -> Option<ConfirmedHash> {
         self.confirmed
@@ -1122,6 +1159,18 @@ impl Rollback {
         // until it heard everyone (with the head in a link's final tick the barrier opened
         // before anyone was heard, the joiner stepped on its own, and three tests parted).
         self.replayed_through = head.tick;
+        // The words of seats that left while this peer replayed, now that its links are the
+        // replay's: taken as any word is, so that the characters let go on the same tick on
+        // every peer, and nothing waits for the empty seat.
+        for seat in 0..self.links.len() {
+            let word = self.links.get(seat).and_then(|link| link.left_word.clone());
+            if let Some(word) = word {
+                let _ = self.peer_left(seat, Some(word));
+                if let Some(link) = self.links.get_mut(seat) {
+                    link.left_word = None;
+                }
+            }
+        }
         self.confirmed = Some(head);
         self.confirmed_under = self.holders();
         self.hashes.insert(head.tick, head.hash);
@@ -1393,6 +1442,18 @@ impl Rollback {
             return Ok(());
         };
         if !link.joined {
+            // A seat that is no seat's yet on this peer (a newcomer's links are made so by
+            // its replay), and this peer stepped no tick: the word is kept for the replay's
+            // end. After a first tick a word for a seat that never joined stays an error.
+            // Until 2026-12-29 the newcomer's replay swallowed it, and the joiner waited for
+            // the empty seat for ever.
+            if self.tick() == 0
+                && let Some(link) = self.links.get_mut(seat)
+            {
+                link.left_word = Some(last);
+                link.left = true;
+                return Ok(());
+            }
             return Err(format!(
                 "seat {seat} did not join, yet left with a last word"
             ));
@@ -8664,6 +8725,177 @@ mod tests {
             "nothing waited for: all three"
         );
         assert_eq!(catch_up_within(29, 8, 30, 0), 0, "nothing due");
+    }
+
+    /// How long the replay of a long session takes (review 27): the joiner's one blocking
+    /// call over every confirmed tick, for 3600 and 36000 ticks, with three walkers on a
+    /// terrain that change their input every tick. A measurement, not a test: run it in a
+    /// release build and write the two figures in the report.
+    #[test]
+    #[ignore = "a measurement: run it in a release build"]
+    fn the_replay_of_a_long_session_takes_the_time_it_takes() {
+        for ticks in [3600_u64, 36_000] {
+            let settings = RollbackSettings {
+                peers: 3,
+                input_delay_ticks: 2,
+                ..RollbackSettings::default()
+            };
+            let mut world = World::new("replay-timing", 9);
+            world.terrain = Some(gamecraft_world::Terrain {
+                size_m: 128.0,
+                cell_m: 2.0,
+                source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+                ..Default::default()
+            });
+            for (name, x) in [("ana", 60.0), ("ben", 66.0), ("cyd", 72.0)] {
+                world
+                    .add_entity(EntityDraft {
+                        name: name.into(),
+                        position: [x, 0.0, 60.0],
+                        components: vec![Component::Character(Character::default())],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+            }
+            world.validate().unwrap();
+            let ids: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+            let mut reference = Session::new(world.clone());
+            reference.run("sim.start", &Value::Null).unwrap();
+            let mut log: Vec<TickInputs> = Vec::new();
+            let mut tick = 0;
+            while tick < ticks {
+                for (at, id) in ids.iter().enumerate() {
+                    let _ = reference.run(
+                        "sim.input",
+                        &json!({"entity": id, "forward": 1, "right": (tick % 3) as f64 + at as f64 * 0.1, "yaw_deg": at * 90}),
+                    );
+                }
+                reference.run("sim.step", &json!({"ticks": 1})).unwrap();
+                tick += 1;
+                let records = ids
+                    .iter()
+                    .filter_map(|id| {
+                        reference.live().and_then(|sim| {
+                            sim.input(*id).map(|input| EntityInput {
+                                entity: *id,
+                                input: input.clone(),
+                                look_follows: false,
+                            })
+                        })
+                    })
+                    .collect();
+                log.push(TickInputs { tick, records });
+            }
+            let head = ConfirmedHash {
+                tick,
+                hash: reference.live().map_or(0, |sim| sim.state_hash()),
+            };
+            let mut joiner = Session::new(world.clone());
+            joiner.run("sim.start", &Value::Null).unwrap();
+            joiner
+                .join_rollback(settings, 2, Some(vec![ids[2]]))
+                .unwrap();
+            let began = std::time::Instant::now();
+            joiner
+                .rollback_catch_up(log, head)
+                .expect("the snapshot replays to its hash");
+            eprintln!("replay of {ticks} ticks took {:?}", began.elapsed());
+        }
+    }
+
+    /// A newcomer told of a leaving while its records are served (its links are no seat's
+    /// yet): the word is kept, not refused, and taken once the replay ended, so that nothing
+    /// waits for the empty seat and the seat's character lets go on the same tick as on the
+    /// survivors. Until 2026-12-29 the word was refused and the error swallowed, and the
+    /// newcomer stood at its head for ever. A word for a seat that never joined after a first
+    /// tick stays an error.
+    #[test]
+    fn a_newcomer_keeps_the_word_of_a_seat_that_leaves_while_its_records_are_served() {
+        let settings = RollbackSettings {
+            peers: 3,
+            input_delay_ticks: 2,
+            ..RollbackSettings::default()
+        };
+        let mut t = three(settings, false);
+        for _ in 1..=30 {
+            frame_three(&mut t, false);
+        }
+        let head =
+            t.a.rollback()
+                .unwrap()
+                .confirmed()
+                .expect("a confirmed tick");
+        let log = t.a.rollback().unwrap().log_since(0);
+        // `b`'s word, as a relay makes it of its newest packet.
+        let newest = t.a.rollback().unwrap().json()["links"][1]["final_tick"]
+            .as_u64()
+            .unwrap_or(0);
+        let word = word(30, newest.max(30), newest.max(30), 1, Vec::new(), None, 2);
+        let mut c = Session::new(three_characters());
+        c.run("sim.start", &Value::Null).unwrap();
+        c.join_rollback(settings, 2, Some(vec![t.cara])).unwrap();
+        c.rollback_peer_joined(0, None).unwrap();
+        c.rollback_peer_joined(1, None).unwrap();
+        // Before any tick is stepped: kept, and the seat is left from now on.
+        c.rollback_peer_left_with(1, Some(word.clone()))
+            .expect("a word for a seat not joined yet is kept while no tick is stepped");
+        assert!(
+            c.rollback().unwrap().waiting_for(1).is_empty(),
+            "nothing waits for seat 1"
+        );
+        c.rollback_catch_up(log.clone(), head)
+            .expect("the snapshot replays to its hash");
+        assert_eq!(c.rollback().unwrap().tick(), head.tick);
+        let link = c.rollback().unwrap().json()["links"][1].clone();
+        assert_eq!(link["left"], Value::Bool(true), "{link}");
+        // Nothing waits for the seat that left (the seat that stayed may be waited for until
+        // its first packet says where it stands: that is a newcomer's normal state).
+        assert!(
+            !c.rollback()
+                .unwrap()
+                .waiting_for(head.tick + 1)
+                .contains(&1),
+            "nothing waits for the seat that left: {:?}",
+            c.rollback().unwrap().waiting_for(head.tick + 1)
+        );
+        // After a first tick a word for a seat that never joined is an error, said.
+        let mut other = Session::new(three_characters());
+        other.run("sim.start", &Value::Null).unwrap();
+        other
+            .join_rollback(settings, 2, Some(vec![t.cara]))
+            .unwrap();
+        other.rollback_catch_up(log.clone(), head).unwrap();
+        assert!(other.rollback().unwrap().tick() > 0);
+        let refused = other.rollback_peer_left_with(1, Some(word));
+        assert!(
+            refused.is_err(),
+            "a word after a first tick is an error: {refused:?}"
+        );
+    }
+
+    /// A peer confirms no tick it does not stand on. On tick 61, told by its only other seat
+    /// that the seat's input is final through 300 and that it stood on 300, the peer confirms
+    /// 61 and not one tick more (review 28: `confirmed <= own tick`, whatever the others say).
+    #[test]
+    fn a_peer_confirms_no_tick_it_does_not_stand_on() {
+        let mut p = peers(unpaced(2));
+        for tick in 1..=61_u64 {
+            let at = p.a.rollback().unwrap().tick() + 1;
+            p.a.rollback_deliver(1, word(at, at, at.saturating_sub(1), 1, vec![], None, 2));
+            step_one(&mut p.a);
+            let _ = tick;
+        }
+        assert_eq!(p.a.rollback().unwrap().tick(), 61);
+        p.a.rollback_deliver(1, word(300, 300, 61, 1, vec![], None, 2));
+        p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
+        let rollback = p.a.rollback().unwrap();
+        assert_eq!(rollback.final_tick(1), 300);
+        assert_eq!(rollback.tick(), 61);
+        assert_eq!(
+            rollback.confirmed_tick(),
+            Some(61),
+            "a peer confirms at most the tick it stands on"
+        );
     }
 
     /// The cap through its caller: a peer on tick 36 whose only other seat is final through 29

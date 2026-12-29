@@ -28,15 +28,6 @@ fn end_ticks() -> u64 {
         .unwrap_or(300)
 }
 
-/// The frames after the start when the third peer comes.
-/// The frames after the start when the late joiner comes (`RELAY_LATE_AFTER` names another).
-fn late_after() -> u64 {
-    std::env::var("RELAY_LATE_AFTER")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(60)
-}
-
 /// Three characters on flat ground, for three seats.
 fn walkers() -> World {
     let mut world = World::new("relay-walkers", 9);
@@ -105,6 +96,8 @@ struct End {
     /// Gives no input: its character stands on the record it has (a holder that holds one
     /// input until everything of it is acknowledged, so its last word carries no record).
     still: bool,
+    /// The tick the session of this test ends on: a peer steps nothing from it on.
+    end: u64,
 }
 
 impl End {
@@ -164,6 +157,7 @@ impl End {
             events: Vec::new(),
             errors: Vec::new(),
             still: false,
+            end: end_ticks(),
         }
     }
 
@@ -192,7 +186,7 @@ impl End {
                 .is_some_and(|rollback| !rollback.waiting_for(at.saturating_add(1)).is_empty());
             let catch_up = rollback.map_or(0, |rollback| rollback.catch_up_ticks());
             let plays = rollback.is_some_and(|rollback| rollback.plays_now());
-            let ticks = if waiting || at >= end_ticks() {
+            let ticks = if waiting || at >= self.end {
                 0
             } else {
                 1 + catch_up
@@ -232,8 +226,40 @@ impl End {
     }
 }
 
-#[test]
-fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joiner() {
+/// What a three-peers case tries: where the joiner joins, how long the session runs, whether
+/// `a` holds its key for two hundred ticks around the join, and who leaves two hundred ticks
+/// after it (`a` serves the joiner its log).
+#[derive(Clone, Copy, PartialEq)]
+enum Leaves {
+    Nobody,
+    /// The server of the log: the relay must ask another, and the joiner take the serving
+    /// anew.
+    Server,
+    /// A survivor that does not serve: its leaving must not start the serving anew (the
+    /// chunks under way are the joiner's serving, and a new one beside them is out of order).
+    Other,
+    /// The last one: nobody is left to ask, and the joiner hears why.
+    All,
+}
+
+#[derive(Clone, Copy)]
+struct Case {
+    join_at: u64,
+    end: u64,
+    hold: bool,
+    leaves: Leaves,
+}
+
+/// Three peers at a relay over sockets, with a late joiner: every tick the joiner confirms
+/// is compared with a survivor's hash of it at once (a ring holds sixty ticks, and a parting
+/// found at the end is seen sixty ticks late at most); all end on one hash at the end tick.
+fn three_peers_case(case: Case) {
+    let Case {
+        join_at,
+        end: end_ticks,
+        hold,
+        leaves,
+    } = case;
     // The walkers wear a model: each is one the simulation keeps as armed (`Sim::armed`),
     // which every peer's simulation must list as a walk over its world does, the late
     // joiner's and those that rolled back too.
@@ -256,31 +282,31 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         duplicate_per_mille: 10,
     });
     // The session starts once both peers said hello (the start wait is let go then: the
-    // sockets' threads take their own time); the third peer comes sixty frames later.
+    // sockets' threads take their own time).
     relay.start_wait(u64::MAX);
     let mut a = End::connect(&relay, &world, 0, "ana", 1);
     let mut b = End::connect(&relay, &world, 1, "ben", 2);
+    a.end = end_ticks;
+    b.end = end_ticks;
     assert_eq!(a.peer.phase().name(), "connecting");
     let mut said = Vec::new();
     let mut late: Option<End> = None;
     let mut trace = Vec::new();
-    let mut started_at: Option<u64> = None;
     let mut now = 0;
     let mut compared_to = 0;
     let mut first_parted: Option<u64> = None;
+    let mut a_left_at: Option<u64> = None;
+    let mut b_left_at: Option<u64> = None;
     let confirmed = |end: &End| {
         end.state()["confirmed_tick"]
             .as_u64()
-            .is_some_and(|tick| tick >= end_ticks())
+            .is_some_and(|tick| tick >= end_ticks)
     };
     loop {
         now += 1;
         // The frames cross real sockets: every tick gives them a moment to arrive.
         std::thread::sleep(std::time::Duration::from_millis(1));
-        if started_at.is_none()
-            && *a.peer.phase() == Phase::Waiting
-            && *b.peer.phase() == Phase::Waiting
-        {
+        if *a.peer.phase() == Phase::Waiting && *b.peer.phase() == Phase::Waiting {
             relay.start_wait(0);
         }
         for event in relay.pump(now) {
@@ -291,13 +317,33 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         if let Some(late) = late.as_mut() {
             late.frame(now);
         }
-        if started_at.is_none() && a.peer.running() {
-            started_at = Some(now);
+        // The joiner comes once the survivors played `join_at` ticks.
+        if late.is_none() && a.tick() >= join_at {
+            let mut c = End::connect(&relay, &world, 2, "cyd", 3);
+            c.end = end_ticks;
+            late = Some(c);
         }
-        if let Some(started_at) = started_at
-            && now == started_at + late_after()
+        // A held key: `a` gives no new input for two hundred ticks around the join, so its
+        // character walks on the stored record, on every peer alike.
+        if hold {
+            a.still = a.tick() >= join_at && a.tick() < join_at + 200;
+        }
+        // Who leaves, two hundred ticks after the join.
+        let leaving_at = join_at + 200;
+        if matches!(leaves, Leaves::Server | Leaves::All)
+            && a_left_at.is_none()
+            && a.tick() >= leaving_at
         {
-            late = Some(End::connect(&relay, &world, 2, "cyd", 3));
+            a.peer.leave();
+            a_left_at = Some(now);
+        }
+        if leaves == Leaves::Other && b_left_at.is_none() && a.tick() >= leaving_at {
+            b.peer.leave();
+            b_left_at = Some(now);
+        }
+        if leaves == Leaves::All && b_left_at.is_none() && a_left_at.is_some() {
+            b.peer.leave();
+            b_left_at = Some(now);
         }
         if now % 100 == 0 {
             let brief = |end: &End| {
@@ -328,22 +374,22 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
                 late.as_ref().map_or("-".to_string(), brief)
             ));
         }
-        // As the joiner confirms, every tick it confirms is compared with the survivor's hash
-        // of it, at once: a ring holds sixty ticks, and a parting found at the end is one
-        // seen sixty ticks late at most.
+        // Only ticks both confirmed: a tick one of them merely stepped may still be rolled
+        // back. Compared with a survivor that is still there.
         if let Some(c) = late.as_mut() {
-            // Only ticks both confirmed: a tick one of them merely stepped may still be rolled back.
+            let other = if a_left_at.is_none() { &a } else { &b };
             let confirmed = c.state()["confirmed_tick"]
                 .as_u64()
                 .unwrap_or(0)
-                .min(a.state()["confirmed_tick"].as_u64().unwrap_or(0));
+                .min(other.state()["confirmed_tick"].as_u64().unwrap_or(0));
             while compared_to < confirmed {
                 compared_to += 1;
                 let (mine, theirs) = (
                     c.session
                         .rollback()
                         .and_then(|r| r.hash_of_tick(compared_to)),
-                    a.session
+                    other
+                        .session
                         .rollback()
                         .and_then(|r| r.hash_of_tick(compared_to)),
                 );
@@ -352,22 +398,6 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
                     && first_parted.is_none()
                 {
                     first_parted = Some(compared_to);
-                    let state = a.state();
-                    eprintln!(
-                        "parted at {compared_to} (now {now}): c {mine:016x} a {theirs:016x}; a stands {} \
-                         confirmed {} rollbacks {} late {} asked {:?}; c stands {} confirmed {} \
-                         rollbacks {} late {}; a's link of 2 {:?}",
-                        a.tick(),
-                        state["confirmed_tick"],
-                        state["rollbacks"],
-                        state["late_inputs"],
-                        a.session.rollback().and_then(|r| r.asked()),
-                        c.tick(),
-                        c.state()["confirmed_tick"],
-                        c.state()["rollbacks"],
-                        c.state()["late_inputs"],
-                        state["links"][2],
-                    );
                 }
             }
         }
@@ -375,14 +405,20 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
             || !b.errors.is_empty()
             || late.as_ref().is_some_and(|late| !late.errors.is_empty())
             || first_parted.is_some();
-        if failed
-            || late
+        // The last one left: the joiner hears why and ends; that ends the case.
+        let joiner_ended = leaves == Leaves::All
+            && late
                 .as_ref()
-                .is_some_and(|late| confirmed(&a) && confirmed(&b) && confirmed(late))
-        {
+                .is_some_and(|late| late.peer.ended().is_some());
+        let done = late.as_ref().is_some_and(|late| {
+            confirmed(late)
+                && (a_left_at.is_some() || confirmed(&a))
+                && (b_left_at.is_some() || confirmed(&b))
+        });
+        if failed || joiner_ended || done {
             break;
         }
-        let limit = started_at.map_or(2000, |started_at| started_at + end_ticks() + 1200);
+        let limit = join_at + end_ticks + 1200;
         assert!(
             now < limit,
             "the session did not end; a {:?} b {:?}; trace: {trace:#?}",
@@ -393,70 +429,59 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
     a.refused_nothing("a");
     b.refused_nothing("b");
     let mut c = late.expect("the late joiner connected");
-    a.refused_nothing("a");
-    b.refused_nothing("b");
     c.refused_nothing("c");
-    // Compared at the end tick, which all three confirmed: the tick each stands on now may
-    // differ by one (a host that caught up stepped further), and the hash of "now" is not
-    // what the test asserts.
-    let hash_a = Again::hash_at_end(&mut a, end_ticks());
-    let hash_b = Again::hash_at_end(&mut b, end_ticks());
-    let hash_c = Again::hash_at_end(&mut c, end_ticks());
-    assert_eq!(
-        hash_a,
-        hash_b,
-        "a and b ended on another hash; a {:?} b {:?}; relay said: {said:#?}",
-        a.state(),
-        b.state()
-    );
-    {
-        // The first tick a and c both hold a hash of and differ on, and what each stepped
-        // there: a silent parting is a record the one had and the other read as no change.
-        let hash = |end: &End, tick: u64| end.session.rollback().and_then(|r| r.hash_of_tick(tick));
-        let mut first = None;
-        for tick in 1..=end_ticks() {
-            let (ha, hc) = (hash(&a, tick), hash(&c, tick));
-            if ha.is_some() && hc.is_some() && ha != hc {
-                first = Some(tick);
-                break;
-            }
-        }
-        let around = |end: &End, at: u64| {
-            end.session
-                .rollback()
-                .map(|r| r.log_since(at.saturating_sub(2)))
-                .map(|log| {
-                    log.into_iter()
-                        .take_while(|kept| kept.tick <= at)
-                        .map(|kept| (kept.tick, kept.records.clone()))
-                        .collect::<Vec<_>>()
-                })
-        };
-        assert_eq!(
-            hash_a,
-            hash_c,
-            "the late joiner ended on another hash; parted as it confirmed at {first_parted:?}, \
-             at the end first differing {first:?}: a {:#?} c {:#?}; c's state {:?}; relay said: {said:#?}",
-            first.map(|at| around(&a, at)),
-            first.map(|at| around(&c, at)),
-            c.state(),
+    // The last one left: nobody is left to ask, and the joiner is told so in a sentence.
+    if leaves == Leaves::All {
+        let ended = c
+            .peer
+            .ended()
+            .expect("the joiner was told why it gets nowhere");
+        assert!(
+            ended.contains("no peer that holds the session's log is left"),
+            "{ended}; relay said: {said:#?}"
         );
+        assert!(
+            said.iter()
+                .any(|line| line.contains("Peer 2 was refused: no peer that holds")),
+            "{said:#?}"
+        );
+        return;
     }
+    // Compared at the end tick, which every peer there confirmed: the tick each stands on
+    // now may differ by one (a host that caught up stepped further), and the hash of "now"
+    // is not what the test asserts.
+    let a_there = a_left_at.is_none();
+    let b_there = b_left_at.is_none();
+    let hash_c = Again::hash_at_end(&mut c, end_ticks);
+    let survivor = if a_there { &mut a } else { &mut b };
+    let hash_s = Again::hash_at_end(survivor, end_ticks);
+    assert_eq!(
+        hash_s,
+        hash_c,
+        "the late joiner ended on another hash; parted as it confirmed at {first_parted:?}; \
+         survivor {:?} c {:?}; relay said: {said:#?}",
+        survivor.state(),
+        c.state()
+    );
     assert!(
         first_parted.is_none(),
-        "the late joiner parted from a as it confirmed, at {first_parted:?}; errors a {:?} b {:?} c {:?}; \
-         c's state {:?}; a's {:?}",
+        "the late joiner parted from a survivor as it confirmed, at {first_parted:?}; errors a {:?} \
+         b {:?} c {:?}; c's state {:?}",
         a.errors,
         b.errors,
         c.errors,
-        c.state(),
-        a.state()
+        c.state()
     );
-    for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
+    let peers_at_end: [(&str, &End); 3] = [("a", &a), ("b", &b), ("c", &c)];
+    for (who, end) in peers_at_end.into_iter().filter(|(who, _)| match *who {
+        "a" => a_there,
+        "b" => b_there,
+        _ => true,
+    }) {
         // Confirmed the end tick, and at it or a tick further: a host steps on until the
         // loop sees every peer confirmed, and under load one frame more is a tick more.
         assert!(
-            end.tick() >= end_ticks(),
+            end.tick() >= end_ticks,
             "{who} stands at {} before the end tick",
             end.tick()
         );
@@ -474,24 +499,23 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         assert_eq!(state["mode"], "relay", "{who}: {state}");
         assert_eq!(state["phase"], "running", "{who}: {state}");
         assert_eq!(state["desync"], Value::Null, "{who}: {state}");
-        // Confirmed at or past the end tick: the loop ends once every peer confirmed it, and
-        // a peer confirms on meanwhile (the hashes above are compared at the end tick).
         assert!(
             state["confirmed_tick"]
                 .as_u64()
-                .is_some_and(|confirmed| confirmed >= end_ticks()),
+                .is_some_and(|confirmed| confirmed >= end_ticks),
             "{who}: {state}"
         );
         assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
     }
     // The joiner replayed the confirmed ticks to its head, and stepped the ticks it was
-    // behind after them without input.
+    // behind after them without input. The head is the tick the host confirmed as the last
+    // chunk went out: it moves on while the log is served (eight kilobytes a frame), so it
+    // lies above the join on a long session, and never below it. Until 2026-12-29 it was
+    // fixed when the serving began, and a joiner after 1500 ticks landed hundreds of ticks
+    // behind the others, past what they still kept.
     let caught_up = c.state()["catch_up_ticks"].as_u64().unwrap();
-    // The head is what the host confirmed when the relay asked for the log: a few ticks
-    // behind the join on a short session, and on a long one the serving of the log itself
-    // (eight kilobytes a frame) while the others step on.
     assert!(
-        (late_after().saturating_sub(400)..=late_after()).contains(&c.peer.start_tick()),
+        (join_at..=join_at + 1200).contains(&c.peer.start_tick()),
         "the joiner replayed {} ticks",
         c.peer.start_tick()
     );
@@ -506,11 +530,15 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
             .any(|line| line.contains("Peer 2 joined late and stands at tick")),
         "{said:?}"
     );
-    assert!(
-        a.events
-            .iter()
-            .any(|event| matches!(event, PeerEvent::Joined { seat: 2 }))
-    );
+    if a_there {
+        assert!(
+            a.events
+                .iter()
+                .any(|event| matches!(event, PeerEvent::Joined { seat: 2 })),
+            "{:?}",
+            a.events
+        );
+    }
     assert!(
         c.events
             .iter()
@@ -518,7 +546,7 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         "{:?}",
         c.events
     );
-    assert_eq!(relay.stats().refused, 0, "{said:?}");
+    assert_eq!(relay.stats().refused, 0, "{said:#?}");
     let state = relay.state_json();
     let present = state["peers"]
         .as_array()
@@ -526,9 +554,305 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         .iter()
         .filter(|peer| peer["state"] == "present")
         .count();
-    assert_eq!(present, 3, "{state}");
+    assert_eq!(
+        present,
+        usize::from(a_there) + usize::from(b_there) + 1,
+        "{state}"
+    );
     assert!(state["forwarded"].as_u64().unwrap() > 300, "{state}");
-    assert_eq!(state["snapshots_asked"], 1, "{state}");
+    assert_eq!(state["unsaid"], 0, "{state}");
+    // Asked once, and once more only when the server of the log left before the joiner's
+    // last chunk went by: the relay says each asking.
+    let askings = said
+        .iter()
+        .filter(|line| line.contains("is asked for the records peer 2 replays"))
+        .count() as u64;
+    assert_eq!(state["snapshots_asked"], askings, "{state}");
+    let askings_wanted = match leaves {
+        // The server left two hundred ticks after the join: served to the end by then on a
+        // short session (one asking), still being served on a long one (asked again).
+        Leaves::Server => 1 + u64::from(join_at >= 1500),
+        Leaves::Other | Leaves::Nobody | Leaves::All => 1,
+    };
+    assert_eq!(askings, askings_wanted, "{said:#?}");
+}
+
+/// The joiner comes after sixty ticks, plays on to three hundred: the relay's newcomer test
+/// as it always ran.
+#[test]
+fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_joiner() {
+    three_peers_case(Case {
+        join_at: 60,
+        end: 300,
+        hold: false,
+        leaves: Leaves::Nobody,
+    });
+}
+
+/// The same, joined after 600, 1500 and 3600 ticks of play, nine hundred on: the served
+/// log's head moves on while it is served, so the joiner lands on the present, never past
+/// what the others still kept (until 2026-12-29 every join after 1500 stood still in a
+/// circle).
+#[test]
+fn a_late_joiner_after_six_hundred_ticks_ends_with_the_others_on_one_hash() {
+    three_peers_case(Case {
+        join_at: 600,
+        end: 1500,
+        hold: false,
+        leaves: Leaves::Nobody,
+    });
+}
+
+#[test]
+fn a_late_joiner_after_fifteen_hundred_ticks_ends_with_the_others_on_one_hash() {
+    three_peers_case(Case {
+        join_at: 1500,
+        end: 2400,
+        hold: false,
+        leaves: Leaves::Nobody,
+    });
+}
+
+#[test]
+fn a_late_joiner_after_thirty_six_hundred_ticks_ends_with_the_others_on_one_hash() {
+    three_peers_case(Case {
+        join_at: 3600,
+        end: 4500,
+        hold: false,
+        leaves: Leaves::Nobody,
+    });
+}
+
+/// A key held for two hundred ticks around the join, the holder staying: its character walks
+/// on the stored record, on the joiner as on the others.
+#[test]
+fn a_newcomer_beside_a_held_key_ends_with_the_others_on_one_hash() {
+    three_peers_case(Case {
+        join_at: 600,
+        end: 1500,
+        hold: true,
+        leaves: Leaves::Nobody,
+    });
+}
+
+/// The same with the holder leaving two hundred ticks after the join: its word carries the
+/// record, and the others let the character go on the same tick.
+#[test]
+fn a_newcomer_beside_a_held_key_whose_holder_leaves_ends_with_the_others_on_one_hash() {
+    three_peers_case(Case {
+        join_at: 600,
+        end: 1500,
+        hold: true,
+        leaves: Leaves::Server,
+    });
+}
+
+/// The server of the joiner's log leaves while it is served (a long session: the serving
+/// takes longer than the two hundred ticks): the relay asks another, and the joiner takes
+/// the serving anew from the first tick. Until 2026-12-29 it stood in `CatchingUp` for ever.
+#[test]
+fn the_server_of_the_log_leaves_mid_serving_and_another_serves_the_joiner() {
+    three_peers_case(Case {
+        join_at: 3600,
+        end: 4500,
+        hold: false,
+        leaves: Leaves::Server,
+    });
+}
+
+/// A survivor that does not serve leaves mid-serving: the chunks under way stay in order,
+/// nobody is asked again, and the joiner comes through.
+#[test]
+fn a_survivor_that_does_not_serve_leaves_mid_serving_and_the_joiner_comes_through() {
+    three_peers_case(Case {
+        join_at: 3600,
+        end: 4500,
+        hold: false,
+        leaves: Leaves::Other,
+    });
+}
+
+/// The last one leaves while the joiner is served: nobody is left to ask, and the joiner
+/// is refused with the hello's sentence, not left in silence.
+#[test]
+fn the_last_peer_leaves_mid_serving_and_the_joiner_hears_why() {
+    three_peers_case(Case {
+        join_at: 3600,
+        end: 4500,
+        hold: false,
+        leaves: Leaves::All,
+    });
+}
+
+/// A newcomer beside two seats that left while they moved (the review's case of 2026-12-29):
+/// the welcome carries both words, each of up to 128 ticks, more than a frame. Their records
+/// go as parts before the welcome; the newcomer puts them back, hears both leavings, is
+/// served by the one that stayed, and ends on its hash. Until then the relay sent the welcome
+/// as an empty frame, and the newcomer stood in `CatchingUp` for ever.
+#[test]
+fn a_newcomer_beside_two_seats_that_left_while_moving_is_welcomed_and_plays_on() {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
+    let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
+    a.end = 700;
+    b.end = 700;
+    d.end = 700;
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for end in [&mut a, &mut b, &mut d] {
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, end, &mut said),
+            "a first peer was not welcomed: {:#?}",
+            said
+        );
+    }
+    relay.start_wait(0);
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+    );
+    // They move for a while, and two of them leave while moving: their words are full.
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+        200,
+    );
+    b.peer.leave();
+    a.peer.leave();
+    // The two that left step no tick any more; the one that stayed plays on.
+    for _ in 0..120 {
+        now += 1;
+        relay_now += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        for end in [&mut a, &mut b, &mut d] {
+            end.frame(now);
+        }
+    }
+    // The newcomer on seat 2, served by the one that stayed: welcomed, with both words in
+    // parts before the welcome, and it ends on the server's hash.
+    let mut c = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
+    c.end = 700;
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut c, &mut said),
+        "the newcomer beside two empty seats was not welcomed: {:#?}",
+        said
+    );
+    let facts = |end: &End| {
+        let state = end.state();
+        format!(
+            "seat {} tick {} confirmed {:?} phase {:?} waiting {:?} links {:?}",
+            state["seat"],
+            end.tick(),
+            state["confirmed_tick"],
+            end.peer.phase().name(),
+            state["waiting"],
+            state["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|link| format!("{}:{:?}/{:?}", link["seat"], link["joined"], link["left"]))
+                .collect::<Vec<_>>()
+        )
+    };
+    let mut compared_to = 0;
+    let mut first_parted: Option<u64> = None;
+    loop {
+        now += 1;
+        relay_now += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        c.frame(now);
+        d.frame(now);
+        let confirmed = c.state()["confirmed_tick"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(d.state()["confirmed_tick"].as_u64().unwrap_or(0));
+        while compared_to < confirmed {
+            compared_to += 1;
+            let (mine, theirs) = (
+                c.session
+                    .rollback()
+                    .and_then(|r| r.hash_of_tick(compared_to)),
+                d.session
+                    .rollback()
+                    .and_then(|r| r.hash_of_tick(compared_to)),
+            );
+            if let (Some(mine), Some(theirs)) = (mine, theirs)
+                && mine != theirs
+                && first_parted.is_none()
+            {
+                first_parted = Some(compared_to);
+            }
+        }
+        if c.errors.is_empty() && d.errors.is_empty() && first_parted.is_none() && confirmed >= 700
+        {
+            break;
+        }
+        assert!(
+            now < 4000,
+            "the session did not end; c {}; d {}",
+            facts(&c),
+            facts(&d)
+        );
+    }
+    c.refused_nothing("c");
+    d.refused_nothing("d");
+    assert!(
+        c.events
+            .iter()
+            .any(|event| matches!(event, PeerEvent::CaughtUp { .. })),
+        "{}; {:?}; relay said: {said:#?}",
+        facts(&c),
+        c.events
+    );
+    assert!(
+        first_parted.is_none(),
+        "parted at {first_parted:?}: c {} d {}",
+        facts(&c),
+        facts(&d)
+    );
+    let hash_c = Again::hash_at_end(&mut c, 700);
+    let hash_d = Again::hash_at_end(&mut d, 700);
+    assert_eq!(hash_c, hash_d, "c {} d {}", facts(&c), facts(&d));
+    for (who, end) in [("c", &c), ("d", &d)] {
+        let state = end.state();
+        assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
+        let links = state["links"].as_array().unwrap().clone();
+        for link in &links {
+            let seat = link["seat"].as_u64().unwrap();
+            if seat == 0 || seat == 1 {
+                assert_eq!(
+                    link["left"],
+                    Value::Bool(true),
+                    "{who}: seat {seat}: {link}"
+                );
+            }
+        }
+    }
+    let relay_state = relay.state_json();
+    assert_eq!(relay_state["unsaid"], 0, "{relay_state}");
+    assert_eq!(relay_state["refused"], 0, "{relay_state}");
+    assert_eq!(relay_state["bad_packets"], 0, "{relay_state}");
 }
 
 #[test]
@@ -1339,7 +1663,7 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
             started_at = Some(now);
         }
         if let Some(started_at) = started_at
-            && now == started_at + late_after()
+            && now == started_at + 60
         {
             let mut newcomer = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
             assert!(
@@ -2468,7 +2792,6 @@ fn newcomer_beside_a_seat_that_held_its_key(
         &mut said,
         still_to,
     );
-    let left_at = c.tick();
     if !stays {
         c.peer.leave();
         settle(
@@ -2512,6 +2835,36 @@ fn newcomer_beside_a_seat_that_held_its_key(
     // Played on tick by tick, comparing the hash of every tick both confirmed, as it is
     // confirmed: the first tick they differ on is the parting, and the stored input of the
     // seat's character on both is written with it.
+    // Twenty ticks past the newcomer's head: it lands on the head of now (it moves on while
+    // the log is served), and can confirm above it only once the survivors heard of its
+    // joining and sent to it, so the wait is for a tick well above its head, not a number
+    // of ticks past the leaving. (Until 2026-12-29 twenty ticks past the leaving were
+    // played, and the newcomer landed twenty behind: with the head that moves on it lands
+    // on the present.)
+    // The newcomer's head is known once its replay ended (`start_tick`): the serving takes
+    // as many frames as the log has chunks, so the wait is for the replay, bounded in frames
+    // from here.
+    let wait_began = now;
+    while d.peer.start_tick() == 0 {
+        now += 1;
+        relay_now += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        a.frame(now);
+        b.frame(now);
+        if stays {
+            c.frame(now);
+        }
+        d.frame(now);
+        assert!(
+            now < wait_began + 4000,
+            "the newcomer's replay did not end: d {:?}; relay said: {said:#?}",
+            d.state()
+        );
+    }
+    let played_to = (d.peer.start_tick() + 20).min(end_ticks());
     if stays {
         play_until(
             &mut now,
@@ -2519,7 +2872,7 @@ fn newcomer_beside_a_seat_that_held_its_key(
             &mut relay,
             &mut [&mut a, &mut b, &mut c, &mut d],
             &mut said,
-            left_at + 20,
+            played_to,
         );
     } else {
         play_until(
@@ -2528,7 +2881,7 @@ fn newcomer_beside_a_seat_that_held_its_key(
             &mut relay,
             &mut [&mut a, &mut b, &mut d],
             &mut said,
-            left_at + 20,
+            played_to,
         );
     }
     // The let-go's tick and the ticks after it step on one hash on all three: no parting,

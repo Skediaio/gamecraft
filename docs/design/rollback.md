@@ -426,7 +426,21 @@ or left, deliver, the outbox, the JSON of the state) and `play_cmds.rs` (`sim.in
 and `sim.state` in a session; the step loop is `step_one_tick`, which a resimulation calls with
 the notes off). `crates/gamecraft-net/src/rollback.rs` has the [`Peer`] over one `Link` per
 peer (`link.rs`'s `Duplex` pairs two one-way links, as the loopbacks are, into one) and
-`encode`/`decode`: JSON of the typed records, at most 16 KiB a packet. The host commands are
+`encode`/`decode`: JSON of the typed records, at most 16 KiB a packet. **A message of the
+relay is never sent empty**: one `say` writes each, and one that cannot be written (too large
+for a frame, or not JSON) ends that peer's connection with the reason, counted in the relay's
+`net.state` as `unsaid`. Until 2026-12-29 a last word was written with `unwrap_or_default`:
+a word holds up to 128 ticks of about 450 bytes, some 57 KB against a frame's 16, so it went
+out as an empty frame, every receiver counted a bad frame, and waited for the seat for ever
+(the welcome carried the words of the empty seats the same way). **The records of a last word
+travel in parts**: a `Records {seat, inputs}` message before the `Left` it belongs to, each at
+most `PACKET_RECORDS_BYTES`; the word's own `inputs` are empty, and the receiver puts the
+parts it holds of that seat into the word it receives after them (at most 128 ticks in ticks,
+ascending; more is refused). The welcome carries the words of the empty seats without their
+records too, and their parts go before it on the same connection. The relay keeps a seat's
+records from the head a joiner is served at for at most `RECENT_TICKS_MOST` (128) ticks: a
+replay that takes longer than that leaves a gap above the joiner's head when the seat leaves
+meanwhile, counted as `words_with_a_gap` and said, never silent. The host commands are
 `crates/gamecraft-automation/src/commands.rs` (`net_open`, the `net.peer.*`, `net.send`,
 `net.receive` arms, and `net.state`, `net.profile`, `net.leave` answering for a peer's session
 first). The wasm scenario is `crates/gamecraft-wasmcheck/src/rollback_scene.rs`.
@@ -435,9 +449,10 @@ first). The wasm scenario is `crates/gamecraft-wasmcheck/src/rollback_scene.rs`.
 `MAX_INPUT_DELAY_TICKS` 8, `ROLLBACK_WINDOW_TICKS` 8, `RESIM_BUDGET_TICKS` the window,
 `RING_TICKS` 10 (the window and two), `HASH_KEEP_TICKS` 60, `MAX_INPUT_TICKS_PER_PACKET` 128.
 Of the late join: `MAX_LATE_JOIN_TICKS` 36 000 (ten minutes of records of the confirmed
-ticks), `KEEP_OWN_TICKS` 120 (a peer keeps its own records two seconds whatever its peers
-acknowledged: a late joiner asks for the ticks after its head a round trip or two after it
-replayed) and at most 1200 past that for a peer that acknowledged nothing;
+ticks), `KEEP_UNACKED_TICKS` 1200 and `KEEP_OWN_TICKS`, one bound since 2026-12-29 (a peer
+keeps its own records twenty seconds whatever its peers acknowledged: what is sent still
+begins at the acknowledgement, but the replay of a long log takes time while the others step
+on, and until then a joiner after 1500 ticks found the records above its head gone);
 `CATCH_UP_BEHIND_TICKS` 2 and `CATCH_UP_TICKS_PER_FRAME` 2 (below).
 
 **The frame as it runs** (`rollback::prepare`, then the step, then `rollback::frame`):
@@ -589,7 +604,21 @@ it (`Log` chunks, from a peer the relay asks), replayed from tick 0 to the head'
 replay that ends on another hash is refused whole and nothing of it stands. The relay asks the
 lowest peer that was there from the start and caught up, then a peer that joined late and
 caught up: since 2026-12-27 a peer that joined late holds the log of every tick it replayed
-and of its own since, so a session can be joined as long as anyone in it holds the whole log;
+and of its own since, so a session can be joined as long as anyone in it holds the whole log.
+**The head the joiner replays to moves on while the log is served**: the serving peer names
+the confirmed tick of *now* in every chunk it sends, never lower than the chunk before named
+(the serving of 3600 ticks takes some six hundred frames while the others play on), and the
+joiner takes the head from the last chunk, so no message changes. Until 2026-12-29 the head
+was fixed when the relay asked, and every join after 1500 ticks landed hundreds of ticks
+behind the others, past what they still kept, and stood still in a circle (the survivor's
+packets vouched for nothing above the joiner's head, so the joiner's barrier held it for
+good). A joiner whose records are not kept any more is told why, in a sentence, and fails
+(`net.state` of the survivor counts `unserved_records` and names `forgotten_through`);
+**the peer that serves the log may leave meanwhile**: the relay remembers which peer it asked
+(`served_by`), asks another only when that one leaves before the joiner's last chunk went by,
+and the joiner knows the new serving by its first chunk coming from tick 1: it drops what it
+held and takes the serving anew. Nobody left to ask: the joiner is refused with the hello's
+sentence, never left in silence.
 a peer still catching up is never asked, and without any a late join is refused ("no peer that
 holds the session's log is left"). The newcomer is told the seats nobody holds after its
 welcome, as the start tells them to the peers present then: a seat that was open from the

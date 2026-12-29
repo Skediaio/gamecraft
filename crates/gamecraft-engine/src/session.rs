@@ -2230,6 +2230,21 @@ impl Session {
             .map_or_else(Vec::new, |rollback| rollback.log_chunk(from_tick, most))
     }
 
+    /// The newest confirmed tick with the state hash of it: what a late joiner replays to,
+    /// and the head a peer serving the log names in each chunk it sends (it moves on while
+    /// the joiner replays: the others step on meanwhile).
+    pub fn rollback_confirmed(&self) -> Option<crate::rollback::ConfirmedHash> {
+        self.rollback.as_ref().and_then(Rollback::confirmed)
+    }
+
+    /// The seat that holds this peer past its word, once there is one
+    /// ([`Rollback::held_by_a_seat_past_its_word`]).
+    pub fn rollback_held_by_a_seat_past_its_word(&self) -> Option<usize> {
+        self.rollback
+            .as_ref()
+            .and_then(Rollback::held_by_a_seat_past_its_word)
+    }
+
     /// What this peer knows and counted, as `sim.state` shows it under `rollback`.
     pub fn rollback_json(&self) -> Option<Value> {
         self.rollback.as_ref().map(Rollback::json)

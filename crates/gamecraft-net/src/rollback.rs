@@ -416,8 +416,15 @@ mod session {
         log: Vec<TickInputs>,
         log_next: u64,
         serving: Option<Serving>,
+        /// The tick of the host a seat began holding this peer past its word in
+        /// ([`Rollback::held_by_a_seat_past_its_word`]), for the sentence that ends it.
+        held_since: Option<u64>,
         start_tick: u64,
         bad_frames: u64,
+        /// The parts of the seats' last words the relay sent before the words they belong to
+        /// ([`Message::Records`]): put into the word of that seat when it comes, in tick order,
+        /// at most what a packet carries in ticks; a word that would carry more is refused.
+        record_parts: std::collections::BTreeMap<u8, Vec<TickInputs>>,
         /// The parting and the record beyond the window the host was told of
         /// ([`PeerEvent::Desync`], [`PeerEvent::BeyondWindow`]): each is told once. The engine
         /// keeps the first of each for the whole session.
@@ -541,8 +548,10 @@ mod session {
                 log: Vec::new(),
                 log_next: 1,
                 serving: None,
+                held_since: None,
                 start_tick: 0,
                 bad_frames: 0,
+                record_parts: std::collections::BTreeMap::new(),
                 told_desync: None,
                 told_beyond: None,
             })
@@ -610,6 +619,24 @@ mod session {
         }
 
         /// Why the session is over, once it is (the relay's refusal, or the connection's end).
+        /// The word of `seat` with the parts of its records that came before it
+        /// ([`Message::Records`]), in tick order; the parts are dropped with them.
+        fn word_with_parts(
+            &mut self,
+            seat: u8,
+            mut last: Option<PeerPacket>,
+        ) -> Option<PeerPacket> {
+            let parts = self.record_parts.remove(&seat).unwrap_or_default();
+            if let Some(word) = last.as_mut() {
+                let mut inputs = std::mem::take(&mut word.inputs);
+                inputs.extend(parts);
+                inputs.sort_by_key(|kept| kept.tick);
+                inputs.dedup_by_key(|kept| kept.tick);
+                word.inputs = inputs;
+            }
+            last
+        }
+
         pub fn ended(&self) -> Option<&str> {
             self.phase.reason()
         }
@@ -677,6 +704,28 @@ mod session {
                 }
                 _ => {}
             }
+            // A running peer that a seat holds past its word hears why it gets nowhere: the
+            // seat says its input is final only through what this peer replayed anyway while
+            // it stands further, so this peer's barrier holds it for good (a join far behind
+            // on a long session whose records the others forgot). Counted from the first
+            // frame it is seen; ended with a sentence, never a standstill (2026-12-29).
+            if self.phase == Phase::Running
+                && let Some(seat) = session.rollback_held_by_a_seat_past_its_word()
+            {
+                let since = *self.held_since.get_or_insert(now);
+                if now.saturating_sub(since) >= LOG_WAIT_TICKS {
+                    let why = format!(
+                        "seat {seat} went on without sending the records of the ticks above tick \
+                         {}, so this peer cannot step one tick further: the session is too long \
+                         to join here (the others keep their records for {} ticks)",
+                        session.rollback_confirmed().map_or(0, |kept| kept.tick),
+                        gamecraft_engine::rollback::KEEP_OWN_TICKS
+                    );
+                    self.fail(why, &mut events);
+                }
+            } else {
+                self.held_since = None;
+            }
             events
         }
 
@@ -687,19 +736,39 @@ mod session {
             if self.phase != Phase::Running {
                 return Ok(());
             }
+            // Every packet goes out, and the log chunk is served, whatever one of them does:
+            // the first error is given back at the end (until 2026-12-29 a frame that could
+            // not be written came out of the loop with `?`, and the other seats' packets and
+            // the chunk of a late join stayed unsent that frame).
+            let mut first: Option<NetError> = None;
             for (seat, packet) in session.rollback_take_outbox() {
-                let seat = u8::try_from(seat).map_err(|_| {
-                    NetError::Session(
-                        "a seat over 255 came out of the engine's session".to_string(),
-                    )
-                })?;
-                let frame = Message::To { seat, packet }.encode()?;
-                self.link.send(now, frame)?;
+                let sent = u8::try_from(seat)
+                    .map_err(|_| {
+                        NetError::Session(
+                            "a seat over 255 came out of the engine's session".to_string(),
+                        )
+                    })
+                    .and_then(|seat| {
+                        Message::To { seat, packet }
+                            .encode()
+                            .and_then(|frame| self.link.send(now, frame))
+                    });
+                if let Err(error) = sent
+                    && first.is_none()
+                {
+                    first = Some(error);
+                }
             }
-            if let Some(serving) = self.serving.take() {
-                self.serve(serving, now, session)?;
+            if let Some(serving) = self.serving.take()
+                && let Err(error) = self.serve(serving, now, session)
+                && first.is_none()
+            {
+                first = Some(error);
             }
-            Ok(())
+            match first {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
         }
 
         /// What the connection knows, as `net.state` lays it over the engine's `rollback`
@@ -907,7 +976,10 @@ mod session {
                             .rollback_peer_joined(seat, empty.entities.clone())
                             .and_then(|_| session.rollback_peer_epoch(seat, empty.epoch))
                             .and_then(|_| {
-                                session.rollback_peer_left_with(seat, empty.last.clone())
+                                session.rollback_peer_left_with(
+                                    seat,
+                                    self.word_with_parts(empty.seat, empty.last.clone()),
+                                )
                             });
                         if let Err(why) = taken {
                             self.fail(
@@ -947,7 +1019,7 @@ mod session {
                     events.push(PeerEvent::Started { tick });
                 }
                 Message::Log {
-                    seat: from,
+                    seat: _,
                     from_tick,
                     inputs,
                     head,
@@ -956,21 +1028,33 @@ mod session {
                 } if self.phase == Phase::CatchingUp => {
                     if let Some(why) = refused {
                         self.fail(
-                            format!("peer {from} cannot give the records of the session: {why}"),
+                            format!("the records of the session cannot be given: {why}"),
                             events,
                         );
                         return;
                     }
                     if from_tick != self.log_next {
-                        self.fail(
-                            format!(
-                                "the records of the session came out of order: a chunk from tick \
-                                 {from_tick} where {} was expected",
-                                self.log_next
-                            ),
-                            events,
-                        );
-                        return;
+                        // A chunk from the first tick while others were held: the serving
+                        // began anew, the peer that served it having left and the relay
+                        // having asked another. A chunk says only whom it is for, not who
+                        // sends it, so the serving's beginning is the sign; the order is
+                        // safe, for the old server's chunks reached the joiner before its
+                        // end was seen. What was held is dropped. Until 2026-12-29 the
+                        // joiner stood in `CatchingUp` for ever.
+                        if from_tick <= 1 && self.log_next > 1 {
+                            self.log.clear();
+                            self.log_next = 1;
+                        } else {
+                            self.fail(
+                                format!(
+                                    "the records of the session came out of order: a chunk from \
+                                     tick {from_tick} where {} was expected",
+                                    self.log_next
+                                ),
+                                events,
+                            );
+                            return;
+                        }
                     }
                     if let Some(newest) = inputs.last().map(|changes| changes.tick) {
                         self.log_next = newest.saturating_add(1);
@@ -1050,15 +1134,49 @@ mod session {
                         ),
                     }
                 }
+                Message::Records { seat, inputs } => {
+                    // Part of the seat's last word, before the word itself: kept for it.
+                    // (A word of 128 ticks is more than a frame carries; until 2026-12-29
+                    // the relay sent the word as an empty frame instead.)
+                    let held = self.record_parts.entry(seat).or_default();
+                    for changes in inputs {
+                        held.push(changes);
+                    }
+                    held.sort_by_key(|kept| kept.tick);
+                    held.dedup_by_key(|kept| kept.tick);
+                    if held.len()
+                        > usize::try_from(gamecraft_engine::rollback::MAX_INPUT_TICKS_PER_PACKET)
+                            .unwrap_or(usize::MAX)
+                    {
+                        self.fail(
+                            format!(
+                                "the relay sent more parts of seat {seat}'s last word than a \
+                                 packet carries in ticks"
+                            ),
+                            events,
+                        );
+                    }
+                }
                 Message::Left { seat, last }
                     if matches!(
                         self.phase,
                         Phase::Running | Phase::Waiting | Phase::CatchingUp
                     ) =>
                 {
-                    // With the seat's last word, as the relay made it: the survivors step
-                    // the seat's last ticks on the same records, whoever lost a frame.
-                    let _ = session.rollback_peer_left_with(usize::from(seat), last);
+                    // With the seat's last word, as the relay made it, its records put back
+                    // from the parts that came before it: the survivors step the seat's last
+                    // ticks on the same records, whoever lost a frame.
+                    let last = self.word_with_parts(seat, last);
+                    if let Err(why) = session.rollback_peer_left_with(usize::from(seat), last) {
+                        self.fail(
+                            format!(
+                                "the relay says seat {seat} left, and the session refuses its \
+                                     leaving: {why}"
+                            ),
+                            events,
+                        );
+                        return;
+                    }
                     // `present` stays what the welcome said: the leaving is this event and
                     // the session's `rollback_peer_left`, not a rewriting of the card.
                     events.push(PeerEvent::Left { seat });
@@ -1129,19 +1247,32 @@ mod session {
         }
 
         /// Sends one chunk of the records a late joiner replays, of at most
-        /// [`LOG_CHUNK_BYTES`]; the rest goes with the next frames.
+        /// [`LOG_CHUNK_BYTES`]; the rest goes with the next frames. The head is the confirmed
+        /// tick of now, never lower than the one the chunk before named: serving a long log
+        /// takes time (eight kilobytes a frame, about six ticks with three players moving)
+        /// while the others step on, and a head fixed when the serving began left the joiner
+        /// hundreds of ticks behind, past what the others still kept (2026-12-29: every join
+        /// after 1500 ticks stood still in a circle). The joiner takes the head from the last
+        /// chunk, so no message changes; a chunk of no entries is the last one, as before.
         fn serve(
             &mut self,
             serving: Serving,
             now: u64,
             session: &mut Session,
         ) -> Result<(), NetError> {
-            // The records up to the head the joiner was promised: the log may hold ticks
+            let serving = match session.rollback_confirmed() {
+                Some(confirmed) if confirmed.tick >= serving.head.tick => Serving {
+                    head: confirmed,
+                    ..serving
+                },
+                _ => serving,
+            };
+            // The records up to the head the joiner is promised now: the log may hold ticks
             // beyond it that are not confirmed yet, and the joiner replays the confirmed.
             let entries = session.rollback_log_chunk(serving.from_tick, LOG_CHUNK_ENTRIES);
             let mut inputs: Vec<TickInputs> = Vec::new();
             let mut bytes = 0_usize;
-            for entry in entries {
+            for entry in &entries {
                 if entry.tick > serving.head.tick {
                     break;
                 }
@@ -1150,7 +1281,7 @@ mod session {
                     break;
                 }
                 bytes = bytes.saturating_add(size);
-                inputs.push(entry);
+                inputs.push(entry.clone());
             }
             let newest = inputs.last().map(|changes| changes.tick);
             let last = newest.is_none_or(|newest| newest >= serving.head.tick);
@@ -1162,7 +1293,10 @@ mod session {
                 last,
                 refused: None,
             };
-            self.link.send(now, message.encode()?)?;
+            let sent = message
+                .encode()
+                .and_then(|frame| self.link.send(now, frame));
+            sent?;
             if !last {
                 self.serving = Some(Serving {
                     from_tick: newest.map_or(serving.from_tick, |newest| newest.saturating_add(1)),
