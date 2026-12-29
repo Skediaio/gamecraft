@@ -1555,6 +1555,22 @@ impl Rollback {
         last.tick = last
             .tick
             .max(let_go.saturating_sub(1 + u64::from(self.settings.input_delay_ticks)));
+        // The let-go is the word's own, and stands whatever the link holds at or above it.
+        // A holder that waits a frame samples the tick after its final one again, and its
+        // last packet carries that record above what it vouches for (tick 61, final 63, a
+        // record of 64): the relay keeps that packet as the seat's newest, so the word has
+        // its `frame`. Until 2026-12-29 `take_packet` read the let-go on a survivor that
+        // held that record as the sample it had already (`packet.frame > sampled_at` was
+        // false) and dropped it, and on one that had not taken the packet as news: the two
+        // stepped 64 on other records and never agreed again (the relay's whole test file
+        // under load, 1 of 60). What the link kept from the let-go tick on goes before the
+        // word is taken; a tick stepped on it is late as any record is, and steps again.
+        let link = self
+            .links
+            .get_mut(seat)
+            .ok_or_else(|| format!("seat {seat} is no seat of this session"))?;
+        drop(link.changes.split_off(&let_go));
+        drop(link.sampled_at.split_off(&let_go));
         // A word the packet's rules refuse (a record of a character nobody plays, a tick
         // beyond the window, a hostile relay's) is refused by every receiver the same way:
         // the seat is gone all the same, and lets go without it, as a seat that left without
@@ -8845,6 +8861,407 @@ mod tests {
                 "tick {tick}: a and d step the tick on other records"
             );
         }
+    }
+
+    /// Cara's record of `tick` as her peer says it: she changes her input every tick.
+    fn cara_record(cara: EntityId, tick: u64) -> EntityInput {
+        EntityInput {
+            entity: cara,
+            input: Input {
+                forward: 0.5 + (tick % 7) as f64 / 10.0,
+                right: (tick % 5) as f64 / 10.0,
+                yaw_deg: 180.0,
+                ..Input::default()
+            },
+            look_follows: false,
+        }
+    }
+
+    /// A holder that waits a frame samples the tick its host aims at again, and its last
+    /// packet carries that record above what it vouches for (tick 61, final 63, a record of
+    /// 64, which it may sample again). The relay keeps that packet as the seat's newest, so
+    /// its word has the packet's `frame`. Until 2026-12-29 a survivor that held the record
+    /// read the word's let-go of 64 in `take_packet` as the sample it had already (`packet
+    /// .frame > sampled_at` was false) and dropped it, and a survivor that had not taken the
+    /// packet took it: the two stepped 64 on other records and never agreed again (the
+    /// relay's whole test file under load, 1 of 60). Now what the link holds at or above the
+    /// let-go goes before the word is taken, in every order the packet and the word come
+    /// in; a tick stepped on the real record, or on the repeat of the one before, steps
+    /// again; and a newcomer beside the empty seat stands with the survivors.
+    #[test]
+    fn the_let_go_of_a_word_stands_where_the_survivor_took_the_packet_and_stepped_the_tick() {
+        let_go_case(true, true);
+    }
+
+    #[test]
+    fn the_let_go_of_a_word_stands_where_the_survivor_took_the_packet_and_did_not_step_the_tick() {
+        let_go_case(true, false);
+    }
+
+    #[test]
+    fn the_let_go_of_a_word_stands_where_no_survivor_took_the_packet_and_stepped_the_tick() {
+        let_go_case(false, true);
+    }
+
+    #[test]
+    fn the_let_go_of_a_word_stands_where_no_survivor_took_the_packet_and_did_not_step_the_tick() {
+        let_go_case(false, false);
+    }
+
+    /// The tests *the let-go of a word stands ...*, each in one of the four orders: whether
+    /// `b` took the leaver's last packet (the record of 64) before the word came, and whether
+    /// the survivors stepped 64 before it did. `a` never takes that packet. `d` is the
+    /// newcomer, welcomed beside the empty seat.
+    fn let_go_case(packet_taken: bool, stepped_64: bool) {
+        let case = format!(
+            "the packet {} and 64 {}",
+            if packet_taken {
+                "taken by b"
+            } else {
+                "taken by nobody"
+            },
+            if stepped_64 { "stepped" } else { "not stepped" }
+        );
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        let mut b = Session::new(world.clone());
+        b.run("sim.start", &Value::Null).unwrap();
+        b.join_rollback(settings, 1, Some(vec![walker])).unwrap();
+        b.rollback_peer_joined(0, Some(vec![scout])).unwrap();
+        b.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        // `c`'s packet as a stepping sender makes it at `tick`: it sampled the tick three
+        // ahead (the delay), vouches through it and carries its record.
+        let c_packet = |tick: u64| {
+            word(
+                tick,
+                tick + 3,
+                tick,
+                1,
+                vec![TickInputs {
+                    tick: tick + 3,
+                    records: vec![cara_record(cara, tick + 3)],
+                }],
+                None,
+                3,
+            )
+        };
+        // What `a` and `b` say of themselves: where they stand, nothing of any record.
+        let idle = |tick: u64| word(tick, tick + 3, tick, 1, vec![], None, 3);
+        for tick in 0..=60_u64 {
+            a.rollback_deliver(2, c_packet(tick));
+            b.rollback_deliver(2, c_packet(tick));
+            b.rollback_deliver(0, idle(tick));
+            a.rollback_deliver(1, idle(tick));
+            step_one(&mut a);
+            step_one(&mut b);
+        }
+        assert_eq!(a.rollback().unwrap().tick(), 61, "{case}");
+        assert_eq!(b.rollback().unwrap().tick(), 61, "{case}");
+        // `c` waits the frame at 61: its packet vouches through 63 and carries the record
+        // of 64 it sampled, which it may sample again. The relay keeps it as the seat's
+        // newest; its word is that packet's head with the seat's records.
+        let last = word(
+            61,
+            63,
+            61,
+            1,
+            vec![TickInputs {
+                tick: 64,
+                records: vec![cara_record(cara, 64)],
+            }],
+            None,
+            3,
+        );
+        if packet_taken {
+            b.rollback_deliver(2, last.clone());
+            if !stepped_64 {
+                // Read by the frame that waits, as a host at the window does: 64 is not stepped.
+                read_one(&mut b);
+            }
+        }
+        if stepped_64 {
+            for tick in 61..=63_u64 {
+                b.rollback_deliver(0, idle(tick));
+                a.rollback_deliver(1, idle(tick));
+                step_one(&mut a);
+                step_one(&mut b);
+            }
+            assert_eq!(a.rollback().unwrap().tick(), 64, "{case}");
+            assert_eq!(b.rollback().unwrap().tick(), 64, "{case}");
+        }
+        let mut last_word = last;
+        last_word.inputs = (47..=64)
+            .map(|tick| TickInputs {
+                tick,
+                records: vec![cara_record(cara, tick)],
+            })
+            .collect();
+        let head = a
+            .rollback()
+            .unwrap()
+            .confirmed()
+            .expect("a confirmed a tick");
+        let log: Vec<TickInputs> = a
+            .rollback()
+            .unwrap()
+            .log_chunk(1, usize::MAX)
+            .into_iter()
+            .take_while(|kept| kept.tick <= head.tick)
+            .collect();
+        a.rollback_peer_left_with(2, Some(last_word.clone()))
+            .unwrap();
+        b.rollback_peer_left_with(2, Some(last_word.clone()))
+            .unwrap();
+        // The newcomer `d`: welcomed beside the empty seat, it takes the word and replays
+        // `a`'s log to `a`'s head.
+        let mut d = Session::new(world.clone());
+        d.run("sim.start", &Value::Null).unwrap();
+        d.open_rollback(settings, Some(vec![scout])).unwrap();
+        d.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        d.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        d.rollback_peer_epoch(2, 1).unwrap();
+        d.rollback_peer_left_with(2, Some(last_word.clone()))
+            .unwrap();
+        let head = ConfirmedHash {
+            tick: head.tick,
+            hash: a.rollback().unwrap().hash_of_tick(head.tick).unwrap_or(0),
+        };
+        d.rollback_catch_up(log, head)
+            .expect("the replay of the head");
+        // One record of 64 on the three: the released one.
+        for (who, session) in [("a", &a), ("b", &b), ("d", &d)] {
+            let held = session.rollback().unwrap().links[2]
+                .changes
+                .get(&64)
+                .cloned();
+            assert_eq!(
+                held,
+                Some(vec![cara_record(cara, 64).released()]),
+                "{case}: {who} holds another record of 64"
+            );
+        }
+        // On to 69, each on the other's word that it goes on; the newcomer on `b`'s.
+        for _ in 0..20 {
+            if a.rollback().unwrap().tick() < 69 {
+                let tick = a.rollback().unwrap().tick();
+                a.rollback_deliver(1, idle(tick));
+                step_one(&mut a);
+            }
+            if b.rollback().unwrap().tick() < 69 {
+                let tick = b.rollback().unwrap().tick();
+                b.rollback_deliver(0, idle(tick));
+                step_one(&mut b);
+            }
+            if d.rollback().unwrap().tick() < 69 {
+                let tick = d.rollback().unwrap().tick();
+                d.rollback_deliver(1, idle(tick));
+                step_one(&mut d);
+            }
+        }
+        for tick in 61..=69_u64 {
+            let hash = a.rollback().unwrap().hash_of_tick(tick);
+            assert!(hash.is_some(), "{case}: a's hash of {tick} is gone");
+            assert_eq!(
+                hash,
+                b.rollback().unwrap().hash_of_tick(tick),
+                "{case}: tick {tick}, a and b parted"
+            );
+            assert_eq!(
+                hash,
+                d.rollback().unwrap().hash_of_tick(tick),
+                "{case}: tick {tick}, a and the newcomer parted"
+            );
+        }
+    }
+
+    /// A packet is cut by bytes for the receiver that acknowledged least, and vouches for
+    /// less than the seat said to another in the same frame (final 60 to `a`, which holds
+    /// nothing of 61 on; final 63 to `b`, which holds 61..=63). Until 2026-12-29 the relay's
+    /// word took the final tick of one packet of the newest frame, and a word that said 60
+    /// let `a` go at 61 while `b` dropped the let-go (the drop of the record of 64: the
+    /// word's frame was the packet's) and went on on the real records: the two parted. Now
+    /// a word lets go on every survivor on one tick, whatever final tick it says. Below
+    /// what `b` holds, `b` steps 61.. again on the released record, and the word's lie is
+    /// counted as a broken one; the highest final tick (what the relay says now) lets both
+    /// go at 64, on the real records through 63.
+    #[test]
+    fn a_word_lets_go_on_every_survivor_on_one_tick_whatever_final_tick_it_says() {
+        let cara = characters(&three_characters())[2];
+        // The word as the relay made it: the cut packet's final tick.
+        let (mut a, mut b, _) = cut_packet_case(60);
+        for who in ["a", "b"] {
+            let session = if who == "a" { &a } else { &b };
+            let held = session.rollback().unwrap().links[2]
+                .changes
+                .get(&61)
+                .cloned();
+            assert_eq!(
+                held,
+                Some(vec![cara_record(cara, 61).released()]),
+                "a word of final 60: {who} holds another record of 61"
+            );
+        }
+        assert_eq!(
+            b.rollback().unwrap().stats.broken_word,
+            1,
+            "a word of final 60 below what b holds is a broken word, said"
+        );
+        assert_eq!(a.rollback().unwrap().stats.broken_word, 0);
+        one_hash_on(&mut a, &mut b, "a word of final 60");
+        // The word as the relay makes it now: the highest final tick the seat said.
+        let (mut a, mut b, _) = cut_packet_case(63);
+        for who in ["a", "b"] {
+            let session = if who == "a" { &a } else { &b };
+            let held = session.rollback().unwrap().links[2]
+                .changes
+                .get(&64)
+                .cloned();
+            assert_eq!(
+                held,
+                Some(vec![cara_record(cara, 64).released()]),
+                "a word of final 63: {who} holds another record of 64"
+            );
+        }
+        assert_eq!(a.rollback().unwrap().stats.broken_word, 0);
+        assert_eq!(b.rollback().unwrap().stats.broken_word, 0);
+        one_hash_on(&mut a, &mut b, "a word of final 63");
+    }
+
+    /// The two survivors of [`a_word_lets_go_on_every_survivor_on_one_tick_whatever_final_tick_it_says`]
+    /// after the word: `c`'s packets of tick 0..=57 as a stepping sender makes them, to both;
+    /// those of 58 and 59 to neither; and its packet of tick 60 to `b` whole (final 63, the
+    /// records of 61..=63) and to `a` cut (final 60, nothing new): two packets of one frame.
+    /// Both stand on 60.
+    /// `c` leaves, and the relay's word says `word_final`, with the seat's records through 63.
+    fn cut_packet_case(word_final: u64) -> (Session, Session, EntityId) {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        let mut b = Session::new(world.clone());
+        b.run("sim.start", &Value::Null).unwrap();
+        b.join_rollback(settings, 1, Some(vec![walker])).unwrap();
+        b.rollback_peer_joined(0, Some(vec![scout])).unwrap();
+        b.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        let c_packet = |tick: u64, final_tick: u64| {
+            word(
+                tick,
+                final_tick,
+                tick,
+                1,
+                vec![TickInputs {
+                    tick: tick + 3,
+                    records: vec![cara_record(cara, tick + 3)],
+                }],
+                None,
+                3,
+            )
+        };
+        let idle = |tick: u64| word(tick, tick + 3, tick, 1, vec![], None, 3);
+        for tick in 0..=57_u64 {
+            a.rollback_deliver(2, c_packet(tick, tick + 3));
+            b.rollback_deliver(2, c_packet(tick, tick + 3));
+            b.rollback_deliver(0, idle(tick));
+            a.rollback_deliver(1, idle(tick));
+            step_one(&mut a);
+            step_one(&mut b);
+        }
+        for tick in 58..=59_u64 {
+            // `c`'s packets of 58 and 59 reach neither.
+            b.rollback_deliver(0, idle(tick));
+            a.rollback_deliver(1, idle(tick));
+            step_one(&mut a);
+            step_one(&mut b);
+        }
+        // Of one frame, the packet to `b` whole (final 63, the records of 61..=63) and the
+        // packet to `a` cut (final 60, nothing new); read by the frame that waits.
+        let whole = word(
+            60,
+            63,
+            60,
+            1,
+            (61..=63)
+                .map(|tick| TickInputs {
+                    tick,
+                    records: vec![cara_record(cara, tick)],
+                })
+                .collect(),
+            None,
+            3,
+        );
+        let cut = word(60, 60, 60, 1, Vec::new(), None, 3);
+        a.rollback_deliver(2, cut);
+        b.rollback_deliver(2, whole);
+        read_one(&mut a);
+        read_one(&mut b);
+        assert_eq!(a.rollback().unwrap().tick(), 60);
+        assert_eq!(b.rollback().unwrap().tick(), 60);
+        assert_eq!(a.rollback().unwrap().final_tick(2), 60);
+        assert_eq!(b.rollback().unwrap().final_tick(2), 63);
+        let last_word = word(
+            60,
+            word_final,
+            60,
+            1,
+            (47..=63)
+                .map(|tick| TickInputs {
+                    tick,
+                    records: vec![cara_record(cara, tick)],
+                })
+                .collect(),
+            None,
+            3,
+        );
+        a.rollback_peer_left_with(2, Some(last_word.clone()))
+            .unwrap();
+        b.rollback_peer_left_with(2, Some(last_word)).unwrap();
+        (a, b, cara)
+    }
+
+    /// Steps `a` and `b` on to 69, each on the other's word that it goes on, and compares
+    /// the hash of every tick from 61 on.
+    fn one_hash_on(a: &mut Session, b: &mut Session, case: &str) {
+        let idle = |tick: u64| word(tick, tick + 3, tick, 1, vec![], None, 3);
+        for _ in 0..20 {
+            if a.rollback().unwrap().tick() < 69 {
+                let tick = a.rollback().unwrap().tick();
+                a.rollback_deliver(1, idle(tick));
+                step_one(a);
+            }
+            if b.rollback().unwrap().tick() < 69 {
+                let tick = b.rollback().unwrap().tick();
+                b.rollback_deliver(0, idle(tick));
+                step_one(b);
+            }
+        }
+        for tick in 61..=69_u64 {
+            let hash = a.rollback().unwrap().hash_of_tick(tick);
+            assert!(hash.is_some(), "{case}: a's hash of {tick} is gone");
+            assert_eq!(
+                hash,
+                b.rollback().unwrap().hash_of_tick(tick),
+                "{case}: tick {tick}, a and b parted"
+            );
+        }
+    }
+
+    /// One frame of `session` that steps nothing and reads the inbox (`sim.step {ticks: 0}`),
+    /// as a host that waits does.
+    fn read_one(session: &mut Session) {
+        session.run("sim.step", &json!({"ticks": 0})).unwrap();
+        let _ = session.rollback_take_outbox();
     }
 
     /// The catch-up cap: never more than the barrier leaves room for (review 18).

@@ -368,12 +368,30 @@ struct Held {
     /// joiner whose replay takes longer than that than has a gap above its head when a seat
     /// leaves meanwhile, counted in [`RelayStats::words_with_a_gap`].
     recent: BTreeMap<u64, Vec<EntityInput>>,
+    /// The highest final tick the seat's holder vouched for in any packet the relay took
+    /// (`PeerPacket::final_tick`, of the holder of now: `epoch` is `takings`). A packet is
+    /// cut by bytes, and a newer cut packet to a receiver vouches for less than an older one
+    /// did, which `last_said` keeps no more: the word says this number. 0 until a packet said
+    /// one; cleared when the seat is given again.
+    final_tick: u64,
     /// The newest record the holder said of each of its characters, with the tick it was
     /// for, kept for as long as the seat is held: a player that holds one key for longer
     /// than the window has no record in `recent` when it leaves, and a newcomer that takes
     /// the word at the welcome, before its replay, lets the character go on this one
     /// ([`Relay::last_word`]).
     newest: Vec<(u64, EntityInput)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Held {
+    /// Notes what a packet of the seat says its holder's input is final through: the
+    /// highest any packet of the holder of now said, never less. A packet of a former
+    /// holder, under way still, is not the word of this one.
+    fn vouched_by(&mut self, packet: &PeerPacket) {
+        if packet.epoch == self.takings {
+            self.final_tick = self.final_tick.max(packet.final_tick);
+        }
+    }
 }
 
 /// The most ticks of a seat's records the relay keeps for its last word. A joiner whose head
@@ -966,6 +984,7 @@ impl Relay {
                 held.entities = entities.clone();
                 held.recent.clear();
                 held.newest.clear();
+                held.final_tick = 0;
                 held.takings
             }
             None => {
@@ -979,6 +998,7 @@ impl Relay {
                         last: None,
                         entities: entities.clone(),
                         recent: BTreeMap::new(),
+                        final_tick: 0,
                         newest: Vec::new(),
                     },
                 );
@@ -1259,6 +1279,12 @@ impl Relay {
                         }
                     }
                 }
+                // The highest final tick the seat said, kept as a number of its own: the
+                // newest packet to a receiver may be a cut one that vouches for less than
+                // the one it replaced.
+                if let Some(held) = self.held.get_mut(&seat) {
+                    held.vouched_by(&packet);
+                }
                 // The records of the seat from the lowest head a joiner still needs, for
                 // its last word, and the newest record of each of its characters for good.
                 let from = self.recent_from(packet.final_tick);
@@ -1438,7 +1464,11 @@ impl Relay {
     /// (what it said last), with the records of them all in the place of its own: the
     /// records a seat sends are the same to every receiver, only the acknowledged part
     /// differs, and where two say another record for one tick the later sampled one counts
-    /// (`frame`), as a peer's `take_packet` does. `None` when the seat said nothing yet.
+    /// (`frame`), as a peer's `take_packet` does. The final tick is the highest the seat's
+    /// packets said, never the newest packet's: a packet is cut by bytes for the receiver
+    /// that acknowledged least, and vouches for less than the seat said to another in the
+    /// same frame or in an older packet to the same one, which `last_said` keeps no more
+    /// ([`Held::final_tick`]). `None` when the seat said nothing yet.
     fn last_word(&self, seat: u8) -> Option<PeerPacket> {
         let said = self.last_said.get(&seat)?;
         let mut newest: Option<&PeerPacket> = None;
@@ -1457,6 +1487,14 @@ impl Relay {
             }
         }
         let mut last = newest?.clone();
+        // Until 2026-12-29 the word said the final tick of the packet of the newest frame,
+        // and of two of one frame the last the map gave: a word that said 60 let a survivor
+        // that held the records of 61..=63 go at 61 while another, which lacked them, went
+        // on on its prediction, and the two parted. The receiver lets go at the word's final
+        // tick, and the records of every packet are in the word through the highest. The
+        // number the relay kept is the highest of the holder of now; the packets kept say no
+        // more (a former holder's packet under way is not this one's word).
+        last.final_tick = self.held.get(&seat).map_or(0, |held| held.final_tick);
         // The records of the seat's last ticks that the packets under way do not carry (every
         // receiver acknowledged them) go with the word at their own ticks: a newcomer beside
         // the empty seat lets the character go on the newest, as a survivor does on what its
@@ -1878,6 +1916,176 @@ mod tests {
         assert!(Relay::word_in_parts(None).0.is_none());
     }
 
+    /// The word's final tick is the highest the seat's packets said. A packet is cut by
+    /// bytes for the receiver that acknowledged least, and vouches for less than the seat
+    /// said to another in the same frame, or than an older packet said to the same one,
+    /// which `last_said` keeps no more. Until 2026-12-29 the word took the final tick of the
+    /// packet of the newest frame, and of two of one frame the last the map gave (the one to
+    /// the highest seat): a word that said 60 let a survivor that held 61..=63 go at 61 while
+    /// another went on on the real records (the engine's *a word lets go on every survivor on
+    /// one tick*). The relay keeps the highest as a number of the seat's own, and the word
+    /// says it; the records come from the packets and from what the relay kept, so the word
+    /// carries those of 61..=63, and the highest final tick says they are final.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_word_says_the_highest_final_tick_the_seat_s_packets_said() {
+        let world = World::new("relay-unit", 7);
+        let cara = gamecraft_world::EntityId(9);
+        let record = |tick| gamecraft_engine::rollback::EntityInput {
+            entity: cara,
+            input: gamecraft_sim::Input {
+                forward: 0.5 + (tick % 7) as f64 / 10.0,
+                ..Default::default()
+            },
+            look_follows: false,
+        };
+        let packet = |frame: u64, final_tick: u64, inputs: Vec<TickInputs>| PeerPacket {
+            tick: 60,
+            epoch: 1,
+            final_tick,
+            frame,
+            clock: 60,
+            seen: None,
+            held: false,
+            paced: false,
+            waited: 0,
+            ack: 60,
+            confirmed: None,
+            holders: 3,
+            inputs,
+        };
+        let through = |from: u64, to: u64| {
+            (from..=to)
+                .map(|tick| TickInputs {
+                    tick,
+                    records: vec![record(tick)],
+                })
+                .collect()
+        };
+        // What the relay kept of seat 2: its highest final tick, and the records of its last
+        // ticks that the packets under way do not carry.
+        let kept =
+            |final_tick: u64,
+             recent: BTreeMap<u64, Vec<gamecraft_engine::rollback::EntityInput>>| {
+                Held {
+                    token: 1,
+                    takings: 1,
+                    said: 1,
+                    last: None,
+                    entities: None,
+                    recent,
+                    final_tick,
+                    newest: Vec::new(),
+                }
+            };
+        let recent = |from: u64, to: u64| {
+            (from..=to)
+                .map(|tick| (tick, vec![record(tick)]))
+                .collect::<BTreeMap<_, _>>()
+        };
+        // One frame: the whole packet to seat 1, the cut one to seat 2.
+        let mut relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        relay.last_said.insert(
+            2,
+            BTreeMap::from([
+                (1, packet(60, 63, through(61, 63))),
+                (2, packet(60, 60, Vec::new())),
+            ]),
+        );
+        relay.held.insert(2, kept(63, recent(47, 63)));
+        let word = relay.last_word(2).expect("the seat said something");
+        assert_eq!(word.final_tick, 63, "the highest final tick of the frame");
+        assert_eq!(word.inputs.last().map(|kept| kept.tick), Some(63));
+        // The other way round: the whole packet to the highest seat.
+        let mut relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        relay.last_said.insert(
+            2,
+            BTreeMap::from([
+                (1, packet(60, 60, Vec::new())),
+                (2, packet(60, 63, through(61, 63))),
+            ]),
+        );
+        relay.held.insert(2, kept(63, recent(47, 63)));
+        let word = relay.last_word(2).expect("the seat said something");
+        assert_eq!(word.final_tick, 63);
+        // A packet of an older frame said the highest: the head is the newest packet's,
+        // the final tick and the records are the seat's.
+        let mut relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        relay.last_said.insert(
+            2,
+            BTreeMap::from([
+                (1, packet(59, 63, through(61, 63))),
+                (2, packet(60, 62, through(61, 62))),
+            ]),
+        );
+        relay.held.insert(2, kept(63, recent(47, 63)));
+        let word = relay.last_word(2).expect("the seat said something");
+        assert_eq!(word.frame, 60);
+        assert_eq!(word.final_tick, 63);
+        assert_eq!(word.inputs.last().map(|kept| kept.tick), Some(63));
+        // To one receiver: an older packet vouched 63, the newer one, cut, 62. `last_said`
+        // keeps the newer; the relay's number says 63, and the word carries 63 from what the
+        // relay kept. Until 2026-12-29 the word said 62, and the character let go at 63 on
+        // every survivor: a tick before the one after the seat's last record.
+        let mut relay = Relay::bind("127.0.0.1:0", 3, &world).expect("a relay");
+        relay
+            .last_said
+            .insert(2, BTreeMap::from([(1, packet(60, 62, through(61, 62)))]));
+        relay.held.insert(2, kept(63, recent(61, 63)));
+        let word = relay.last_word(2).expect("the seat said something");
+        assert_eq!(word.frame, 60);
+        assert_eq!(word.final_tick, 63, "the older packet's final tick stands");
+        assert_eq!(word.inputs.last().map(|kept| kept.tick), Some(63));
+    }
+
+    /// The seat's highest final tick is raised by every packet of the holder of now, never
+    /// lowered by a newer cut one, and not by a former holder's packet under way; a seat
+    /// given again starts over (`Relay::seat` clears it beside `recent`).
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn the_seat_s_highest_final_tick_is_raised_by_every_packet_of_its_holder_and_by_no_former_holder_s()
+     {
+        let packet = |epoch: u64, final_tick: u64| PeerPacket {
+            tick: 60,
+            epoch,
+            final_tick,
+            frame: 60,
+            clock: 60,
+            seen: None,
+            held: false,
+            paced: false,
+            waited: 0,
+            ack: 60,
+            confirmed: None,
+            holders: 3,
+            inputs: Vec::new(),
+        };
+        let mut held = Held {
+            token: 1,
+            takings: 2,
+            said: 1,
+            last: None,
+            entities: None,
+            recent: BTreeMap::new(),
+            final_tick: 0,
+            newest: Vec::new(),
+        };
+        assert_eq!(held.final_tick, 0, "nothing said yet");
+        held.vouched_by(&packet(2, 63));
+        assert_eq!(held.final_tick, 63, "the holder's packet");
+        held.vouched_by(&packet(2, 62));
+        assert_eq!(held.final_tick, 63, "a newer cut packet lowers nothing");
+        held.vouched_by(&packet(1, 70));
+        assert_eq!(
+            held.final_tick, 63,
+            "a former holder's packet is not this one's word"
+        );
+        held.vouched_by(&packet(2, 64));
+        assert_eq!(held.final_tick, 64, "raised again");
+        held.vouched_by(&packet(2, 0));
+        assert_eq!(held.final_tick, 64);
+    }
+
     #[test]
     fn a_message_round_trips_through_its_frame() {
         let messages = vec![
@@ -2129,6 +2337,7 @@ mod tests {
                 last: None,
                 entities: None,
                 recent: BTreeMap::new(),
+                final_tick: 0,
                 newest: Vec::new(),
             },
         );

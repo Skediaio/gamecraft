@@ -1120,8 +1120,17 @@ same tick on different last records of the seat: a left seat's tick is confirmed
 it, and a packet tells one hash, so the tick was never compared again. The relay keeps, per
 seated peer, its newest packet to each receiver (bounded by what a packet may carry, forgotten
 with the seat), and `Left {seat, last}` carries their union as one packet of the holder: what it
-said last (the tick it stepped to, the tick its input is final through, its frame), with the
-records of them all, where two say another record for one tick the later sampled one counts;
+said last (the tick it stepped to, its frame), with the records of them all, where two say
+another record for one tick the later sampled one counts; the tick its input is final through is
+**the highest the seat's packets said, never the newest packet's** (2026-12-29): a packet is cut
+by bytes for the receiver that acknowledged least, and vouches for less than the seat said to
+another in the same frame, or than an older packet said to the same one. The relay keeps that
+highest as a number of the seat's own (`Held::final_tick`), raised at every packet of the seat's
+holder of now and cleared when the seat is given again: it keeps only the newest packet to each
+receiver, so a newer cut packet would hide an older one's higher vouch. Until that day the word
+took the newest packet's, and of two of one frame whichever the map gave last: a word that said
+60 let a survivor that held the records of 61..=63 go at 61 while another, which lacked them,
+went on on its prediction, and the two parted.
 `None` for a seat that said nothing yet. `Rollback::peer_left(seat, last)` takes the word
 through the very checks and the very path of a packet of the holder, the epoch included, so a
 tick stepped on another prediction of a record steps again; from then on a frame of the seat
@@ -1145,6 +1154,18 @@ peer would let go, since the seat's `final_tick` is what its last packet said, a
 need not have reached everybody. This moves the hashes of sessions somebody leaves; a session
 nobody leaves keeps its hashes.
 
+**The let-go stands whatever the link holds at or above it (2026-12-29).** A holder that waits
+a frame samples the tick after its final one again, and its last packet carries that record
+above what it vouches for (tick 61, final 63, a record of 64); the relay keeps that packet as
+the seat's newest, so the word has its frame. Until this day a survivor that held that record
+read the word's let-go as the sample it had already (`packet.frame > sampled_at` was false) and
+dropped it, and one that had not taken the packet took it as news: the two stepped 64 on other
+records and never agreed again (the relay's whole test file under load, 1 of 60). What the link
+kept from the let-go tick on (`changes`, `sampled_at`) goes before the word is taken, and a tick
+stepped on it is late as any record is, and steps again. The let-go tick comes from the word
+alone, never from what the link holds: two survivors that held different packets must let go on
+the same tick.
+
 **The new holder plays only once every joined peer heard it.** Until then it lets go, as a
 peer that is behind does: a link is `answered` once a packet of the peer said it saw this
 peer's clock at or past the one it had when it became the seat's holder (`Link::answered`,
@@ -1166,7 +1187,15 @@ window allows (`RESIM_BUDGET_TICKS - 1`) still lets the released tick step again
 later it is `beyond_window`; a holder that runs when it drops out, over a link with loss, comes
 back while the others roll back and all end on one hash; a player who looks at 137 degrees,
 changes nothing for a hundred ticks and drops out still looks there, standing still; a record
-of the word above the let-go tick is dropped. In `gamecraft-net`'s `tests/relay.rs`, over
+of the word above the let-go tick is dropped; the let-go of a word stands whatever the survivor
+holds of that tick, in the four orders the leaver's last packet and the word come in (taken or
+not, 64 stepped or not), with a newcomer beside the empty seat, on one record and one hash; a
+word whose final tick is below what a survivor holds lets go on every survivor on one tick (the
+word's lie counted a broken word), and the highest final tick lets both go where the seat
+stopped. In `gamecraft-net`'s `relay` unit tests the word says the highest final tick the seat's
+packets said, of one frame and of two, and the one an older packet to a receiver vouched; the
+seat's number is raised by every packet of its holder, by no former holder's, and never lowered.
+In `tests/relay.rs`, over
 sockets with latency 2 and loss 50 %: a player who left comes back on its seat with its token;
 one whose line was cut without a word; twice; while the others roll back, the survivors on one
 hash and one log before the return; a holder that runs when it drops out comes back after two
