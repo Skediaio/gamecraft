@@ -1,5 +1,7 @@
 //! The two packets of the protocol, of version [`PROTOCOL_VERSION`] (`crate`): version 1 until
-//! 2026-12-27, version 2 since the words of a fall travel in a session packet (`Message::Falls`).
+//! 2026-12-27, version 2 since the words of a fall travel in a session packet (`Message::Falls`),
+//! version 3 since 2026-12-29, when a peer's packet says under which holders of seats its told
+//! hashes stand (`gamecraft_engine::rollback::PeerPacket::holders`).
 //!
 //! A **state packet** goes from the server to one client: its number, the tick it is of, the
 //! newest input of that client the server has taken, the entities that left the client's

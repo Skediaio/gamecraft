@@ -1338,18 +1338,25 @@ fn a_packet_of_the_protocol_before_this_one_is_refused_with_a_sentence() {
     let old = [PROTOCOL_VERSION - 1, 1, 0, 0];
     let error = packet_type(&old).unwrap_err();
     assert!(
-        matches!(error, NetError::Version { got: 1, want: 2 }),
+        matches!(error, NetError::Version { got, want } if got == u8::from(PROTOCOL_VERSION - 1) && want == PROTOCOL_VERSION),
         "{error}"
     );
     let sentence = error.to_string();
-    assert!(sentence.contains("protocol version 1"), "{sentence}");
-    assert!(sentence.contains("version 2"), "{sentence}");
+    assert!(
+        sentence.contains(&format!("protocol version {}", PROTOCOL_VERSION - 1)),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains(&format!("version {PROTOCOL_VERSION}")),
+        "{sentence}"
+    );
     let world = place(0, true, [200.0, 0.0, 200.0]).world;
     let mut client = NetClient::new(hello("ana", Role::Player), world).unwrap();
     assert!(
         matches!(
             client.receive(&old),
-            Err(NetError::Version { got: 1, want: 2 })
+            Err(NetError::Version { got, want })
+                if got == u8::from(PROTOCOL_VERSION - 1) && want == PROTOCOL_VERSION
         ),
         "a client refuses it alike"
     );
