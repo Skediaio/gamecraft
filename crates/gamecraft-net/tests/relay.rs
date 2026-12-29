@@ -2034,6 +2034,55 @@ fn a_seat_whose_only_taker_broke_off_before_its_ready_counts_no_holder_for_a_new
     newcomer_beside_an_empty_seat(true);
 }
 
+/// Frames `ends` (and pumps the relay) until every end confirmed `tick`; bounded by 3000
+/// loops without a tick moving anywhere.
+fn play_until(
+    now: &mut u64,
+    relay_now: &mut u64,
+    relay: &mut Relay,
+    ends: &mut [&mut End],
+    said: &mut Vec<String>,
+    tick: u64,
+) {
+    let mut progressed_at = 0;
+    let mut ticks_then: Vec<u64> = Vec::new();
+    loop {
+        *now += 1;
+        *relay_now += 1;
+        for event in relay.pump(*relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        let ticks: Vec<u64> = ends.iter().map(|end| end.tick()).collect();
+        if ticks != ticks_then {
+            ticks_then = ticks.clone();
+            progressed_at = *now;
+        }
+        assert!(
+            *now - progressed_at < 3000,
+            "nobody stepped for 3000 loops: {:?}; relay said: {said:#?}",
+            ends.iter()
+                .map(|end| format!(
+                    "seat {} tick {} confirmed {}",
+                    end.peer.seat(),
+                    end.tick(),
+                    end.state()["confirmed_tick"]
+                ))
+                .collect::<Vec<_>>()
+        );
+        for end in ends.iter_mut() {
+            end.frame(*now);
+        }
+        if ends.iter().all(|end| {
+            end.state()["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|kept| kept >= tick)
+        }) {
+            break;
+        }
+    }
+    settle(*now, relay_now, relay, ends, said);
+}
+
 /// Four seats: `a` and `b` start, with seats 2 and 3 open. A newcomer takes seat 3 late, on
 /// `a`'s log, beside a seat that was taken and is empty now: seat 2, whose holder left for
 /// good (`broke_off` false: its epoch was said in a `Joined`), or whose only taker broke off
@@ -2077,6 +2126,17 @@ fn newcomer_beside_an_empty_seat(broke_off: bool) {
     // Two seats taken once: `a` and `b` each count 2.
     assert_eq!(holders(&a), 2, "{}", a.state());
     assert_eq!(holders(&b), 2, "{}", b.state());
+    // The survivors play to a confirmed tick 20 before anybody joins: a late join within
+    // the first ticks is a fault of its own (a newcomer at tick 3 on a head near the start
+    // is told parted), mended apart from the holders rule.
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+        20,
+    );
     if broke_off {
         // A joiner is seated on seat 2 and breaks off before its `Ready`: its connection is
         // dropped with the welcome read and no frame replayed. Nobody heard of it.
