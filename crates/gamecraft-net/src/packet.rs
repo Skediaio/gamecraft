@@ -3,8 +3,9 @@
 //! version 3 since 2026-12-29, when a peer's packet says under which holders of seats its told
 //! hashes stand (`gamecraft_engine::rollback::PeerPacket::holders`), version 4 the same day,
 //! when a peer's packet says under which holders its told hash was confirmed
-//! (`PeerPacket::holders`) and a newcomer's welcome carries an empty seat's last word
-//! and characters (`relay::Empty`).
+//! (`PeerPacket::holders`), a newcomer's welcome carries an empty seat's last word
+//! and characters (`relay::Empty`), a seat's last word carries the records of its last
+//! ticks from the lowest head a joiner still needs.
 //!
 //! A **state packet** goes from the server to one client: its number, the tick it is of, the
 //! newest input of that client the server has taken, the entities that left the client's

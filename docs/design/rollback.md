@@ -205,6 +205,20 @@ One packet per frame to every peer, over a link that may lose, repeat or overtak
   on the same records as the survivors did. A seat the welcome names in neither list (never
   taken, or its only taker broke off before its `Ready`) is left for the newcomer without a
   word, as the survivors were told it left at the start: it waits for no packet of it.
+- A seat's last word carries, besides what no receiver acknowledged, the records of its
+  ticks from the lowest head a late joiner still needs on: the relay keeps them as the
+  seat's packets pass, from the head of the lowest log still being served (nobody joining:
+  the window and the delay back from the present), at most a packet's worth of ticks
+  (`MAX_INPUT_TICKS_PER_PACKET`); at the bound the oldest are dropped, and a joiner whose head
+  lies further back is served a word without them, as before. So a newcomer beside the empty
+  seat lets the seat's characters go on the newest record, and one that joined while the seat
+  was there, on a head below the ticks every survivor confirmed, steps the ticks above its head
+  on them, as the survivors did: neither the served log (it ends at the head) nor the
+  acknowledged records (no packet carries them again) could give them. A record above the
+  let-go tick is left out of the word. The order of the relay's messages closes the rest: a
+  seat's `Left` reaches every peer, a joining one among them, and the word is made when the
+  seat leaves, so the joiner has it whatever chunk it was on (2026-12-29; the protocol's
+  version is 4 since).
 
 A lost packet costs nothing: the next carries the same ticks again, from the acknowledgement.
 A packet over [`MAX_INPUT_TICKS_PER_PACKET`] (128, GGPO's input queue) carries the newest

@@ -119,17 +119,6 @@ pub struct Empty {
     pub last: Option<PeerPacket>,
 }
 
-/// The records a seat that left holds above the head a late joiner replays to, as the peer
-/// that serves the log holds them ([`Message::Log::left`]).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LeftRecords {
-    /// The seat that left.
-    pub seat: u8,
-    /// Its records above the head, by tick.
-    pub inputs: Vec<TickInputs>,
-}
-
 /// What travels between a peer and the relay: one JSON message per WebSocket frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -219,13 +208,6 @@ pub enum Message {
         head: ConfirmedHash,
         last: bool,
         refused: Option<String>,
-        /// On the last chunk: the records of every seat that left above `head`, as the
-        /// sender's links hold them: the survivors stepped the ticks above the head with
-        /// them, and neither the served log nor the seats' last words carry them (the log
-        /// ends at the head; a word carries what no survivor acknowledged). A late joiner
-        /// that got none steps a tick the survivors confirmed on another record (2026-12-29).
-        #[serde(default)]
-        left: Vec<LeftRecords>,
     },
     /// The late peer replayed its snapshot and stands at `tick`.
     Ready { tick: u64 },
@@ -371,11 +353,24 @@ struct Held {
     last: Option<PeerPacket>,
     /// The characters its holder played, as the hello of its last taking said them.
     entities: Option<Vec<EntityId>>,
-    /// The newest record the holder said of each of its characters, with the tick it was
-    /// for: a last word carries only what was not acknowledged, and a newcomer beside the
-    /// empty seat has nothing else to let the character go on ([`Relay::last_word`]).
-    newest: Vec<(u64, EntityInput)>,
+    /// The records the holder said, by tick, from the lowest head a late joiner still needs
+    /// on ([`Relay::recent_from`]): a last word carries only what no receiver acknowledged,
+    /// and a newcomer beside the empty seat, or one that is joining while the seat is there
+    /// and sees it leave before a packet of it came, has nothing else to step the ticks above
+    /// its head with ([`Relay::last_word`]). Bounded by [`RECENT_TICKS_MOST`].
+    recent: BTreeMap<u64, Vec<EntityInput>>,
 }
+
+/// The most ticks of a seat's records the relay keeps for its last word. A joiner whose head
+/// lies further back than this gets a word without the records below it: the join is served
+/// as well as a word can carry it, and the peers part at the first tick above the head that
+/// stepped on another record, as before this bound (the engine's `beyond_window` rule).
+const RECENT_TICKS_MOST: u64 = gamecraft_engine::rollback::MAX_INPUT_TICKS_PER_PACKET;
+
+/// How far back a seat's records are kept while nobody joins: the rollback window and the
+/// input delay, the ticks a peer may still step again.
+const RECENT_TICKS_IDLE: u64 = gamecraft_engine::rollback::ROLLBACK_WINDOW_TICKS
+    + gamecraft_engine::rollback::INPUT_DELAY_TICKS as u64;
 
 /// Why the connection of a seat's former holder is ended when the holder comes back.
 #[cfg(not(target_arch = "wasm32"))]
@@ -402,6 +397,9 @@ struct Peer {
     /// It joined after the start and did not say `Ready` yet: nothing is forwarded to it
     /// and the others are not told of it.
     joining: bool,
+    /// The head of the log it replays, as the first chunk said it: from there a seat's
+    /// records are kept for its last word while this peer joins ([`Relay::recent_from`]).
+    log_head: Option<u64>,
     since_tick: u64,
     bad_packets: u64,
 }
@@ -908,7 +906,7 @@ impl Relay {
             Some(held) => {
                 held.takings = held.takings.saturating_add(1);
                 held.entities = entities.clone();
-                held.newest.clear();
+                held.recent.clear();
                 held.takings
             }
             None => {
@@ -921,7 +919,7 @@ impl Relay {
                         said: 0,
                         last: None,
                         entities: entities.clone(),
-                        newest: Vec::new(),
+                        recent: BTreeMap::new(),
                     },
                 );
                 1
@@ -1019,6 +1017,7 @@ impl Relay {
                 entities,
                 original,
                 joining,
+                log_head: None,
                 since_tick: now,
                 bad_packets: 0,
             },
@@ -1150,22 +1149,21 @@ impl Relay {
                         }
                     }
                 }
-                // The newest record of each of the seat's characters, for its last word.
+                // The records of the seat from the lowest head a joiner still needs, for
+                // its last word.
+                let from = self.recent_from();
                 if let Some(held) = self.held.get_mut(&seat) {
                     for changes in &packet.inputs {
-                        for record in &changes.records {
-                            match held
-                                .newest
-                                .iter_mut()
-                                .find(|(_, kept)| kept.entity == record.entity)
-                            {
-                                Some((tick, kept)) if *tick >= changes.tick => {}
-                                Some((tick, kept)) => {
-                                    *tick = changes.tick;
-                                    *kept = record.clone();
-                                }
-                                None => held.newest.push((changes.tick, record.clone())),
+                        held.recent.insert(changes.tick, changes.records.clone());
+                    }
+                    held.recent.retain(|tick, _| *tick >= from);
+                    while held.recent.len() as u64 > RECENT_TICKS_MOST {
+                        let oldest = held.recent.keys().next().copied();
+                        match oldest {
+                            Some(oldest) => {
+                                held.recent.remove(&oldest);
                             }
+                            None => break,
                         }
                     }
                 }
@@ -1185,9 +1183,15 @@ impl Relay {
                 self.stats.forwarded = self.stats.forwarded.saturating_add(1);
                 Taken::Ok
             }
-            Message::Log { seat: to, .. } => {
+            Message::Log { seat: to, head, .. } => {
                 // The records of a late join are the peers' own: forwarded as they are, at
-                // once, for the WebSocket loses nothing.
+                // once, for the WebSocket loses nothing. The head is the joiner's: from there
+                // the records of every seat are kept for a last word while it joins.
+                if let Some(peer) = self.peers.get_mut(&to)
+                    && peer.joining
+                {
+                    peer.log_head = Some(head.tick);
+                }
                 if !self.peers.get(&to).is_some_and(|peer| peer.joining) {
                     self.stats.undeliverable = self.stats.undeliverable.saturating_add(1);
                     return Taken::Ok;
@@ -1313,20 +1317,22 @@ impl Relay {
             }
         }
         let mut last = newest?.clone();
-        // The newest record of a character the packets under way do not carry (all was
-        // acknowledged) goes with the word at its own tick: the receiver lets the character
-        // go on it, as a survivor does on what its simulation stored.
+        // The records of the seat's last ticks that the packets under way do not carry (every
+        // receiver acknowledged them) go with the word at their own ticks: a newcomer beside
+        // the empty seat lets the character go on the newest, as a survivor does on what its
+        // simulation stored, and one that joined while the seat was there steps the ticks
+        // above its head on the others, as the survivors did.
         if let Some(held) = self.held.get(&seat) {
-            for (tick, record) in &held.newest {
-                let carried = records
-                    .get(tick)
-                    .is_some_and(|(_, kept)| kept.iter().any(|kept| kept.entity == record.entity));
-                if !carried {
-                    records
-                        .entry(*tick)
-                        .or_insert((0, Vec::new()))
+            for (tick, kept) in &held.recent {
+                let entry = records.entry(*tick).or_insert((0, Vec::new()));
+                for record in kept {
+                    if !entry
                         .1
-                        .push(record.clone());
+                        .iter()
+                        .any(|carried| carried.entity == record.entity)
+                    {
+                        entry.1.push(record.clone());
+                    }
                 }
             }
         }
@@ -1342,6 +1348,22 @@ impl Relay {
 
     /// Tells every other peer that `seat` left (it did, or it was refused), with its last
     /// word, and says so.
+    /// The lowest head a late joiner still needs a seat's records from: the lowest head of
+    /// the logs still being served, or (nobody joining) the rollback window and the input
+    /// delay back from the present, the ticks a peer may still step again.
+    fn recent_from(&self) -> u64 {
+        let joining = self
+            .peers
+            .values()
+            .filter(|peer| peer.joining)
+            .filter_map(|peer| peer.log_head)
+            .min();
+        match joining {
+            Some(head) => head,
+            None => self.now.saturating_sub(RECENT_TICKS_IDLE),
+        }
+    }
+
     fn tell_left(&mut self, seat: u8, events: &mut Vec<Event>) {
         let last = self.last_word(seat);
         if let Some(held) = self.held.get_mut(&seat) {
@@ -1541,7 +1563,6 @@ mod tests {
                 head: ConfirmedHash { tick: 30, hash: 7 },
                 last: true,
                 refused: None,
-                left: Vec::new(),
             },
             Message::Ready { tick: 30 },
         ];
@@ -1727,7 +1748,7 @@ mod tests {
                 said: 0,
                 last: None,
                 entities: None,
-                newest: Vec::new(),
+                recent: BTreeMap::new(),
             },
         );
         assert_ne!(token, 0);

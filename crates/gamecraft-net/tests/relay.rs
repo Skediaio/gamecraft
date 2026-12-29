@@ -2306,11 +2306,12 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
         &mut [&mut a, &mut b],
         &mut said,
     );
-    // The word carries the newest record of the seat's character at its own tick: a
-    // newcomer lets the character go on it, as a survivor does on what its simulation stored.
-    assert_eq!(
-        relay.state_json()["peers"][2]["held"]["last_records"],
-        json!(1),
+    // The word carries the seat's last ticks of records, the newest among them: a newcomer
+    // lets the character go on it, as a survivor does on what its simulation stored.
+    assert!(
+        relay.state_json()["peers"][2]["held"]["last_records"]
+            .as_u64()
+            .is_some_and(|records| records >= 1),
         "{}",
         relay.state_json()
     );
@@ -2696,6 +2697,143 @@ fn newcomer_beside_an_empty_seat(broke_off: bool, right_after: bool) {
             relay.state_json()["peers"][2]["held"],
         );
         assert_eq!(state["holders"], counted, "{who}: {state}");
+    }
+}
+
+/// A seat that leaves **during** a join, after the log was served and before the joiner ever
+/// read a packet of it. The served log ended at the head with the seat still there, and a
+/// word used to carry only what no survivor acknowledged: the records above the head that
+/// every survivor did acknowledge were in neither, and the joiner stepped them without. The
+/// relay keeps each seat's records from the lowest head a joiner still needs on, as the
+/// packets pass, and the word carries them (the engine test of the word shows the gap red;
+/// here the whole path runs over sockets).
+#[test]
+fn a_seat_that_leaves_during_a_join_gives_the_joiner_its_records_above_the_head_by_its_word() {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for end in [&mut a, &mut b] {
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, end, &mut said),
+            "a first peer was not welcomed: {:#?}",
+            said
+        );
+    }
+    relay.start_wait(0);
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+        20,
+    );
+    let mut c = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut c, &mut said),
+        "the late joiner was not welcomed: {:#?}",
+        said
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut c],
+        &mut said,
+        80,
+    );
+    // The newcomer is welcomed, the log is asked for and served, and only then `c` leaves:
+    // before any frame of the newcomer ran, so it read no packet of `c`.
+    let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
+        "the newcomer was not welcomed: ended {:?}, its events {:?}; relay: {:#?}",
+        d.peer.ended(),
+        d.events
+            .iter()
+            .map(|event| event.line())
+            .collect::<Vec<_>>(),
+        said
+    );
+    // The log is served in the frames of `a`: frame the three until the relay says the
+    // newcomer stands at its head (bounded by 3000 loops without a tick moving).
+    let mut progressed_at = 0;
+    let mut ticks_then: Vec<u64> = Vec::new();
+    while !said.iter().any(|line| line.contains("stands at tick")) {
+        now += 1;
+        relay_now += 1;
+        for event in relay.pump(relay_now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        let ticks: Vec<u64> = [&a, &b, &d].iter().map(|end| end.tick()).collect();
+        if ticks != ticks_then {
+            ticks_then = ticks.clone();
+            progressed_at = now;
+        }
+        assert!(
+            now - progressed_at < 3000,
+            "the log was not served: a {:?} b {:?} d {:?}; relay said {said:#?}",
+            a.state()["phase"],
+            b.state()["phase"],
+            d.state()["phase"]
+        );
+        for end in [&mut a, &mut b, &mut d] {
+            end.frame(now);
+        }
+    }
+    let left_at = c.tick();
+    c.peer.leave();
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+    );
+    let held = relay.state_json()["peers"][2]["held"]["last_ticks"].clone();
+    assert!(
+        held.as_array().is_some_and(|ticks| ticks
+            .iter()
+            .any(|tick| tick.as_u64().is_some_and(|tick| tick > 80))),
+        "the seat's last word carries its records above the head: {held}"
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+        left_at + 30,
+    );
+    for (who, end) in [("a", &a), ("b", &b), ("d", &d)] {
+        let state = end.state();
+        let at = state["desync"]["tick"].as_u64().unwrap_or(end.tick());
+        assert!(
+            state["desync"] == Value::Null,
+            "{who} parted at {at}: {} -- facts a {:#?} b {:#?} d {:#?}; relay's held {:#?}",
+            state["desync"],
+            parting_facts(&a, at),
+            parting_facts(&b, at),
+            parting_facts(&d, at),
+            relay.state_json()["peers"][2]["held"],
+        );
     }
 }
 

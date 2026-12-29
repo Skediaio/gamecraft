@@ -933,66 +933,6 @@ impl Rollback {
     /// The records of the confirmed ticks from `from_tick` on, in tick order, for a late
     /// joiner ([`Session::rollback_catch_up`]). Empty before the first confirmed tick, and
     /// from a tick past [`MAX_LATE_JOIN_TICKS`] (nothing is kept there: a join is refused).
-    /// The records the links of the seats that left hold above `head`: what the survivors
-    /// stepped with above the head a late joiner replays to, which the served log does not
-    /// carry (it ends at the head) and the seats' last words do not either (a word carries
-    /// what no receiver acknowledged, and these every survivor did). Given to the joiner by
-    /// the peer that serves the log ([`crate::session::Session::rollback_left_records`]), so
-    /// that it steps the ticks above the head as the survivors did.
-    pub fn left_records_above(&self, head: u64) -> Vec<(usize, Vec<TickInputs>)> {
-        self.links
-            .iter()
-            .enumerate()
-            .filter(|(seat, link)| *seat != self.seat && link.left)
-            .map(|(seat, link)| {
-                let inputs: Vec<TickInputs> = link
-                    .changes
-                    .range(head.saturating_add(1)..)
-                    .map(|(tick, records)| TickInputs {
-                        tick: *tick,
-                        records: records.clone(),
-                    })
-                    .collect();
-                (seat, inputs)
-            })
-            .filter(|(_, inputs)| !inputs.is_empty())
-            .collect()
-    }
-
-    /// Takes the records of the seats that left above the head a late joiner replayed to, as
-    /// the peer that served the log stepped them ([`Rollback::left_records_above`]): kept in
-    /// the seats' links, so that the ticks above the head step with them. Refused for a seat
-    /// that did not leave, and for a record of a character the seat does not play.
-    pub fn take_left_records(&mut self, left: Vec<(usize, Vec<TickInputs>)>) -> Result<(), String> {
-        for (seat, inputs) in left {
-            let Some(link) = self.links.get(seat) else {
-                return Err(format!("seat {seat} is no seat of this session"));
-            };
-            if seat == self.seat || !link.left {
-                return Err(format!("seat {seat} did not leave, yet its records came"));
-            }
-            let entities = link.entities.clone();
-            for changes in &inputs {
-                for record in &changes.records {
-                    if !entities.contains(&record.entity) {
-                        return Err(format!(
-                            "the records of seat {seat} carry entity {}, which it does not play",
-                            record.entity
-                        ));
-                    }
-                }
-            }
-            let link = self
-                .links
-                .get_mut(seat)
-                .ok_or_else(|| format!("no seat {seat}"))?;
-            for changes in inputs {
-                link.changes.insert(changes.tick, changes.records);
-            }
-        }
-        Ok(())
-    }
-
     pub fn log_since(&self, from_tick: u64) -> Vec<TickInputs> {
         self.log_chunk(from_tick, usize::MAX)
     }
@@ -8382,18 +8322,15 @@ mod tests {
     }
 
     /// The records of a seat that left above the head a late joiner replays to. `a` and `b`
-    /// confirm 1..63 beside `c`, whose input changes every tick; `c` leaves, its word final
-    /// through 62 (so the let-go falls on 63), and `d` joins on a head of 60. The served log
-    /// ends at 60 and the word carries what no survivor acknowledged, so the record of 63
-    /// that `a` and `b` confirmed is in neither: `d` stepped 63 without it, and the ticks
-    /// after it were another world (the relay's newcomer test, 1 of 300 at load: parted at
-    /// 65, the same records on all but `c`'s at 63). The peer that serves the log gives the
-    /// records its links of the left seats hold above the head
-    /// ([`Rollback::left_records_above`]), and the joiner takes them
-    /// ([`Rollback::take_left_records`]) before it replays.
+    /// confirm 1..63 beside `c`, whose input changes every tick; `c` leaves, and `d` joins on
+    /// a head of 60. The served log ends at 60, and a word carries what no survivor
+    /// acknowledged: so the relay keeps each seat's records from the lowest head a joiner
+    /// still needs on, and puts them in the word (`net.relay`). The word here is as the relay
+    /// makes it: final through 62, the records of 60..63 in it. Without them `d` stepped 63
+    /// without `c`'s record, and the ticks after it were another world (the relay's newcomer
+    /// test, 1 of 300 runs at load: parted at 65, the same records on all but `c`'s at 63).
     #[test]
-    fn a_late_joiner_gets_the_records_a_left_seat_hold_above_its_head_and_steps_as_the_survivors_did()
-     {
+    fn a_late_joiner_steps_the_ticks_above_its_head_on_the_records_the_leaver_s_word_carries() {
         let world = three_characters();
         let settings = again_settings();
         let ids = characters(&world);
@@ -8403,7 +8340,6 @@ mod tests {
         a.open_rollback(settings, Some(vec![scout])).unwrap();
         a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
         a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
-        // Every tick another input of `c`: a record of its own each time.
         let c_record = |tick: u64| EntityInput {
             entity: cara,
             input: Input {
@@ -8426,34 +8362,28 @@ mod tests {
             step_one(&mut a);
         }
         assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(63));
-        // `c` leaves, its word final through 62: the let-go falls on 63, and what `a` and
-        // `b` confirmed of 63 they hold in the seat's link.
+        // `c` leaves; its word, as the relay makes it: final through 62 (the let-go falls on
+        // 63), and the records of its last ticks, the ones every survivor acknowledged too.
         let mut last = word(62, 62, 62, 1, vec![], None, 3);
-        last.inputs = vec![TickInputs {
-            tick: 60,
-            records: vec![c_record(60)],
-        }];
+        last.inputs = (58..=62)
+            .map(|tick| TickInputs {
+                tick,
+                records: vec![c_record(tick)],
+            })
+            .collect();
         a.rollback_peer_left_with(2, Some(last.clone())).unwrap();
-        let left = a.rollback().unwrap().left_records_above(60);
-        assert!(
-            left.iter()
-                .any(|(seat, inputs)| *seat == 2 && inputs.iter().any(|kept| kept.tick == 63)),
-            "the seat's records above the head: {left:?}"
-        );
-        // `d` joins on a head of 60: the welcome's word, then the served log, then the
-        // records of the left seat above the head.
+        // `d` joins on a head of 60: the welcome's word, then the served log.
         let mut d = Session::new(world.clone());
         d.run("sim.start", &Value::Null).unwrap();
         d.open_rollback(settings, Some(vec![scout])).unwrap();
         d.rollback_peer_joined(1, Some(vec![walker])).unwrap();
         d.rollback_peer_joined(2, Some(vec![cara])).unwrap();
         d.rollback_peer_epoch(2, 1).unwrap();
-        d.rollback_peer_left_with(2, Some(last.clone())).unwrap();
+        d.rollback_peer_left_with(2, Some(last)).unwrap();
         let head = ConfirmedHash {
             tick: 60,
             hash: a.rollback().unwrap().hash_of_tick(60).unwrap_or(0),
         };
-        // The served log ends at the head, as the serving peer cuts it.
         let log: Vec<TickInputs> = a
             .rollback()
             .unwrap()
@@ -8461,11 +8391,9 @@ mod tests {
             .into_iter()
             .take_while(|kept| kept.tick <= head.tick)
             .collect();
-        d.rollback_take_left_records(left)
-            .expect("the left seat's records are taken");
         d.rollback_catch_up(log, head)
             .expect("the replay of the head");
-        // Both step 61..66 on `b`'s records and the seat's: one hash each.
+        // Both step 61..66 on `b`'s records and the word's: one hash each.
         for tick in 61..=66_u64 {
             let packet = word(tick, tick + 2, tick, 1, vec![], None, 3);
             a.rollback_deliver(1, packet);
