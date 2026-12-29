@@ -74,6 +74,7 @@ fn layer() -> RunoffView {
                     level_m: LEVEL_M,
                     depth_m: LEVEL_M - under,
                     wetness: 0.0,
+                    relief_m: 0.0,
                 });
             }
         }
@@ -84,6 +85,7 @@ fn layer() -> RunoffView {
         origin: Default::default(),
         revision: 1,
         cells: cells.into_boxed_slice(),
+        sheet: None,
     }
 }
 

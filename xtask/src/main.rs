@@ -400,9 +400,35 @@ fn run_clippy() -> Result<(), String> {
     ])
 }
 
+/// The lock check, as the gates name it: [`check_lockfile`].
+pub(crate) const LOCK_STEP: &str = "cargo metadata --locked --format-version 1";
+
+/// The steps of `cargo xtask check`, in order. The lock comes first: a lock file out of date
+/// refuses every `--locked` build (a release's, an export's), and nothing else here says so,
+/// since clippy and the tests run without it. It takes seconds. Then fmt, then clippy.
+fn check_steps() -> Vec<CiStep> {
+    vec![
+        (LOCK_STEP, || check_lockfile()),
+        ("cargo fmt --all", || run_cargo(&["fmt", "--all"])),
+        (
+            "cargo clippy --workspace --all-targets -- -D warnings",
+            run_clippy,
+        ),
+    ]
+}
+
+/// `cargo xtask check`: the steps of [`check_steps`], each named as it begins.
 fn run_check() -> Result<(), String> {
-    run_cargo(&["fmt", "--all"])?;
-    run_clippy()
+    for (name, step) in check_steps() {
+        println!("== check: {name}");
+        step().map_err(|e| {
+            format!(
+                "{e}\ncheck: the step `{name}` failed; fix it and run `cargo xtask check` again."
+            )
+        })?;
+    }
+    println!("check: all steps passed");
+    Ok(())
 }
 
 fn run_nextest(with_gpu: bool) -> Result<(), String> {
@@ -446,10 +472,7 @@ fn check_lockfile() -> Result<(), String> {
 /// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
 fn run_ci(flags: CiFlags) -> Result<(), String> {
     let steps = ci_steps(flags);
-    println!(
-        "== ci step 1/{}: cargo metadata --locked --format-version 1",
-        steps.len() + 1
-    );
+    println!("== ci step 1/{}: {LOCK_STEP}", steps.len() + 1);
     check_lockfile()?;
     for (index, (name, step)) in steps.iter().enumerate() {
         println!("== ci step {}/{}: {name}", index + 2, steps.len() + 1);
@@ -526,6 +549,33 @@ mod tests {
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
             ["metadata", "--locked", "--format-version", "1"]
+        );
+    }
+
+    #[test]
+    fn the_lock_step_is_what_the_lock_check_runs() {
+        // The name the gates print is tied to the command, so the two cannot drift apart.
+        let command = locked_metadata_command("cargo");
+        let run: Vec<String> = std::iter::once(command.get_program().to_string_lossy())
+            .chain(command.get_args().map(|arg| arg.to_string_lossy()))
+            .map(|part| part.into_owned())
+            .collect();
+        assert_eq!(LOCK_STEP, run.join(" "));
+    }
+
+    #[test]
+    fn the_check_begins_with_the_lockfile() {
+        // A lock file out of date went unseen for a day (2026-12-28): the T0 check, the only gate
+        // that ran on that line, formatted and linted without `--locked` and stayed green, while
+        // every build with it refused the lock.
+        let names: Vec<_> = check_steps().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            [
+                "cargo metadata --locked --format-version 1",
+                "cargo fmt --all",
+                "cargo clippy --workspace --all-targets -- -D warnings",
+            ]
         );
     }
 

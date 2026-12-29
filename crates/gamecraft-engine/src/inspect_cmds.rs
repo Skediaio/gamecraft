@@ -210,6 +210,29 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                     * runoff.cell_size(),
             }),
         );
+        // The sheet of rain water a kept run left (`design/run-water.md`, *The sheet*): only
+        // where the document keeps one.
+        // The sheet of rain water a kept run left (`design/run-water.md`, *The sheet*): only
+        // where the document keeps one.
+        if let (Some(sheet_cell_m), Some(map)) = (
+            runoff.sheet_cell_size(),
+            out.get_mut("runoff").and_then(Value::as_object_mut),
+        ) {
+            map.insert(
+                "sheet".into(),
+                json!({
+                    "cell_m": sheet_cell_m,
+                    "cells": runoff.sheet.len(),
+                    "on_grid_m3": runoff
+                        .sheet
+                        .iter()
+                        .map(|cell| cell.depth_m)
+                        .sum::<f64>()
+                        * sheet_cell_m
+                        * sheet_cell_m,
+                }),
+            );
+        }
     }
     // The world's sheets, as the file holds them (`design/sprites.md`).
     if !world.sheets.is_empty() {

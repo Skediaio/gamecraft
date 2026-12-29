@@ -585,7 +585,8 @@ pub struct PoseTimings {
     pub stream_ms: f64,
     /// The camera, the clock and the shadows' cascades.
     pub aim_ms: f64,
-    /// What the frame before posed put back at rest.
+    /// What the frame before posed put back at rest, and the characters the bodies have drawn
+    /// elsewhere than the sync placed them, if any ([`WorldRenderer::fallen_placed`]).
     pub restore_ms: f64,
     /// The held item and the tracers.
     pub held_ms: f64,

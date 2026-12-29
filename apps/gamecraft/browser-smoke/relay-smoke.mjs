@@ -12,13 +12,17 @@
 //      confirmed through 180 by the other. A peer the machine holds up gives the empty record
 //      for the ticks it missed, and its round is another than its script's: only when neither
 //      missed a tick is that also the scene's pinned hash `138825fe3854d3c8`;
-//   2. the late join: a session of the native peer and a page that joins once its frames run
-//      is started by the native peer alone; the page replays the confirmed ticks, catches up
-//      and ends on the native peer's hash at tick 60, confirmed through 60.
+//   2. the late join: the native peer starts the session alone, and the page, opened once the
+//      relay seated it, joins at its fifteenth frame (`?join-at=15`), replays the confirmed
+//      ticks, catches up and ends on the native peer's hash at tick 60, confirmed through 60.
 //
 // Fails on console errors, WebGPU validation messages, panics, the page's error card, a peer
 // that ends elsewhere, a hash that differs, a page that was never confirmed. The scaffolding is
-// that of net-smoke.mjs. Node 22 or later, no packages.
+// that of net-smoke.mjs. Node 22 or later, no packages. Before each picture is waited for what
+// the page says (page-wait.mjs): the line it writes when it first drew the world. No scene
+// counts the page's frames to time anything by: `?join-at=` counts them from the page's first
+// frame, its loading screen's as a rule (the engine's parameter), so the late join orders the
+// two hellos by what the relay says instead.
 //
 //   node apps/gamecraft/browser-smoke/relay-smoke.mjs --dist apps/gamecraft/dist \
 //     --cli target/debug/gamecraft-cli --dir out/relay-page \
@@ -27,13 +31,14 @@
 //
 // Writes <out>/window-browser-relay-seesaw.png and <out>/window-browser-relay-late.png.
 // Exits 1 when a check failed. --software-gpu is for a machine without a GPU (CI): Chromium
-// then draws everything with SwiftShader, a frame every second or two, so the page joins at
-// its twelfth frame at the latest and plays its ticks a few per frame.
+// then draws everything with SwiftShader, a frame every second or two, so the page plays its
+// ticks a few per frame.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pageStage, sleep, waitFor, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -58,7 +63,6 @@ for (const name of SCENES) {
   }
 }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...m);
 const children = new Set();
@@ -217,36 +221,27 @@ const frames = () => evaluate('window.__gcFrames').catch(() => 0);
 // session of peers (`holding` and `hash` once the window holds at its tick).
 // `null` while the page has no context yet (a navigation under way).
 const net = () => evaluate("(() => { try { return JSON.parse(window.__gcNet); } catch { return null; } })()").catch(() => null);
-const waitFor = async (probe, seconds, say = null) => {
-  const deadline = Date.now() + seconds * 1000;
-  let found;
-  let lastSaid = 0;
-  while (Date.now() < deadline) {
-    found = await probe();
-    if (found) return found;
-    if (say && Date.now() - lastSaid > 5000) { await say(); lastSaid = Date.now(); }
-    await sleep(500);
-  }
-  return found;
-};
 // Opens the page with a query, and waits for its first frames.
 const open = async query => {
   sceneConsole = consoleLines.length;
   const url = `${origin}/?quality=low&${query}`;
   log('opening', url);
   await cdp('Page.navigate', { url });
-  // The new document first (its frame count starts at zero), then its first frame.
+  // The new document first (its frame count starts at zero), then its first frame: the page's
+  // own count, which `?join-at=` counts with, from its start (its loading screen's, as a rule).
+  // The world's first frame is waited for before each picture, below.
   await waitFor(() => evaluate(`location.href === ${JSON.stringify(url)} && document.readyState !== 'loading'`).catch(() => false), 60);
   const state = await waitFor(async () => {
     const s = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })').catch(() => null);
     return s && (s.failed || s.frames >= 1) ? s : null;
-  }, TIMEOUT_S, async () => {
+  }, TIMEOUT_S, { say: async () => {
     const s = await evaluate("({ frames: window.__gcFrames ?? null, failed: window.__gcFailed ?? false, card: document.getElementById('gc-card')?.innerText ?? null })").catch(e => ({ error: String(e) }));
     log('the page so far:', JSON.stringify(s).slice(0, 400));
-  });
+  } });
   check('the page shows no error card', !!state && !state.failed,
-    !state ? 'no frame in time' : state.failed ? await evaluate("document.getElementById('gc-card').innerText").catch(() => '') : '');
-  if (state) log('the page drew its first frame');
+    !state ? `no frame in ${TIMEOUT_S} s: ${await pageStage(evaluate, consoleLines)}`
+      : state.failed ? await evaluate("document.getElementById('gc-card').innerText").catch(() => '') : '');
+  if (state) log('the page presented its first frame', state.failed ? 'and failed' : "(its loading screen's, as a rule: the world's first frame is waited for before each picture)");
   return state ?? { frames: 0, failed: true };
 };
 const pageErrors = scene => {
@@ -313,11 +308,11 @@ const badFrames = n => {
   const done = await waitFor(async () => {
     const n = await net();
     return n?.peer?.phase === 'running' && n.peer.tick === 180 && n.peer.confirmed_tick === 180 && n.peer.holding === true ? n : null;
-  }, TIMEOUT_S, async () => {
+  }, TIMEOUT_S, { say: async () => {
     const n = await net();
     const note = await evaluate('window.__gcNote ?? null').catch(() => null);
     log('page:', JSON.stringify(n?.peer ? { tick: n.peer.tick, confirmed: n.peer.confirmed_tick, phase: n.peer.phase, rollbacks: n.peer.rollbacks, late: n.peer.late_inputs, note } : n));
-  });
+  } });
   check('the page played the seesaw to tick 180 as a peer and was confirmed through 180', !!done, JSON.stringify(done?.peer && { tick: done.peer.tick, confirmed: done.peer.confirmed_tick, start_tick: done.peer.start_tick, rollbacks: done.peer.rollbacks }));
   // The picture: a click locks the pointer, and the mouse turns the view (0.12 degrees a
   // pixel) a quarter turn to the left and down as far as the third person's camera goes, so
@@ -333,8 +328,14 @@ const badFrames = n => {
     await sleep(60);
   }
   await sleep(2000);
+  // The picture is of the world: the page says when it first drew it (page-wait.mjs). The page
+  // holds at its tick meanwhile.
+  const world = await waitForWorld({ evaluate, consoleLines: () => consoleLines.slice(sceneConsole), seconds: TIMEOUT_S });
+  check('the seesaw: the world was drawn', world.drawn, world.drawn
+    ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
+    : `not in ${TIMEOUT_S} s: ${world.stage}`);
   await screenshot('window-browser-relay-seesaw.png');
-  const left = await waitFor(() => peer.exit !== null, TIMEOUT_S, async () => log('the native peer settles at', (peer.err.split('\n').at(-2) ?? '').slice(0, 160), '| the page stands at tick', (await net())?.peer?.tick));
+  const left = await waitFor(() => peer.exit !== null, TIMEOUT_S, { say: async () => log('the native peer settles at', (peer.err.split('\n').at(-2) ?? '').slice(0, 160), '| the page stands at tick', (await net())?.peer?.tick) });
   check('the native peer ended by itself', left !== undefined && peer.exit === 0, `${peer.exit}: ${peer.err.split('\n').slice(-3).join(' | ')}`);
   const said = report(peer);
   log('native:', JSON.stringify(said).slice(0, 900));
@@ -361,40 +362,39 @@ const badFrames = n => {
   const walkers = relay('walkers.gamecraft', ['--start-wait', '60', '--delay', '2', '--jitter', '1', '--loss', '50']);
   const url = await walkers.url;
   log('relay at', url);
-  await open(new URLSearchParams({
-    world: `${origin}/walkers.gamecraft`, relay: url, seat: '1', peers: '2', name: 'page', ticks: '60', 'join-at': '30',
-  }).toString().replaceAll('+', '%20'));
-  // The page joins at its thirtieth frame (`?join-at=30`). Its frames come a second to ten
-  // seconds apart on a software adapter, or quick once the pipelines are compiled, so the
-  // native peer starts at the twenty-sixth: its hello is first, and its session starts one
-  // second later (`--start-wait 60`), while four frames of the page take at least a few
-  // seconds. When they are quick (one came in a quarter of a second) the page's code runs
-  // fifty times slower (the debugger's CPU throttle) until it joined, so the four frames take
-  // two seconds at the very least. The native peer lives a minute and a second beyond that
-  // (60 ticks, then at most 3600 settling): the page joins and catches up well within it.
-  await waitFor(async () => (await frames()) >= 26, TIMEOUT_S, async () => log('the page drew', await frames(), 'frames'));
-  const drew = await frames();
-  await sleep(250);
-  const quick = (await frames()) - drew >= 1;
-  if (quick) {
-    await cdp('Emulation.setCPUThrottlingRate', { rate: 50 });
-    log('the page draws quickly: its code is slowed fifty times until it joined');
-  }
+  // The native peer first, as the window's own test plays it (tests/relay_page.rs): the relay
+  // seats it, the session starts with it alone a second later (`--start-wait 60`), it plays its
+  // sixty ticks and settles for at most a minute (`--settle 3600`). What is waited for is what
+  // the relay says. Then the page opens and joins at its fifteenth frame (`?join-at=15`): late,
+  // whatever the pace of its frames. Before, the page opened first and the peer started at the
+  // page's twenty-sixth frame so that the peer's hello came first: a count of the page's frames
+  // from its start, loading screen or not, which a quick page outran (measured: thirty frames in
+  // five seconds once the pipelines were compiled; the debugger's CPU throttle, applied then,
+  // came too late for frames already made), and the page said hello first.
   const peer = native(url, 'walkers.gamecraft', ['--ticks', '60', '--settle', '3600', '--pace', '2', '--walk', '90']);
-  if (quick) {
-    await waitFor(async () => (await net()) !== null, TIMEOUT_S, async () => log('the page has not joined yet'));
-    await cdp('Emulation.setCPUThrottlingRate', { rate: 1 });
-  }
+  const seated = await waitFor(() => /Peer 0 \(`peer0`\) is seated/.test(walkers.err), TIMEOUT_S, {
+    say: async () => log('the native peer is not seated yet:', (peer.err.split('\n').at(-2) ?? '').slice(0, 160)),
+  });
+  check('the relay seated the native peer before the page opened', !!seated,
+    walkers.err.split('\n').filter(l => /seated|starts|late|refused/.test(l)).join(' | '));
+  await open(new URLSearchParams({
+    world: `${origin}/walkers.gamecraft`, relay: url, seat: '1', peers: '2', name: 'page', ticks: '60', 'join-at': '15',
+  }).toString().replaceAll('+', '%20'));
   const done = await waitFor(async () => {
     const n = await net();
     return n?.peer?.phase === 'running' && n.peer.tick === 60 && n.peer.confirmed_tick === 60 ? n : null;
-  }, TIMEOUT_S, async () => {
+  }, TIMEOUT_S, { say: async () => {
     const n = await net();
     log('page:', JSON.stringify(n?.peer ? { tick: n.peer.tick, confirmed: n.peer.confirmed_tick, phase: n.peer.phase, start_tick: n.peer.start_tick, catch_up: n.peer.catch_up_ticks } : n));
-  });
+  } });
   check('the page joined the running session and was confirmed through tick 60', !!done, JSON.stringify(done?.peer && { tick: done.peer.tick, confirmed: done.peer.confirmed_tick, start_tick: done.peer.start_tick }));
   check('the page joined late, after the session started', (done?.peer?.start_tick ?? 0) > 0,
     `start tick ${done?.peer?.start_tick}${(done?.peer?.start_tick ?? 0) > 0 ? '' : ' (the page said hello before the native peer, or with it)'}`);
+  // The picture is of the world (page-wait.mjs), as the seesaw's.
+  const world = await waitForWorld({ evaluate, consoleLines: () => consoleLines.slice(sceneConsole), seconds: TIMEOUT_S });
+  check('the late join: the world was drawn', world.drawn, world.drawn
+    ? `${world.at} frames until then, ${Math.round(world.ms / 1000)} s`
+    : `not in ${TIMEOUT_S} s: ${world.stage}`);
   await screenshot('window-browser-relay-late.png');
   const left = await waitFor(() => peer.exit !== null, TIMEOUT_S);
   check('the native peer ended by itself', left !== undefined && peer.exit === 0, `${peer.exit}: ${peer.err.split('\n').slice(-3).join(' | ')}`);

@@ -130,6 +130,7 @@ use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
 use crate::patrol;
 use crate::perception::{self, Looker, sees};
+use crate::seats::BodyPlace;
 use crate::solid::Solids;
 use crate::steer::Steer;
 use crate::teams::{self, Overwatch, TeamMind, TeamView};
@@ -920,6 +921,12 @@ impl Mind<'_> {
             .map_or_else(Posture::default, |b| b.posture)
     }
 
+    /// Where the body of a character of the running world is ([`crate::seats::place_of`]): on
+    /// foot, or in a seat, up or down.
+    fn place(&self, id: EntityId) -> BodyPlace {
+        crate::seats::place_of(self.world, self.bodies, id)
+    }
+
     /// The stance it has been ordered to keep ([`ordered_stance`]).
     fn stance(&self) -> Stance {
         ordered_stance(self.me).unwrap_or_default()
@@ -1058,7 +1065,9 @@ impl Mind<'_> {
             k.seen = false;
         }
         for &(t, visibility) in seen {
-            let chest = chest(t, self.posture(t.id));
+            // A standing body's chest over where the enemy is, as `eye_rise` expects it (it
+            // lifts this to the enemy's eyes, seated or not): so the memory is in `last_known`.
+            let chest = chest(t, self.posture(t.id), BodyPlace::on_foot(t.is_down()));
             let gain = self.spot_gain(t, range, visibility);
             let k = ai
                 .knowledge
@@ -1237,7 +1246,10 @@ impl Mind<'_> {
     /// How many of `threats` see its eyes or its chest where it is now, as the cover query
     /// weighs a place ([`cover::sees_body`]); the rays are counted with the query's.
     fn seen_by(&self, threats: &[Threat]) -> usize {
-        let body = [self.eye(), chest(self.me, self.posture(self.me.id))];
+        let body = [
+            self.eye(),
+            chest(self.me, self.posture(self.me.id), self.place(self.me.id)),
+        ];
         let standing = self.moment.standing(self.world, self.index);
         threats
             .iter()
@@ -2354,7 +2366,7 @@ impl Mind<'_> {
     fn aim(&self, target: &Entity, fire: bool, error_mrad: f64) -> Input {
         let bore = self.bore();
         let fire = fire && !self.friend_in_the_line(target);
-        let chest = chest(target, self.posture(target.id));
+        let chest = chest(target, self.posture(target.id), self.place(target.id));
         let yaw = yaw_towards(bore, chest).unwrap_or(self.me.rotation_y_deg);
         let pitch = aim_pitch_deg(bore, chest, self.muzzle_velocity_mps.unwrap_or(0.0))
             - self.elevation_deg;
@@ -2388,7 +2400,7 @@ impl Mind<'_> {
             return false;
         };
         let bore = self.bore();
-        let to = chest(target, self.posture(target.id));
+        let to = chest(target, self.posture(target.id), self.place(target.id));
         let length = distance3(bore, to);
         if !(length.is_finite() && length > 0.0) {
             return false;
@@ -2409,10 +2421,10 @@ impl Mind<'_> {
                 posture.eye_unless_lying(e.position, e.rotation_y_deg, c)
             });
             // Beside its bore, a friend's arms and what it holds are in the way of any shot.
-            if distance3(bore, chest(e, posture)) <= teams::HOLD_FIRE_BESIDE_M {
+            if distance3(bore, chest(e, posture, self.place(other))) <= teams::HOLD_FIRE_BESIDE_M {
                 return true;
             }
-            for point in [chest(e, posture), eyes] {
+            for point in [chest(e, posture, self.place(other)), eyes] {
                 let (t, lateral) = ai::along_and_distance(bore, to, point);
                 // In front of it, and short of the target along the line.
                 if t > 0.0 && t < 1.0 && lateral.is_finite() {
@@ -2734,7 +2746,13 @@ impl Mind<'_> {
         // built-in graph reads them as the code always did, so it decides to the bit the same.
         let before = brain.state;
         if let Some(t) = enemy {
-            brain.last_seen = Some(chest(t, self.posture(t.id)));
+            // What it last knew of the enemy: a standing body's chest over where it is, as
+            // `eye_rise` expects (it lifts this to where the enemy's eyes are, seated or not).
+            brain.last_seen = Some(chest(
+                t,
+                self.posture(t.id),
+                BodyPlace::on_foot(t.is_down()),
+            ));
         }
         let (enemy_id, enemy_distance_m) = match enemy {
             Some(t) => (Some(t.id), horizontal(self.me.position, t.position)),
@@ -3471,10 +3489,11 @@ fn distance3(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// A character's chest where its body is in the world ([`Posture::body_chest`]; its position
-/// without a character component).
-pub(crate) fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
+/// without a character component), as the running world has it: in a seat, the seated chest,
+/// lower while it slumps ([`place`]).
+pub(crate) fn chest(e: &Entity, posture: Posture, place: BodyPlace) -> [f64; 3] {
     match e.character() {
-        Some(c) => posture.body_chest(e.position, e.rotation_y_deg, c, e.is_down()),
+        Some(c) => posture.body_chest(e.position, e.rotation_y_deg, c, place),
         None => e.position,
     }
 }

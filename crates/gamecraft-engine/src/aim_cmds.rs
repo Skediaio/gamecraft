@@ -225,7 +225,11 @@ fn target(
     let entity = world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id}")))?;
-    Ok(aim_point_at(entity, &posture_of(session, id)))
+    // The running world knows a seat: the chest of the one in it is lower while it slumps.
+    Ok(session.live().map_or_else(
+        || aim_point_at(entity, &posture_of(session, id)),
+        |sim| sim.aim_point(entity),
+    ))
 }
 
 fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {

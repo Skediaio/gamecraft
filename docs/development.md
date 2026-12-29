@@ -31,8 +31,8 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 | Tier | Command | When |
 |---|---|---|
-| T0 | `cargo xtask check` | After every edit round: apply fmt, then clippy. |
-| T1 | `cargo xtask ci-fast` | Before a commit: fmt check, clippy, non-GPU tests, layers and wasm. |
+| T0 | `cargo xtask check` | After every edit round: the lock file, then apply fmt, then clippy. |
+| T1 | `cargo xtask ci-fast` | Before a commit: the lock file, fmt check, clippy, non-GPU tests, layers and wasm. |
 | T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
@@ -68,8 +68,11 @@ for tests and runs doc tests separately. Install it with `cargo install cargo-ne
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
 
-The first step of `cargo xtask ci` runs `cargo metadata --locked --format-version 1` to check
-`Cargo.lock`.
+The first step of `cargo xtask ci`, of `cargo xtask ci-fast` and of `cargo xtask check` runs
+`cargo metadata --locked --format-version 1` to check `Cargo.lock`, and it is the first step of
+the `quick` job of a pull request (ci.yml). A lock file out of date refuses every `--locked`
+build of a release while fmt, clippy and the tests stay green without it, so nothing may run
+before that check (2026-12-28).
 The `xtask` alias also uses `--locked`, so Cargo cannot silently update the lockfile before
 the check runs. If Cargo reports a stale lockfile, run `cargo metadata` or a build locally
 and commit `Cargo.lock`.
@@ -309,7 +312,8 @@ script (`node apps/gamecraft/browser-smoke/smoke.mjs --dist dist/skirmish-web --
 It starts a game that opens with a start menu of its own the way a player does, with the keys, and
 then checks it like any other. `apps/gamecraft/browser-smoke/plants-smoke.mjs`, called the same
 way on an export of a game with plants, opens it seven times and checks what the browser keeps
-of them. Both wait until the page says that it drew the world: the loading screen presents frames
+of them. Both wait until the page says that it drew the world, as every browser check does from
+one module (`apps/gamecraft/browser-smoke/page-wait.mjs`): the loading screen presents frames
 too. A release runs both on a page it ships (the `page` job); a pull request runs neither.
 With `--zip` a web export is one zip of its folder, as a release attaches it, and
 `cargo xtask export --list` checks and prints the games a release exports
@@ -329,15 +333,16 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 `visioncraft-render`, `visioncraft-flora` and `visioncraft-core` are git dependencies pinned to one
 revision of VisionCraft in the root `Cargo.toml`: a release by `tag`, or between releases a commit
-of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-27 it is
-`rev = "81f4a15..."`, of the branch `release/showcase49` until that is on its `main`: over
+of its `main` by `rev`, and back to a tag with the release that has it. Since 2026-12-29 it is
+`rev = "c8a808c..."`, of the branch `release/showcase52` until that is on its `main`: over
 `fe256f7` (2026-12-06, the sprites and tile maps of `design/sprites.md`, over the release
 `v0.2.7`) it shares the pipelines of a device between renderers, keeps the pipelines of a still
 for the next one, walks over the items a scene has, not over those it ever had, compiles a
 pipeline when it is first used or when its host asks, turns a particle to the camera wherever that
 looks, lets the rain fall in the world whatever the eye does, ends an item where the host's
 stand-in draws, moves an item's instances without a change of the scene, and compiles into a
-pass's shader only the panes that pass can meet, glass and an interior pane in one call. Only the
+pass's shader only the panes that pass can meet, glass and an interior pane in one call, and
+gives shallow water, whose depth is on its vertices, no waves of its own. Only the
 crates named in rule 13 of `AGENTS.md` depend on them, `cargo xtask layers` checks that, and
 `cargo xtask release-check` refuses three entries that do not pin the same revision.
 

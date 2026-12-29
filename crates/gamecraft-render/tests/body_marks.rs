@@ -167,7 +167,9 @@ fn placed(marks: &[gamecraft_engine::ImpactMark], world: &World, age_s: f64) -> 
     marks
         .iter()
         .map(|m| {
-            let at = m.in_world(|id| world.entity(id), |_| None).expect("placed");
+            let at = m
+                .in_world(|id| world.entity(id), |_| None, |_| None)
+                .expect("placed");
             Mark::placed(gamecraft_engine::PlacedMark {
                 age_s,
                 ..m.picture(at, 0)
@@ -302,7 +304,7 @@ fn a_hole_in_a_soldier_is_on_its_body_and_follows_it_and_raises_no_dust() {
     }
     r.sync(&moved, Some(&hf));
     let now = marks[0]
-        .in_world(|id| moved.entity(id), |_| None)
+        .in_world(|id| moved.entity(id), |_| None, |_| None)
         .expect("placed");
     assert!((now.point[0] + 4.0).abs() < 1e-9 && (now.point[2] + 8.3).abs() < 1e-9);
     let chest_now = [-4.0, 1.4, -8.3];
@@ -380,7 +382,7 @@ fn a_hole_in_a_crate_follows_a_move_and_a_turn_with_its_dust() {
     }
     r.sync(&moved, Some(&hf));
     let now = marks[1]
-        .in_world(|id| moved.entity(id), |_| None)
+        .in_world(|id| moved.entity(id), |_| None, |_| None)
         .expect("placed");
     // (To a millimetre: the crate settled in the simulation with a tilt of a hundredth of a
     // degree.)

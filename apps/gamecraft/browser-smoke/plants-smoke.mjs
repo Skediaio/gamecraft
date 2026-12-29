@@ -5,7 +5,8 @@
 // plant is generated, so nothing is written), written again when the record is damaged, the
 // records of older generators gone, and the world drawn all the same when the storage is full,
 // refuses, is missing or never answers. Node 22 or later, no packages. The harness is
-// smoke.mjs's.
+// smoke.mjs's, and what is waited for is what the page says (page-wait.mjs): the line it
+// writes when it first drew the world, never a number of its frames.
 //
 //   node apps/gamecraft/browser-smoke/plants-smoke.mjs --dist out/skirmish-web \
 //     [--chrome /usr/bin/chromium-browser] [--size 640x360] [--query "quality=low&play=1"] \
@@ -17,6 +18,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { sleep, waitForWorld } from './page-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, dflt) => {
@@ -34,7 +36,6 @@ const SOFTWARE_GPU = args.includes('--software-gpu');
 // check names the file, which the console's line does not.
 const missing = [];
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const t0 = Date.now();
 const log = (...m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...m);
 
@@ -136,11 +137,6 @@ await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
     GPUCanvasContext.prototype.getCurrentTexture = function () { window.__gcFrames++; return get.call(this); };
   }` });
 
-// The page says when it first drew the world itself (app.rs). The loading screen presents frames
-// too, minutes of them where a software adapter compiles the pipelines, and the page streams its
-// cells before that: neither a count of frames nor `window.__gcStream` says the world is there.
-const FIRST_FRAME = 'GameCraft: the first frame ';
-
 const checks = [];
 const check = (name, ok, detail = '') => { checks.push({ name, ok, detail }); log(ok ? 'ok  ' : 'FAIL', name, detail); };
 
@@ -180,14 +176,12 @@ const sizes = () => storage(`async (records, ask) => {
 const visit = async mode => {
   const from = consoleLines.length;
   await cdp('Page.navigate', { url: `${PAGE}&storage=${mode}` });
-  const began = Date.now();
-  const world = () => consoleLines.slice(from).some(l => l.text.startsWith(FIRST_FRAME));
-  let failed = false;
-  while (Date.now() - began < LOAD_TIMEOUT_S * 1000 && !world() && !failed) {
-    await sleep(250);
-    failed = await evaluate('!!window.__gcFailed').catch(() => false);
-  }
-  const ms = Date.now() - began;
+  // The page says when it first drew the world itself (app.rs). The loading screen presents
+  // frames too, minutes of them where a software adapter compiles the pipelines, and the page
+  // streams its cells before that: neither a count of frames nor `window.__gcStream` says the
+  // world is there. A page that failed ends the wait at once; one that runs out says its stage.
+  const world = await waitForWorld({ evaluate, consoleLines: () => consoleLines.slice(from), seconds: LOAD_TIMEOUT_S });
+  const ms = world.ms;
   // The plants are handed to the storage with the first frame of the world, which a software
   // adapter draws in seconds.
   const drawn = await evaluate('window.__gcFrames');
@@ -195,8 +189,8 @@ const visit = async mode => {
   await sleep(3000);
   const puts = await evaluate('window.__puts');
   const lines = consoleLines.slice(from);
-  check(`${mode}: the world is drawn without an error`, world() && !failed && !lines.some(isBad),
-    `${ms} ms ${lines.filter(isBad).map(l => l.text.slice(0, 200)).join(' | ')}`);
+  check(`${mode}: the world is drawn without an error`, world.drawn && !world.failed && !lines.some(isBad),
+    [`${ms} ms`, ...lines.filter(isBad).map(l => l.text.slice(0, 200)), ...(world.drawn ? [] : [world.stage])].join(' | '));
   return { puts, said: lines.filter(l => /plants/.test(l.text)).map(l => l.text) };
 };
 

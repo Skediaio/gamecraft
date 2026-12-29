@@ -182,17 +182,18 @@ pub fn effective_range_m(env: &Environment, view_range_m: f64) -> f64 {
 
 /// A character's eyes and chest, where its body is in the world ([`Posture::body_eye`],
 /// [`Posture::body_chest`]: where its posture puts them, and where it lies when it is down);
-/// of one in a seat that says where its eyes are, where the seat puts its body
-/// ([`crate::seats::seated_body_of`]).
+/// of one in a seat, where the seat puts its body, lower while it slumps
+/// ([`crate::seats::seated_body_of`], [`crate::seats::place_of`]).
 fn eye_and_chest(s: &Sight, e: &Entity) -> Option<([f64; 3], [f64; 3])> {
     let character = e.character()?;
     if let Some(seated) = crate::seats::seated_body_of(s.world, s.bodies, e.id) {
         return Some((seated.eye, seated.chest));
     }
     let posture = posture(s, e.id);
+    let place = crate::seats::place_of(s.world, s.bodies, e.id);
     Some((
-        posture.body_eye(e.position, e.rotation_y_deg, character, e.is_down()),
-        posture.body_chest(e.position, e.rotation_y_deg, character, e.is_down()),
+        posture.body_eye(e.position, e.rotation_y_deg, character, place),
+        posture.body_chest(e.position, e.rotation_y_deg, character, place),
     ))
 }
 

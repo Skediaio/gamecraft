@@ -2736,9 +2736,9 @@ impl Game {
                 });
                 // Where it sits: a seated body is posed sitting
                 // (`gamecraft_render::seated`).
-                let seat = gamecraft_render::seated::Seat::of(
+                let seat = gamecraft_render::seated::Seat::leaning(
                     live.and_then(|sim| sim.seat_pose(id))
-                        .map(|pose| (pose.driver, pose.stands, pose.fit)),
+                        .map(|pose| (pose.driver, pose.stands, pose.fit, pose.lean as f32)),
                 );
                 let still = ([0.0; 3], true, false, false);
                 let (velocity, grounded, run, aiming) = live
@@ -4462,7 +4462,8 @@ impl Game {
             .marks()
             .filter(|m| !unseen.is_some_and(|id| m.stays_on(id)))
             .filter_map(|m| {
-                let placed = m.in_world_shown(|id| world.entity(id), shown)?;
+                let placed =
+                    m.in_world_shown(|id| world.entity(id), shown, |id| sim.seated_place(id))?;
                 Some(gamecraft_render::marks::Mark::placed(
                     m.picture(placed, tick),
                 ))

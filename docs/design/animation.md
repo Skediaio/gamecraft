@@ -501,6 +501,24 @@ base (the mannequin's: about 1.2 m): the simulation has a seated player's eyes t
 (`physics.md`, *Seats*), and a player seen through a weapon's held view has the body moved so
 that its eye is the camera, so the two belong together.
 
+**One that goes down in a seat slumps in it (2026-12-28).** A body down in a seat, dead or down
+and alive, is drawn where the seat has it, not lying on its side from the seat's base: the
+seated pose is made for it as for one that is up, and over it the slump
+(`Skeleton::slumps`, `seated.rs`): the torso folds at the waist, a driver's forward over its
+wheel (35 degrees) and anybody else's to the side against the door (25 degrees), the head hangs
+(30 degrees) and the hands fall 0.25 m into the lap; the legs are the seated pose's, and the
+pelvis stays on the cushion. The fold is made to bring the eye down by about what the
+simulation says of it (`SLUMPED_HEAD_DROP_M`, 0.35 m: `physics.md`, *A body in a seat*), so a
+round, an enemy's aim and the picture agree on where the head is. Down and alive it breathes
+over the slump as over a lying body (`downpose`), dead it lies still; coming up in the seat, the
+slump unfolds to the seated pose over `GET_UP_S`. The instance is the upright one at the seat,
+so nothing of the body is outside the cab, and a fall never begins there (`physics.md`). The
+own view of a player down in a seat is from the lowered eye (`Sim::eye`). Checked: the
+`seated` test of the slump on the engine's mannequin (the eye's drop, the chest down and
+forward or aside, every bone's length kept, the head hanging, the legs to the bit, the hands
+fallen, nothing at a share of 0), and the GPU stills `slump-picture/slump-{up,dead,down-alive}
+-{door,above,three-quarter}.png` of the dumper's cab with every joint inside it.
+
 **Checked.** The render crate's `seated` tests, on the CPU: on the box mannequin in closed form
 (the hips at the ankle's 0.08 m and 0.98 of the 0.39 m shin, the thigh level and its length
 forward, the foot on the base ahead of the hips by the thigh and the lean of the shin, the head

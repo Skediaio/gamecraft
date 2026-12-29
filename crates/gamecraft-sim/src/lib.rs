@@ -420,12 +420,15 @@ pub use physics::{
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
-    HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
-    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
+    HASH_MARK_RUNOFF, HASH_MARK_SHEET, Ledger, RAIN_VISITS_PER_STEP, RELIEF_STEPS, RUNOFF_STEP_DT,
+    RUNOFF_STEP_TICKS, Runoff, RunoffError, RunoffRead, RunoffView, RunoffViewCell, SheetView,
+    Work, relief_m,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{
-    EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SeatPlace, SeatPose, SeatedBody,
+    BodyPlace, EXIT_DROP_MAX_M, EXIT_SEARCH_MAX_M, HASH_MARK_SEATS, SEATED_CAPSULE_MAX_HEIGHTS,
+    SEATED_CAPSULE_OVER_EYE_M, SLUMPED_CHEST_SHARE, SLUMPED_HEAD_DROP_M, SeatPlace, SeatPose,
+    SeatedBody, SeatedPlace,
 };
 pub use soil::{Settled, settle as settle_soil, settle_keeping_off as settle_soil_keeping_off};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
@@ -4117,7 +4120,7 @@ impl Sim {
             me.position,
             me.rotation_y_deg,
             character,
-            me.is_down(),
+            seats::place_of(&self.world, &self.bodies, id),
         );
         let standing = index::Standing {
             index: &self.index,
@@ -4262,10 +4265,15 @@ impl Sim {
             .filter(|p| !p.is_empty())
     }
 
-    /// The aim point of `entity` in the running world: a character's chest where its posture
-    /// puts it ([`aim::aim_point`]).
-    pub(crate) fn aim_point(&self, entity: &Entity) -> [f64; 3] {
-        aim::aim_point_at(entity, &self.posture_or_default(entity.id))
+    /// The aim point of `entity` in the running world: a character's chest where its body is
+    /// ([`aim::aim_point_in`]: its posture's, and in a seat the seated chest, lower while it
+    /// slumps, since 2026-12-28). A read: asking changes no state.
+    pub fn aim_point(&self, entity: &Entity) -> [f64; 3] {
+        aim::aim_point_in(
+            entity,
+            &self.posture_or_default(entity.id),
+            seats::place_of(&self.world, &self.bodies, entity.id),
+        )
     }
 
     /// Where the launcher of `entity` fires from, its bore ([`combat::muzzle`]): a character
@@ -4275,6 +4283,35 @@ impl Sim {
         match self.fitted_seat_eye(entity.id) {
             Some(eye) if entity.character().is_some() => combat::lower_to_bore(eye, launcher),
             _ => combat::muzzle(entity, launcher, posture),
+        }
+    }
+
+    /// Where the body of the character `id` is, as every reader of a body takes it
+    /// ([`BodyPlace`]; `docs/design/physics.md`, *Seats*, *A body in a seat*): on foot, or in
+    /// a seat, where it stays up or down and slumps. The one place that knows a seat
+    /// ([`seats::place_of`]): what a round, a query, the eye, the chest others aim at, the ear,
+    /// a medic's reach, a door, a walker's avoidance and a mark on the body read. `BodyPlace`
+    /// is `Copy` plain numbers; a read, asking changes no state. `None` for what is not a
+    /// character the simulation has a body for.
+    pub fn body_place(&self, id: EntityId) -> Option<BodyPlace> {
+        self.bodies
+            .contains_key(&id)
+            .then(|| seats::place_of(&self.world, &self.bodies, id))
+    }
+
+    /// [`Sim::body_place`] with the word of the caller on whether the body is down: a round
+    /// that downs a character in a tick leaves it standing to the other rounds and the marks
+    /// of that tick.
+    pub fn body_place_as(&self, id: EntityId, down: bool) -> BodyPlace {
+        seats::place_of_down(&self.world, &self.bodies, id, down)
+    }
+
+    /// Where the body of the character `id` is while it sits in a seat ([`SeatedPlace`]):
+    /// what a host needs to read a mark on the body where the picture has it. `None` on foot.
+    pub fn seated_place(&self, id: EntityId) -> Option<SeatedPlace> {
+        match self.body_place(id) {
+            Some(BodyPlace::Seated(seat)) => Some(seat),
+            _ => None,
         }
     }
 

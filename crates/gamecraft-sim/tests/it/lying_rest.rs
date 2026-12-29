@@ -265,7 +265,7 @@ fn lying_line(sim: &Sim, id: EntityId) -> ([f64; 2], [f64; 2], f64) {
         entity.position,
         entity.rotation_y_deg,
         character,
-        entity.is_down(),
+        gamecraft_sim::BodyPlace::on_foot(entity.is_down()),
     );
     ([a[0], a[2]], [b[0], b[2]], radius)
 }

@@ -2,8 +2,9 @@
 //! no YAML parser, and the files are small and written by hand): GitHub runs only the light jobs
 //! on a pull request and nothing on a push, the matrix of the picture shards is the shard count
 //! of `gpu_tests`, a release publishes only after its gate and the check of its page passed,
-//! nothing cancels a run of the gate the release pipeline calls, and a job that tests the
-//! window on its own builds the command line its relay tests start.
+//! nothing cancels a run of the gate the release pipeline calls, a job that tests the
+//! window on its own builds the command line its relay tests start, and the scripts that
+//! check a release's page import what the repository has.
 
 use crate::gate_proof::{InCi, Step};
 use crate::gpu_tests::SHARD_COUNT;
@@ -268,6 +269,38 @@ fn the_page_a_release_ships_is_the_page_that_is_played() {
     }
     // Only the pictures are kept whatever happened.
     assert_eq!(job.matches("always()").count(), 1, "{job}");
+}
+
+/// The page job runs its two scripts from the checkout of the tag, and they wait on what the
+/// page says through a module beside them (`page-wait.mjs`): a `./` import of a script of
+/// `apps/gamecraft/browser-smoke` must name a file that is in the repository too, or the page
+/// a release ships is not checked. Every script of the folder is read, the helper's with it.
+#[test]
+fn the_browser_checks_import_what_the_repository_has() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("apps/gamecraft/browser-smoke");
+    let scripts: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.unwrap_or_else(|e| panic!("{e}")).path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "mjs"))
+        .collect();
+    assert!(scripts.len() >= 6, "{scripts:?}");
+    for script in &scripts {
+        let text =
+            std::fs::read_to_string(script).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
+        for line in text.lines().filter(|line| line.contains(" from './")) {
+            let name = line
+                .rsplit_once(" from './")
+                .map_or(line, |(_, rest)| rest)
+                .trim_end_matches("';");
+            assert!(
+                dir.join(name).is_file(),
+                "{} imports `{name}`, which is not beside it",
+                script.display()
+            );
+        }
+    }
 }
 
 /// What a run leaves on GitHub goes after a few days: what is published is on the release page.
@@ -1500,5 +1533,29 @@ fn the_windows_check_runs_in_the_quick_job_and_in_ci_with_the_window() {
         WINDOWS_STEP_APP.strip_suffix(" --app"),
         Some(WINDOWS_STEP),
         "`{WINDOWS_STEP_APP}` is not `{WINDOWS_STEP}` with `--app`"
+    );
+}
+
+/// The job `quick` is the gate of every pull request, and it ran a day (2026-12-28) on a lock
+/// file that every `--locked` build refused: its steps format, lint and test without
+/// `--locked`, and only a release's build said so. Its first step is the lock check of
+/// `cargo xtask ci` and `cargo xtask check` ([`crate::check_lockfile`]), before the cache is
+/// written, so a cache of the fault is not kept either.
+#[test]
+fn the_quick_job_begins_with_the_lockfile() {
+    let quick = block(CI, 2, "quick");
+    let steps: Vec<&str> = quick
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("- run: "))
+        .collect();
+    let first = steps
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("ci.yml: the job `quick` runs no `- run:` step:\n{quick}"));
+    assert_eq!(
+        first,
+        crate::LOCK_STEP,
+        "ci.yml: the first `- run:` step of the job `quick` is `{first}`, and the lock file \
+         is checked before all else:\n{quick}"
     );
 }

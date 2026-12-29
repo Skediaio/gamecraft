@@ -811,8 +811,9 @@ pub(crate) struct Field<'a> {
     /// Empty for a simulation on its own, whose rounds then pass through every plant.
     pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
     /// The characters that were down when the tick's rounds set out, in id order: they lie on
-    /// their side ([`Posture::body_capsule`]). One that a round downs falls at the end of the
-    /// tick, so the other rounds of that tick meet it standing.
+    /// their side ([`Posture::body_capsule`]), but for one in a seat, which stays where the
+    /// seat has it ([`Field::place`]). One that a round downs falls at the end of the tick, so
+    /// the other rounds of that tick meet it standing.
     pub(crate) down: &'a [EntityId],
     /// The solids of the running world and, with them, the placed triangles of the models
     /// that stand still: a round's ray cuts a `trimesh` collider through them
@@ -853,15 +854,23 @@ impl<'a> Field<'a> {
         self.down.binary_search(&id).is_ok()
     }
 
+    /// Where the body of the character `id` is ([`crate::seats::place_of`]): on foot, or in a
+    /// seat, where it stays up or down; down as the tick's rounds have it ([`Field::down`]),
+    /// not as a wound of this tick already says. What a round meets of it is read through it.
+    pub(crate) fn place(&self, id: EntityId) -> crate::seats::BodyPlace {
+        crate::seats::place_of_down(self.world, self.bodies, id, self.is_down(id))
+    }
+
     /// Where the character `e` hears from, its ear: where its posture puts its eye, over
     /// where it stands, and of a body that lies where its head lies, ahead of its feet
     /// ([`Posture::eye_unless_lying`]; since 2026-12-28: a prone man hears a shot from his
-    /// head, through the walls that stand there); the eyes themselves of one in a seat that
-    /// says where they are ([`crate::seats::eye_of`]; `docs/design/physics.md`, *Seats*;
-    /// since 2026-12-09). `None` for anything that is not a character.
+    /// head, through the walls that stand there); the eyes themselves of one in a seat
+    /// ([`crate::seats::eye_of`]; `docs/design/physics.md`, *Seats*; since 2026-12-09, and in
+    /// any seat since 2026-12-28: one that slumps hears from its lowered head, though a body
+    /// that is down hears nothing). `None` for anything that is not a character.
     pub(crate) fn ear(&self, e: &Entity) -> Option<[f64; 3]> {
         let character = e.character()?;
-        if crate::seats::seat_eye_of(self.world, self.bodies, e.id).is_some() {
+        if matches!(self.place(e.id), crate::seats::BodyPlace::Seated(_)) {
             return crate::seats::eye_of(self.world, self.bodies, e.id);
         }
         Some(
@@ -1061,7 +1070,7 @@ pub(crate) fn impact<'f, 'c>(
         let (a, b, radius) =
             field
                 .posture(id)
-                .body_capsule(e.position, e.rotation_y_deg, c, field.is_down(id));
+                .body_capsule(e.position, e.rotation_y_deg, c, field.place(id));
         let Some(hit) = ray::ray_capsule(from, dir, a, b, radius) else {
             return;
         };

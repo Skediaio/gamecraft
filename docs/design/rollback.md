@@ -760,7 +760,13 @@ peer paced (`--pace 2`). For the late join the page joins at its thirtieth frame
 (`?join-at=30`) and the native peer starts at the page's twenty-sixth, so the native peer's
 hello is first and the relay starts without the page; when the page's frames are quick by
 then the smoke slows the page's code fifty times (the debugger's CPU throttle) until it
-joined. It writes
+joined.
+
+Since 2026-12-28 the native peer starts first and the page opens once the relay says it seated
+it (as `tests/relay_page.rs` plays it): its hello is first whatever the pace of the page's
+frames, the relay starts without the page, and the page joins at its fifteenth frame
+(`?join-at=15`), within the minute the peer settles. The count of the page's frames from its
+start was the fault: a quick page outran it, and its hello came first. It writes
 `out/window-browser-relay-seesaw.png` and `out/window-browser-relay-late.png`.
 
 **A slow peer needs a paced one.** A peer gives no input while it is behind the present of

@@ -14,9 +14,9 @@ use gamecraft_math::yaw_forward;
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{
-    Body, Character, Component, Entity, EntityDraft, EntityId, Health, Launcher, Model,
-    ModelBounds, ModelCollider, ModelMesh, ModelMeshes, Shape, ShapeKind, Sway, Terrain,
-    TerrainSource, TriMesh, World,
+    Body, Character, Component, Entity, EntityDraft, EntityId, Health, Launcher, Material, Model,
+    ModelBounds, ModelCollider, ModelMesh, ModelMeshes, RunoffCell, Shape, ShapeKind, Sway,
+    Terrain, TerrainSource, TriMesh, World,
 };
 
 /// The same character with a sight line that does not wander: its `sway` block all zero, a
@@ -45,6 +45,74 @@ pub fn flat_world(height_m: f64) -> World {
         ..Default::default()
     });
     world
+}
+
+/// A flat world `size_m` wide of asphalt, which takes no water, at `rain`: the terrain in
+/// samples of 8 m, the layer's cells of the default width, 4 m.
+pub fn wide_asphalt(size_m: f64, rain: f64) -> World {
+    let mut world = World::new("wide", 1);
+    world.terrain = Some(Terrain {
+        size_m,
+        cell_m: 8.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("asphalt".to_owned()),
+        ..Terrain::default()
+    });
+    world.materials.insert("asphalt".to_owned(), material());
+    world.environment.rain = rain;
+    world
+}
+
+/// A material of a world under the name of one of the engine's surfaces.
+pub fn material() -> Material {
+    Material {
+        spall: None,
+        effect: None,
+        resistance_mpa: 5.0,
+        hard: false,
+        ricochet_deg: 0.0,
+        deflect_mrad_per_m: 0.0,
+        density_kg_m3: Some(1600.0),
+        wear: None,
+    }
+}
+
+/// The films of a full layer over a flat world 8 km wide, as a kept run left them: 32,768
+/// cells of the layer's 4 m, where the rain's sweep visited first, scattered over the map;
+/// 2 to 4.9 mm of water on each, and on one in 256 of them 5 to 15 mm (deep enough to be
+/// drawn). `clear` names cells that, with those round them, hold no film. Until the sheet
+/// (`docs/design/run-water.md`, *The sheet*) the rain made such a layer within seconds; now
+/// the rain stands on the sheet, and the layer is what a pour, a source or a kept run leaves.
+pub fn kept_films(clear: &[[i64; 2]]) -> Vec<RunoffCell> {
+    let cells = 2048_u64 * 2048;
+    let stride = ((cells as f64 * 0.618) as u64).max(1) | 1;
+    let mut films = Vec::new();
+    for n in 1.. {
+        if films.len() == gamecraft_world::limits::RUNOFF_CELLS_MAX {
+            break;
+        }
+        let i = (n * stride) % cells;
+        let cell = [-1024 + (i % 2048) as i64, -1024 + (i / 2048) as i64];
+        if clear
+            .iter()
+            .any(|c| (cell[0] - c[0]).abs() <= 1 && (cell[1] - c[1]).abs() <= 1)
+        {
+            continue;
+        }
+        let depth_m = if n % 256 == 0 {
+            0.005 + 0.01 * ((n / 256 % 11) as f64 / 10.0)
+        } else {
+            0.002 + 0.0029 * ((n % 16) as f64 / 15.0)
+        };
+        films.push(RunoffCell {
+            cell,
+            depth_m,
+            wetness: 0.0,
+        });
+    }
+    // The document's cells are in the order of their index.
+    films.sort_unstable_by_key(|cell| cell.cell);
+    films
 }
 
 /// A world with rolling noise terrain, 256 m square, cells of 2 m.

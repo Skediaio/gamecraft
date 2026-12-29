@@ -53,8 +53,8 @@ const RUNS: &str = "On the ground the water runs: downhill from cell to cell, in
 
 /// The `points` parameter of `query.water_depth`, as the spec documents it.
 const POINTS_DOC: &str = "[[x, z], ...] points on the ground plane, in metres, at most 256: \
- the depth is read at each. Left out: every cell that holds water or a soaked ground, at most \
- the layer's cap.";
+ the depth is read at each. Left out: every cell that holds water or a soaked ground, the \
+ layer's (at most its cap) and, on a map with a sheet of rain water, the sheet's.";
 
 fn pour_spec() -> CommandSpec {
     spec(
@@ -400,8 +400,9 @@ fn depth_spec() -> CommandSpec {
                  plays.",
             ),
         ],
-        "{cell_m, water: [{at: [x, z], cell: [ix, iz], depth_m, wetness, state}], cells, \
-         ledger: {given_m3, soaked_m3, percolated_m3, evaporated_m3, spilled_m3, refused_m3}?}",
+        "{cell_m, sheet_cell_m?, water: [{at: [x, z], cell: [ix, iz], depth_m, wetness, state}], \
+         cells, ledger: {given_m3, soaked_m3, percolated_m3, evaporated_m3, spilled_m3, \
+         refused_m3}?}",
         json!({"points": [[0, 0], [10, 4]]}),
     )
     .query()
@@ -421,18 +422,39 @@ fn depth(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         Some(_) => return Err(bad("`points` is a list of [x, z] points")),
     };
-    // A point as it stands in the document (its `runoff.cells`), else as the running world's
-    // layer holds it.
+    // A point as it stands in the document (its `runoff.cells` and `runoff.sheet`), else as
+    // the running world's layer and sheet hold it. `cell_m` is the size of the cell the point
+    // was read at: the layer's, or the sheet's for a cell of the sheet.
     let world = session.current_world();
-    let read = |x: f64, z: f64| -> Result<Value, CommandError> {
+    let sheet_cell_m = match session.live() {
+        Some(sim) => sim.runoff().sheet_cell_m(),
+        None => world.runoff.clone().unwrap_or_default().sheet_cell_size(),
+    };
+    // The size of the cell a point is read at: the sheet's where the map has one and the
+    // layer holds no cell there, else the layer's.
+    let read_at = |x: f64, z: f64| -> f64 {
+        match session.live() {
+            Some(sim) => sim.runoff().read_cell_m_at(x, z),
+            None => {
+                let runoff = world.runoff.clone().unwrap_or_default();
+                if Runoff::cell_of(runoff.cell_size(), x, z)
+                    .is_some_and(|cell| runoff.find(cell).is_ok())
+                {
+                    runoff.cell_size()
+                } else {
+                    runoff.sheet_cell_size().unwrap_or(runoff.cell_size())
+                }
+            }
+        }
+    };
+    let read = |x: f64, z: f64, cell_m: f64| -> Result<Value, CommandError> {
         if !x.is_finite() || !z.is_finite() {
             return Err(bad(format!(
                 "`points` holds [{x}, {z}]: two finite numbers each"
             )));
         }
-        let (cell, depth_m, wetness, state) = match session.live() {
+        let (depth_m, wetness, state) = match session.live() {
             Some(sim) => (
-                Runoff::cell_of(sim.runoff().cell_m(), x, z),
                 sim.runoff().depth_at(x, z),
                 sim.runoff().wetness_at(x, z),
                 sim.runoff_state_at(x, z),
@@ -446,17 +468,12 @@ fn depth(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                     soft,
                     world.environment.ground_wetness(),
                 );
-                (
-                    Runoff::cell_of(runoff.cell_size(), x, z),
-                    runoff.depth_at(x, z),
-                    runoff.wetness_at(x, z),
-                    state,
-                )
+                (runoff.depth_at(x, z), runoff.wetness_at(x, z), state)
             }
         };
         Ok(json!({
             "at": [x, z],
-            "cell": cell.map(Value::from).unwrap_or(Value::Null),
+            "cell": Runoff::cell_of(cell_m, x, z).map(Value::from).unwrap_or(Value::Null),
             "depth_m": depth_m,
             "wetness": wetness,
             "state": state.name(),
@@ -469,32 +486,52 @@ fn depth(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 Some(point) if point.len() == 2 => {
                     let x = point.first().and_then(Value::as_f64).unwrap_or(f64::NAN);
                     let z = point.get(1).and_then(Value::as_f64).unwrap_or(f64::NAN);
-                    read(x, z)
+                    // The cell named is the one the depth was read from: the layer's where
+                    // it holds one, else the sheet's.
+                    let cell_m = read_at(x, z);
+                    read(x, z, cell_m)
                 }
                 _ => Err(bad("`points` is a list of [x, z] points")),
             })
             .collect::<Result<_, _>>()?,
         None => {
-            let cells: Vec<[f64; 2]> = match session.live() {
-                Some(sim) => sim
-                    .runoff()
-                    .read()
-                    .map(|r| Runoff::centre_of(r.cell, sim.runoff().cell_m()))
-                    .collect(),
+            // Every cell of the layer and of the sheet, each at its own size.
+            let cells: Vec<([f64; 2], f64)> = match session.live() {
+                Some(sim) => {
+                    let fine = sim.runoff().cell_m();
+                    let sheet = sim.runoff().sheet_cell_m().unwrap_or(fine);
+                    sim.runoff()
+                        .read()
+                        .map(|r| (Runoff::centre_of(r.cell, fine), fine))
+                        .chain(
+                            sim.runoff()
+                                .sheet_read()
+                                .map(|r| (Runoff::centre_of(r.cell, sheet), sheet)),
+                        )
+                        .collect()
+                }
                 None => world
                     .runoff
                     .iter()
                     .flat_map(|runoff| {
+                        let fine = runoff.cell_size();
+                        let sheet = runoff.sheet_cell_size().unwrap_or(fine);
                         runoff
                             .cells
                             .iter()
-                            .map(move |c| Runoff::centre_of(c.cell, runoff.cell_size()))
+                            .map(move |c| (Runoff::centre_of(c.cell, fine), fine))
+                            .chain(
+                                runoff
+                                    .sheet
+                                    .iter()
+                                    .map(move |c| (Runoff::centre_of(c.cell, sheet), sheet)),
+                            )
                     })
                     .collect(),
             };
             cells
                 .into_iter()
-                .map(|[x, z]| read(x, z))
+                .map(|([x, z], cell_m)| read(x, z, cell_m))
                 .collect::<Result<_, _>>()?
         }
     };
@@ -507,6 +544,10 @@ fn depth(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "cells": water.len(),
         "water": water,
     });
+    // Only on a map with a sheet: a smaller map keeps the answer it always had.
+    if let (Some(sheet_cell_m), Some(map)) = (sheet_cell_m, answer.as_object_mut()) {
+        map.insert("sheet_cell_m".into(), json!(sheet_cell_m));
+    }
     if p.bool("ledger")? == Some(true)
         && let Some(map) = answer.as_object_mut()
     {

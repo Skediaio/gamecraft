@@ -4,10 +4,10 @@
 //! cell under that depth; the rain's visits and the flow out of films are refused as before.
 //!
 //! The case is the one of `runoff_cost.rs`: full rain on a flat world 8 km wide whose ground
-//! takes none of it. The rain fills the layer to its cap within seconds, all over the map
-//! with films of 2 to 5 mm. Then, on dry ground 2 km from the origin, a pond is poured and a
-//! spring is set: before the rule the pour was refused as `Full` and the spring's water was
-//! counted as refused, and nothing stood there.
+//! takes none of it, the layer full of the films a kept run left (until the sheet the rain
+//! filled it within seconds; `docs/design/run-water.md`, *The sheet*). Then, on dry ground
+//! 2 km from the origin, a pond is poured and a spring is set: before the rule the pour was
+//! refused as `Full` and the spring's water was counted as refused, and nothing stood there.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach its helper functions.
@@ -18,6 +18,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::common;
 use gamecraft_math::Rng;
 use gamecraft_sim::{RAIN_VISITS_PER_STEP, RUNOFF_STEP_TICKS, RunoffError, Sim, TICK_HZ, Work};
 use gamecraft_world::{
@@ -55,9 +56,17 @@ fn wide(rain: f64) -> World {
     world
 }
 
-/// A simulation of the case with the layer full of films, the rain still falling.
+/// A simulation of the case with the layer full of the films a kept run left, the rain still
+/// falling, and no film where the pond will be poured.
 fn full_of_films() -> Sim {
-    let mut sim = Sim::new(wide(1.0)).unwrap();
+    let mut world = wide(1.0);
+    let pond = [(AT[0] / 4.0).floor() as i64, (AT[1] / 4.0).floor() as i64];
+    let kept = gamecraft_world::Runoff {
+        cells: common::kept_films(&[pond]),
+        ..gamecraft_world::Runoff::default()
+    };
+    world.runoff = Some(kept);
+    let mut sim = Sim::new(world).unwrap();
     sim.step(15 * TICK_HZ);
     assert_eq!(sim.runoff().len(), RUNOFF_CELLS_MAX, "the layer is full");
     assert!(
@@ -466,14 +475,21 @@ fn no_cell_over_the_cap_is_made_when_no_film_is_left() {
 #[test]
 fn the_rain_and_the_films_push_no_cell_out() {
     // The rain alone, on the full layer: no cell gives way at any step, and the visits
-    // are refused as before.
+    // make no cell of the layer: on this map the rain stands on the sheet
+    // (`docs/design/run-water.md`, *The sheet*), and nothing is refused.
     let mut sim = full_of_films();
     let refused = sim.runoff().ledger().refused_m3;
+    let sheet = sim.runoff().sheet_standing_m3();
     let most = most(&mut sim, 30 * RUNOFF_STEP_TICKS as u32);
     assert_eq!(most.gave_way, 0, "the rain pushes no film out");
+    assert_eq!(
+        sim.runoff().ledger().refused_m3,
+        refused,
+        "nothing of the rain is refused"
+    );
     assert!(
-        sim.runoff().ledger().refused_m3 > refused,
-        "the visits are refused as before"
+        sim.runoff().sheet_standing_m3() > sheet,
+        "the visits' rain stands on the sheet"
     );
     // A film's own flow makes no cell either: on flat ground every film is level with its
     // neighbours and nothing runs out of one that holds less than the drawn depth.

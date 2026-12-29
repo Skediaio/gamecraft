@@ -72,7 +72,7 @@ is never cancelled.
 A merge reaches main as a pull request (`AGENTS.md`, *Merging*): an epic's branch
 `epic/<name>`, or a branch of a single fix. On GitHub a pull request, draft or ready, runs only
 the two light jobs of the `ci` workflow, to load GitHub as little as possible (owner,
-2026-12-16): `quick` (`cargo fmt --all --check`, clippy over the workspace and over the window
+2026-12-16): `quick` (the lock file's check, `cargo fmt --all --check`, clippy over the workspace and over the window
 with `native-audio`, `cargo xtask layers`, `cargo xtask wasm` and the tests of `xtask`, among
 them the list of picture binaries against `.config/nextest.toml`) and `quick-tests` (the tests
 of the crates the pull request changes). About a quarter of an hour, without the GPU shards.

@@ -46,6 +46,7 @@ pub const EYE_ROLL_HELD_DEG: f64 = 30.0;
 use gamecraft_world::Character;
 use serde::{Deserialize, Serialize};
 
+use crate::seats::BodyPlace;
 use crate::{Input, MAX_PITCH_DEG, perception::CHEST_SHARE};
 
 /// The upright shares of the nine notches of the ladder, from flat on the ground (prone, the
@@ -563,59 +564,78 @@ impl Posture {
     }
 
     /// The capsule of the body as it is in the world: [`Posture::capsule`], and of a character
-    /// that is `down` that capsule where it lies on its side ([`on_its_side`]). What a round,
-    /// the queries and the physics meet of a character.
+    /// that is `down` that capsule where it lies on its side ([`on_its_side`]); of one in a
+    /// seat the seated capsule, up or down ([`SeatedPlace::capsule`]). `place` says which
+    /// ([`crate::seats::place_of`], the one place that knows a seat). What a round, the
+    /// queries and the physics meet of a character.
     pub fn body_capsule(
         &self,
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
-        down: bool,
+        place: BodyPlace,
     ) -> ([f64; 3], [f64; 3], f64) {
-        let (a, b, radius) = self.capsule(position, yaw_deg, character);
-        if !down {
-            return (a, b, radius);
+        match place {
+            BodyPlace::Seated(seat) => seat.capsule(character),
+            BodyPlace::OnFoot { down } => {
+                let (a, b, radius) = self.capsule(position, yaw_deg, character);
+                if !down {
+                    return (a, b, radius);
+                }
+                if let Some(laid) = &self.laid {
+                    return laid.capsule(position, character.radius_m);
+                }
+                let lay = |point| on_its_side(position, yaw_deg, character.radius_m, point);
+                (lay(a), lay(b), radius)
+            }
         }
-        if let Some(laid) = &self.laid {
-            return laid.capsule(position, character.radius_m);
-        }
-        let lay = |point| on_its_side(position, yaw_deg, character.radius_m, point);
-        (lay(a), lay(b), radius)
     }
 
     /// The eye of the body as it is in the world ([`Posture::body_capsule`]): where its
     /// posture puts it ([`Posture::eye`]), and of a character that is `down` without a box
     /// that same point turned on to its side, as the capsule is turned. What sees, hears
-    /// and is seen of a character: the eye of its capsule.
+    /// and is seen of a character: the eye of its capsule. Of one in a seat, the seated eye,
+    /// lower while it slumps ([`SeatedPlace::eye`]).
     pub fn body_eye(
         &self,
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
-        down: bool,
+        place: BodyPlace,
     ) -> [f64; 3] {
-        let eye = self.eye(position, yaw_deg, character);
-        if down && self.laid.is_none() {
-            on_its_side(position, yaw_deg, character.radius_m, eye)
-        } else {
-            eye
+        match place {
+            BodyPlace::Seated(seat) => seat.eye(),
+            BodyPlace::OnFoot { down } => {
+                let eye = self.eye(position, yaw_deg, character);
+                if down && self.laid.is_none() {
+                    on_its_side(position, yaw_deg, character.radius_m, eye)
+                } else {
+                    eye
+                }
+            }
         }
     }
 
     /// The chest of the body as it is in the world: as [`Posture::body_eye`] is of
-    /// [`Posture::eye`].
+    /// [`Posture::eye`]; of one in a seat, the seated chest, lower while it slumps
+    /// ([`SeatedPlace::chest`]).
     pub fn body_chest(
         &self,
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
-        down: bool,
+        place: BodyPlace,
     ) -> [f64; 3] {
-        let chest = self.chest(position, yaw_deg, character);
-        if down && self.laid.is_none() {
-            on_its_side(position, yaw_deg, character.radius_m, chest)
-        } else {
-            chest
+        match place {
+            BodyPlace::Seated(seat) => seat.chest(),
+            BodyPlace::OnFoot { down } => {
+                let chest = self.chest(position, yaw_deg, character);
+                if down && self.laid.is_none() {
+                    on_its_side(position, yaw_deg, character.radius_m, chest)
+                } else {
+                    chest
+                }
+            }
         }
     }
 
@@ -970,22 +990,24 @@ mod tests {
         let (yaw, ch) = (45.0, &c());
         let eye = p.eye(at, yaw, ch);
         let chest = p.chest(at, yaw, ch);
-        assert_eq!(p.body_eye(at, yaw, ch, false), eye);
-        assert_eq!(p.body_chest(at, yaw, ch, false), chest);
+        let up = BodyPlace::on_foot(false);
+        let down = BodyPlace::on_foot(true);
+        assert_eq!(p.body_eye(at, yaw, ch, up), eye);
+        assert_eq!(p.body_chest(at, yaw, ch, up), chest);
         assert_eq!(
-            p.body_eye(at, yaw, ch, true),
+            p.body_eye(at, yaw, ch, down),
             on_its_side(at, yaw, 0.3, eye)
         );
         assert_eq!(
-            p.body_chest(at, yaw, ch, true),
+            p.body_chest(at, yaw, ch, down),
             on_its_side(at, yaw, 0.3, chest)
         );
         // On its side the eye is 1.65 m from the feet along the body, 0.3 m up: facing north
         // at the origin it lies to the west.
         let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
-        assert!(near(p.body_eye([0.0; 3], 0.0, ch, true), [-1.65, 0.3, 0.0]));
+        assert!(near(p.body_eye([0.0; 3], 0.0, ch, down), [-1.65, 0.3, 0.0]));
         assert!(near(
-            p.body_chest([0.0; 3], 0.0, ch, true),
+            p.body_chest([0.0; 3], 0.0, ch, down),
             [-1.17, 0.3, 0.0]
         ));
         // A box: sole to crown 1.8 m towards +x, the chest to the sky; eye and chest on it.
@@ -1005,13 +1027,58 @@ mod tests {
             [1.8 * CHEST_SHARE, 0.125, 0.0]
         );
         assert_eq!(
-            laid.body_eye([0.0; 3], 0.0, ch, true),
+            laid.body_eye([0.0; 3], 0.0, ch, down),
             laid.eye([0.0; 3], 0.0, ch)
         );
         assert_eq!(
-            laid.body_chest([0.0; 3], 0.0, ch, true),
+            laid.body_chest([0.0; 3], 0.0, ch, down),
             laid.chest([0.0; 3], 0.0, ch)
         );
+        // In a seat, up or down, the capsule is the seated one whatever the posture says, and
+        // the head of one that slumps is lower: the posture (a box, a stance) is nothing to it.
+        let seat = |down: bool| {
+            BodyPlace::Seated(crate::seats::SeatedPlace {
+                base: [0.0, 0.6, 0.0],
+                up: [0.0, 1.0, 0.0],
+                eye: [0.0, 0.6 + 1.164, 0.0],
+                chest: [0.0, 0.6 + 1.164 - 0.48, 0.0],
+                reach: 1.164 + crate::seats::SEATED_CAPSULE_OVER_EYE_M,
+                down,
+            })
+        };
+        for (place, drop) in [
+            (seat(false), 0.0),
+            (seat(true), crate::seats::SLUMPED_HEAD_DROP_M),
+        ] {
+            let (a, b, radius) = p.body_capsule([9.0; 3], 30.0, ch, place);
+            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|i| (x[i] - y[i]).abs() < 1e-9);
+            assert!(
+                near(a, [0.0, 0.6 + 0.3, 0.0]),
+                "from the base, a radius up: {a:?}"
+            );
+            assert!(
+                near(b, [0.0, 0.6 + 1.364 - 0.3, 0.0]),
+                "to a little over the eyes: {b:?}"
+            );
+            assert_eq!(radius, 0.3);
+            assert_eq!(
+                p.body_eye([9.0; 3], 30.0, ch, place),
+                [0.0, 0.6 + 1.164 - drop, 0.0]
+            );
+            assert_eq!(
+                p.body_chest([9.0; 3], 30.0, ch, place),
+                [
+                    0.0,
+                    0.6 + 1.164 - 0.48 - crate::seats::SLUMPED_CHEST_SHARE * drop,
+                    0.0
+                ]
+            );
+            // And the same of a posture that lies: a seat keeps its body.
+            assert_eq!(
+                laid.body_eye([9.0; 3], 30.0, ch, place),
+                p.body_eye([9.0; 3], 30.0, ch, place)
+            );
+        }
     }
 
     /// An eye taken over the feet stays there for a body that stands, however it leans, and is

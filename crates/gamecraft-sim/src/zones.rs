@@ -102,6 +102,7 @@ use crate::penetrate::{
     upset,
 };
 use crate::ray::{self, Cut, RayHit};
+use crate::seats::BodyPlace;
 use crate::stance::{Posture, on_its_side, turned_on_its_side};
 use crate::wear::WornPlates;
 
@@ -801,6 +802,13 @@ impl Frame {
         posture: &Posture,
     ) -> Option<Frame> {
         let (a, b, r) = posture.capsule(position, yaw_deg, character);
+        Frame::between(a, b, r, yaw_deg)
+    }
+
+    /// The frame of the capsule whose end spheres are at `a` and `b`, `r` wide, of a body that
+    /// faces `yaw_deg`: along the axis from `a` to `b`, its chest to the facing made square to
+    /// the axis. `None` when it cannot be measured.
+    fn between(a: [f64; 3], b: [f64; 3], r: f64, yaw_deg: f64) -> Option<Frame> {
         let axis = sub(b, a);
         let u = ray::normalize(axis)?;
         let f = yaw_forward(yaw_deg);
@@ -826,14 +834,21 @@ impl Frame {
 
     /// The frame of the body as it is in the world: [`Frame::of`], and of a character that is
     /// `down` that frame where the body lies on its side ([`Posture::body_capsule`]), its axes
-    /// turned with it, so a zone, a plate and a mark stay the same place on the body.
+    /// turned with it, so a zone, a plate and a mark stay the same place on the body; of one in
+    /// a seat, the frame of the seated capsule ([`BodyPlace::Seated`]), turned with the seat's
+    /// up.
     pub fn of_body(
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
         posture: &Posture,
-        down: bool,
+        place: BodyPlace,
     ) -> Option<Frame> {
+        let down = place.is_down();
+        if let BodyPlace::Seated(seat) = place {
+            let (a, b, r) = seat.capsule(character);
+            return Frame::between(a, b, r, yaw_deg);
+        }
         if let Some(laid) = posture.laid.as_ref().filter(|_| down) {
             let (a, b, r) = laid.capsule(position, character.radius_m);
             let (u, front) = (laid.up, laid.front);
@@ -1461,7 +1476,7 @@ pub(crate) fn meet(
         entity.rotation_y_deg,
         character,
         posture,
-        field.is_down(entity.id),
+        field.place(entity.id),
     )?;
     let zones = entity.zones();
     let mut shapes: Vec<ZoneShape<'_>> = zones

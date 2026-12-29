@@ -2164,13 +2164,45 @@ character may get in (`enter_reach_m`, 3 m) and what the window says beside it
   always was, and nothing of it is hashed, so every world without them keeps every hash.
   Proven by the sim's `seat_eye_readers` (each of these, each against a wall or a bore that a
   standing body's eyes over the seat's base would get other) and the engine's `seat_eye`.
+- **A body in a seat, up or down (2026-12-28).** Who goes down in a seat slumps in it: the
+  body stays where the seat puts it until it is up again or something takes it out
+  (`vehicle.exit`, a pack's trigger). The engine does not decide that bodies leave cars. Its
+  capsule, up or down, is the seated one: upright over the seat's base, along the vehicle's
+  own up, to `SEATED_CAPSULE_OVER_EYE_M` (0.2 m) over its eyes in a seat it sits in, and to its
+  standing height in a seat it stands in; never longer than `SEATED_CAPSULE_MAX_HEIGHTS` (3)
+  standing heights, whatever a seat's `eye` says (an `eye` at the world's edge is nonsense, and
+  the body stays a body at the seat). **One place decides that a body is in a seat**
+  (`seats::place_of`, `BodyPlace`), and every reader of a body asks it: what a round meets and
+  the cells a round finds it by (`combat`, `cells`), `query.raycast` and `query.overlap`
+  (`CharacterCapsule::met`), the zones and plates a round walks through (`zones::Frame`),
+  the eye (`Sim::eye`), the chest others aim at (`Sim::aim_point`), what hears (`Field::ear`),
+  a medic's reach (`treat`), a closing door (`doors`), a walker's avoidance (`avoid`) and a
+  mark that stays on the body (`marks`). **The head of one that slumps is lower:** its eye is
+  `SLUMPED_HEAD_DROP_M` (0.35 m) under the eyes of one that sits up in the same seat, straight
+  down the seat's up; its chest `SLUMPED_CHEST_SHARE` (half) of that. A seat with an `eye` of
+  its own keeps it for a living body. **What it moves.** A living body in a seat is hit as one
+  that sits too: until this day it was met as a body standing on the seat, to its full height,
+  and one down in a seat as a body lying on its side from the seat's base, through the wall of
+  the car, most of it outside. No state hash moves: a capsule is read where a body is, not
+  kept. The hashes of the pinned scenes are those they were, and a world without seats steps as
+  it did to the bit. A character that goes down in a seat has no fall (`collapse::going`), as
+  before: a fall begins once it is out of the seat. Proven by the sim's `slumped` tests: a
+  round through the door at the height of the seated chest meets a dead driver, and the same
+  round where the lying body stuck out of the car meets nobody; the eye and the chest drop and
+  come back; a medic beside the car reaches the body in its seat and one standing where a body
+  on its side would end does not; a living driver is hit to its crown and not over it. The
+  engine's rollback test: two peers and a joiner that comes late, with a script shooting a
+  driver that slumps, end on the hash of the log's replay, the round having met the body in its
+  seat on each. **On foot nothing changes:** every reader gets `BodyPlace::OnFoot` there, the
+  flag it always had.
 - **Open.** A seated character in a seat without a `cushion` still fires what it holds from
   where it stands in the seat when its seat lets it (`weapons`): the simulation has no sitting
   body there, only the seat's base and its `eye` for a host that asks; so in a seat with an
   `eye` and no `cushion` it sees from the seat's `eye` but its own shots still leave from a
-  standing body's eyes over the base, and a behaviour aims from there. What others aim at in
-  a seated body (its chest as an aim point), its hit volume, what it reaches with `interact`
-  and what it throws are still a standing body's over the seat's base. A seat's `weapons` speaks only of the weapon the character
+  standing body's eyes over the base, and a behaviour aims from there. What a seated body
+  reaches with `interact` and what it throws are still a standing body's over the seat's base
+  (its hit volume, its chest as an aim point, its eye and the reach of a medic are the seated
+  body's since 2026-12-28). Carrying a body out of a car is a card of its own. A seat's `weapons` speaks only of the weapon the character
   carries of its own: a treatment, a throw and the seat's mount are not its business. No
   seat belts, no refusing to get out of a moving vehicle. A `vehicle.set` on a vehicle under way zeroes its speed (the take-over makes the
   controller again: so it was for part 1).

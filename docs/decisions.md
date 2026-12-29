@@ -118,6 +118,74 @@ obeyed the reach.
   floor with `came_to_floor`, a body that is down swings where it was let go. Said from the
   code; the people are measured, the rest is not.
 
+### 2026-12-28: On a map with more cells than the water layer may hold, the rain stands on a sheet of coarser cells, stepped by the layer's own code
+
+**Decision.** Where the terrain has more cells than [`RUNOFF_CELLS_MAX`] (32,768: over 724 m
+at 4 m), the rain that ponds stands on a **sheet**: a grid of its own over the whole terrain,
+of the smallest whole multiple of the layer's cell that covers it with at most 16,384 cells
+([`SHEET_CELLS_MAX`]: 8 m on 1 km, 16 m on 2 km, 64 m on 8 km, 128 m on 16 km at 4 m). Its
+cells are all held, their ground is the mean of the terrain's samples in them, and they are
+stepped by the same code as the layer's, over a grid of any cell size: the same flow over the
+faces, the same soak and dry, a weather of their own size. Every cell the layer holds gets the
+rain of its own area every step, and the sheet gets none for that area; the sweep goes over the
+sheet's cells, a visit giving the rain of one sweep of the sheet (64 steps on every map: a
+twentieth of a millimetre), by Horton's test on the cell's mean ground. `refused_m3` stays 0
+for the rain. The sheet is in the state hash under its own mark only while it holds water, in
+`sim.state` and `query.water_depth` (a depth through `depth_at`, so a tyre's grip and a wading
+character read it), and the document keeps it as it keeps the layer's cells (`runoff.sheet`,
+`runoff.sheet_cell_m`), so a joiner, a kept run and a replay get it.
+
+**Not in this decision:** the join of the sheet's water into fine cells at a hollow (card
+`rainpools`), and pools that a narrow valley's mean ground hides (its floor is 4 m deep, its
+mean on a 16 m cell stands at −3 m: the water runs along the mean, not in the floor).
+
+**Why.** The sweep gives a cell the rain of a whole sweep at once, and a sweep of an 8 km map
+is 16,384 steps: a visit gave 16 mm to one cell, the layer was at its cap within seconds and
+refused 99 % of the rain from then on. After 600 s of the same rain 10.6 mm stood over 512 m,
+1.5 mm over 2 km and 0.08 mm over 8 km (`tests/it/runoff_rain.rs`, measured 2026-12-28). A
+finer layer was not the answer: 4 million cells on 8 km is a cost the step may not carry, and
+the rain that ponds over a whole map needs no fine cell to run off it. The sheet costs less
+than the full layer did: 16,384 cells gone through once, 33,024 faces under full rain against
+32,768 cells and 130,912 faces, and nothing is weighed for the give-way rule. The measure of
+a slope is the closed form for rain on an impervious plane (the kinematic wave), `h(X, t) = min(r
+t, (r X n / (C sqrt(S)))^(2/3))`, with `n` the ground's own (asphalt 0.012): the width of a cell
+is not what makes a slope deeper (it drops out of the flow law), the length below the top is.
+Measured on a 5 % plane after 600 s of 72 mm/h, the layer on 4 m over 512 m and the sheet on
+16 and 64 m over 2 and 8 km stand within 2.2 % of the form at every band of the slope,
+two-sided, but where the wave is under 2.5 mm at the top (the film of 2 mm holds the row) and
+at the form's kink, which a grid rounds off; over an hour on 2 km within 2.0 % at ten minutes,
+1.6 at twenty, 0.6 at sixty. The measure is the middle quarter of the columns: the map's outer
+columns spill over its side edges, which the form, for a plane of endless width, does not
+know. The oracle was wrong twice on the way (a Manning's `n` beside the world's own; bands
+labelled with another row's X than the one they measured), and the law was right both times.
+
+Near the terrain's edge the rows alternated deep and shallow, a standing wave two cells long
+(with the mean of both depths in the flux "every cell alike" and "two cells alternating" carry
+the same flow, and the film of 2 mm holds the alternating state fast where the lower cell sits
+at it: 41 mm beside 4 after twenty minutes, reaching 440 m inland). The sheet takes the giver's
+depth in its flux (`Grid::upstream`), the textbook mend: a deep cell gives more than a shallow
+one, the alternation dies out, and the steady depth of the closed form is the same. The layer
+of 4 m keeps the mean and its pins, and the ripple, damped (10.0 and 7.6 mm over 512 m):
+`lipripple`, in `design/run-water.md`. The last row before the foot still stands deeper than
+the slope behind it (16.9 mm against 11.85 on 8 km): the edge's drop of 1 m over a 64 m cell
+is a flatter grade than the slope, so the last cell gives less per millimetre and piles until
+it does (`edgepile`, open, at the map's rim only).
+
+The sheet's film is draped: where a cell's water is less than the ground's relief within the
+cell, its surface is the real ground at every sample plus the depth there, so a bank shows
+no dry band and a hollow is not hidden under a level that is not there. The layer's cells and
+water deeper than the relief lie level as before. The film is read at the terrain's own
+samples and nowhere finer (the terrain has no distance levels; the film takes the same level
+at every distance): a frame from a standing eye draws 42,008 triangles of film over 119,296
+of terrain in view on 2 km (35 %), 217,688 over 813,184 on 8 km (27 %), and a tile is made
+again only when a cell moved by more than a millimetre or 2 % of its depth.
+
+**Options set aside.** (a) A finer layer on large maps: 4 million cells, out of the question.
+(b) Giving every visit of the fine sweep to the sheet's cell it lands in: even, but each sheet
+cell then gets a whole sweep's rain once per sweep (16 mm on 8 km), the lump the card is about,
+moved to the sheet. (c) Refusing the rain on large maps as before: 99 % of a shower lost, and a
+map 8 km wide drier than one of 512 m under the same sky.
+
 ### 2026-12-27: What passes the floor of the world stops there, and is said
 
 A loose thing, a vehicle, a trunk or a piece that went over the edge of the terrain fell for
@@ -16518,3 +16586,35 @@ standing body is read to the bit as before), rule 18 (the cost counted, not time
 (red before, green after, in `tests/it/lying_rest.rs` and `healing.rs`). Not in this card, by
 the owner's word: item transfers at the sole (2026-12-25), the prone kinematic collider, and
 what the table's cards R2, R3, R5, T1, Z2, C2, C5, V6 and N1–N7 name.
+
+### 2026-12-28: Who goes down in a seat slumps in it
+
+A body that went down in a seat was hit and drawn as one that fell on its side from the seat's
+base: through the wall of the cab, most of it outside the car, while its eye and the chest an
+enemy aimed at stayed over the seat. The owner chose (review 1 of the dead driver): the body
+stays in the seat, the game decides who takes it out. The engine does not take bodies out of
+cars.
+
+- **One place decides that a body is in a seat** (`seats::place_of`, `BodyPlace`), and
+  `Posture::body_capsule`, `body_eye` and `body_chest` take it where they took a `down` flag.
+  Every reader asks it: rounds and their cells, the queries, the hit zones, the eye, the chest,
+  the ear, a medic's reach, a door, the avoidance and a mark on the body.
+- **The seated capsule, up or down**: upright over the seat's base along the vehicle's up, to
+  0.2 m over the eyes of a body that sits, to the standing height of one that stands in its
+  seat. This moves what a *living* body in a seat is hit as: until now a body standing on the
+  seat, to its full height. No test was bent for it: the suite was run whole, and only the two
+  cover tests of the seat's eye moved, on a fault of this change (below), not of theirs.
+- **The head of a slump** is `SLUMPED_HEAD_DROP_M`, 0.35 m, under the eyes of one that sits
+  up: a torso folded over a wheel or against a door, its head hanging. One number, with its
+  reason. The chest goes down by half of it (the chest is the middle of the torso). A seat's
+  own `eye` is kept for a living body.
+- **A behaviour's memory is a standing body's chest** (`last_known`), as `eye_rise` expects:
+  the rise takes it to the enemy's eyes, seated or slumped. The first run had the memory read
+  through the seat too, and the threat saw from 0.89 m under the eyes: a fault of this change,
+  mended; the test stood as it was.
+- **No hash moves**: a capsule is read where a body is, never kept. The pinned scenes hash as
+  they did (`hash_pins`), and on foot every reader gets the flag it always had.
+
+Why: rule 4 (the picture, a round and an enemy must agree on where a body is), rule 3, rule 7
+(a seat is a stable reference). Not in this card: a ragdoll, carrying a body out of a car
+(`throw.rs` refuses a body that is down today, as one that is not a thing it takes: a card).

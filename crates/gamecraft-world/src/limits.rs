@@ -407,6 +407,12 @@ pub const RUNOFF_DEPTH_MAX_M: f64 = 50.0;
 /// Most cells the runoff layer keeps (`docs/design/run-water.md`, *The grid and its caps*): a
 /// square of 724 m at 4 m. Past it a new cell is refused.
 pub const RUNOFF_CELLS_MAX: usize = 32_768;
+/// Most cells of the sheet of rain water (`docs/design/run-water.md`, *The sheet*): a square of
+/// 128 by 128. Where the terrain has more cells than the layer may hold, the rain that ponds
+/// stands on a grid of its own over the whole terrain, whose cell is the smallest whole
+/// multiple of the layer's that covers the terrain with at most this many cells (64 m on 8 km,
+/// 16 m on 2 km, 256 m on 32 km at 4 m), so its step and its hash are bounded on every map.
+pub const SHEET_CELLS_MAX: usize = 16_384;
 /// From what depth a cell of the water layer is water to the eye and not a wet ground,
 /// metres: the renderer draws a cell from here (`gamecraft-render`, `runoff::DRAW_AT_M`),
 /// and the layer, when it is full, lets water that is placed take the place of a cell that

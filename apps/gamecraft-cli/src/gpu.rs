@@ -306,7 +306,7 @@ impl GpuPictures {
                         grounded: state.grounded,
                         run: state.run,
                         aiming: state.aiming && aim_let_go != Some(*id),
-                        seat: gamecraft_render::seated::Seat::of(state.seat.parts()),
+                        seat: gamecraft_render::seated::Seat::leaning(state.seat.parts()),
                         swimming: state.swimming,
                         under_water: state.under_water,
                         // Down and alive, dead, or up again from lying: what the picture
