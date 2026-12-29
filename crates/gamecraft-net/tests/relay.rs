@@ -909,6 +909,12 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
     // The right peer is seated first, and the test waits for it: which of two peers asking
     // seat 0 the relay hears first is not kept by a loaded machine (5 of 50 runs pinned to
     // two cores under load, 2026-12-19), and nothing of what follows may depend on it.
+    // The relay's clock is the `now` it is pumped with, and a peer that connects gives up
+    // after `HELLO_WAIT_TICKS` (300) of it: `now` stands still until the relay said each
+    // connecting peer is seated or refused (bounded by wall time), and runs only where the
+    // test needs it to, as `three_peers_case` and the hostile-frames test below do. Until
+    // 2026-12-29 it ran from the first round, and under load a peer's hello came after its
+    // patience (2026-12-29: the whole file under load, 2 of 60).
     let mut a = End::connect(&relay, &world, 0, "ana", 1);
     while !a
         .events
@@ -925,20 +931,20 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         }
         a.frame(now);
         std::thread::sleep(std::time::Duration::from_millis(1));
-        now += 1;
     }
     let mut stranger = End::connect(&relay, &other, 1, "ben", 2);
     let mut taken = End::connect(&relay, &world, 0, "cyd", 3);
     // A connection whose first frame is not a message.
     let mut noise = SocketLink::connect(&relay.url(), 4).unwrap();
     let _ = noise.send(now, vec![0xff, 0x00, 0x7f, 0x80, 0x01]);
-    // The frames cross real sockets: every tick gives them a moment to arrive. The test
-    // waits on the events and gives up after thirty seconds of wall time (on a slow, loaded
-    // runner a tick takes longer: CI run 50486896804, 2026-12-19), saying where each stands.
-    while !(stranger.ended_refused() && taken.ended_refused() && a.tick() >= 10) {
+    // The two are refused, with `now` still: their patience is not what is tested. The frames
+    // cross real sockets: every round gives them a moment to arrive. The test waits on the
+    // facts and gives up after thirty seconds of wall time (on a slow, loaded runner a tick
+    // takes longer: CI run 50486896804, 2026-12-19), saying where each stands.
+    while !(stranger.ended_refused() && taken.ended_refused()) {
         assert!(
             std::time::Instant::now() < deadline,
-            "not done within 30 s: a {}, stranger {}, taken {}; relay said {said:#?}",
+            "not refused within 30 s: a {}, stranger {}, taken {}; relay said {said:#?}",
             a.state(),
             stranger.state(),
             taken.state()
@@ -949,6 +955,21 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
         for end in [&mut a, &mut stranger, &mut taken] {
             end.frame(now);
         }
+        let _ = noise.receive(now);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // Then the clock runs: twenty ticks after the first hello the session starts with the
+    // one peer that is right, and it steps.
+    while a.tick() < 10 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the right peer did not play within 30 s: {}; relay said {said:#?}",
+            a.state()
+        );
+        for event in relay.pump(now) {
+            said.push(event.line());
+        }
+        a.frame(now);
         let _ = noise.receive(now);
         std::thread::sleep(std::time::Duration::from_millis(1));
         now += 1;
@@ -1088,6 +1109,10 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
     let mut said = Vec::new();
     let mut now = 1;
     let deadline = Instant::now() + Duration::from_secs(30);
+    // `now` stands still until the stranger is refused or welcomed: its patience is not what
+    // is tested, and under load the card that refuses it came after the 300 ticks of it
+    // (2026-12-29). It runs only where the test needs it: the start wait after the world's
+    // peer's hello, and that peer's ticks.
     while !stranger.ended_refused()
         && !stranger
             .events
@@ -1104,7 +1129,6 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
         }
         stranger.frame(now);
         std::thread::sleep(Duration::from_millis(1));
-        now += 1;
     }
     let state = stranger.state();
     assert_eq!(
@@ -1199,6 +1223,11 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
     // absent seats told left, and steps.
     let mut a = End::connect(&relay, &world, 0, "ana", 1);
     let deadline = Instant::now() + Duration::from_secs(30);
+    assert!(
+        welcomed(now, &mut now, &mut relay, &mut a, &mut said),
+        "the world's peer was refused or ended before its welcome: {}; relay said {said:#?}",
+        a.state()
+    );
     while a.tick() < 10 {
         assert!(
             Instant::now() < deadline,
