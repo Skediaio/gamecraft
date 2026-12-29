@@ -13,7 +13,7 @@
 )]
 
 use gamecraft_engine::Session;
-use gamecraft_engine::rollback::RollbackSettings;
+use gamecraft_engine::rollback::{RollbackSettings, TickInputs};
 use gamecraft_net::link::Link;
 use gamecraft_net::rollback::Phase;
 use gamecraft_net::{PeerEvent, PeerSession, Profile, Relay, SocketLink};
@@ -781,6 +781,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 ack: tick,
                 inputs: Vec::new(),
                 confirmed: None,
+                holders: 3,
             },
         }
         .encode()
@@ -820,7 +821,24 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
     ];
     let mut said = Vec::new();
     let mut sent = 0;
-    for now in 1..=300 {
+    // Bounded by waiting without progress, not by a count of rounds: a round is a
+    // millisecond, and on a loaded machine the relay's reader may be starved for longer
+    // than three hundred of them, so the rounds ran out before the session began
+    // (2026-12-29). Ten seconds without the count sent or `a`'s tick moving, sixty in all.
+    let whole = std::time::Instant::now();
+    let mut since = std::time::Instant::now();
+    let mut before = (sent, a.tick());
+    let mut now = 0;
+    loop {
+        now += 1;
+        assert!(
+            whole.elapsed() < std::time::Duration::from_secs(60),
+            "the rounds went on for 60 s with {} of {} hostile frames sent and `a` at tick \
+             {}; relay said: {said:#?}",
+            sent,
+            hostile_frames.len(),
+            a.tick()
+        );
         for event in relay.pump(now) {
             said.push(format!("now {now}: {}", event.line()));
         }
@@ -841,6 +859,19 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
         std::thread::sleep(std::time::Duration::from_millis(1));
         if sent == hostile_frames.len() && a.tick() >= 40 {
             break;
+        }
+        let seen = (sent, a.tick());
+        if seen != before {
+            before = seen;
+            since = std::time::Instant::now();
+        } else if since.elapsed() > std::time::Duration::from_secs(10) {
+            panic!(
+                "nothing progressed for 10 s: {} of {} hostile frames sent, `a` at tick {}; \
+                 relay said: {said:#?}",
+                sent,
+                hostile_frames.len(),
+                a.tick()
+            );
         }
     }
     assert_eq!(
@@ -1234,9 +1265,17 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
             ),
         }
         let failed = !a.errors.is_empty() || !b.errors.is_empty();
-        let fourth_done = fourth
-            .as_ref()
-            .is_some_and(|fourth| fourth.peer.running() && confirmed(fourth));
+        // The loop ends when every end it reads below is confirmed at the end tick: the
+        // fourth's confirmation says the late joiner's inputs are final there, not that
+        // the late joiner stepped them (it may still stand on a prediction of the fourth's
+        // last record, or a tick behind: 2026-12-29).
+        let fourth_done = fourth.as_ref().is_some_and(|fourth| {
+            fourth.peer.running()
+                && confirmed(fourth)
+                && late
+                    .as_ref()
+                    .is_some_and(|late| late.peer.running() && confirmed(late))
+        });
         if failed || fourth_done {
             break;
         }
@@ -1922,17 +1961,26 @@ fn a_player_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
     let left_at = again.now;
     again.until(&mut [&mut a, &mut b], |now, _| now == left_at + 40);
     // The survivors step the seat's last ticks on the seat's last word, the same for both:
-    // one hash, one log, whoever lost a frame of the seat on the way.
+    // one hash, one log, whoever lost a frame of the seat on the way. Compared at a tick
+    // both confirmed, the lesser head: one survivor may have confirmed one or two ticks
+    // more than the other, and what the other only stepped on a prediction, or did not
+    // step yet, is neither final nor kept (2026-12-29).
     let head = a.state()["confirmed_tick"].as_u64().unwrap();
+    let lesser = head.min(b.state()["confirmed_tick"].as_u64().unwrap());
     assert_eq!(
-        Again::hash_at_end(&mut a, head),
-        Again::hash_at_end(&mut b, head),
-        "the survivors part at the head {head} before the return"
+        Again::hash_at_end(&mut a, lesser),
+        Again::hash_at_end(&mut b, lesser),
+        "the survivors part at tick {lesser}, the lesser head ({head} against {}), before \
+         the return",
+        b.state()["confirmed_tick"]
     );
+    let to = |log: Vec<TickInputs>, tick: u64| -> Vec<TickInputs> {
+        log.into_iter().filter(|kept| kept.tick <= tick).collect()
+    };
     assert_eq!(
-        a.session.rollback().unwrap().log_since(0),
-        b.session.rollback().unwrap().log_since(0),
-        "the survivors keep different logs before the return"
+        to(a.session.rollback().unwrap().log_since(0), lesser),
+        to(b.session.rollback().unwrap().log_since(0), lesser),
+        "the survivors keep different logs to tick {lesser}, the lesser head, before the return"
     );
     let mut c = again.end(2, "cyd", 13, settings(), token);
     assert!(again.welcome(&mut [&mut c])[0], "{:#?}", again.said);
@@ -1962,6 +2010,13 @@ fn a_player_comes_back_while_the_others_roll_back_and_all_end_on_one_hash() {
     again.token_in_nothing(&[&mut a, &mut b, &mut c], token);
 }
 
+/// A seat that was taken and is empty now is counted by a newcomer as the survivors count
+/// it. Four seats: `a`, `b` and `c` start, seat 3 never taken; `c` leaves for good (no token
+/// kept), and a newcomer takes seat 3 late, on `a`'s log. The relay's welcome tells it the
+/// epoch last said of seat 2, so the holders of the seats it counts equal the survivors': a
+/// hash it is told is compared, and the hash checks between it and each survivor grow. Until
+/// 2026-12-29 the newcomer counted 0 for seat 2 and the survivors 2, every word was told under
+/// other holders, and a parting between them were never seen (`net.state`'s `holders`).
 /// A seat that was taken before is its holder's: a hello without the token, or with another,
 /// is refused with a sentence that says so; with the token the holder is seated. While the
 /// seat is held, another is refused as for a taken seat.
