@@ -8138,22 +8138,29 @@ impl WorldRenderer {
     /// the canonical skeleton and a garment on that skeleton stand in the wearer's frame
     /// ([`drawn_in`], the list of its group); a rigid item on a joint's socket stands where
     /// the last posing put that socket ([`Self::socket_frame_of`]: the wearer's frame turned
-    /// with the bone, as [`Self::skin`] gives the item). `None` before the first frame or for
-    /// a character that draws nothing.
+    /// with the bone, as [`Self::skin`] gives the item), except what the viewer holds in the
+    /// first person, which is where the list has it ([`Self::place_held`]: the held frame,
+    /// never the hand's socket, which is on the weapon and not under it). `None` before the
+    /// first frame or for a character that draws nothing.
     pub fn character_item_instances(&self, entity: EntityId) -> Option<Vec<(bool, Mat4)>> {
         let mut out = Vec::new();
-        for g in &self.built.characters {
+        for (gi, g) in self.built.characters.iter().enumerate() {
             let Some(at) = g.ids.iter().position(|&id| id == entity) else {
                 continue;
             };
             for item in &g.items {
                 let mount = g.mounts.get(at)?;
-                let socket = self
-                    .last_world
-                    .as_ref()
-                    .and_then(|w| Some((w, w.entity(entity)?)))
-                    .and_then(|(w, e)| mount_socket(w, e, mount, &self.hands))
-                    .map(|(socket, _)| socket);
+                let listed = g.listed_at(at);
+                let held = listed.is_some_and(|listed| self.held_groups.contains(&(gi, listed)));
+                let socket = (!held)
+                    .then(|| {
+                        self.last_world
+                            .as_ref()
+                            .and_then(|w| Some((w, w.entity(entity)?)))
+                            .and_then(|(w, e)| mount_socket(w, e, mount, &self.hands))
+                            .map(|(socket, _)| socket)
+                    })
+                    .flatten();
                 let instance = match (item.skin.is_some(), socket) {
                     (false, Some(socket)) => self.socket_frames.get(&(entity, socket)).copied()?,
                     _ => g.instances.get(at).copied()?,

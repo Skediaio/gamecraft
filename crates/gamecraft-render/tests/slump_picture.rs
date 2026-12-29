@@ -8,7 +8,10 @@
 //! `GAMECRAFT_OUT_DIR/slump-picture/` when a folder is named (a GPU; the test skips without
 //! an adapter and fails with `GAMECRAFT_REQUIRE_GPU=1`). The oracle, drawn: every joint of the
 //! seated body, up or down, is inside the cab's box, and the crown of a slumped body is lower
-//! than that of one that sits up. The pose alone, without a GPU, is `tests/seated.rs`.
+//! than that of one that sits up; and the first picture of a still with the people down in
+//! their seats, seen by a viewer on foot with a weapon at the hip, keeps the weapon in the
+//! viewer's hands (`slump-viewer-weapon-*.png`). The pose alone, without a GPU, is
+//! `tests/seated.rs`.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1032,4 +1035,169 @@ fn on_a_stool_the_whole_slump_is_seen_legs_and_all() {
         crowns[0].0,
         crowns[1].0
     );
+}
+
+/// The renderer with the mannequin, the example weapon and the carrier in id colours, as
+/// `tests/first_person_body.rs` knows them: the body magenta, the gear green, the weapon orange.
+fn in_id_colours(r: &mut WorldRenderer) {
+    use common::first_person as fp;
+    r.provide_asset(BODY, fp::id_colours(&body(), [1.0, 0.0, 1.0]));
+    r.provide_asset(fp::WEAPON, fp::id_colours(&fp::weapon(), [1.0, 0.25, 0.0]));
+    r.provide_asset(fp::VEST, fp::id_colours(&fp::vest(&[]), [0.0, 1.0, 0.0]));
+}
+
+/// A still whose very first picture has bodies down in their seats (2026-12-29): the list is
+/// made again for them in that picture (they stand upright in their seats from the bodies,
+/// after the sync, where the document alone would lay them on their sides), and what that made
+/// again put wrong until that day was the viewer's own weapon: the list made again stood it
+/// back on the body's socket, out of the view, with the hands closed round nothing, whichever
+/// order the host handed the bodies over in. A viewer on foot by the dumper's open door, the
+/// example weapon at the hip, the three people of the dumper dead in their seats: the weapon is
+/// on the frame the viewer holds it on, the driver upright in its seat, in the order of the
+/// command line (the bodies, then the sync) and in that of the window (the sync, then the
+/// bodies), and the two pictures are the same.
+#[test]
+fn a_still_s_first_picture_with_bodies_down_in_their_seats_keeps_the_viewer_s_weapon_in_its_hands()
+{
+    use common::first_person as fp;
+    let Some((_guard, mut fresh, mut window)) = common::skinned::gpu_pair() else {
+        return;
+    };
+    in_id_colours(&mut fresh);
+    in_id_colours(&mut window);
+    let sim = settled(false, true, true);
+    let who = people(&sim);
+    let [driver, ..] = who;
+    let mut world = sim.world().clone();
+    // The viewer: a soldier of the mannequin with the example weapon and a carrier, as
+    // `tests/first_person_body.rs` has one, standing by the dumper's open door.
+    let (sockets, held) = fp::measured(&[
+        (fp::BODY, &body()),
+        (fp::WEAPON, &fp::weapon()),
+        (fp::VEST, &fp::vest(&[])),
+    ]);
+    world.set_model_sockets(sockets);
+    world.set_model_holds(held);
+    let viewer = world
+        .add_entity(EntityDraft {
+            name: "Viewer".into(),
+            position: [-3.4, 0.0, -2.1],
+            components: vec![
+                Component::Character(Character {
+                    eye_height_m: 1.65,
+                    ..Character::default()
+                }),
+                Component::Model(gamecraft_world::Model {
+                    wears: vec![fp::worn(
+                        fp::VEST,
+                        "vest",
+                        "armour",
+                        40,
+                        gamecraft_world::gear::FirstPerson::Both,
+                    )],
+                    ..gamecraft_world::Model::of(fp::BODY)
+                }),
+                Component::Weapons(gamecraft_world::Weapons {
+                    slots: vec![fp::slot()],
+                    active: 0,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut bodies = motions(&sim, who);
+    bodies.insert(
+        viewer,
+        BodyMotion {
+            upright: 1.0,
+            ..BodyMotion::default()
+        },
+    );
+    for id in who {
+        assert!(
+            world.entity(id).is_some_and(|e| e.is_down()),
+            "{id:?} is down in its seat"
+        );
+    }
+    // Through the viewer's eyes, at the driver's chest.
+    let driver_at = world.entity(driver).map_or([0.0; 3], |e| e.position);
+    let camera = Camera {
+        position: [-3.4, 1.65, -2.1],
+        target: [driver_at[0], driver_at[1] + 0.5, driver_at[2]],
+        fov_y_deg: 70.0,
+    };
+    let time = clock(&sim);
+    let first = |r: &mut WorldRenderer, bodies_after_the_sync: bool, name: &str| {
+        r.set_followed_character(Some(viewer));
+        r.set_hidden_character(Some(viewer));
+        r.set_held(Some(gamecraft_render::held::Held::HIP));
+        if !bodies_after_the_sync {
+            r.set_bodies(bodies.clone());
+        }
+        assert_eq!(r.sync(&world, None), Vec::<String>::new(), "{name}");
+        if bodies_after_the_sync {
+            r.set_bodies(bodies.clone());
+        }
+        still(r, camera, time, name)
+    };
+    let of_the_command_line = first(&mut fresh, false, "slump-viewer-weapon-bodies-first.png");
+    let of_the_window = first(&mut window, true, "slump-viewer-weapon-sync-first.png");
+
+    let whole = |p: &Picture| fp::ids_in(p, p.width as usize / 2, p.height as usize / 2, 480.0)[2];
+    for (what, p) in [
+        ("the command line's order", &of_the_command_line),
+        ("the window's", &of_the_window),
+    ] {
+        let drawn = whole(p);
+        println!("{what}: {drawn} pixels of the weapon");
+        assert!(
+            drawn > 5_000,
+            "{what}: {drawn} pixels of the weapon in the picture"
+        );
+    }
+    // The weapon on the frame the viewer holds it on, and the driver upright in its seat: the
+    // instance of each of their items.
+    for (what, r) in [
+        ("the command line's order", &fresh),
+        ("the window's", &window),
+    ] {
+        let frame = r
+            .held_frame()
+            .expect("the weapon was drawn on the held frame");
+        let rigid: Vec<glam::Mat4> = r
+            .character_item_instances(viewer)
+            .expect("the viewer's items were drawn")
+            .into_iter()
+            .filter(|(skinned, _)| !skinned)
+            .map(|(_, drawn)| drawn)
+            .collect();
+        assert!(!rigid.is_empty(), "{what}: the weapon is a rigid item");
+        for drawn in rigid {
+            let apart = (drawn.as_dmat4() - frame)
+                .abs()
+                .to_cols_array()
+                .into_iter()
+                .fold(0.0, f64::max);
+            println!("{what}: the weapon drawn at {drawn:?} against the held frame {frame:?}");
+            assert!(
+                apart < 1e-4,
+                "{what}: the viewer's weapon is drawn {apart} off the held frame"
+            );
+        }
+        let items = r
+            .character_item_instances(driver)
+            .expect("the driver's items were drawn");
+        assert!(!items.is_empty(), "{what}: the driver draws items");
+        for (skinned, drawn) in items {
+            let up = drawn.y_axis.truncate();
+            println!("{what}: the driver drawn at {drawn:?} (skinned: {skinned})");
+            assert!(
+                (up - Vec3::Y).length() < 1e-3,
+                "{what}: the driver is drawn with its up {up:?}, not upright in its seat"
+            );
+        }
+    }
+    let differing = fp::differing_pixels(&of_the_command_line, &of_the_window);
+    println!("the two orders: {differing} pixels differ");
+    assert_eq!(differing, 0, "the two orders draw the same picture");
 }

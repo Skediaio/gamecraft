@@ -5,9 +5,11 @@
 //! at the hip shows the chest and the carrier as closed surfaces (not one pixel of the ground
 //! where the body is), with the hands on the weapon; through a sight that magnifies the
 //! viewer's own body, hands, gear and weapon draw nothing; and another character drawn with
-//! the viewer's model keeps its head in the viewer's own view. The stills `fp-look-down.png`,
-//! `fp-scope-dot.png`, `fp-going-down.png` and `fp-going-down-still.png` are written to `out/`
-//! (or `GAMECRAFT_OUT_DIR`).
+//! the viewer's model keeps its head in the viewer's own view; a still whose first picture has
+//! a body that fell draws it in the box of its fall and keeps the viewer's weapon in its hands,
+//! in either order of the bodies and the sync. The stills `fp-look-down.png`, `fp-scope-4x.png`,
+//! `fp-scope-dot.png` and `fp-fallen-mate-first-picture.png` are written to `out/` (or
+//! `GAMECRAFT_OUT_DIR`).
 //! The tests skip without a GPU adapter and fail with `GAMECRAFT_REQUIRE_GPU=1`. What the
 //! view leaves free is `tests/first_person_view.rs`; the stills of every state are
 //! `tests/first_person_stills.rs`.
@@ -34,7 +36,7 @@ use gamecraft_world::Component;
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
 use gamecraft_world::held::{Focus, Lens};
-use gamecraft_world::{Character, EntityDraft, Model};
+use gamecraft_world::{Character, EntityDraft, EntityId, Health, Launcher, Model};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -557,4 +559,191 @@ fn going_down_the_picture_is_free_of_the_own_body_in_a_window_and_in_a_still() {
         differing < (W * H) as usize / 1000,
         "the window and the still differ in {differing} pixels"
     );
+}
+
+/// How far two frames are apart, element by element: the largest absolute difference.
+fn apart(a: glam::DMat4, b: glam::DMat4) -> f64 {
+    (a - b)
+        .abs()
+        .to_cols_array()
+        .into_iter()
+        .fold(0.0, f64::max)
+}
+
+/// The viewer's rigid items (its weapon's model, and what is mounted on it) as the last picture
+/// drew them: each on the frame the viewer holds the weapon on ([`WorldRenderer::held_frame`]).
+/// Until 2026-12-29 the first picture of a still moved them back onto the body's socket: the
+/// lists were made again after the weapon had been put in the viewer's hands.
+fn weapon_in_the_viewer_s_hands(r: &WorldRenderer, viewer: EntityId, what: &str) -> usize {
+    let frame = r
+        .held_frame()
+        .expect("the weapon was drawn on the held frame");
+    let items = r
+        .character_item_instances(viewer)
+        .expect("the viewer's items were drawn");
+    let rigid: Vec<(bool, glam::Mat4)> = items
+        .iter()
+        .filter(|(skinned, _)| !skinned)
+        .copied()
+        .collect();
+    assert!(!rigid.is_empty(), "{what}: the weapon is a rigid item");
+    for (skinned, drawn) in &rigid {
+        let apart = apart(drawn.as_dmat4(), frame);
+        println!(
+            "{what}: a rigid item (skinned: {skinned}) drawn at {drawn:?} against the held frame {frame:?}"
+        );
+        assert!(
+            apart < 1e-4,
+            "{what}: a rigid item of the viewer is drawn {apart} off the held frame"
+        );
+    }
+    rigid.len()
+}
+
+/// How many pixels of the id picture `p` show the weapon ([`ids_in`] over the whole picture).
+fn weapon_pixels(p: &Picture) -> usize {
+    ids_in(p, W as usize / 2, H as usize / 2, f64::from(W) / 2.0)[2]
+}
+
+/// A still whose very first picture has a body that has fallen (2026-12-29). The list is made
+/// again for that body in that picture: its box comes with the motion, after the sync, and the
+/// body is drawn in it. What that made again put wrong until that day was the viewer's own
+/// weapon: the list made again stood the weapon back on the body's socket, out of the view,
+/// with the hands closed round nothing, whichever order the host handed the bodies over in.
+/// Now the fallen mate is in its box and the viewer's weapon on the frame the viewer holds it
+/// on, in the order of the command line (the bodies, then the sync) and in that of the window
+/// (the sync, then the bodies), and the two pictures are the same. The mate falls in a real
+/// simulation, as `tests/collapse_picture.rs` has one fall.
+#[test]
+fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_its_hands() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    // The viewer, and a mate ahead of it that goes down when a round takes it from the side.
+    let (mut world, hf, viewer) =
+        soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
+    let at = [0.6, 0.0, -2.4];
+    let mate = world
+        .add_entity(EntityDraft {
+            name: "Mate".into(),
+            position: at,
+            components: vec![
+                Component::Model(Model::of(BODY)),
+                Component::Character(Character::falling()),
+                Component::Health(Health {
+                    max: 100.0,
+                    current: 100.0,
+                    armor: 0.0,
+                    blood_volume_ml: None,
+                    bleed_down_share: None,
+                    incapacitation: None,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let side = gamecraft_math::yaw_forward(30.0);
+    let gun = world
+        .add_entity(EntityDraft {
+            name: "gun".into(),
+            position: [at[0] + 0.36 * side.x, at[1], at[2] + 0.36 * side.z],
+            components: vec![Component::Launcher(Launcher {
+                muzzle_velocity_mps: 922.0,
+                mass_kg: 0.00402,
+                dispersion_mrad: 0.0,
+                damage_per_joule: 1.0,
+                muzzle_height_m: 1.1,
+                sound_range_m: 0.0,
+                ..Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut sim = gamecraft_sim::Sim::new(world).unwrap();
+    sim.step(1);
+    sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
+    let mut rested = false;
+    for _ in 0..900 {
+        sim.step(1);
+        if sim
+            .fallen(mate)
+            .is_some_and(|f| f.stage == gamecraft_sim::collapse::FallStage::Resting)
+        {
+            rested = true;
+            break;
+        }
+    }
+    assert!(rested, "the mate came to rest: {:?}", sim.all_fallen());
+    let world = sim.world().clone();
+    let e = world.entity(mate).unwrap();
+    assert!(e.is_down(), "the mate is down");
+    let fall =
+        gamecraft_render::collapse_pose::Fall::of(sim.fallen(mate).unwrap(), e.rotation_y_deg);
+    let mate_motion = BodyMotion {
+        upright: 0.0,
+        reach_m: 1.5,
+        life: gamecraft_render::downpose::Life::of(
+            sim.downed(mate).is_some_and(|d| !d.is_dead()),
+            e.is_down(),
+            sim.up_since_tick(mate),
+        ),
+        fall: Some(fall),
+        ..BodyMotion::default()
+    };
+    let bodies = BTreeMap::from([(viewer, body(false, 0.0)), (mate, mate_motion)]);
+    let camera = eyes(0.0, 0.0);
+    let t = f64::from(u32::try_from(sim.tick()).unwrap_or(u32::MAX)) * gamecraft_sim::DT;
+
+    // The still, twice: the bodies before the sync (the command line's order) and after it
+    // (the window's).
+    let mut fresh = adapter.renderer_ids();
+    fresh.set_followed_character(Some(viewer));
+    fresh.set_hidden_character(Some(viewer));
+    fresh.set_held(Some(Held::HIP));
+    fresh.set_bodies(bodies.clone());
+    assert_eq!(fresh.sync(&world, Some(&hf)), Vec::<String>::new());
+    let before_sync = picture(&mut fresh, camera, t);
+    save("fp-fallen-mate-first-picture.png", &before_sync);
+    let mut window = adapter.renderer_ids();
+    window.set_followed_character(Some(viewer));
+    window.set_hidden_character(Some(viewer));
+    window.set_held(Some(Held::HIP));
+    assert_eq!(window.sync(&world, Some(&hf)), Vec::<String>::new());
+    window.set_bodies(bodies.clone());
+    let after_sync = picture(&mut window, camera, t);
+    // The weapon is in the picture (before the fix: nothing of it, 0 pixels).
+    for (what, p) in [
+        ("after the sync", &before_sync),
+        ("before the sync", &after_sync),
+    ] {
+        let drawn = weapon_pixels(p);
+        println!("{what}: {drawn} pixels of the weapon");
+        assert!(
+            drawn > 10_000,
+            "{what}: {drawn} pixels of the weapon in the picture"
+        );
+    }
+    // On the frame the viewer holds it on: the instance the list draws the weapon with.
+    for (what, r) in [("after the sync", &fresh), ("before the sync", &window)] {
+        let items = weapon_in_the_viewer_s_hands(r, viewer, what);
+        println!("{what}: {items} items of the weapon, on the held frame");
+    }
+    // The mate in the box the simulation laid: every item of it takes the box as its instance.
+    let box_frame = fall.instance();
+    for (what, r) in [("after the sync", &fresh), ("before the sync", &window)] {
+        let items = r
+            .character_item_instances(mate)
+            .expect("the mate's items were drawn");
+        assert!(!items.is_empty(), "{what}: the mate draws items");
+        for (skinned, drawn) in items {
+            let apart = apart(drawn.as_dmat4(), box_frame.as_dmat4());
+            assert!(
+                apart < 1e-5,
+                "{what}: an item of the mate (skinned: {skinned}) is drawn {apart} off its box"
+            );
+        }
+    }
+    let differing = differing_pixels(&before_sync, &after_sync);
+    println!("the two orders: {differing} pixels differ");
+    assert_eq!(differing, 0, "the two orders draw the same picture");
 }
