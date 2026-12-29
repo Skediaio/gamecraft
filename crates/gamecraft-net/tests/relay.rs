@@ -204,7 +204,13 @@ impl End {
             }
             self.runs("sim.step", json!({"ticks": ticks}));
         }
-        let _ = self.peer.after_tick(now, &mut self.session);
+        // An error of `after_tick` is an error of the end: a packet that cannot be sent is a
+        // fault the test must see (until 2026-12-29 it was swallowed here, and a peer whose
+        // packet grew over the frame cap sent nothing to that seat for ever, in every test).
+        if let Err(error) = self.peer.after_tick(now, &mut self.session) {
+            self.errors
+                .push(format!("after_tick at tick {}: {error}", self.tick()));
+        }
     }
 
     fn refused_nothing(&self, who: &str) {
@@ -351,10 +357,39 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         a.state(),
         b.state()
     );
-    assert_eq!(
-        hash_a, hash_c,
-        "the late joiner ended on another hash; relay said: {said:#?}"
-    );
+    {
+        // The first tick a and c both hold a hash of and differ on, and what each stepped
+        // there: a silent parting is a record the one had and the other read as no change.
+        let hash = |end: &End, tick: u64| end.session.rollback().and_then(|r| r.hash_of_tick(tick));
+        let mut first = None;
+        for tick in 1..=end_ticks() {
+            let (ha, hc) = (hash(&a, tick), hash(&c, tick));
+            if ha.is_some() && hc.is_some() && ha != hc {
+                first = Some(tick);
+                break;
+            }
+        }
+        let around = |end: &End, at: u64| {
+            end.session
+                .rollback()
+                .map(|r| r.log_since(at.saturating_sub(2)))
+                .map(|log| {
+                    log.into_iter()
+                        .take_while(|kept| kept.tick <= at)
+                        .map(|kept| (kept.tick, kept.records.clone()))
+                        .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(
+            hash_a,
+            hash_c,
+            "the late joiner ended on another hash; first differing tick {first:?}: a {:#?} c {:#?}; c's \
+             state {:?}; relay said: {said:#?}",
+            first.map(|at| around(&a, at)),
+            first.map(|at| around(&c, at)),
+            c.state(),
+        );
+    }
     for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
         // Confirmed the end tick, and at it or a tick further: a host steps on until the
         // loop sees every peer confirmed, and under load one frame more is a tick more.
@@ -2107,17 +2142,66 @@ fn play_until(
             ticks_then = ticks.clone();
             progressed_at = *now;
         }
+        if *now - progressed_at >= 3000 {
+            let facts: Vec<Value> = ends
+                .iter()
+                .map(|end| {
+                    let state = end.state();
+                    json!({
+                        "seat": end.peer.seat(),
+                        "tick": end.tick(),
+                        "confirmed": state["confirmed_tick"],
+                        "phase": end.peer.phase().name(),
+                        "waiting": end.session.rollback().map(|r| r.waiting_for(end.tick() + 1)),
+                        "pacing": end.session.rollback().map(|r| r.pacing_for(end.tick() + 1)),
+                        "plays": end.session.rollback().map(|r| r.plays_now()),
+                        "catch_up": end.session.rollback().map(|r| r.catch_up_ticks()),
+                        "bad_packets": state["bad_packets"],
+                        "counted": state["counted"],
+                        "errors": end.errors,
+                        "events_tail": end.events.iter().rev().take(6).map(|e| e.line()).collect::<Vec<_>>(),
+                        "links": state["links"],
+                    })
+                })
+                .collect();
+            let path = std::env::temp_dir().join("gamecraft-standstill.json");
+            let _ = std::fs::write(
+                &path,
+                serde_json::to_string_pretty(&facts).unwrap_or_default(),
+            );
+        }
         assert!(
             *now - progressed_at < 3000,
             "nobody stepped for 3000 loops: {:?}; relay said: {said:#?}",
             ends.iter()
-                .map(|end| format!(
-                    "seat {} tick {} confirmed {}",
-                    end.peer.seat(),
-                    end.tick(),
-                    end.state()["confirmed_tick"]
-                ))
-                .collect::<Vec<_>>()
+                .map(|end| {
+                    let state = end.state();
+                    format!(
+                        "seat {} tick {} confirmed {:?} phase {:?} waiting {:?} pacing {:?} links {:?}",
+                        end.peer.seat(),
+                        end.tick(),
+                        state["confirmed_tick"],
+                        end.peer.phase().name(),
+                        end.session.rollback().map(|r| r.waiting_for(end.tick() + 1)),
+                        end.session.rollback().map(|r| r.pacing_for(end.tick() + 1)),
+                        state["links"].as_array().map(|links| {
+                            links
+                                .iter()
+                                .map(|l| {
+                                    json!({
+                                        "seat": l["seat"],
+                                        "stood": l["stood"],
+                                        "known": l["known_tick"],
+                                        "heard": l["heard"],
+                                        "left": l["left"],
+                                        "behind": l["behind"],
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>(),
         );
         for end in ends.iter_mut() {
             end.frame(*now);
@@ -2394,31 +2478,15 @@ fn newcomer_beside_a_seat_that_held_its_key(
         .unwrap()
         .min(d.state()["confirmed_tick"].as_u64().unwrap());
     let hash = |end: &End, tick: u64| end.session.rollback().and_then(|r| r.hash_of_tick(tick));
+    // Every tick from the newcomer's head to the lesser confirmed head that both hold a hash
+    // of: the first one they differ on is the parting.
     let mut differing = Vec::new();
-    for tick in (lesser.saturating_sub(6))..=lesser {
-        if hash(&a, tick) != hash(&d, tick) {
+    for tick in (lesser.saturating_sub(40))..=lesser {
+        let (ha, hd) = (hash(&a, tick), hash(&d, tick));
+        if ha.is_some() && hd.is_some() && ha != hd {
             differing.push(tick);
         }
     }
-    // On a parting: the characters' places and stored inputs of both, and the ticks around the
-    // first one they differ on, from the ring (what each stepped the ticks with).
-    let characters = |end: &mut End| -> Value {
-        end.session
-            .run("sim.state", &Value::Null)
-            .ok()
-            .map(|state| state["characters"].clone())
-            .unwrap_or(Value::Null)
-    };
-    let (ca, cd) = (characters(&mut a), characters(&mut d));
-    let brief = |v: &Value| -> Vec<Value> {
-        v.as_array()
-            .map(|list| {
-                list.iter()
-                    .map(|c| json!({"id": c["id"], "position": c["position"], "velocity": c["velocity"], "heading": c["heading_deg"]}))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     let first = differing.first().copied().unwrap_or(lesser);
     let around = |end: &End| {
         end.session
@@ -2433,12 +2501,10 @@ fn newcomer_beside_a_seat_that_held_its_key(
     };
     assert!(
         differing.is_empty(),
-        "a and d differ at {differing:?} (the lesser head {lesser}): a stands {} d {}; characters a \
-         {:#?} d {:#?}; around {first}: a {:#?} d {:#?}; a's link of 2 {:?} d's {:?}; the word {:?}",
+        "a and d differ at {differing:?} (the lesser head {lesser}): a stands {} d {}; around {first}: \
+         a {:#?} d {:#?}; a's link of 2 {:?} d's {:?}; the word {:?}",
         a.tick(),
         d.tick(),
-        brief(&ca),
-        brief(&cd),
         around(&a),
         around(&d),
         a.state()["links"][2],
@@ -2460,14 +2526,11 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
 
 /// The same with the key held for two hundred ticks, so the newcomer arrives on a head about
 /// forty ticks below the survivors (the log of 260 ticks takes 44 frames to serve, and the
-/// survivors play on to the session's end meanwhile). Red, and card 2 of the report: the
-/// newcomer's head hash is accepted, the records of 258 to 287 and the logs are equal on
-/// both, and the first tick the hashes differ on is 261, the first the newcomer steps itself
-/// above its head. The held key is not in it: a player that changes its input every tick
-/// fails at that head too (it stands still), and both are green at a head of 120. Not mended;
-/// the test is `ignore`d, and says so.
+/// survivors play on meanwhile). Until 2026-12-29 the test compared the hash of ticks the
+/// newcomer's ring did not hold yet against the survivor's, read `Some` against `None` as a
+/// parting at 261, and the held key was thought the cause: the changing player "failed" at
+/// that head too. Compared only where both hold a hash, all is one.
 #[test]
-#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors parts at the first tick it steps above its head (261), on equal records and an equal log; the held key is not in it (the changing player fails at that head too)"]
 fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_it_held_its_key_longer_than_the_window()
  {
     newcomer_beside_a_seat_that_held_its_key(true, 200, 0, false);
@@ -2475,23 +2538,21 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_it_held_its_key
 
 /// A player that holds one key for two hundred ticks and **stays**, and a newcomer that joins
 /// while the key is held: the seat is not left, there is no word, and the newcomer replays the
-/// served log. If this parts too, the fault is no matter of leaving (review 13).
+/// served log. The held key is no matter of leaving.
 #[test]
-#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors, who reached the end of the session meanwhile, stands still (the held key is not in it: the changing player stands still too)"]
 fn a_newcomer_beside_a_seat_that_holds_its_key_for_two_hundred_ticks_and_stays_ends_on_one_hash() {
     newcomer_beside_a_seat_that_held_its_key(true, 200, 0, true);
 }
 
 /// Four cases of a newcomer beside a seat, to tell the held key from the late head (review 13):
 /// `c` changes its input every tick or holds one key, and `d` joins at a head of about 120 or
-/// about 260. If the changing one parts at 260 too, it is the length, not the input.
+/// about 260.
 #[test]
 fn a_newcomer_beside_a_seat_that_changes_its_input_ends_on_one_hash_at_a_head_of_120() {
     newcomer_beside_a_seat_that_held_its_key(false, 60, 0, false);
 }
 
 #[test]
-#[ignore = "card 2: a newcomer on a head 40 ticks below the survivors, who reached the end of the session meanwhile, stands still; green at a head of 120"]
 fn a_newcomer_beside_a_seat_that_changes_its_input_ends_on_one_hash_at_a_head_of_260() {
     newcomer_beside_a_seat_that_held_its_key(false, 200, 0, false);
 }

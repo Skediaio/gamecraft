@@ -69,6 +69,24 @@ pub const HASH_KEEP_TICKS: u64 = 60;
 /// acknowledged for longer is beyond the barrier anyway.
 pub const MAX_INPUT_TICKS_PER_PACKET: u64 = 128;
 
+/// The most bytes of records one packet carries: a relay message is a `PeerPacket` in a
+/// frame of at most 16 KiB ([`crate::net`]'s cap), and the packet's own fields and the relay's
+/// envelope take the rest. A peer puts records in oldest first until this is full; what does
+/// not fit goes in the next packet, and the packet's `final_tick` says what it really carries.
+pub const PACKET_RECORDS_BYTES: usize = 12 * 1024;
+
+/// How many ticks a peer on `tick` may catch up this frame: what is `due`, and never more
+/// than the barrier leaves room for: the lowest final tick of the seats it waits for plus the
+/// window is the last tick it may step, so the room is that less `tick`. The barrier is asked of the first tick of a frame
+/// only, and a catch-up frame steps up to [`CATCH_UP_TICKS_PER_FRAME`] ticks: until
+/// 2026-12-29 it could step a peer over its barrier (a joiner on 36 with a final tick of 29
+/// stood on 38, one over the window, on records it did not have, and parted at the first of
+/// them).
+pub(crate) fn catch_up_within(lowest_final: u64, window: u64, tick: u64, due: u64) -> u64 {
+    let room = lowest_final.saturating_add(window).saturating_sub(tick);
+    due.min(room)
+}
+
 /// How many ticks of its own records a peer keeps whatever its peers acknowledged: two
 /// seconds, far past the ring. A peer that joins late replays the confirmed ticks and then
 /// asks for the records of the ticks after its head with its first packets, a round trip
@@ -445,6 +463,10 @@ pub struct RollbackStats {
     pub packets_received: u64,
     /// The packets that were not a peer's packet.
     pub bad_packets: u64,
+    /// The records that came for a tick the sender had vouched needed none (at or below a
+    /// final tick it gave before), differed from what the tick stepped with, and were taken
+    /// as news: the sender broke its word. Said, never silent; no real sender does it.
+    pub broken_word: u64,
     /// The packets of a tick a newer packet covered already.
     pub stale_packets: u64,
     /// The hashes peers told of confirmed ticks under fewer holders of seats than this peer
@@ -678,6 +700,10 @@ pub struct Rollback {
     /// The holders of seats this peer counted when it confirmed [`Self::confirmed`]: what its
     /// packet says of the word ([`PeerPacket::holders`]).
     confirmed_under: u64,
+    /// The head a late join replayed to: this peer holds every seat's records through it,
+    /// whatever its links say, so its first packet acknowledges it ([`Rollback::held_of`]).
+    /// 0 for a peer that was there from the start.
+    replayed_through: u64,
     /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
     /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
     stepped: BTreeMap<u64, Vec<EntityInput>>,
@@ -788,6 +814,7 @@ impl Rollback {
             hashes: BTreeMap::new(),
             confirmed: None,
             confirmed_under: 0,
+            replayed_through: 0,
             stepped: BTreeMap::new(),
             log: BTreeMap::new(),
             inbox: Vec::new(),
@@ -1027,6 +1054,10 @@ impl Rollback {
                 .map_or(stepped_to, |known| known.max(stepped_to)),
         );
         link.final_tick = Some(link.final_tick.map_or(tick, |kept| kept.max(tick)));
+        // The joiner holds this peer's records through its head (it replayed them), so it
+        // acknowledged them: the first packet begins at the head, and the peer that merely
+        // has not spoken yet is not taken for one whose records were forgotten.
+        link.acked_tick = Some(link.acked_tick.map_or(tick, |kept| kept.max(tick)));
         link.joined = true;
         link.left = false;
         link.said_last = false;
@@ -1069,6 +1100,13 @@ impl Rollback {
                 self.log.entry(*tick).or_insert_with(|| records.clone());
             }
         }
+        // The joiner holds every seat's records through the head (the log it replayed). The
+        // head is kept as one number of its own, read by the acknowledgement alone
+        // ([`Rollback::held_of`]): the links stay as they were, final for nothing until a
+        // packet of each peer said where it stands, so that the barrier holds the joiner
+        // until it heard everyone (with the head in a link's final tick the barrier opened
+        // before anyone was heard, the joiner stepped on its own, and three tests parted).
+        self.replayed_through = head.tick;
         self.confirmed = Some(head);
         self.confirmed_under = self.holders();
         self.hashes.insert(head.tick, head.hash);
@@ -1117,14 +1155,23 @@ impl Rollback {
         }
     }
 
-    /// The newest tick of the peer `peer`'s inputs this peer holds, records of ticks to come
-    /// included: what it acknowledges.
+    /// What this peer acknowledges to the peer `peer`: the highest `final_tick` it took from
+    /// the seat ([`Link::final_tick`]). It is free of gaps by itself: a packet starts at the
+    /// sender's `acked_tick + 1`, which this peer said itself, and vouches through its
+    /// `final_tick`, so each packet joins on to what is held, whatever order they come in;
+    /// records above it are sent once more, cheap and right. Not the peer's `tick` (a cut
+    /// packet carries fewer records than the ticks it stepped through: until 2026-12-29 the
+    /// acknowledgement said "held through your tick" all the same, the sender began its next
+    /// packet after records the receiver never got, and the receiver, confirming no tick it
+    /// holds no record of, stood still while the others waited for it: the late joiner over a
+    /// terrain, parted at 37); not the newest record either (too low while a key is held, too
+    /// high for a record above the final tick the sender may sample again).
     fn held_of(&self, peer: usize) -> u64 {
-        self.links.get(peer).map_or(0, |link| {
-            link.known_tick
-                .unwrap_or(0)
-                .max(link.changes.keys().next_back().copied().unwrap_or(0))
-        })
+        self.links
+            .get(peer)
+            .and_then(|link| link.final_tick)
+            .unwrap_or(0)
+            .max(self.replayed_through)
     }
 
     /// The newest tick the peer `peer`'s inputs are final for, as its newest packet said
@@ -1152,6 +1199,19 @@ impl Rollback {
             })
             .map(|(seat, _)| seat)
             .collect()
+    }
+
+    /// The lowest final tick of the seats a step of the tick after this one waits for; the
+    /// largest there is when nothing is waited for, so that a catch-up step is not held.
+    fn lowest_final_waited_for(&self) -> u64 {
+        let waited = self.waiting_for(self.tick().saturating_add(1));
+        self.links
+            .iter()
+            .enumerate()
+            .filter(|(seat, _)| waited.contains(seat))
+            .map(|(seat, _)| self.final_tick(seat))
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     /// The seat of the peer that plays `id`, if another does.
@@ -1696,6 +1756,7 @@ impl Rollback {
             "packets_sent": self.stats.packets_sent,
             "packets_received": self.stats.packets_received,
             "bad_packets": self.stats.bad_packets,
+            "broken_word": self.stats.broken_word,
             "stale_packets": self.stats.stale_packets,
             "stale_told": self.stats.stale_told,
             "refused_words": self.stats.refused_words,
@@ -1947,8 +2008,14 @@ impl Rollback {
                 self.clock()
             ));
         }
-        // Every check passed: the packet is taken.
-        let since = link.known_tick;
+        // Every check passed: the packet is taken. News is what lies above the highest final
+        // tick taken from the seat BEFORE this packet: a cut packet (tick 607, final 585)
+        // keeps records back for the next one, which brings 586 to 607; taken against the
+        // packet's tick they lay below it, were dropped without a word, and acknowledged all
+        // the same, and the peers parted silently (every late join after 2026-12-29's byte
+        // budget). A record sampled again lies above the final tick by contract, so it is
+        // news as before.
+        let since = link.final_tick.unwrap_or(0);
         let mut taken: Vec<(u64, Vec<EntityInput>)> = Vec::new();
         let mut repeats: u64 = 0;
         // The ticks a record came for beyond the window, and not what the tick stepped
@@ -1989,8 +2056,19 @@ impl Rollback {
                     .sampled_at
                     .get(&changes.tick)
                     .is_none_or(|sampled| packet.frame > *sampled);
-            let new = since.is_none_or(|since| changes.tick > since)
-                && (!held.changes.contains_key(&changes.tick) || resampled);
+            // News: a tick above what was final from the seat before this packet and not held,
+            // a record sampled again, or a record at or below that final tick for a tick not
+            // held that differs from what the tick stepped with: the sender broke its word
+            // (it vouched there were none), and that is said, never dropped in silence.
+            let breaks_word = changes.tick <= since
+                && !held.changes.contains_key(&changes.tick)
+                && self.differs_from_log(changes.tick, &changes.records);
+            let new = (changes.tick > since && !held.changes.contains_key(&changes.tick))
+                || resampled
+                || breaks_word;
+            if breaks_word {
+                self.stats.broken_word = self.stats.broken_word.saturating_add(1);
+            }
             // A record for a tick the ring no longer resimulates from is beyond the
             // budget: it is not a late input, whatever it says.
             if new && changes.tick <= tick {
@@ -2118,10 +2196,19 @@ impl Rollback {
                 link.rate = i64::try_from(rate).unwrap_or(1000).min(1000);
             }
         }
+        // The final tick and the acknowledgement only go up: a cut packet of a newer tick
+        // can say a lower final tick than an older uncut one, and a stale packet's final tick
+        // is the sender's word all the same.
+        let final_tick = link
+            .final_tick
+            .map_or(packet.final_tick, |kept| kept.max(packet.final_tick));
+        let acked_tick = link
+            .acked_tick
+            .map_or(packet.ack, |kept| kept.max(packet.ack));
+        link.final_tick = Some(final_tick);
+        link.acked_tick = Some(acked_tick);
         if !stale {
             link.known_tick = Some(packet.tick);
-            link.final_tick = Some(packet.final_tick);
-            link.acked_tick = Some(packet.ack);
             if let Some(confirmed) = confirmed {
                 link.confirmed_tick = Some(confirmed.tick);
             }
@@ -2358,9 +2445,15 @@ impl Rollback {
             // this peer until one does.
             return 0;
         }
-        behind
+        let due = behind
             .saturating_sub(CATCH_UP_BEHIND_TICKS)
-            .min(CATCH_UP_TICKS_PER_FRAME)
+            .min(CATCH_UP_TICKS_PER_FRAME);
+        catch_up_within(
+            self.lowest_final_waited_for(),
+            ROLLBACK_WINDOW_TICKS,
+            self.tick(),
+            due,
+        )
     }
 
     /// How many ticks the peer furthest behind stands behind `tick`: over the peers that
@@ -2842,8 +2935,17 @@ impl Rollback {
     }
 
     /// Builds a packet for every joined peer, of the state now: the tick `tick` completed,
-    /// the records kept for the ticks not acknowledged and the newest confirmed hash.
-    fn send_packets(&mut self, tick: u64) {
+    /// the records kept for the ticks not acknowledged and the newest confirmed hash. The
+    /// records go in oldest first, as many as fit in [`PACKET_RECORDS_BYTES`] and
+    /// [`MAX_INPUT_TICKS_PER_PACKET`]; what does not fit goes in the next packet, and the
+    /// packet's `final_tick` is the last tick it really vouches for. Until 2026-12-29 the
+    /// newest 128 ticks went in whatever their size: a record is some 450 bytes of JSON, so a
+    /// peer with more than about 35 unacknowledged changed ticks built a packet over the
+    /// frame cap every frame, the relay refused it every frame, and that seat heard nothing
+    /// for ever while the others waited for it. A tick whose records alone do not fit is an
+    /// error that says so; the packets of the other seats go out all the same, and the first
+    /// error is given back at the end.
+    fn send_packets(&mut self, tick: u64) -> Result<(), String> {
         let horizon = tick.saturating_add(u64::from(self.settings.input_delay_ticks));
         let paced = !self.pacing_for(tick.saturating_add(1)).is_empty();
         let held = paced || !self.waiting_for(tick.saturating_add(1)).is_empty();
@@ -2851,11 +2953,12 @@ impl Rollback {
         // it steps (the tick after `tick`, less the input delay): that record is final
         // only once it steps, so a frame that waits vouches for one tick less than it
         // sampled through.
-        let final_tick = if held {
+        let uncut = if held {
             horizon
         } else {
             self.sampled_through.unwrap_or(0).max(horizon)
         };
+        let mut first_error: Option<String> = None;
         for peer in 0..self.links.len() {
             if peer == self.seat {
                 continue;
@@ -2867,27 +2970,75 @@ impl Rollback {
                 continue;
             }
             let acked = link.acked_tick.unwrap_or(0);
-            // The records of the ticks the peer has not acknowledged, the newest ones first
-            // (a packet carries at most so many ticks): those of the ticks to come too, kept
-            // by this peer's input delay, so that they are known before their tick.
+            // The records of the ticks the peer has not acknowledged, oldest first: those of
+            // the ticks to come too, kept by this peer's input delay, so that they are known
+            // before their tick. A record left out is read as "no change" by the receiver, so
+            // it must be the newest ones that wait for the next packet, never the oldest.
             let newest = self
                 .own_changes
                 .last_key_value()
                 .map_or(tick, |(kept, _)| *kept);
+            let oldest = self
+                .own_changes
+                .first_key_value()
+                .map_or(0, |(kept, _)| *kept);
             let mut inputs: Vec<TickInputs> = Vec::new();
+            let mut bytes = 0_usize;
+            // The last tick the packet vouches for: the tick before the first record left out.
+            let mut vouched = uncut;
             let from = acked.saturating_add(1);
-            if from <= newest {
-                for (kept, records) in self.own_changes.range(from..=newest).rev() {
-                    if inputs.len() as u64 >= MAX_INPUT_TICKS_PER_PACKET {
-                        break;
-                    }
-                    inputs.push(TickInputs {
+            // The peer's own records are kept from the oldest acknowledgement and for
+            // `KEEP_OWN_TICKS` whatever came, never longer than `KEEP_UNACKED_TICKS`: so a
+            // record below the oldest kept one was forgotten only when the acknowledgement
+            // lies further back than that.
+            let forgotten_below = tick.saturating_sub(KEEP_UNACKED_TICKS);
+            if from < oldest && from < forgotten_below {
+                // This peer forgot the records of the ticks from `from` on (it keeps its own
+                // a hundred and twenty ticks whatever was acknowledged): the packet would
+                // start after a gap and vouch over it, and the receiver would read the gap as
+                // "no change" and part silently. Said as a fault of this seat, and the packet
+                // vouches for nothing above the gap.
+                first_error = first_error.or_else(|| {
+                    Some(format!(
+                        "the records of ticks {from}..={} are not kept any more (the oldest kept \
+                         is {oldest}), so the packet to seat {peer} cannot carry them",
+                        oldest.saturating_sub(1)
+                    ))
+                });
+                vouched = vouched.min(from.saturating_sub(1));
+            } else if from <= newest {
+                for (kept, records) in self.own_changes.range(from..=newest) {
+                    let changes = TickInputs {
                         tick: *kept,
                         records: records.clone(),
-                    });
+                    };
+                    let size = serde_json::to_vec(&changes)
+                        .map_or(usize::MAX, |bytes| bytes.len())
+                        .saturating_add(1);
+                    if size > PACKET_RECORDS_BYTES {
+                        // No packet could carry this tick: said once, the other seats' packets
+                        // go out all the same, and this one vouches for no tick it left out.
+                        first_error = first_error.or_else(|| {
+                            Some(format!(
+                                "the records of tick {kept} take {size} bytes, more than a \
+                                 packet carries ({PACKET_RECORDS_BYTES})"
+                            ))
+                        });
+                        vouched = vouched.min(kept.saturating_sub(1));
+                        break;
+                    }
+                    if bytes.saturating_add(size) > PACKET_RECORDS_BYTES
+                        || inputs.len() as u64 >= MAX_INPUT_TICKS_PER_PACKET
+                    {
+                        vouched = vouched.min(kept.saturating_sub(1));
+                        break;
+                    }
+                    bytes = bytes.saturating_add(size);
+                    inputs.push(changes);
                 }
-                inputs.reverse();
             }
+            // A packet that left records out vouches for no tick it carries no record of.
+            let final_tick = vouched.min(uncut);
             self.vouched_through = self.vouched_through.max(final_tick);
             self.outbox.push((
                 peer,
@@ -2908,6 +3059,10 @@ impl Rollback {
                 },
             ));
             self.stats.packets_sent = self.stats.packets_sent.saturating_add(1);
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 }
@@ -2971,7 +3126,9 @@ pub(crate) fn prepare(
         // and carries the records kept for the ticks to come, so that a peer on a short link
         // knows them before it steps them (GGPO's `RunFrame` sends before it advances).
         if let Some(rollback) = session.rollback.as_mut() {
-            rollback.send_packets(present);
+            rollback
+                .send_packets(present)
+                .map_err(CommandError::Failed)?;
         }
         return Ok(());
     };
@@ -2989,7 +3146,9 @@ pub(crate) fn prepare(
         ));
         if ticks == 0 {
             if let Some(rollback) = session.rollback.as_mut() {
-                rollback.send_packets(present);
+                rollback
+                    .send_packets(present)
+                    .map_err(CommandError::Failed)?;
             }
             return Ok(());
         }
@@ -3028,7 +3187,9 @@ pub(crate) fn prepare(
     // and carries the records kept for the ticks to come, so that a peer on a short link
     // knows them before it steps them (GGPO's `RunFrame` sends before it advances).
     if let Some(rollback) = session.rollback.as_mut() {
-        rollback.send_packets(present);
+        rollback
+            .send_packets(present)
+            .map_err(CommandError::Failed)?;
     }
     Ok(())
 }
@@ -7744,10 +7905,13 @@ mod tests {
             assert_eq!(state["links"][2]["epoch"], epoch, "{state}");
             assert_eq!(state["links"][2]["joined"], true, "{state}");
             assert_eq!(state["links"][2]["left"], false, "{state}");
+            // The new holder replayed to its head, so it acknowledged everything through it:
+            // the first packet to it begins at the head (until 2026-12-29 the link said 0,
+            // and the packets began at the oldest record kept, 120 ticks back).
             assert_eq!(
                 state["links"][2]["acked_tick"],
-                Value::Null,
-                "the new holder's acknowledgement begins anew: {state}"
+                json!(head.tick),
+                "the new holder acknowledged its head: {state}"
             );
         }
         t.c = c;
@@ -7780,6 +7944,35 @@ mod tests {
 
         for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
             assert_eq!(s.rollback().unwrap().tick(), ticks, "peer {who}");
+            if hash_of(s) != hash {
+                // The first tick the peer and the reference differ on, and what each stepped there.
+                let mut first = None;
+                for tick in 1..=ticks {
+                    let theirs = s.rollback().and_then(|r| r.hash_of_tick(tick));
+                    if theirs.is_some()
+                        && theirs != expected.rollback().and_then(|r| r.hash_of_tick(tick))
+                    {
+                        first = Some(tick);
+                        break;
+                    }
+                }
+                let around = |s: &mut Session, at: u64| {
+                    s.rollback()
+                        .map(|r| r.log_since(at.saturating_sub(2)))
+                        .map(|log| {
+                            log.into_iter()
+                                .take_while(|k| k.tick <= at)
+                                .map(|k| (k.tick, k.records.clone()))
+                                .collect::<Vec<_>>()
+                        })
+                };
+                let at = first.unwrap_or(ticks);
+                panic!(
+                    "peer {who} differs from the reference, first at {first:?}: peer {:#?} reference {:#?}",
+                    around(s, at),
+                    around(&mut expected, at),
+                );
+            }
             assert_eq!(hash_of(s), hash, "peer {who}");
             assert!(
                 s.rollback().unwrap().desync().is_none(),
@@ -8362,8 +8555,12 @@ mod tests {
             step_one(&mut a);
         }
         assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(63));
-        // `c` leaves; its word, as the relay makes it: final through 62 (the let-go falls on
-        // 63), and the records of its last ticks, the ones every survivor acknowledged too.
+        // `c`'s packets say final through the tick they carry (`word(tick, tick, ..)`): until
+        // 2026-12-29 they said final through tick + 2 and carried tick's record only, so the
+        // records of the two ticks after came later than the packet vouched there were none
+        // (no sender does that), and the newcomer, taking news since the final tick, dropped
+        // them. `c` leaves; its word, as the relay makes it: final through 62 (the let-go falls
+        // on 63), and the records of its last ticks, the ones every survivor acknowledged too.
         let mut last = word(62, 62, 62, 1, vec![], None, 3);
         last.inputs = (58..=62)
             .map(|tick| TickInputs {
@@ -8404,9 +8601,23 @@ mod tests {
             assert_eq!(
                 a.rollback().unwrap().hash_of_tick(tick),
                 d.rollback().unwrap().hash_of_tick(tick),
-                "tick {tick}"
+                "tick {tick}: a and d step the tick on other records"
             );
         }
+    }
+
+    /// The catch-up cap: never more than the barrier leaves room for (review 18).
+    #[test]
+    fn the_catch_up_cap_is_the_lesser_of_what_is_due_and_the_barrier_s_room() {
+        assert_eq!(catch_up_within(29, 8, 30, 3), 3, "room for 7: all three");
+        assert_eq!(catch_up_within(29, 8, 36, 3), 1, "room for 1 (to 37)");
+        assert_eq!(catch_up_within(29, 8, 37, 3), 0, "on the barrier: nothing");
+        assert_eq!(
+            catch_up_within(u64::MAX, 8, 100, 3),
+            3,
+            "nothing waited for: all three"
+        );
+        assert_eq!(catch_up_within(29, 8, 30, 0), 0, "nothing due");
     }
 
     /// The holders a peer counts fold, whatever a relay says of a seat: an epoch near the
@@ -8480,7 +8691,7 @@ mod tests {
         // The new holder speaks: its records are final through 61, and `a` confirms to 55
         // and past it on them.
         for tick in 61..=66_u64 {
-            let packet = word(tick, tick + 2, tick, 2, vec![], None, now_holders);
+            let packet = word(tick, tick, tick, 2, vec![], None, now_holders);
             a.rollback_deliver(2, packet);
             let final_tick = tick + 2;
             let packet = word(tick, final_tick, tick, 1, vec![], None, now_holders);

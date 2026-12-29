@@ -130,7 +130,13 @@ impl End {
             }
             self.runs("sim.step", json!({"ticks": ticks}));
         }
-        let _ = self.peer.after_tick(now, &mut self.session);
+        // An error of `after_tick` is an error of the end: a packet that cannot be sent is a
+        // fault the test must see (until 2026-12-29 it was swallowed here, and a peer whose
+        // packet grew over the frame cap sent nothing to that seat for ever, in every test).
+        if let Err(error) = self.peer.after_tick(now, &mut self.session) {
+            self.errors
+                .push(format!("after_tick at tick {}: {error}", self.tick()));
+        }
     }
 
     fn refused_nothing(&self, who: &str) {
