@@ -2093,6 +2093,91 @@ fn play_until(
     settle(*now, relay_now, relay, ends, said);
 }
 
+/// A late join within the first ticks beside an empty seat. Four seats: `a` and `b` start,
+/// seat 2 is left at the start and seat 3 never taken; a newcomer takes seat 3 right after
+/// the start, on a head at or near tick 0. Now and then (under load, a run in two) a peer is
+/// told parted at tick 3, the first tick another's input steps (the input delay plus one),
+/// and the worlds agree from about tick 5: the peers hold two hashes of one tick. Until this
+/// is mended the test is `ignore`d, and says so; it is the red of card 5 of the report.
+#[test]
+#[ignore = "card 5: a late join within the first ticks beside an empty seat parts at tick 3, now and then"]
+fn a_newcomer_right_after_the_start_beside_an_empty_seat_ends_on_one_hash() {
+    let world = walkers_four();
+    let four = RollbackSettings {
+        peers: 4,
+        input_delay_ticks: 2,
+        ..RollbackSettings::default()
+    };
+    let mut relay = Relay::bind("127.0.0.1:0", 4, &world).unwrap();
+    relay.start_wait(u64::MAX);
+    let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
+    let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
+    let mut said = Vec::new();
+    let mut relay_now = 0;
+    let mut now = 0;
+    for end in [&mut a, &mut b] {
+        assert!(
+            welcomed(now, &mut relay_now, &mut relay, end, &mut said),
+            "a first peer was not welcomed: {:#?}",
+            said
+        );
+    }
+    relay.start_wait(0);
+    settle(
+        now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b],
+        &mut said,
+    );
+    let mut d = End::connect_in(&relay, &world, 3, "dee", 4, four, 0);
+    assert!(
+        welcomed(now, &mut relay_now, &mut relay, &mut d, &mut said),
+        "the newcomer was not welcomed: ended {:?}, its events {:?}; relay: {:#?}",
+        d.peer.ended(),
+        d.events
+            .iter()
+            .map(|event| event.line())
+            .collect::<Vec<_>>(),
+        said
+    );
+    play_until(
+        &mut now,
+        &mut relay_now,
+        &mut relay,
+        &mut [&mut a, &mut b, &mut d],
+        &mut said,
+        60,
+    );
+    let hashes = |end: &End| {
+        (1..=6_u64)
+            .map(|tick| {
+                end.session
+                    .rollback()
+                    .and_then(|r| r.hash_of_tick(tick))
+                    .map_or("-".to_owned(), |hash| format!("{hash:016x}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (who, end, other, other_end) in [("a", &a, "b", &b), ("b", &b, "a", &a), ("d", &d, "a", &a)]
+    {
+        let state = end.state();
+        assert_eq!(
+            state["desync"],
+            Value::Null,
+            "{who}: {}; hashes 1..6 {who} {:?} {other} {:?}; {who} links 2 {:?} 3 {:?}; {other} \
+             links 2 {:?} 3 {:?}; relay said {said:#?}",
+            state,
+            hashes(end),
+            hashes(other_end),
+            state["links"][2],
+            state["links"][3],
+            other_end.state()["links"][2],
+            other_end.state()["links"][3],
+        );
+    }
+}
+
 /// The characters an empty seat played are the hello's, not the last word's records. `c`
 /// holds one input until everything of it is acknowledged (a second of the same record), so
 /// its last word carries no record; it leaves, and a newcomer comes at once. The let-go's
