@@ -457,9 +457,13 @@ left side at its position no longer: it follows the record.
   A model without a known skeleton is turned as a whole with the box.
 - **The instance of everything on a fallen body is the box** (`Fall::instance`): the body's, the
   gear on its skeleton's and what its sockets place. The palette is the fit times the pose, in the
-  box's coordinates. Placed again from the bodies of a picture (`place_fallen`) when a box moved:
-  a host coming fresh, or one that hands the bodies over after the sync, draws the body in one
-  frame and not in two; a picture in which no box moved makes no list again.
+  box's coordinates. Placed again from the bodies of a picture (`place_fallen`) when a box moved,
+  and only then: a host coming fresh, or one that hands the bodies over after the sync, draws the
+  body in one frame and not in two; a picture in which no box moved makes no list again, and a
+  body on its feet, one up in its seat and one that lies by the document's word alone never make
+  one (until 2026-12-29 every body did: the first picture after a sync made every list again,
+  and a still of the first person drew no weapon, the list having put it back on the body's
+  socket). The lists are placed again before the held weapon is put in the viewer's hands.
 - **Between two ticks the box moves with the picture**, as every other body does: the window
   takes it and its turn from the posture as the display interpolates it (`Fall::at`,
   `pose::laid_between`: sole and size along the line, the axes turned and square again), the rest
