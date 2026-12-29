@@ -29,7 +29,13 @@ fn end_ticks() -> u64 {
 }
 
 /// The frames after the start when the third peer comes.
-const LATE_AFTER: u64 = 60;
+/// The frames after the start when the late joiner comes (`RELAY_LATE_AFTER` names another).
+fn late_after() -> u64 {
+    std::env::var("RELAY_LATE_AFTER")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(60)
+}
 
 /// Three characters on flat ground, for three seats.
 fn walkers() -> World {
@@ -260,6 +266,8 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
     let mut trace = Vec::new();
     let mut started_at: Option<u64> = None;
     let mut now = 0;
+    let mut compared_to = 0;
+    let mut first_parted: Option<u64> = None;
     let confirmed = |end: &End| {
         end.state()["confirmed_tick"]
             .as_u64()
@@ -287,7 +295,7 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
             started_at = Some(now);
         }
         if let Some(started_at) = started_at
-            && now == started_at + LATE_AFTER
+            && now == started_at + late_after()
         {
             late = Some(End::connect(&relay, &world, 2, "cyd", 3));
         }
@@ -320,9 +328,53 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
                 late.as_ref().map_or("-".to_string(), brief)
             ));
         }
+        // As the joiner confirms, every tick it confirms is compared with the survivor's hash
+        // of it, at once: a ring holds sixty ticks, and a parting found at the end is one
+        // seen sixty ticks late at most.
+        if let Some(c) = late.as_mut() {
+            // Only ticks both confirmed: a tick one of them merely stepped may still be rolled back.
+            let confirmed = c.state()["confirmed_tick"]
+                .as_u64()
+                .unwrap_or(0)
+                .min(a.state()["confirmed_tick"].as_u64().unwrap_or(0));
+            while compared_to < confirmed {
+                compared_to += 1;
+                let (mine, theirs) = (
+                    c.session
+                        .rollback()
+                        .and_then(|r| r.hash_of_tick(compared_to)),
+                    a.session
+                        .rollback()
+                        .and_then(|r| r.hash_of_tick(compared_to)),
+                );
+                if let (Some(mine), Some(theirs)) = (mine, theirs)
+                    && mine != theirs
+                    && first_parted.is_none()
+                {
+                    first_parted = Some(compared_to);
+                    let state = a.state();
+                    eprintln!(
+                        "parted at {compared_to} (now {now}): c {mine:016x} a {theirs:016x}; a stands {} \
+                         confirmed {} rollbacks {} late {} asked {:?}; c stands {} confirmed {} \
+                         rollbacks {} late {}; a's link of 2 {:?}",
+                        a.tick(),
+                        state["confirmed_tick"],
+                        state["rollbacks"],
+                        state["late_inputs"],
+                        a.session.rollback().and_then(|r| r.asked()),
+                        c.tick(),
+                        c.state()["confirmed_tick"],
+                        c.state()["rollbacks"],
+                        c.state()["late_inputs"],
+                        state["links"][2],
+                    );
+                }
+            }
+        }
         let failed = !a.errors.is_empty()
             || !b.errors.is_empty()
-            || late.as_ref().is_some_and(|late| !late.errors.is_empty());
+            || late.as_ref().is_some_and(|late| !late.errors.is_empty())
+            || first_parted.is_some();
         if failed
             || late
                 .as_ref()
@@ -383,13 +435,23 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         assert_eq!(
             hash_a,
             hash_c,
-            "the late joiner ended on another hash; first differing tick {first:?}: a {:#?} c {:#?}; c's \
-             state {:?}; relay said: {said:#?}",
+            "the late joiner ended on another hash; parted as it confirmed at {first_parted:?}, \
+             at the end first differing {first:?}: a {:#?} c {:#?}; c's state {:?}; relay said: {said:#?}",
             first.map(|at| around(&a, at)),
             first.map(|at| around(&c, at)),
             c.state(),
         );
     }
+    assert!(
+        first_parted.is_none(),
+        "the late joiner parted from a as it confirmed, at {first_parted:?}; errors a {:?} b {:?} c {:?}; \
+         c's state {:?}; a's {:?}",
+        a.errors,
+        b.errors,
+        c.errors,
+        c.state(),
+        a.state()
+    );
     for (who, end) in [("a", &a), ("b", &b), ("c", &c)] {
         // Confirmed the end tick, and at it or a tick further: a host steps on until the
         // loop sees every peer confirmed, and under load one frame more is a tick more.
@@ -425,8 +487,11 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
     // The joiner replayed the confirmed ticks to its head, and stepped the ticks it was
     // behind after them without input.
     let caught_up = c.state()["catch_up_ticks"].as_u64().unwrap();
+    // The head is what the host confirmed when the relay asked for the log: a few ticks
+    // behind the join on a short session, and on a long one the serving of the log itself
+    // (eight kilobytes a frame) while the others step on.
     assert!(
-        (20..=70).contains(&c.peer.start_tick()),
+        (late_after().saturating_sub(400)..=late_after()).contains(&c.peer.start_tick()),
         "the joiner replayed {} ticks",
         c.peer.start_tick()
     );
@@ -1274,7 +1339,7 @@ fn a_fourth_joins_on_the_log_of_a_peer_that_joined_late_once_the_originals_left(
             started_at = Some(now);
         }
         if let Some(started_at) = started_at
-            && now == started_at + LATE_AFTER
+            && now == started_at + late_after()
         {
             let mut newcomer = End::connect_in(&relay, &world, 2, "cyd", 3, four, 0);
             assert!(
@@ -1694,12 +1759,12 @@ impl Again {
 
     /// The hash of the last tick as each peer stepped it (`relay_dig` reads them so).
     fn hash_at_end(end: &mut End, tick: u64) -> String {
-        let hash = end
-            .session
+        // Not kept: the peer stands short of the tick (held by the barrier while the others
+        // ended the session), and the ticks it confirmed above its stand were predictions.
+        end.session
             .rollback()
             .and_then(|rollback| rollback.hash_of_tick(tick))
-            .expect("the hash of the last tick is kept");
-        format!("{hash:016x}")
+            .map_or("not kept".to_string(), |hash| format!("{hash:016x}"))
     }
 
     /// The token is in nothing a host shows: no state of the relay or of a peer, no line the

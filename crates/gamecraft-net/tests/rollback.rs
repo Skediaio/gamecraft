@@ -285,6 +285,11 @@ fn frame(p: &mut Pair, input_a: Option<Value>, input_b: Option<Value>, step_a: b
         p.a.session_mut()
             .run("sim.step", &json!({"ticks": 0}))
             .unwrap();
+        // What a host's `after_tick` does: the packets the step built go out. A cut packet
+        // vouches only through its last record, so the next one begins where the other
+        // acknowledged: without this the acknowledgement never came, the packets were cut at
+        // the same tick every frame, and the last tick was never confirmed (2026-12-29).
+        p.a.write(p.now).unwrap();
     }
     if step_b {
         if let Err(e) = p.b.frame(p.now) {
@@ -295,6 +300,7 @@ fn frame(p: &mut Pair, input_a: Option<Value>, input_b: Option<Value>, step_a: b
         p.b.session_mut()
             .run("sim.step", &json!({"ticks": 0}))
             .unwrap();
+        p.b.write(p.now).unwrap();
     }
 }
 
@@ -304,7 +310,12 @@ fn settle(p: &mut Pair, ticks: u64) {
     let confirmed = |peer: &Peer| counted(peer, "confirmed_tick");
     while confirmed(&p.a) < ticks || confirmed(&p.b) < ticks {
         frame(p, None, None, false, false);
-        assert!(p.now < ticks * 8, "the last ticks are not confirmed");
+        assert!(
+            p.now < ticks * 8,
+            "the last ticks are not confirmed; a {:?} b {:?}",
+            p.a.session().rollback().map(|r| r.json()),
+            p.b.session().rollback().map(|r| r.json())
+        );
     }
 }
 

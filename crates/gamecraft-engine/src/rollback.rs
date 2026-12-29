@@ -75,15 +75,18 @@ pub const MAX_INPUT_TICKS_PER_PACKET: u64 = 128;
 /// not fit goes in the next packet, and the packet's `final_tick` says what it really carries.
 pub const PACKET_RECORDS_BYTES: usize = 12 * 1024;
 
-/// How many ticks a peer on `tick` may catch up this frame: what is `due`, and never more
-/// than the barrier leaves room for: the lowest final tick of the seats it waits for plus the
-/// window is the last tick it may step, so the room is that less `tick`. The barrier is asked of the first tick of a frame
-/// only, and a catch-up frame steps up to [`CATCH_UP_TICKS_PER_FRAME`] ticks: until
-/// 2026-12-29 it could step a peer over its barrier (a joiner on 36 with a final tick of 29
-/// stood on 38, one over the window, on records it did not have, and parted at the first of
-/// them).
+/// How many ticks a peer on `tick` may catch up this frame beyond the frame's own tick: what
+/// is `due`, and never more than the barrier leaves room for. The lowest final tick of the
+/// other seats plus the window is the last tick the peer may step; the frame's own tick
+/// steps `tick + 1`, so the room for more is that less `tick + 1`. The barrier is asked of
+/// the first tick of a frame only, and a catch-up frame steps up to
+/// [`CATCH_UP_TICKS_PER_FRAME`] ticks: until 2026-12-29 it could step a peer over its
+/// barrier (a joiner on 36 with a final tick of 29 was allowed more, stood on 38 and 39,
+/// on records it did not have, and parted at 38).
 pub(crate) fn catch_up_within(lowest_final: u64, window: u64, tick: u64, due: u64) -> u64 {
-    let room = lowest_final.saturating_add(window).saturating_sub(tick);
+    let room = lowest_final
+        .saturating_add(window)
+        .saturating_sub(tick.saturating_add(1));
     due.min(room)
 }
 
@@ -467,6 +470,10 @@ pub struct RollbackStats {
     /// final tick it gave before), differed from what the tick stepped with, and were taken
     /// as news: the sender broke its word. Said, never silent; no real sender does it.
     pub broken_word: u64,
+    /// The packets this peer could not fill for a seat: the seat's acknowledgement lies at
+    /// or below the tick through which this peer forgot its own records (a joiner that is
+    /// far behind on a long session). The packet went out vouching for nothing above the gap.
+    pub unserved_records: u64,
     /// The packets of a tick a newer packet covered already.
     pub stale_packets: u64,
     /// The hashes peers told of confirmed ticks under fewer holders of seats than this peer
@@ -704,6 +711,12 @@ pub struct Rollback {
     /// whatever its links say, so its first packet acknowledges it ([`Rollback::held_of`]).
     /// 0 for a peer that was there from the start.
     replayed_through: u64,
+    /// The tick through which this peer's own records were forgotten, once any were: a
+    /// seat acknowledged at or below it is owed records this peer no longer has.
+    forgotten_through: u64,
+    /// The fault of a seat said by the last packet that could not be filled for it, for
+    /// `net.state` and the warning, so that it is never silent.
+    unserved: Option<String>,
     /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
     /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
     stepped: BTreeMap<u64, Vec<EntityInput>>,
@@ -815,6 +828,8 @@ impl Rollback {
             confirmed: None,
             confirmed_under: 0,
             replayed_through: 0,
+            forgotten_through: 0,
+            unserved: None,
             stepped: BTreeMap::new(),
             log: BTreeMap::new(),
             inbox: Vec::new(),
@@ -1201,14 +1216,15 @@ impl Rollback {
             .collect()
     }
 
-    /// The lowest final tick of the seats a step of the tick after this one waits for; the
-    /// largest there is when nothing is waited for, so that a catch-up step is not held.
-    fn lowest_final_waited_for(&self) -> u64 {
-        let waited = self.waiting_for(self.tick().saturating_add(1));
+    /// The lowest final tick of the other seats that joined and did not leave; the largest
+    /// there is when there is none. Every one of them counts, waited for or not: at tick 36
+    /// with a final tick of 29 nobody is waited for (29 + 8 is 37), and a catch-up frame of
+    /// three would step 38 and 39 all the same.
+    fn lowest_final_of_others(&self) -> u64 {
         self.links
             .iter()
             .enumerate()
-            .filter(|(seat, _)| waited.contains(seat))
+            .filter(|(seat, link)| *seat != self.seat && link.joined && !link.left)
             .map(|(seat, _)| self.final_tick(seat))
             .min()
             .unwrap_or(u64::MAX)
@@ -1679,7 +1695,9 @@ impl Rollback {
                     "epoch": link.epoch,
                     "entities": link.entities.iter().map(|id| id.0).collect::<Vec<u64>>(),
                     "known_tick": link.known_tick,
+                    "final_tick": link.final_tick,
                     "acked_tick": link.acked_tick,
+                    "held_of": self.held_of(seat),
                     "confirmed_tick": link.confirmed_tick,
                     "frame": link.frame,
                     "seen": link.seen,
@@ -1700,7 +1718,7 @@ impl Rollback {
             .collect();
         let waiting = self.waiting_for(tick.saturating_add(1));
         let pacing = self.pacing_for(tick.saturating_add(1));
-        json!({
+        let mut shown = json!({
             "seat": self.seat,
             "epoch": self.epoch,
             "peers": self.settings.peers,
@@ -1756,12 +1774,23 @@ impl Rollback {
             "packets_sent": self.stats.packets_sent,
             "packets_received": self.stats.packets_received,
             "bad_packets": self.stats.bad_packets,
-            "broken_word": self.stats.broken_word,
             "stale_packets": self.stats.stale_packets,
             "stale_told": self.stats.stale_told,
             "refused_words": self.stats.refused_words,
             "holders": self.holders(),
-        })
+        });
+        if let Some(fields) = shown.as_object_mut() {
+            fields.insert(
+                "unserved_records".into(),
+                json!(self.stats.unserved_records),
+            );
+            fields.insert("broken_word".into(), json!(self.stats.broken_word));
+            fields.insert("forgotten_through".into(), json!(self.forgotten_through));
+            if let Some(unserved) = &self.unserved {
+                fields.insert("unserved".into(), json!(unserved));
+            }
+        }
+        shown
     }
 
     /// The sentence an agent can act on (AGENTS.md rule 4): this peer parted from another
@@ -1865,6 +1894,12 @@ impl Rollback {
                     .collect::<Vec<String>>()
                     .join(", "),
                 self.stats.pace_waits,
+            ));
+        }
+        if let Some(unserved) = &self.unserved {
+            return Some(format!(
+                "a packet to a seat could not be filled: {unserved}. The seat's packet vouches \
+                 for nothing above the gap; the game of this peer steps on."
             ));
         }
         None
@@ -2449,7 +2484,7 @@ impl Rollback {
             .saturating_sub(CATCH_UP_BEHIND_TICKS)
             .min(CATCH_UP_TICKS_PER_FRAME);
         catch_up_within(
-            self.lowest_final_waited_for(),
+            self.lowest_final_of_others(),
             ROLLBACK_WINDOW_TICKS,
             self.tick(),
             due,
@@ -2680,6 +2715,19 @@ impl Rollback {
         let own_from = asked_from
             .min(tick.saturating_sub(KEEP_OWN_TICKS))
             .max(tick.saturating_sub(KEEP_UNACKED_TICKS));
+        // The tick through which this peer's own records were forgotten, kept as a number:
+        // a record that was there and is gone is a gap a packet would vouch over, while a
+        // tick the player gave no record for is none. Counted from what was really let go
+        // (until 2026-12-29 the gap was taken from the keeping bound, and a seat whose
+        // acknowledgement lay further back than that was served a packet over a gap in
+        // silence: every late join after 1500 ticks ended on another hash).
+        if self
+            .own_changes
+            .first_key_value()
+            .is_some_and(|(kept, _)| *kept <= own_from)
+        {
+            self.forgotten_through = self.forgotten_through.max(own_from);
+        }
         self.own_changes.retain(|kept, _| *kept > own_from);
         self.stepped.retain(|kept, _| *kept >= oldest);
         for link in &mut self.links {
@@ -2978,33 +3026,23 @@ impl Rollback {
                 .own_changes
                 .last_key_value()
                 .map_or(tick, |(kept, _)| *kept);
-            let oldest = self
-                .own_changes
-                .first_key_value()
-                .map_or(0, |(kept, _)| *kept);
             let mut inputs: Vec<TickInputs> = Vec::new();
             let mut bytes = 0_usize;
             // The last tick the packet vouches for: the tick before the first record left out.
             let mut vouched = uncut;
             let from = acked.saturating_add(1);
-            // The peer's own records are kept from the oldest acknowledgement and for
-            // `KEEP_OWN_TICKS` whatever came, never longer than `KEEP_UNACKED_TICKS`: so a
-            // record below the oldest kept one was forgotten only when the acknowledgement
-            // lies further back than that.
-            let forgotten_below = tick.saturating_sub(KEEP_UNACKED_TICKS);
-            if from < oldest && from < forgotten_below {
-                // This peer forgot the records of the ticks from `from` on (it keeps its own
-                // a hundred and twenty ticks whatever was acknowledged): the packet would
-                // start after a gap and vouch over it, and the receiver would read the gap as
-                // "no change" and part silently. Said as a fault of this seat, and the packet
-                // vouches for nothing above the gap.
-                first_error = first_error.or_else(|| {
-                    Some(format!(
-                        "the records of ticks {from}..={} are not kept any more (the oldest kept \
-                         is {oldest}), so the packet to seat {peer} cannot carry them",
-                        oldest.saturating_sub(1)
-                    ))
-                });
+            if from <= self.forgotten_through {
+                // This peer forgot the records of the ticks from `from` through
+                // `forgotten_through`: the packet would start after a gap and vouch over it,
+                // and the receiver would read the gap as "no change" and part silently.
+                // The fault of this seat (said in `net.state`, and a warning), never a stop of
+                // this peer's own game: the packet to it vouches for nothing above the gap.
+                self.stats.unserved_records = self.stats.unserved_records.saturating_add(1);
+                self.unserved = Some(format!(
+                    "the records of ticks {from}..={} are not kept any more (the peer forgot \
+                     its own through {}), so the packet to seat {peer} cannot carry them",
+                    self.forgotten_through, self.forgotten_through
+                ));
                 vouched = vouched.min(from.saturating_sub(1));
             } else if from <= newest {
                 for (kept, records) in self.own_changes.range(from..=newest) {
@@ -8515,11 +8553,11 @@ mod tests {
     }
 
     /// The records of a seat that left above the head a late joiner replays to. `a` and `b`
-    /// confirm 1..63 beside `c`, whose input changes every tick; `c` leaves, and `d` joins on
+    /// confirm 1..61 beside `c`, whose input changes every tick; `c` leaves, and `d` joins on
     /// a head of 60. The served log ends at 60, and a word carries what no survivor
     /// acknowledged: so the relay keeps each seat's records from the lowest head a joiner
     /// still needs on, and puts them in the word (`net.relay`). The word here is as the relay
-    /// makes it: final through 62, the records of 60..63 in it. Without them `d` stepped 63
+    /// makes it: final through 61, the records of 56..61 in it. Without them `d` stepped 61
     /// without `c`'s record, and the ticks after it were another world (the relay's newcomer
     /// test, 1 of 300 runs at load: parted at 65, the same records on all but `c`'s at 63).
     #[test]
@@ -8543,7 +8581,7 @@ mod tests {
             },
             look_follows: false,
         };
-        for tick in 1..=63_u64 {
+        for tick in 1..=61_u64 {
             let mut packet = word(tick, tick + 2, tick, 1, vec![], None, 3);
             packet.inputs = vec![TickInputs {
                 tick,
@@ -8554,15 +8592,15 @@ mod tests {
             a.rollback_deliver(1, packet);
             step_one(&mut a);
         }
-        assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(63));
+        assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(61));
         // `c`'s packets say final through the tick they carry (`word(tick, tick, ..)`): until
         // 2026-12-29 they said final through tick + 2 and carried tick's record only, so the
         // records of the two ticks after came later than the packet vouched there were none
         // (no sender does that), and the newcomer, taking news since the final tick, dropped
         // them. `c` leaves; its word, as the relay makes it: final through 62 (the let-go falls
         // on 63), and the records of its last ticks, the ones every survivor acknowledged too.
-        let mut last = word(62, 62, 62, 1, vec![], None, 3);
-        last.inputs = (58..=62)
+        let mut last = word(61, 61, 61, 1, vec![], None, 3);
+        last.inputs = (56..=61)
             .map(|tick| TickInputs {
                 tick,
                 records: vec![c_record(tick)],
@@ -8609,8 +8647,16 @@ mod tests {
     /// The catch-up cap: never more than the barrier leaves room for (review 18).
     #[test]
     fn the_catch_up_cap_is_the_lesser_of_what_is_due_and_the_barrier_s_room() {
-        assert_eq!(catch_up_within(29, 8, 30, 3), 3, "room for 7: all three");
-        assert_eq!(catch_up_within(29, 8, 36, 3), 1, "room for 1 (to 37)");
+        assert_eq!(
+            catch_up_within(29, 8, 30, 3),
+            3,
+            "the frame steps 31, room to 37: all three"
+        );
+        assert_eq!(
+            catch_up_within(29, 8, 36, 3),
+            0,
+            "the frame steps 37, the barrier: nothing more"
+        );
         assert_eq!(catch_up_within(29, 8, 37, 3), 0, "on the barrier: nothing");
         assert_eq!(
             catch_up_within(u64::MAX, 8, 100, 3),
@@ -8618,6 +8664,28 @@ mod tests {
             "nothing waited for: all three"
         );
         assert_eq!(catch_up_within(29, 8, 30, 0), 0, "nothing due");
+    }
+
+    /// The cap through its caller: a peer on tick 36 whose only other seat is final through 29
+    /// gets no catch-up, for the frame's own tick steps 37, the barrier (review 22).
+    #[test]
+    fn a_peer_on_the_barrier_gets_no_catch_up() {
+        let mut p = peers(unpaced(2));
+        for _ in 1..=36 {
+            let at = p.a.rollback().unwrap().tick() + 1;
+            p.a.rollback_deliver(
+                1,
+                word(at, at.min(29), at.saturating_sub(1), 1, vec![], None, 2),
+            );
+            step_one(&mut p.a);
+        }
+        assert_eq!(p.a.rollback().unwrap().tick(), 36);
+        assert_eq!(p.a.rollback().unwrap().final_tick(1), 29);
+        assert!(
+            p.a.rollback().unwrap().waiting_for(37).is_empty(),
+            "on the barrier itself"
+        );
+        assert_eq!(p.a.rollback().unwrap().catch_up_ticks(), 0);
     }
 
     /// The holders a peer counts fold, whatever a relay says of a seat: an epoch near the

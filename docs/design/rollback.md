@@ -221,8 +221,24 @@ One packet per frame to every peer, over a link that may lose, repeat or overtak
   version is 4 since).
 
 A lost packet costs nothing: the next carries the same ticks again, from the acknowledgement.
-A packet over [`MAX_INPUT_TICKS_PER_PACKET`] (128, GGPO's input queue) carries the newest
-128: a peer that far behind is beyond the barrier anyway. The packets are repeated until
+A packet carries the records of the ticks not acknowledged, **oldest first**, as many as fit
+in a byte budget (`PACKET_RECORDS_BYTES`, with room for the relay's message around it; the
+engine measures each tick's bytes, it guesses none) and in
+[`MAX_INPUT_TICKS_PER_PACKET`] (128, GGPO's input queue): a record left out is read as "no
+change" by the receiver, so it must be the newest that wait for the next packet, never the
+oldest. A packet that left records out says so by its `final_tick`, which is the tick before
+the first one left out: it vouches for what it carries and nothing above it. Until
+2026-12-29 the newest 128 went in whatever their size; a record is some 450 bytes of JSON, so
+a peer with more than about 35 unacknowledged changed ticks built a frame over the relay's
+cap, the relay refused it every frame, and that seat heard nothing for ever while the others
+waited for it. What a peer acknowledges is the highest `final_tick` it took from the seat
+(never the sender's tick: a cut packet carries fewer records than the ticks it stepped
+through), and it only goes up. **A host that waits must go on sending** (a step of no tick
+reads the link and sends, as the window and the CLI do): a cut packet leans on the
+acknowledgements, and two hosts that wait without sending hold each other for good. A peer
+whose own records forgot what a seat's acknowledgement still asks for says so
+(`net.state`: `unserved_records`, `forgotten_through`) and sends that seat a packet vouching
+for nothing above the gap; its own game steps on. The packets are repeated until
 acknowledged and never resent, as the server model's state is (newer, not again). The bytes
 are measured (*As built*): a frame of unchanged input is a packet of a few dozen bytes.
 

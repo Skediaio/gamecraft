@@ -173,12 +173,16 @@ impl Peer {
     /// link that refused a frame), and then nothing was sent.
     pub fn frame(&mut self, now: u64) -> Result<Value, CommandError> {
         self.read(now);
-        let answer = self
+        // The packets the step built go out whether it stepped or waited: a cut packet
+        // vouches only through its last record and leans on the acknowledgements, so a host
+        // that waits without sending holds the other for good (2026-12-29; the window and the
+        // CLI always sent).
+        let stepped = self
             .session
-            .run("sim.step", &serde_json::json!({"ticks": 1}))?;
+            .run("sim.step", &serde_json::json!({"ticks": 1}));
         self.write(now)
             .map_err(|e| CommandError::Failed(format!("the packet did not go on its link: {e}")))?;
-        Ok(answer)
+        stepped
     }
 
     /// Reads what the links give at tick `now` into the session; the step is the host's.
