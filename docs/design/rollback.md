@@ -192,9 +192,24 @@ One packet per frame to every peer, over a link that may lose, repeat or overtak
   again yet: the word is kept with its count and compared once the receiver counts the same
   (then its own hashes of the ticks above that head were withdrawn by `net.peer.joined`'s
   `known_through`). Every peer hears the same `Joined`s, so two peers that counted the same
-  hold the same word. 0 in a packet of an older build, read as the first holders of every seat
+  hold the same word. 0 in a packet of an older build, which the protocol's version refuses
   (2026-12-29; the protocol's version is 3 since: a build of version 2 would compare such a
   word).
+- `word_holders`: the holders the sender counted when it **confirmed** the hash it tells, not
+  those it counts when it tells it. A newcomer on a head below ticks the survivors confirmed
+  gives input for ticks they confirmed without it, and they step and confirm those again. A
+  word of such a tick, confirmed before the newcomer came, is about a world without its input:
+  told by a sender that counts the newcomer already (`holders` says so), it is no word for the
+  receiver, which stepped the tick again. Filed under the holders of the confirmation and
+  compared only with a receiver that counts the same (2026-12-29; the protocol's version is 4
+  since).
+- The welcome of a newcomer lists the seats that were taken and are empty now (`empty`): the
+  epoch last said of each in a `Joined`, the characters its holder played as its hello said
+  them, and its last word as its leaving told the others. The newcomer counts the seat's
+  holder, joins the seat for its last word and leaves it again, and steps the seat's last ticks
+  on the same records as the survivors did. A seat the welcome names in neither list (never
+  taken, or its only taker broke off before its `Ready`) is left for the newcomer without a
+  word, as the survivors were told it left at the start: it waits for no packet of it.
 
 A lost packet costs nothing: the next carries the same ticks again, from the acknowledgement.
 A packet over [`MAX_INPUT_TICKS_PER_PACKET`] (128, GGPO's input queue) carries the newest

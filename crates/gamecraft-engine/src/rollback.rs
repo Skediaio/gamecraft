@@ -344,6 +344,12 @@ pub struct PeerPacket {
     /// told under holders that were given again.
     #[serde(default)]
     pub holders: u64,
+    /// The holders the sender counted when it confirmed the hash it tells ([`Self::confirmed`]):
+    /// a newcomer on a head below ticks the survivors confirmed changes those ticks, and a
+    /// word of them confirmed before it came is a word about a world without its input, told
+    /// under the sender's holders of then. 0 in a packet of an older build.
+    #[serde(default)]
+    pub word_holders: u64,
 }
 
 /// The epoch a packet of an older build reads with: its seat's first holder.
@@ -670,6 +676,9 @@ pub struct Rollback {
     hashes: BTreeMap<u64, u64>,
     /// The newest confirmed tick and its hash, once there is one.
     confirmed: Option<ConfirmedHash>,
+    /// The holders of seats this peer counted when it confirmed [`Self::confirmed`]: what its
+    /// packet says of the word ([`PeerPacket::word_holders`]).
+    confirmed_under: u64,
     /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
     /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
     stepped: BTreeMap<u64, Vec<EntityInput>>,
@@ -779,6 +788,7 @@ impl Rollback {
             ring,
             hashes: BTreeMap::new(),
             confirmed: None,
+            confirmed_under: 0,
             stepped: BTreeMap::new(),
             log: BTreeMap::new(),
             inbox: Vec::new(),
@@ -1061,6 +1071,7 @@ impl Rollback {
             }
         }
         self.confirmed = Some(head);
+        self.confirmed_under = self.holders();
         self.hashes.insert(head.tick, head.hash);
         self.stats.catch_up_ticks = self.stats.catch_up_ticks.saturating_add(head.tick);
     }
@@ -2141,12 +2152,19 @@ impl Rollback {
             // so, not kept). Told under more: this peer did not hear of a giving again yet; the
             // word is kept with its count and compared once this peer counts the same, and its
             // own hashes of the ticks above that head were withdrawn by then ([`Rollback::known_through`]).
-            if packet.holders < holders {
+            // The word's holders are those the teller counted when it confirmed it
+            // ([`PeerPacket::word_holders`]), not those it counts now: a newcomer on a head
+            // below ticks the survivors confirmed changes those ticks, and a word of them
+            // confirmed before it came is a word about a world without its input. A packet of
+            // an older build says 0, and is refused by the protocol's version before it is
+            // read: 0 is fewer than any peer counts, so nothing is compared.
+            let word_holders = packet.word_holders;
+            if word_holders < holders {
                 self.stats.stale_told = self.stats.stale_told.saturating_add(1);
             } else {
                 let told = Told {
                     hash: confirmed.hash,
-                    holders: packet.holders,
+                    holders: word_holders,
                 };
                 // The newest packet's hash of a tick is the one that stands: a peer tells the
                 // tick again after a rollback changed it. A stale packet's is older than one
@@ -2747,6 +2765,7 @@ impl Rollback {
                 continue;
             };
             self.confirmed = Some(ConfirmedHash { tick, hash });
+            self.confirmed_under = self.holders();
             // The tick is final: what it stepped with is kept for a peer that joins late. The
             // last time it stepped: a tick can be confirmed, and then stepped again on a
             // record that came after all the same (a peer's last packets, arriving once it
@@ -2887,6 +2906,7 @@ impl Rollback {
                     ack: self.held_of(peer),
                     inputs,
                     confirmed: self.confirmed,
+                    word_holders: self.confirmed_under,
                     holders,
                 },
             ));
@@ -3875,6 +3895,7 @@ mod tests {
             inputs,
             confirmed: None,
             holders: 3,
+            word_holders: 3,
         }
     }
 
@@ -4390,6 +4411,7 @@ mod tests {
             inputs,
             confirmed,
             holders: 3,
+            word_holders: 3,
         };
         let bad = vec![
             // A record for a character the sender does not play.
@@ -4467,6 +4489,7 @@ mod tests {
             inputs: vec![],
             confirmed: None,
             holders: 3,
+            word_holders: 3,
         };
         p.a.rollback_deliver(1, packet.clone());
         p.a.rollback_deliver(1, packet);
@@ -6627,6 +6650,7 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
+                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6664,6 +6688,7 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
+                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6736,6 +6761,7 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
+                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6790,6 +6816,7 @@ mod tests {
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),
             holders: 3,
+            word_holders: 3,
         };
         let text = serde_json::to_string(&packet).unwrap();
         let back: PeerPacket = serde_json::from_str(&text).unwrap();
@@ -7366,6 +7393,7 @@ mod tests {
                     inputs: records,
                     confirmed: None,
                     holders: 3,
+                    word_holders: 3,
                 }
             };
             let let_go = word.final_tick + 1;
@@ -7874,6 +7902,7 @@ mod tests {
             }],
             confirmed: None,
             holders: 3,
+            word_holders: 3,
         };
         let before = counted(&t.a, "former_packets");
         let received = counted(&t.a, "packets_received");
@@ -8195,6 +8224,116 @@ mod tests {
         );
     }
 
+    /// A seat the welcome named in neither list is left for the newcomer as the survivors
+    /// were told it left at the start; taken later, it is taken up like any seat, with the
+    /// epoch the survivors count. Until 2026-12-29 the newcomer waited for such a seat's
+    /// packet for good (nobody was coming on it), and stepped its first ticks late.
+    #[test]
+    fn a_seat_a_newcomer_let_go_is_taken_up_when_it_joins_later_with_the_survivors_epoch() {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        // Seat 2: in neither list of the welcome, so left without a word.
+        a.rollback_peer_left_with(2, None).unwrap();
+        assert_eq!(a.rollback().unwrap().holders(), 2);
+        assert!(a.rollback().unwrap().waiting_for(1).is_empty());
+        for tick in 1..=30_u64 {
+            let packet = word(tick, tick + 2, tick, 1, vec![], None, a_holders(&a));
+            a.rollback_deliver(1, packet);
+            step_one(&mut a);
+        }
+        // The seat is taken later, as the relay says in a `Joined`: taken up like any seat.
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        a.rollback_peer_epoch(2, 1).unwrap();
+        let rollback = a.rollback().unwrap();
+        assert_eq!(rollback.holders(), 3, "{}", rollback.json());
+        assert_eq!(rollback.json()["links"][2]["left"], Value::Bool(false));
+        assert_eq!(rollback.json()["links"][2]["joined"], Value::Bool(true));
+        assert_eq!(rollback.json()["links"][2]["epoch"], 1);
+    }
+
+    /// A told hash is a word about a tick under the holders the teller counted when it
+    /// **confirmed** it, not those it counts when it tells it. `a` confirms 1..10 beside an
+    /// empty seat 2, then `d` takes seat 2 and gives input for ticks `a` confirmed already:
+    /// `a` steps them again with it and confirms them anew. `b`'s packet, sent after it heard
+    /// of `d` (its holders are 3, as `a`'s), still tells the hash of tick 4 it confirmed
+    /// **before** `d` came, about a world without `d`'s input: under two holders. Until
+    /// 2026-12-29 the word was filed under the sender's holders of now, compared, and the
+    /// peers were told parted while their worlds were one (the relay's newcomer test at a
+    /// head near the start, 25 of 40 runs with the cores busy: the same hashes and the same
+    /// logs on both, and a parting at tick 4).
+    #[test]
+    fn a_hash_confirmed_under_other_holders_than_the_teller_counts_now_is_no_word() {
+        let world = three_characters();
+        let settings = again_settings();
+        let ids = characters(&world);
+        let (scout, walker, cara) = (ids[0], ids[1], ids[2]);
+        let mut a = Session::new(world.clone());
+        a.run("sim.start", &Value::Null).unwrap();
+        a.open_rollback(settings, Some(vec![scout])).unwrap();
+        a.rollback_peer_joined(1, Some(vec![walker])).unwrap();
+        // Seat 2 is empty for `a` (left without a word): ten ticks confirmed without it.
+        a.rollback_peer_left_with(2, None).unwrap();
+        for tick in 1..=10_u64 {
+            let packet = word(tick, tick + 2, tick, 1, vec![], None, 2);
+            a.rollback_deliver(1, packet);
+            step_one(&mut a);
+        }
+        assert_eq!(a.rollback().unwrap().confirmed_tick(), Some(10));
+        let before = a.rollback().unwrap().hash_of_tick(4);
+        // `d` takes seat 2 and gives input for tick 4: `a` steps 4 again with it.
+        a.rollback_peer_joined(2, Some(vec![cara])).unwrap();
+        assert_eq!(a_holders(&a), 3);
+        let record = EntityInput {
+            entity: cara,
+            input: Input {
+                forward: 1.0,
+                ..Input::default()
+            },
+            look_follows: false,
+        };
+        let mut packet = word(4, 6, 4, 1, vec![], None, 3);
+        packet.inputs = vec![TickInputs {
+            tick: 4,
+            records: vec![record],
+        }];
+        a.rollback_deliver(2, packet);
+        step_one(&mut a);
+        for tick in 5..=12_u64 {
+            let packet = word(tick, tick + 2, tick, 1, vec![], None, 3);
+            a.rollback_deliver(2, packet);
+            step_one(&mut a);
+        }
+        let after = a.rollback().unwrap().hash_of_tick(4);
+        assert_ne!(before, after, "tick 4 stepped again with d's input");
+        assert!(
+            a.rollback()
+                .unwrap()
+                .confirmed_tick()
+                .is_some_and(|kept| kept > 4)
+        );
+        // `b`'s packet: holders 3 (it heard of `d`), the word of tick 4 confirmed under 2.
+        let old_word = ConfirmedHash {
+            tick: 4,
+            hash: before.unwrap_or(0),
+        };
+        let mut packet = word(12, 14, 12, 1, vec![], Some(old_word), 3);
+        packet.word_holders = 2;
+        a.rollback_deliver(1, packet);
+        step_one(&mut a);
+        assert!(
+            a.rollback().unwrap().desync().is_none(),
+            "a was told parted by a word confirmed under other holders: {:?}",
+            a.rollback().unwrap().desync()
+        );
+        assert_eq!(a.rollback().unwrap().stats().stale_told, 1);
+    }
+
     /// The holders a peer counts fold, whatever a relay says of a seat: an epoch near the
     /// top of the range adds nothing it can overflow on (never panic, on any build).
     #[test]
@@ -8351,6 +8490,7 @@ mod tests {
             inputs,
             confirmed,
             holders,
+            word_holders: holders,
         }
     }
 

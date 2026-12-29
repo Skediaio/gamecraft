@@ -8,9 +8,11 @@
 //! - [`replica`]: the state of one moving entity as integers ([`Replica`]), its difference
 //!   from another ([`Delta`]), and [`capture`], which reads the replicas off a running
 //!   simulation;
-//! - [`packet`]: the two packets of the protocol, of version [`PROTOCOL_VERSION`] (3 since
-//!   2026-12-29: a peer's packet says under which holders of seats its told hashes stand;
-//!   2 since 2026-12-27), [`StatePacket`] from the server and
+//! - [`packet`]: the two packets of the protocol, of version [`PROTOCOL_VERSION`] (4 since
+//!   2026-12-29: a peer's packet says under which holders of seats its told hash was
+//!   confirmed, and the welcome of a newcomer carries an empty seat's last word and
+//!   characters; 3 since 2026-12-29: a peer's packet says under which holders of seats its
+//!   told hashes stand; 2 since 2026-12-27), [`StatePacket`] from the server and
 //!   [`InputPacket`] from a client;
 //! - [`fall`]: what a server says of the fall of a character's body
 //!   (`docs/design/death.md`, *In a shared game*): the frame of the box travels in the replica
@@ -157,11 +159,15 @@ pub use socket::{Ending, Listener, SocketLink};
 pub use transport::Transport;
 pub use view::{Around, INTERP_TICKS, Pose, Timeline};
 
-/// The version of the protocol this build speaks: the first byte of every packet. 3 since
+/// The version of the protocol this build speaks: the first byte of every packet. 4 since
+/// 2026-12-29: a peer's packet says under how many holders of seats its told hash was
+/// confirmed (`PeerPacket::word_holders`), and a newcomer's welcome carries an empty seat's
+/// last word and characters (`relay::Empty`); a build of version 3 would compare a word
+/// confirmed before a newcomer came, and let an empty seat's character walk on. 3 since
 /// 2026-12-29: a peer's packet says under how many holders of seats its told hashes stand
 /// (`PeerPacket::holders`), and a build that does not read it compares hashes told under
 /// holders that were given again.
-pub const PROTOCOL_VERSION: u8 = 3;
+pub const PROTOCOL_VERSION: u8 = 4;
 
 /// The most bytes a packet may have. A longer one is refused before it is read.
 pub const MAX_PACKET_BYTES: usize = 16 * 1024;

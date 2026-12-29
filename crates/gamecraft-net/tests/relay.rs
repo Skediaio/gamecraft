@@ -788,6 +788,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 2,
+                word_holders: 2,
             },
         }
         .encode()
@@ -2175,17 +2176,45 @@ fn a_newcomer_right_after_the_start_beside_an_empty_seat_ends_on_one_hash() {
             })
             .collect::<Vec<_>>()
     };
+    let logs = |end: &End| {
+        end.session
+            .rollback()
+            .map(|r| r.log_since(1))
+            .unwrap_or_default()
+            .into_iter()
+            .take_while(|kept| kept.tick <= 6)
+            .map(|kept| {
+                (
+                    kept.tick,
+                    kept.records
+                        .iter()
+                        .map(|record| {
+                            (
+                                record.entity,
+                                record.input.forward,
+                                record.input.right,
+                                record.input.yaw_deg,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     for (who, end, other, other_end) in [("a", &a, "b", &b), ("b", &b, "a", &a), ("d", &d, "a", &a)]
     {
         let state = end.state();
         assert_eq!(
             state["desync"],
             Value::Null,
-            "{who}: {}; hashes 1..6 {who} {:?} {other} {:?}; {who} links 2 {:?} 3 {:?}; {other} \
-             links 2 {:?} 3 {:?}; relay said {said:#?}",
+            "{who}: {}; hashes 1..6 {who} {:?} {other} {:?}; {who} log 1..6 {:?} {other} log \
+             1..6 {:?}; {who} links 2 {:?} 3 {:?}; {other} links 2 {:?} 3 {:?}; relay said \
+             {said:#?}",
             state,
             hashes(end),
             hashes(other_end),
+            logs(end),
+            logs(other_end),
             state["links"][2],
             state["links"][3],
             other_end.state()["links"][2],
