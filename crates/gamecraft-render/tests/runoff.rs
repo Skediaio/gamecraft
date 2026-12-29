@@ -63,6 +63,7 @@ fn cell(ix: i64, iz: i64, depth_m: f64, wetness: f64) -> RunoffViewCell {
         level_m: depth_m,
         depth_m,
         wetness,
+        relief_m: 0.0,
     }
 }
 
@@ -105,6 +106,7 @@ fn layer(revision: u64) -> Arc<RunoffView> {
         origin: Default::default(),
         revision,
         cells: cells.into_boxed_slice(),
+        sheet: None,
     })
 }
 
@@ -314,6 +316,7 @@ fn water_and_soaked_ground_are_drawn_and_stay_through_a_rebuild() {
         origin: Default::default(),
         revision: 3,
         cells: Vec::new().into_boxed_slice(),
+        sheet: None,
     })));
     let problems = r.sync(&world, Some(&hf));
     assert!(problems.is_empty(), "{problems:?}");

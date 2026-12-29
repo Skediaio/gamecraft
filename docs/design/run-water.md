@@ -249,7 +249,9 @@ the terrain or came under a water, as on a take-over.
   decides. Where nothing under the drawn depth is left a pour is an error that says so. The
   number is the world's, and the renderer takes it from there: the simulation may not depend
   on the renderer.
-- **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*).
+- **The rain:** at most [`RAIN_VISITS_PER_STEP`] cells a step (*Rain*, *The sheet*).
+- **The sheet:** at most [`SHEET_CELLS_MAX`] cells, over a map with more cells than the layer
+  may hold (*The sheet*).
 - **Sources:** entities, so at most `MAX_ENTITIES`, each one lookup a step.
 - **The cell size:** data, 1 to 64 m. The work grows with the square of the resolution, and a
   pack chooses it: 4 m for a site, 8 for a valley. The cells of a document that are kept are
@@ -272,8 +274,9 @@ excess. Sand takes any shower; asphalt takes none, so any rain at all ponds on a
 takes a shower once it is wet. On a cell where it holds, the rain ponds: the cell enters the
 layer with the rain of the whole sweep on it.
 
-**The sweep.** The terrain has too many cells to visit each step, and under a long shower all
-of them pond. So the rain visits at most `RAIN_VISITS_PER_STEP` cells a step, in the order of
+**The sweep.** On a map the layer can hold whole (its cells at most `RUNOFF_CELLS_MAX`) the
+terrain has too many cells to visit each step, and under a long shower all of them pond. So
+the rain visits at most `RAIN_VISITS_PER_STEP` cells a step, in the order of
 a strided sweep: every cell of the terrain's square exactly once per sweep, as the nth visit
 goes to cell `(n * stride) mod cells`, the stride near 0.618 of the count (the golden ratio's
 share, so consecutive visits scatter over the terrain) and sharing no factor with it. Integers
@@ -282,8 +285,125 @@ cells is done in a step, one of 4 km at 4 m in 4000 steps (three minutes). A vis
 rain of one whole sweep, `rain * rain_m_per_s * dt * cells / RAIN_VISITS_PER_STEP`, to a cell
 that is on the terrain, not held, under no water and not past the cap. A cell the layer holds gets the rain on it every step directly, as a pond
 does, whether the ground could take it or not: water already standing is not going to soak
-away a shower. Rain that finds no cell (a dry ground that takes it, a layer at its cap) is the
-ground's wetness, as before, and not in the ledger.
+away a shower. Rain that finds no cell (a dry ground that takes it) is the ground's wetness, as
+before, and not in the ledger. A larger map has a sheet (*The sheet*): there the sweep goes
+over the sheet's cells, and a held cell is rained on every step.
+
+## The sheet
+
+The sweep above gives a cell the rain of a whole sweep at once, and a sweep of a large map is
+long: 977 steps on 2 km, 16,384 on 8 km at 4 m. A visit gave 16 mm to one cell there, the
+layer was at its cap within seconds, and from then on it refused nearly all the rain: after
+600 s 0.08 mm stood over 8 km where 10.6 mm stood over 512 m, and 99 % of the rain was lost
+(`docs/decisions.md`, 2026-12-28). So where the terrain has more cells than the layer may
+hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** of its own:
+
+- **Its cells**: the smallest whole multiple `k` of the layer's cell that covers the terrain's
+  cells with at most [`SHEET_CELLS_MAX`] (16,384) of its own: 8 m on 1 km, 16 m on 2 km, 32 m
+  on 4 km, 64 m on 8 km, 128 m on 16 km at 4 m. Every cell of it is held from the start, over
+  the whole terrain (a cell whose centre lies under a `water` is not), so a step of it is
+  bounded on every map, and so is its hash.
+- **Its ground** is the mean of the terrain's samples in its square, in the order of the field:
+  the mass and the slope of the water over it are right. A narrow valley's mean is above its
+  floor (a 32 m valley 4 m deep stands at −3 m on a 16 m cell), so the valley's water runs
+  along the mean and not in the floor: the join into the fine cells at a hollow is its own
+  card (`rainpools`).
+- **The rain**: every cell the layer holds gets the rain of its own area every step, as a pond
+  does, and the sheet gets none for that area. The sweep goes over the cells of the sheet, a
+  visit giving the rain of one sweep of the sheet, 64 steps on every map (a twentieth of a
+  millimetre), to the cell the sweep names where its ground cannot take it (Horton, as above).
+  So the rain falls evenly, cell for cell, and nothing is refused: `refused_m3` stays 0 for the
+  rain.
+- **The step** is the layer's: the same code over a grid of any cell size, its cells, its area,
+  its cap and whether its empty cells leave being the grid's data (`gamecraft_sim::runoff`).
+  The sheet flows over its faces by the flow law, soaks and dries by the rules of a cell, with
+  a weather of its own (a wider cell evaporates and stores more), and runs off the terrain's
+  edge as the layer does.
+- **On a slope** the water stands as deep as the rain's kinematic wave says, whatever the
+  cell: `h(X, t) = min(r t, (r X n / (C sqrt(S)))^(2/3))`, the depth growing with the distance
+  `X` below the top until the flow carries what falls, then the rain's own depth; `n` is the
+  ground's own (asphalt 0.012). The width of a cell is not in it: a step moves `q = cell (C/n)
+  h^1.5 sqrt(dh / cell)`, so per metre of width `(C/n) h^1.5 sqrt(S)`; the length of the slope
+  is. Measured on a 5 % plane after 600 s of 72 mm/h (`tests/it/runoff_sheet.rs`, the mean over
+  bands of rows spread over the slope, over the middle quarter of the columns), against the
+  wave at the band's own middle: the layer on 4 m over 512 m stands 3.68, 5.87 and 7.71 mm at
+  128, 256 and 384 m against the wave's 3.71, 5.90 and 7.73; the sheet on 16 m over 2 km 3.04,
+  4.28, 5.87, 9.33, 12.00 and 12.00 at 96 to 1,536 m against 3.07, 4.31, 5.90, 9.36, 12.00 and
+  12.00; the sheet on 64 m over 8 km 7.56, 11.76 and 12.00 at 384, 1,024 and 2,048 m against
+  7.73, 12.00 and 12.00. **Within 2.2 % everywhere, layer and sheet alike, two-sided.** Two
+  places stand off, and both are the form's own: at the top of the slope, where the wave is
+  under 2.5 mm, the film ([`RUNOFF_FILM_M`], below which a cell gives nothing) holds the row at
+  2.0 mm over the wave's 1.2 to 1.7; and at the form's kink, where `r t` meets the equilibrium
+  (743 m after 600 s), a grid rounds it off (8 km: −6.8 % at 640 m on 64 m cells). Over an hour
+  on 2 km every row but the last two stands within 2.0 % of the closed form at ten minutes,
+  1.6 % at twenty, 0.6 % at sixty, and within 4.3 % at the kink. The measure is the middle
+  quarter of the columns: the form is for a plane of endless width, and the map's outer
+  columns spill over its side edges, drawing the column beside them in (one column, 64 m on
+  2 km, after an hour). Within a row the cells stand within a visit's depth (11.98 to 12.03 mm
+  on 2 km).
+- **The lip's ripple** (`lipripple`, mended on the sheet): with the mean of both depths in
+  the flux the last rows before the terrain's edge alternated deep and shallow, a standing
+  wave two cells long (20.5 and 3.2 mm over 2 km after 600 s, 41 beside 4 after twenty
+  minutes, reaching 440 m inland): the flow over a face went with the sum of the two cells'
+  depths, so "every cell alike" and "two cells alternating" carried the same flux, and the
+  film held the alternating state fast where the lower cell sat at it. The sheet now takes
+  the giver's depth in its flux (`Grid::upstream`), a deep cell giving more than a shallow
+  one; the steady depth of the closed form is the same. The layer of 4 m keeps the mean and
+  the ripple, damped (10.0 and 7.6 mm over 512 m).
+- **The edge**: the last row before the foot stands deeper than the slope behind it, 16.9 mm
+  against 11.85 on 8 km (5 mm on a cell of 64 m), 10.8 against 11.7 on 2 km: the edge drops
+  [`LIP_DROP_M`] (1 m) over the cell's width, on 64 m a grade of a fifty-sixth where the slope
+  is a twentieth, so the last cell gives less per millimetre than the slope brings and piles
+  until it does. The outermost columns give out over the side edges as well and stand at 4.1 mm
+  against 12 (8 km), 2.0 (2 km, the film). A player sees it at the map's rim only, as a slight
+  swell of the film along the edge. `edgepile`, open.
+
+- **Not in this card: the join**, the sheet's water going into fine cells at a hollow. Placed
+  water, pumps, a burst dam: the layer, as now. `depth_at` is the fine cell's where held, else
+  the sheet's.
+- **Mass**: fallen = soaked + percolated + dried + standing (the layer's and the sheet's) + run
+  off + refused, within the roundings of a cell's volume over the steps (6e-5 m³ on 50,000 m³
+  after 4,200 steps on 2 km).
+- **The picture**: the sheet's film is drawn by what draws the layer's, interpolated between
+  its cells so that no square shows (`gamecraft-render`, `runoff`). **A film is draped**: a
+  cell of the sheet whose water is less than the ground's relief within it (the most less the
+  least of the terrain's own samples over an 8 by 8 grid through the cell, [`relief_m`]) is a
+  film, and its surface at every sample is the real ground there plus the depth there (the
+  depth interpolated between the cells around the sample), so no bank shows dry where the
+  depth is a film's and no hollow is hidden under a level that is not there (measured on the
+  valley of the stills: 4.2 million vertices within 2e-6 m of the ground plus 12 mm, 115,000 of
+  them on the banks). Only the fine layer's cells, and water of the sheet deeper than the
+  relief within its cell, lie level as before; the layer keeps its shore.
+- **What a frame of it costs** (`tests/rain_sheet.rs`, counted): the film takes the terrain's
+  own level of detail ([`film_divisions`]: read at the terrain's samples, nowhere finer; the
+  terrain has one mesh a chunk of its samples and no distance levels, so the film takes that
+  same level at every distance and cannot sink into the ground), and a film under 5 mm makes
+  no mesh ([`DRAW_AT_M`]). A picture from a standing eye on 2 km draws 119,296 triangles of
+  terrain in view and 42,008 of film (35 % of the terrain's); from 200 m up 157,824 and
+  62,680 (40 %); on 8 km from the eye 813,184 and 217,688 (27 %), from above 881,792 and
+  217,688 (25 %). A tile is made again only when a cell of it moved by more than
+  [`REDRAW_DEPTH_M`] or 2 % of its depth from what the tile was drawn with: 600 s of rain
+  from dry on 2 km make 1,526 tiles (the sheet's 64, each again some 24 times as the film
+  grows from 5 to 12 mm) and upload 3.25 million triangles in all, none while the layer
+  rests, none in the ten seconds after the rain stops.
+- **The walk** (`renderer/water_layer.rs`, `follow_runoff`): a renderer that follows a running
+  world walks the layer's tiles and then the sheet's, from the first cell's tile to the last
+  cell's (the sheet's cells start and end anywhere in a tile: 9 by 9 tiles over 128 cells), a
+  bounded part at a frame (the cells' bound held before a tile is read: at most 2,194 cells
+  looked at a frame on 2 and 8 km, one tile of the sheet made a frame once its film is drawn),
+  and asks at most as many times as the layer's and the sheet's tiles can be, so a tile given
+  again can never hang a frame. Every tile gets its turn within a bounded number of frames:
+  level in 139 frames once the sheet stands still, drawn as the renderer that makes it at
+  once draws it (81 tiles, 15,861 cells). The first walk of the sheet took 8 tiles to a side
+  and never drew the last eight cells of a row or column: a dry strip of 128 m along two sides
+  of every map with a sheet, from the renderer's first sheet (`7905200`) to this; and it gave
+  a column's last tile again for ever, which hung a frame.
+- **The film's waves**: until card `filmwater` (`docs/decisions.md`, 2026-12-28) a film is
+  drawn with deep water's waves: the layer is VisionCraft's flat water, whose surface has the
+  wind's waves whatever its depth, so a centimetre of rain over a large map looks like a sea
+  from a standing eye, with a band of specks where the waves pass under a pixel. The measure
+  is taken (`tests/rain_sheet.rs`: neighbouring pixels' spread of brightness under the
+  horizon 9.3 wet against 1.0 dry on a slope); the cure is the renderer's, in VisionCraft.
 
 ## Lakes, rivers and the sea
 
@@ -391,7 +511,9 @@ the mud's.
 - **The document** keeps the sources (entities), the numbers (`runoff`), the surfaces' `soak_mps`
   and `manning_n`, the `softening` of their soft ground, the environment's rain and rates, and
   the `cells` a document is given: by
-  `water.pour` while nobody plays, by hand, or left by a run that `sim.stop` kept.
+  `water.pour` while nobody plays, by hand, or left by a run that `sim.stop` kept. A run that is
+  kept also writes the sheet it leaves (`runoff.sheet`, its cells, and `runoff.sheet_cell_m`),
+  and the next run takes it over as it takes the cells.
 - **A running world keeps no cell.** The layer is state of the run (AGENTS.md rule 6): the
   simulation takes the document's cells into the layer when it starts and empties the
   document's; `sim.state` and `query.water_depth` read the layer; `sim.stop` with `keep` hands
@@ -400,9 +522,11 @@ the mud's.
   the document.
 - **The state hash** writes the layer under `HASH_MARK_RUNOFF`, and only while it holds a cell:
   the count, then every cell in the order of its index with its two indices, the bits of its
-  volume and the bits of its wetness. The ground heights, the materials and the ledger are not
-  written: the first two follow from the document, the last is the past. A world whose layer
-  holds nothing hashes as it always did.
+  volume and the bits of its wetness. The sheet follows under `HASH_MARK_SHEET`, and only while
+  any of its cells holds water or soak: the cells that do, in the order of their index, the
+  same way. The ground heights, the materials and the ledger are not written: the first two
+  follow from the document, the last is the past. A world whose layer holds nothing, and whose
+  sheet is dry or that has none, hashes as it always did.
 - **Derived, never stored:** the ground height under each cell and its material's `soak_mps`
   and `manning_n`, read when a cell enters and read again when a take-over changes the terrain,
   the surfaces or the waters.
@@ -421,9 +545,10 @@ the mud's.
   a default back; answers `{runoff: {cell_m, rain_m_per_s, evaporation_mps, soil_store_m}}`.
   Works on a running world: a changed cell size puts the water on the new cells at once.
 - `query.water_depth {points?, ledger? = false}`: `points` is `[[x, z], ...]`, at most 256;
-  left out, every cell that holds water or a soaked ground. Answers `{cell_m, cells, water:
-  [{at, cell, depth_m, wetness, state}]}`: per point its cell `[ix, iz]` (null off the
-  terrain), the runoff water standing there (`depth_m` 0 where none stands), the cell's
+  left out, every cell that holds water or a soaked ground, the layer's and the sheet's. Answers
+  `{cell_m, sheet_cell_m?, cells, water: [{at, cell, depth_m, wetness, state}]}`:
+  `sheet_cell_m` only on a map with a sheet; per point its cell `[ix, iz]` (null off the
+  terrain), at the size it was read at (the layer's, or the sheet's for a cell of the sheet), the runoff water standing there (`depth_m` 0 where none stands), the cell's
   wetness, and `state` `dry`, `wet` or `mud`, what a tyre's grip and a wading character read
   there. The water of a `water` component is not in it: `query.ground_height` says that, and
   since 2026-12-20 also `runoff_depth_m` and `runoff_wetness` per point (`query.ground` too).
@@ -431,7 +556,9 @@ the mud's.
   evaporated_m3, spilled_m3, refused_m3}`: what became of all the water the running world was
   given, whose sum is `given_m3` (null while nobody plays).
 - `sim.state` lists `runoff: {cells, on_grid_m3, cap}` and in `work` `runoff_cells` and
-  `runoff_visits`, only while the layer holds a cell, only in a tick that stepped it.
+  `runoff_visits`, only while the layer holds a cell, only in a tick that stepped it; since
+  2026-12-28, on a map with a sheet, `runoff` is listed while the sheet holds water too, with
+  `sheet_cells`, `sheet_cell_m` and `sheet_cap` beside the rest.
 - `vehicle.inspect` says each wheel's `water_m`, `wetness` and `ground` (`dry`, `wet`, `mud`) as
   the physics found them, and the `grip` they gave.
 - `world.inspect` says the document's `runoff: {cell_m, rain_m_per_s, evaporation_mps,

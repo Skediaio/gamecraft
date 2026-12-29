@@ -598,3 +598,173 @@ fn a_put_in_play_that_fills_a_pond_s_hollow_pushes_its_water_out_and_buries_none
     );
     assert_eq!(r["ledger"]["spilled_m3"], json!(0.0));
 }
+
+/// A world 2 km wide of asphalt under full rain, playing: a map with a sheet
+/// (`design/run-water.md`, *The sheet*).
+fn wide_asphalt_playing() -> Session {
+    let mut w = World::new("Wide", 1);
+    w.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 8.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        material: Some("asphalt".to_owned()),
+        ..Terrain::default()
+    });
+    w.materials.insert(
+        "asphalt".to_owned(),
+        Material {
+            spall: None,
+            effect: None,
+            resistance_mpa: 5.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: Some(1600.0),
+            wear: None,
+        },
+    );
+    w.runoff = Some(Runoff {
+        evaporation_mps: Some(f64::MIN_POSITIVE),
+        ..Runoff::default()
+    });
+    w.environment.rain = 1.0;
+    let mut s = Session::new(w);
+    s.run("sim.start", &Value::Null).unwrap();
+    s
+}
+
+/// On a map with a sheet the rain is never refused, the state hash covers the sheet, and
+/// `query.water_depth` and `sim.state` say it: the depth at a point is the sheet's, the
+/// answer names the sheet's cell size and its cells, and `sim.state` counts them.
+#[test]
+fn on_a_map_with_a_sheet_the_rain_is_kept_and_every_command_sees_it() {
+    let mut s = wide_asphalt_playing();
+    // A sweep of the sheet is 64 steps of the layer; a few seconds covers it.
+    let before = hash(&mut s);
+    step(&mut s, 5);
+    let after = hash(&mut s);
+    assert_ne!(before, after, "the rain moved the hash");
+    let answer = run(&mut s, "query.water_depth", json!({"ledger": true}));
+    assert_eq!(answer["cell_m"], json!(4.0), "the layer's cell");
+    assert_eq!(answer["sheet_cell_m"], json!(16.0), "the sheet's cell");
+    let cells = answer["cells"].as_u64().unwrap();
+    assert_eq!(cells, 16_384, "every cell of the sheet holds water");
+    let ledger = &answer["ledger"];
+    assert_eq!(
+        ledger["refused_m3"],
+        json!(0.0),
+        "nothing of the rain is refused"
+    );
+    let given = ledger["given_m3"].as_f64().unwrap();
+    assert!(given > 0.0);
+    let water = answer["water"].as_array().unwrap();
+    assert!(water.iter().all(|w| w["cell"].is_array()));
+    // At points: the depth is read from the sheet, and the cell named is the sheet's.
+    let water = depth(&mut s, json!([[100.0, 100.0], [-900.0, 700.0]]));
+    for w in water.as_array().unwrap() {
+        let d = w["depth_m"].as_f64().unwrap();
+        assert!(d > 0.0 && d < 0.01, "a film of a few millimetres: {d}");
+        let cell = w["cell"].as_array().unwrap();
+        let at = w["at"].as_array().unwrap();
+        assert_eq!(
+            cell[0].as_i64().unwrap(),
+            (at[0].as_f64().unwrap() / 16.0).floor() as i64
+        );
+        assert_eq!(
+            cell[1].as_i64().unwrap(),
+            (at[1].as_f64().unwrap() / 16.0).floor() as i64
+        );
+        assert_eq!(w["state"], json!("wet"));
+    }
+    // `sim.state` counts the sheet while it holds water.
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let runoff = &state["runoff"];
+    assert_eq!(
+        runoff["cells"],
+        json!(0),
+        "the layer holds no cell of the rain"
+    );
+    assert_eq!(runoff["sheet_cells"], json!(16_384));
+    assert_eq!(runoff["sheet_cell_m"], json!(16.0));
+    assert_eq!(
+        runoff["cap"],
+        json!(gamecraft_world::limits::RUNOFF_CELLS_MAX)
+    );
+    let sheet_m3 = runoff["on_grid_m3"].as_f64().unwrap();
+    assert!(sheet_m3 > 0.0);
+    // A pour goes to the layer and is read first: its cell, the layer's, is named.
+    let poured = run(&mut s, "water.pour", json!({"at": [0, 0], "volume_m3": 4}));
+    assert_eq!(poured["cell"], json!([0, 0]));
+    let water = depth(&mut s, json!([[0.0, 0.0]]));
+    let deep = water.as_array().unwrap()[0]["depth_m"].as_f64().unwrap();
+    assert!(deep > 0.2, "the pour's water stands: {deep}");
+    assert_eq!(
+        water.as_array().unwrap()[0]["cell"],
+        json!([0, 0]),
+        "the layer's cell is named"
+    );
+}
+
+/// A kept run writes the sheet into the document, and the next run takes it over: the depth
+/// a run leaves is the depth the next one starts from, to the bit.
+#[test]
+fn a_kept_run_writes_the_sheet_into_the_document_and_the_next_run_takes_it() {
+    let mut s = wide_asphalt_playing();
+    step(&mut s, 10);
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    let runoff = s.document().runoff.clone().unwrap();
+    assert_eq!(runoff.sheet_cell_size(), Some(16.0));
+    assert_eq!(
+        runoff.sheet.len(),
+        16_384,
+        "the document keeps every cell of the sheet"
+    );
+    assert!(runoff.cells.is_empty(), "and no cell of the layer");
+    // The file names the sheet: its cells and the size of one of them.
+    let document: Value = serde_json::from_str(&s.document().to_json().unwrap()).unwrap();
+    assert_eq!(document["runoff"]["sheet_cell_m"], json!(16.0));
+    assert_eq!(
+        document["runoff"]["sheet"].as_array().map(Vec::len),
+        Some(16_384)
+    );
+    assert!(
+        document["runoff"].get("cells").is_none(),
+        "no cell of the layer"
+    );
+    // Asked for without a run: the sheet's depth is read from the document.
+    let answer = run(
+        &mut s,
+        "query.water_depth",
+        json!({"points": [[100.0, 100.0]]}),
+    );
+    let d = answer["water"][0]["depth_m"].as_f64().unwrap();
+    assert!(d > 0.0, "the document's sheet is read: {d}");
+    assert!(runoff.depth_at(100.0, 100.0) > 0.0);
+    // The next run takes the sheet over: its water is the running world's at once.
+    let mut again = Session::new(s.document().clone());
+    again.run("sim.start", &Value::Null).unwrap();
+    let state = run(&mut again, "sim.state", json!({"hash": false}));
+    let taken = state["runoff"]["on_grid_m3"].as_f64().unwrap();
+    let kept_m3: f64 = runoff.sheet.iter().map(|c| c.depth_m * 256.0).sum();
+    assert!(
+        (taken - kept_m3).abs() < 1e-6 * kept_m3,
+        "the joiner holds what the run kept: {taken} against {kept_m3}"
+    );
+}
+
+/// On a map the layer holds whole there is no sheet: `query.water_depth` and `sim.state`
+/// keep the answers they always had, without `sheet_cell_m` or `sheet_cells`.
+#[test]
+fn a_map_the_layer_holds_whole_has_no_sheet_and_the_answers_are_as_before() {
+    let mut s = asphalt_playing();
+    run(&mut s, "environment.set", json!({"rain": 1.0}));
+    step(&mut s, 5);
+    let answer = run(&mut s, "query.water_depth", json!({}));
+    assert!(answer.get("sheet_cell_m").is_none(), "{answer}");
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert!(state["runoff"].get("sheet_cells").is_none(), "{state}");
+    assert!(
+        state["runoff"]["cells"].as_u64().unwrap() > 0,
+        "the layer holds the rain"
+    );
+}

@@ -558,7 +558,10 @@ fn a_world_command_on_a_running_world_costs_what_it_changed() {
 /// the command's own look for what it names). The places that walk are named, by command.
 #[test]
 fn a_world_command_on_a_running_world_walks_no_entity() {
-    let (world, walkers) = town(3_000, 1_000, 50);
+    let (mut world, walkers) = town(3_000, 1_000, 50);
+    // Under rain: on 8 km the map has more cells than the layer holds, so the rain stands on
+    // the sheet, and the sheet holds water from the first ticks.
+    world.environment.rain = 1.0;
     let mut s = Session::new(world);
     s.run("sim.start", &json!({})).unwrap();
     run(&mut s, &walkers);
@@ -604,7 +607,25 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         "entity.remove",
         json!({"id": added["id"].as_u64().unwrap()}),
     );
-    // The session's own places, and the simulation's: none.
+    // With a sheet of rain water under the world (8 km: more cells than the layer holds, so
+    // the rain stands on the sheet) an entity that moves walks nothing outside the world's own
+    // lookups, as without the sheet: the sheet reads the ground under the cells the edit
+    // touched and the waters the simulation already keeps, not the world's entities again.
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let sheet_cells = state["runoff"]["sheet_cells"].as_u64().unwrap_or(0);
+    assert!(
+        sheet_cells > 0,
+        "the world has a sheet holding water: {sheet_cells} cells; the state says {}",
+        state["runoff"],
+    );
+    command(
+        &mut s,
+        "entity.set",
+        json!({"id": 1, "position": [-3010.0, 0.0, -600.0]}),
+    );
+    drop(command);
+    // The session's own places, and the simulation's: none. (The world's own lookups are
+    // counted below, under the open card.)
     const WORLD: &str = "crates/gamecraft-world/src/world.rs";
     let outside: Vec<(&String, &String)> = walked
         .iter()
@@ -615,6 +636,62 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         outside.is_empty(),
         "World commands on a running world walked its entities, by command and place: \
          {walked:#?}"
+    );
+    // A command that sculpts the terrain is a whole take-over (the terrain is in every
+    // entity's ground): the simulation looks at every entity, as it does without a sheet.
+    // What the sheet adds to that is measured against the same sculpt in the same world
+    // without rain, so without a sheet: at most the one walk of the sources, read again at a
+    // whole take-over as the layer's always were. The ground under the sheet is read again
+    // under the moved rectangles alone, from the heights and the waters the simulation keeps.
+    const SCULPT: &str = "terrain.sculpt";
+    let sculpt_json =
+        json!({"op": "raise", "center": [10.0, -20.0], "radius_m": 80.0, "strength_m": 2.0});
+    let sculpt_walks = |world: &gamecraft_world::World| -> std::collections::BTreeMap<String, u64> {
+        let mut dry = Session::new(world.clone());
+        dry.run("sim.start", &json!({})).unwrap();
+        for _ in 0..30 {
+            dry.run("sim.step", &json!({"ticks": 1})).unwrap();
+        }
+        let before = gamecraft_world::entity_walk_places();
+        dry.run(SCULPT, &sculpt_json).unwrap();
+        dry.run("sim.step", &json!({"ticks": 1})).unwrap();
+        gamecraft_world::entity_walk_places_since(&before)
+    };
+    let before_sculpt = gamecraft_world::entity_walk_places();
+    s.run(SCULPT, &sculpt_json).unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let with_sheet = gamecraft_world::entity_walk_places_since(&before_sculpt);
+    let (town_dry, _) = town(3_000, 1_000, 50);
+    let without_sheet = sculpt_walks(&town_dry);
+    // What the sheet adds: per place, the walks over the dry world's; only in the layer,
+    // and one walk in all (the sources).
+    let added: std::collections::BTreeMap<String, u64> = with_sheet
+        .iter()
+        .map(|(place, walks)| {
+            (
+                place.clone(),
+                walks.saturating_sub(without_sheet.get(place).copied().unwrap_or(0)),
+            )
+        })
+        .filter(|(_, added)| *added > 0)
+        .collect();
+    let added_in_all: u64 = added.values().sum();
+    println!(
+        "WALK the sculpt: {} places with the sheet, {} without; the sheet adds {added_in_all} \
+         walk(s) at {} places: {added:?}",
+        with_sheet.len(),
+        without_sheet.len(),
+        added.len()
+    );
+    assert!(
+        added_in_all <= 1,
+        "the sheet adds at most the one walk of the sources to the sculpt: {added_in_all}"
+    );
+    assert!(
+        added
+            .keys()
+            .all(|place| place.contains("gamecraft-sim/src/runoff.rs")),
+        "the sheet adds a walk outside the layer: {added:?}"
     );
     // Open, a card of its own: the world looks for what refers to an entity by walking. A
     // move asks once for what hangs below the entity (`World::descendants`); a removal
@@ -628,7 +705,8 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
             .flat_map(|(_, places)| places.values())
             .sum()
     };
-    assert_eq!(in_the_world("entity.set"), 2, "one a move: {walked:#?}");
+    // One a move: the two of the test and the one under the sheet.
+    assert_eq!(in_the_world("entity.set"), 3, "one a move: {walked:#?}");
     assert_eq!(in_the_world("entity.remove"), 14, "{walked:#?}");
     assert_eq!(in_the_world("entity.add") + in_the_world("var.set"), 0);
 }

@@ -420,8 +420,9 @@ pub use physics::{
 };
 pub use queries::{Contact, Met, QueryHit, no_layer, query_groups};
 pub use runoff::{
-    HASH_MARK_RUNOFF, Ledger, RAIN_VISITS_PER_STEP, RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff,
-    RunoffError, RunoffRead, RunoffView, RunoffViewCell, Work,
+    HASH_MARK_RUNOFF, HASH_MARK_SHEET, Ledger, RAIN_VISITS_PER_STEP, RELIEF_STEPS, RUNOFF_STEP_DT,
+    RUNOFF_STEP_TICKS, Runoff, RunoffError, RunoffRead, RunoffView, RunoffViewCell, SheetView,
+    Work, relief_m,
 };
 pub use ruts::{HASH_MARK_RUTS, RutRead, Ruts};
 pub use seats::{

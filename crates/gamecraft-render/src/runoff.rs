@@ -60,6 +60,25 @@ pub const SHORE_SAMPLE_M: f64 = 1.0;
 /// At most this many samples to a side of a cell, however wide the cell.
 pub const SHORE_MAX_DIVISIONS: usize = 8;
 
+/// The sub-cells to a side of a cell of `cell_m` metres whose water is a film over a terrain
+/// of `terrain_m` metres between its samples: the film takes the terrain's own level of
+/// detail, so it is read at the terrain's samples and nowhere finer (a film finer than the
+/// ground under it is wasted, and flickers through it): the cell's side over the terrain's,
+/// at least one and at most [`SHORE_MAX_DIVISIONS`]. The terrain has one mesh a chunk of its
+/// samples and no distance levels, so this is the same level of detail at every distance; a
+/// cell of the sheet of 16 m over 8 m samples is cut 2 by 2, one of 64 m 8 by 8.
+pub fn film_divisions(cell_m: f64, terrain_m: f64) -> usize {
+    let wanted = if terrain_m.is_finite() && terrain_m > 0.0 {
+        (cell_m / terrain_m).ceil()
+    } else {
+        1.0
+    };
+    if !(cell_m.is_finite() && wanted.is_finite() && wanted >= 1.0) {
+        return 1;
+    }
+    (wanted as usize).clamp(1, SHORE_MAX_DIVISIONS)
+}
+
 /// The sub-cells to a side of a cell of `cell_m` metres: one sample every [`SHORE_SAMPLE_M`],
 /// at least one and at most [`SHORE_MAX_DIVISIONS`]; one for a size that is not a number.
 pub fn shore_divisions(cell_m: f64) -> usize {
@@ -90,6 +109,19 @@ impl RunoffMeshes {
         let water = self.water.indices.len() / 3;
         water + self.damp.iter().map(|m| m.indices.len() / 3).sum::<usize>()
     }
+
+    /// Takes the meshes of `other` into these: the layer's and the sheet's together, as one
+    /// layer's ([`meshes_over`]).
+    fn joined_with(mut self, other: RunoffMeshes) -> RunoffMeshes {
+        self.water.append(&other.water);
+        for (mine, theirs) in self.damp.iter_mut().zip(other.damp) {
+            mine.append(&theirs);
+        }
+        self.water_cells = self.water_cells.saturating_add(other.water_cells);
+        self.damp_cells = self.damp_cells.saturating_add(other.damp_cells);
+        self.shore_cells = self.shore_cells.saturating_add(other.shore_cells);
+        self
+    }
 }
 
 /// The band a cell `wetness` soaked is drawn in: the highest whose bound it is over.
@@ -112,29 +144,83 @@ fn empty_mesh() -> MeshData {
     }
 }
 
-/// The ground the layer is laid on: the height field, and the roads over it, whose surface
+/// The roads of `roads` whose bounds meet the box `lo` to `hi` (world x, z): the only ones a
+/// height over the box is asked of. A road's bounds are a walk over its nodes, so they are
+/// found once for a part of the map ([`tile_meshes`]: a tile) and not at every vertex of a
+/// drape, which asked the bounds of every road anew at every sample.
+pub fn roads_near<'a>(
+    roads: &'a [(&'a Entity, &'a Road)],
+    lo: [f64; 2],
+    hi: [f64; 2],
+) -> Vec<(&'a Entity, &'a Road)> {
+    roads
+        .iter()
+        .copied()
+        .filter(|(e, r)| {
+            r.bounds(e).is_some_and(|(blo, bhi)| {
+                blo[0] <= hi[0] && lo[0] <= bhi[0] && blo[1] <= hi[1] && lo[1] <= bhi[1]
+            })
+        })
+        .collect()
+}
+
+/// How many heights were asked of the ground since the count was last taken: of the terrain's
+/// height field, and of the roads (a raycast over the roads near). A count for the gate of
+/// rule 18: the work of a tile is its cells, and a drape asks a height at every vertex of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeightAsks {
+    /// Heights asked of the terrain's height field.
+    pub terrain: u64,
+    /// Heights asked of the roads: raycasts.
+    pub roads: u64,
+}
+
+thread_local! {
+    static HEIGHTS_ASKED: std::cell::RefCell<HeightAsks> = const {
+        std::cell::RefCell::new(HeightAsks {
+            terrain: 0,
+            roads: 0,
+        })
+    };
+}
+
+/// The heights asked since this was last called; the count starts from nought again.
+pub fn take_height_asks() -> HeightAsks {
+    HEIGHTS_ASKED.with_borrow_mut(std::mem::take)
+}
+
+/// The ground the layer is laid on: the height field, and the roads over it whose surface
 /// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
-/// sunk in its ruts).
+/// sunk in its ruts). `near` holds the roads that meet the part of the map the ground is made
+/// for ([`roads_near`]): the only ones a height is asked of.
 #[derive(Clone, Copy)]
 pub struct Ground<'a> {
     /// The height field of the terrain as the host has it.
     pub field: &'a HeightField,
-    /// Every road of the world, each with the entity it is on.
-    pub roads: &'a [(&'a Entity, &'a Road)],
+    /// The roads that meet the part, each with the entity it is on.
+    pub near: &'a [(&'a Entity, &'a Road)],
 }
 
-impl Ground<'_> {
+impl<'a> Ground<'a> {
+    /// The ground over a list of roads already found to be near.
+    pub fn over(field: &'a HeightField, near: &'a [(&'a Entity, &'a Road)]) -> Ground<'a> {
+        Ground { field, near }
+    }
+
     /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
-    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain.
+    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain. Counted in
+    /// [`HeightAsks`].
     pub fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+        HEIGHTS_ASKED.with_borrow_mut(|asks| asks.terrain = asks.terrain.saturating_add(1));
         let ground = self.field.height_at(x, z).filter(|h| h.is_finite())?;
-        if self.roads.is_empty() {
+        if self.near.is_empty() {
             return Some(ground);
         }
+        HEIGHTS_ASKED.with_borrow_mut(|asks| asks.roads = asks.roads.saturating_add(1));
         let top = ground + ROAD_MAX_LIFT_M;
         let hit = gamecraft_world::raycast_roads(
             self.field,
-            self.roads,
+            self.near,
             [x, top, z],
             [0.0, -1.0, 0.0],
             2.0 * ROAD_MAX_LIFT_M,
@@ -155,6 +241,13 @@ struct Held {
     level: f64,
     depth_m: f64,
     wetness: f64,
+    /// The cell's water is a film: less of it than the ground rises and falls within the
+    /// cell ([`relief_m`]), so its surface is the ground's own, draped: the real ground at a
+    /// sample plus the depth there. Water deeper than the relief lies level, as a pond does.
+    film: bool,
+    /// The cell is one of the sheet's: its shore, like its film, is read at the terrain's own
+    /// samples ([`film_divisions`]) and not at the fine layer's shore.
+    sheet: bool,
 }
 
 /// Whether a cell says a depth and a soak that are numbers, the depth not under zero: one
@@ -171,10 +264,13 @@ struct CellSize {
 
 /// The cells of `cells` over `ground` that have a finite depth and soak and whose centre lies
 /// on the terrain, in the order they are given. A cell's level is the ground under its centre as the host has it, plus its depth.
+/// With `drape` (the sheet's cells) a cell whose water is less than the ground's relief within
+/// it is a film and follows the ground ([`Held::film`]); the layer's cells keep their shore.
 fn held<'a>(
     cells: &'a [gamecraft_sim::RunoffViewCell],
     cell_m: f64,
     ground: &'a Ground<'_>,
+    drape: bool,
 ) -> impl Iterator<Item = Held> + 'a {
     let half = 0.5 * cell_m;
     cells.iter().filter_map(move |cell| {
@@ -185,12 +281,15 @@ fn held<'a>(
         let z = cell.cell[1] as f64 * cell_m + half;
         let centre = ground.height_at(x, z).filter(|h| h.is_finite())?;
         let depth = cell.depth_m;
+        let film = drape && depth < cell.relief_m;
         Some(Held {
             cell: cell.cell,
             centre,
             level: centre + depth,
             depth_m: depth,
             wetness: cell.wetness,
+            film,
+            sheet: drape,
         })
     })
 }
@@ -229,6 +328,20 @@ fn surface_level(held: &[Held], node: [i64; 2], own: f64) -> f64 {
     for h in around(held, node) {
         if h.depth_m > 0.0 {
             sum += h.level;
+            count += 1;
+        }
+    }
+    if count > 0 { sum / count as f64 } else { own }
+}
+
+/// The depth of the water at a grid `node`: the mean of the depths of the cells around it that
+/// hold water, or `own` where none does. A film's surface is the ground at a point plus this.
+fn surface_depth(held: &[Held], node: [i64; 2], own: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for h in around(held, node) {
+        if h.depth_m > 0.0 {
+            sum += h.depth_m;
             count += 1;
         }
     }
@@ -504,6 +617,26 @@ impl<'a> Samples<'a> {
         for (_, _, level, ground) in read(field, surface, own) {
             samples.value.push(level - ground);
             samples.height.push(level.max(ground) + LIFT_M);
+            samples.level.push(level);
+        }
+        samples
+    }
+
+    /// A film of water over a cell ([`Held::film`]): the depth is `depths` at the corners and
+    /// `own` under the centre, and the surface at a sample is the real ground there plus the
+    /// depth there. So the film lies on the ground's every rise and hollow, and no bank shows
+    /// dry where the depth is a film's, and no hollow is hidden under a level that is not there.
+    fn film(field: &'a Field, depths: [f64; 4], own: f64) -> Samples<'a> {
+        let mut samples = Samples {
+            field,
+            value: Vec::new(),
+            height: Vec::new(),
+            level: Vec::new(),
+        };
+        for (_, _, depth, ground) in read(field, depths, own) {
+            let level = ground + depth.max(0.0);
+            samples.value.push(level - ground);
+            samples.height.push(level + LIFT_M);
             samples.level.push(level);
         }
         samples
@@ -794,9 +927,17 @@ pub fn meshes_over(
     field: &HeightField,
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
-    let ground = Ground { field, roads };
-    let cells: Vec<Held> = held(&view.cells, view.cell_m, &ground).collect();
-    meshes_where(cells, view.cell_m, &ground, &|_| true)
+    let ground = Ground::over(field, roads);
+    let cells: Vec<Held> = held(&view.cells, view.cell_m, &ground, false).collect();
+    let layer = meshes_where(cells, view.cell_m, &ground, &|_| true);
+    // The sheet by the same code, over its own cells and their size ([`RunoffView::sheet`]).
+    match view.sheet.as_deref() {
+        Some(sheet) if !sheet.cells.is_empty() => {
+            let cells: Vec<Held> = held(&sheet.cells, sheet.cell_m, &ground, true).collect();
+            layer.joined_with(meshes_where(cells, sheet.cell_m, &ground, &|_| true))
+        }
+        _ => layer,
+    }
 }
 
 /// The part of a layer's meshes that the cells `mine` accepts draw: the water and the damp
@@ -815,6 +956,9 @@ fn meshes_where(
     cells.sort_by_key(|h| h.cell);
     let cells = cells.as_slice();
     let n = shore_divisions(view.cell_m);
+    // A film is read at the terrain's own samples ([`film_divisions`]): no finer than the
+    // ground it lies on, whatever the cell's size.
+    let n_film = film_divisions(view.cell_m, ground.field.cell_m());
     let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
     let held_at = |cell: [i64; 2]| {
         cells
@@ -849,7 +993,19 @@ fn meshes_where(
         if wants_water {
             water_cells += 1;
             let surface: [f64; 4] = grid_nodes.map(|node| surface_level(cells, node, cell.level));
-            if wholly_under(&ground, *cell, view.cell_m, surface) {
+            if cell.film {
+                // A film follows the ground: the real ground at every sample plus the depth
+                // there, so no bank shows dry and no hollow is hidden (`Held::film`), read at
+                // the terrain's samples ([`film_divisions`]).
+                let depths: [f64; 4] =
+                    grid_nodes.map(|node| surface_depth(cells, node, cell.depth_m));
+                let grid = Field::sampled(*cell, view.cell_m, n_film, &ground);
+                let samples = Samples::film(&grid, depths, cell.depth_m);
+                let mask = samples.mask();
+                if mask.iter().any(|&m| m) {
+                    contour(&mut water, &samples, &mask);
+                }
+            } else if wholly_under(&ground, *cell, view.cell_m, surface) {
                 quad(
                     &mut water,
                     *cell,
@@ -858,8 +1014,17 @@ fn meshes_where(
                     &ground,
                 );
             } else {
-                // The shore runs through this cell: its ground is read at every sample.
-                let grid = Field::sampled(*cell, view.cell_m, n, &ground);
+                // The shore runs through this cell: its ground is read at every sample. A
+                // cell of the sheet reads them at the terrain's own level of detail
+                // ([`film_divisions`]), as its film does: a road's 2 cm stands over a 12 mm
+                // film and the water ends against it, but the shore needs the terrain's
+                // samples to be read, not the fine layer's shore.
+                let grid = Field::sampled(
+                    *cell,
+                    view.cell_m,
+                    if cell.sheet { n_film } else { n },
+                    &ground,
+                );
                 let samples = Samples::water(&grid, surface, cell.level);
                 let mask = samples.mask();
                 if mask.iter().any(|&m| m) {
@@ -978,14 +1143,28 @@ fn meshes_where(
                         level: own,
                         depth_m: 0.0,
                         wetness: 0.0,
+                        film: false,
+                        sheet: false,
                     },
                     own,
                 )
             }
         };
-        let grid = Field::sampled(held, view.cell_m, n, &ground);
-        let surface: [f64; 4] = nodes(cell).map(|node| surface_level(cells, node, own));
-        let samples = Samples::water(&grid, surface, own);
+        // A film at the edge of the open water lies on the ground like its neighbours', at
+        // the terrain's samples.
+        let grid = Field::sampled(
+            held,
+            view.cell_m,
+            if held.film { n_film } else { n },
+            &ground,
+        );
+        let samples = if held.film {
+            let depths: [f64; 4] = nodes(cell).map(|node| surface_depth(cells, node, held.depth_m));
+            Samples::film(&grid, depths, held.depth_m)
+        } else {
+            let surface: [f64; 4] = nodes(cell).map(|node| surface_level(cells, node, own));
+            Samples::water(&grid, surface, own)
+        };
         let open: [bool; 4] = std::array::from_fn(|k| (sides >> k) & 1 == 1);
         let mask = joined(&grid, &samples.value, &open);
         if mask.iter().any(|&m| m) {
@@ -1060,6 +1239,23 @@ pub struct TileCells {
     /// The layer's cells in the tile and the ring of cells around it (a cell draws what it
     /// and the eight beside it say), in the order of their index.
     pub cells: Vec<gamecraft_sim::RunoffViewCell>,
+    /// The side of one of those cells, metres: the layer's, or the sheet's for a tile of the
+    /// sheet ([`RunoffView::sheet`]).
+    pub cell_m: f64,
+    /// Whether the tile is one of the sheet's, whose films follow the ground
+    /// ([`Held::film`]); the layer's keep their shore.
+    pub sheet: bool,
+}
+
+/// A tile of a layer: in which grid, the layer's or the sheet's, and where in it. The two
+/// grids have cells of different sizes, so a tile of the one and a tile of the other may lie
+/// over the same ground: they are different tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TileKey {
+    /// Whether the tile is one of the sheet's.
+    pub sheet: bool,
+    /// The tile, as [`tile_of`] numbers the tiles of a grid.
+    pub at: [i64; 2],
 }
 
 /// The layer `view` cut into its tiles ([`TILE_CELLS`]): the tiles in which something is
@@ -1068,22 +1264,40 @@ pub struct TileCells {
 /// neighbours may draw their share of its shore and its rim; a tile with no such cell in it
 /// or beside it draws nothing and is not listed, so the films of a shower on a road, which
 /// are most of a layer for minutes, cost one look each.
-pub fn tiles(view: &RunoffView) -> std::collections::BTreeMap<[i64; 2], TileCells> {
+pub fn tiles(view: &RunoffView) -> std::collections::BTreeMap<TileKey, TileCells> {
+    let mut tiles = grid_tiles(&view.cells, view.cell_m, false);
+    if let Some(sheet) = view.sheet.as_deref() {
+        for (key, tile) in grid_tiles(&sheet.cells, sheet.cell_m, true) {
+            tiles.insert(key, tile);
+        }
+    }
+    tiles
+}
+
+/// The tiles of one grid of `cell_m` cells ([`tiles`]), the layer's or the sheet's.
+fn grid_tiles(
+    cells: &[gamecraft_sim::RunoffViewCell],
+    cell_m: f64,
+    sheet: bool,
+) -> std::collections::BTreeMap<TileKey, TileCells> {
     let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
+    let key = |tile: [i64; 2]| TileKey { sheet, at: tile };
     // The tiles a cell is read by: its own, and those whose ring it lies in.
     let readers = |cell: [i64; 2]| {
         let low = tile_of([cell[0].saturating_sub(1), cell[1].saturating_sub(1)]);
         let high = tile_of([cell[0].saturating_add(1), cell[1].saturating_add(1)]);
         (low[0]..=high[0]).flat_map(move |x| (low[1]..=high[1]).map(move |z| [x, z]))
     };
-    let mut tiles: std::collections::BTreeMap<[i64; 2], TileCells> =
+    let mut tiles: std::collections::BTreeMap<TileKey, TileCells> =
         std::collections::BTreeMap::new();
-    for cell in view.cells.iter().filter(|c| said(c)) {
+    for cell in cells.iter().filter(|c| said(c)) {
         if cell.depth_m >= DRAW_AT_M || cell.wetness >= damp_from {
             for tile in readers(cell.cell) {
-                tiles.entry(tile).or_insert_with(|| TileCells {
+                tiles.entry(key(tile)).or_insert_with(|| TileCells {
                     signature: 0,
                     cells: Vec::new(),
+                    cell_m,
+                    sheet,
                 });
             }
         }
@@ -1091,16 +1305,16 @@ pub fn tiles(view: &RunoffView) -> std::collections::BTreeMap<[i64; 2], TileCell
     if tiles.is_empty() {
         return tiles;
     }
-    for cell in view.cells.iter().filter(|c| said(c)) {
+    for cell in cells.iter().filter(|c| said(c)) {
         for tile in readers(cell.cell) {
-            if let Some(tile) = tiles.get_mut(&tile) {
+            if let Some(tile) = tiles.get_mut(&key(tile)) {
                 tile.cells.push(*cell);
             }
         }
     }
     for tile in tiles.values_mut() {
         tile.cells.sort_by_key(|c| c.cell);
-        tile.signature = signature(view.cell_m, &tile.cells);
+        tile.signature = signature(cell_m, &tile.cells);
     }
     tiles
 }
@@ -1173,7 +1387,11 @@ pub fn tile_span(tile: i64) -> (i64, i64) {
 /// the tile and of the ring of cells around it, in the order of their index. What [`tiles`]
 /// lists for the tile, signature for signature, found without the rest of the layer; `None`
 /// where no cell among them draws, as a tile [`tiles`] does not list.
-pub fn tile_cut(cell_m: f64, cells: Vec<gamecraft_sim::RunoffViewCell>) -> Option<TileCells> {
+pub fn tile_cut(
+    cell_m: f64,
+    sheet: bool,
+    cells: Vec<gamecraft_sim::RunoffViewCell>,
+) -> Option<TileCells> {
     let damp_from = DAMP_BANDS.first().copied().unwrap_or(1.0);
     let cells: Vec<gamecraft_sim::RunoffViewCell> = cells.into_iter().filter(said).collect();
     cells
@@ -1182,22 +1400,37 @@ pub fn tile_cut(cell_m: f64, cells: Vec<gamecraft_sim::RunoffViewCell>) -> Optio
         .then(|| TileCells {
             signature: signature(cell_m, &cells),
             cells,
+            cell_m,
+            sheet,
         })
 }
 
-/// The meshes of the tile `tile` of a layer of `cell_m` cells, from its cells ([`tiles`]):
-/// what the cells of the tile draw. The tiles' meshes together are the layer's
-/// ([`meshes_over`]), triangle for triangle.
+/// The meshes of the tile `tile` of a layer of `cells.cell_m` cells, from its cells
+/// ([`tiles`]): what the cells of the tile draw. The tiles' meshes together are the layer's
+/// ([`meshes_over`]), triangle for triangle; the sheet's tiles are the sheet's
+/// ([`meshes_where`], by the same code, over the sheet's wider cells: the water's surface is
+/// read at every sample from the cells around it, so no square of a cell shows).
 pub fn tile_meshes(
     tile: [i64; 2],
     cells: &TileCells,
-    cell_m: f64,
     field: &HeightField,
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
-    let ground = Ground { field, roads };
-    let held: Vec<Held> = held(&cells.cells, cell_m, &ground).collect();
-    meshes_where(held, cell_m, &ground, &|cell| tile_of(cell) == tile)
+    // The roads that meet the tile and the ring of cells around it, found once.
+    let (first_x, last_x) = tile_span(tile[0]);
+    let (first_z, last_z) = tile_span(tile[1]);
+    let lo = [
+        (first_x as f64 - 1.0) * cells.cell_m,
+        (first_z as f64 - 1.0) * cells.cell_m,
+    ];
+    let hi = [
+        (last_x as f64 + 2.0) * cells.cell_m,
+        (last_z as f64 + 2.0) * cells.cell_m,
+    ];
+    let near = roads_near(roads, lo, hi);
+    let ground = Ground::over(field, &near);
+    let held: Vec<Held> = held(&cells.cells, cells.cell_m, &ground, cells.sheet).collect();
+    meshes_where(held, cells.cell_m, &ground, &|cell| tile_of(cell) == tile)
 }
 
 /// The water the document keeps (`runoff.cells`), as [`meshes`] reads it: `None` where the
@@ -1205,7 +1438,10 @@ pub fn tile_meshes(
 /// height field itself) and its `revision` is a fingerprint of the cells, so a renderer makes
 /// its picture again when they change.
 pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
-    let kept = world.runoff.as_ref().filter(|k| !k.cells.is_empty())?;
+    let kept = world
+        .runoff
+        .as_ref()
+        .filter(|k| !k.cells.is_empty() || !k.sheet.is_empty())?;
     let cells: Box<[gamecraft_sim::RunoffViewCell]> = kept
         .cells
         .iter()
@@ -1214,10 +1450,28 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
             level_m: cell.depth_m,
             depth_m: cell.depth_m,
             wetness: cell.wetness,
+            relief_m: 0.0,
         })
         .collect();
     let mut revision = 0xcbf2_9ce4_8422_2325_u64;
-    for cell in cells.iter() {
+    let sheet = kept.sheet_cell_size().map(|cell_m| {
+        let cells: Box<[gamecraft_sim::RunoffViewCell]> = kept
+            .sheet
+            .iter()
+            .map(|cell| gamecraft_sim::RunoffViewCell {
+                cell: cell.cell,
+                level_m: cell.depth_m,
+                depth_m: cell.depth_m,
+                wetness: cell.wetness,
+                relief_m: 0.0,
+            })
+            .collect();
+        (cell_m, cells)
+    });
+    for cell in cells
+        .iter()
+        .chain(sheet.iter().flat_map(|(_, cells)| cells.iter()))
+    {
         for bits in [
             cell.cell[0] as u64,
             cell.cell[1] as u64,
@@ -1227,11 +1481,14 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
             revision = (revision ^ bits).wrapping_mul(0x1000_0000_01b3);
         }
     }
+    // The sheet a kept run left, at its own size.
+    let sheet = sheet.map(|(cell_m, cells)| Box::new(gamecraft_sim::SheetView { cell_m, cells }));
     Some(Arc::new(RunoffView {
         cell_m: kept.cell_size(),
         origin: Default::default(),
         revision,
         cells,
+        sheet,
     }))
 }
 
@@ -1300,6 +1557,7 @@ mod tests {
             level_m: depth_m,
             depth_m,
             wetness,
+            relief_m: 0.0,
         };
         // A sheet 2 cm deep rising by 0.15 mm a step: no step shows against the one
         // before, and the seventh shows against what was drawn.
@@ -1342,6 +1600,7 @@ mod tests {
             origin: Default::default(),
             revision: 0,
             cells: cells.into_boxed_slice(),
+            sheet: None,
         }
     }
 
@@ -1351,6 +1610,7 @@ mod tests {
             level_m: depth_m,
             depth_m,
             wetness,
+            relief_m: 0.0,
         }
     }
 
@@ -1528,6 +1788,435 @@ mod tests {
         assert_eq!(meshes.shore_cells, 0);
     }
 
+    /// A plane rising to the north at 5 %, 2 km wide, sampled every 8 m: a map with a sheet.
+    fn wide_slope() -> HeightField {
+        let nodes = 513;
+        let size = 2048.0;
+        let step = size / (nodes - 1) as f64;
+        let heights: Vec<f64> = (0..nodes)
+            .flat_map(|row| (0..nodes).map(move |_| 0.05 * (-0.5 * size + row as f64 * step)))
+            .collect();
+        gamecraft_world::Terrain {
+            size_m: size,
+            cell_m: 8.0,
+            source: gamecraft_world::TerrainSource::Grid {
+                cols: nodes as u32,
+                rows: nodes as u32,
+                heights: heights.into(),
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    fn the_sheet_is_drawn_by_the_layer_s_code_and_no_square_of_a_cell_shows() {
+        let field = wide_slope();
+        // The sheet: 16 m cells over the whole map, each with a film of 1 cm, as the
+        // simulation leaves it under rain (`docs/design/run-water.md`, *The sheet*).
+        let cell_m = 16.0;
+        let mut cells = Vec::new();
+        for ix in -64..64 {
+            for iz in -64..64 {
+                let ground = 0.05 * (iz as f64 + 0.5) * cell_m;
+                cells.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: ground + 0.01,
+                    depth_m: 0.01,
+                    wetness: 0.0,
+                    relief_m: 0.0,
+                });
+            }
+        }
+        let view = RunoffView {
+            cell_m: 4.0,
+            origin: Default::default(),
+            revision: 0,
+            cells: Box::new([]),
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m,
+                cells: cells.into_boxed_slice(),
+            })),
+        };
+        assert!(!view.is_empty());
+        let meshes = meshes(&view, &field);
+        assert_eq!(meshes.water_cells, 16_384, "every cell of the sheet draws");
+        // The tiles: the sheet's (16 cells of 16 m a side; the cells -64..63 lie over nine
+        // tiles an axis, the first and the last half), none of the layer's, each knowing
+        // the size of its cells.
+        let tiles = tiles(&view);
+        assert_eq!(tiles.len(), 81, "{} tiles", tiles.len());
+        assert!(tiles.keys().all(|key| key.sheet));
+        assert!(tiles.values().all(|tile| tile.cell_m == cell_m));
+        let whole = meshes_over(&view, &field, &[]);
+        let from_tiles: usize = tiles
+            .iter()
+            .map(|(key, cells)| tile_meshes(key.at, cells, &field, &[]).triangles())
+            .sum();
+        assert_eq!(from_tiles, whole.triangles(), "the tiles make the sheet");
+
+        // The water's surface follows the ground with the depth and the lift over it, read
+        // at every sample: at the middle of a cell it is the cell's own, at a corner the mean
+        // of the cells around it, and nowhere a step the slope does not make. The height of
+        // the drawn surface at a point, from the triangles over it.
+        let height_at = |x: f64, z: f64| -> Option<f64> {
+            let pos = &meshes.water.positions;
+            meshes
+                .water
+                .indices
+                .chunks(3)
+                .filter_map(|tri| {
+                    let a: [f64; 2] = [
+                        f64::from(pos[tri[0] as usize][0]),
+                        f64::from(pos[tri[0] as usize][2]),
+                    ];
+                    let b: [f64; 2] = [
+                        f64::from(pos[tri[1] as usize][0]),
+                        f64::from(pos[tri[1] as usize][2]),
+                    ];
+                    let c: [f64; 2] = [
+                        f64::from(pos[tri[2] as usize][0]),
+                        f64::from(pos[tri[2] as usize][2]),
+                    ];
+                    let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+                    if d == 0.0 {
+                        return None;
+                    }
+                    let u = ((b[1] - c[1]) * (x - c[0]) + (c[0] - b[0]) * (z - c[1])) / d;
+                    let v = ((c[1] - a[1]) * (x - c[0]) + (a[0] - c[0]) * (z - c[1])) / d;
+                    let w = 1.0 - u - v;
+                    if u < -1e-9 || v < -1e-9 || w < -1e-9 {
+                        return None;
+                    }
+                    Some(
+                        u * f64::from(pos[tri[0] as usize][1])
+                            + v * f64::from(pos[tri[1] as usize][1])
+                            + w * f64::from(pos[tri[2] as usize][1]),
+                    )
+                })
+                .next()
+        };
+        // Along a line through the middle of a row of cells, x = 8 (the middle of cell 0),
+        // from z = -1000 to 1000 every metre: the surface is the ground there plus the
+        // depth and the lift, within the sampling (the field is read at its samples, every
+        // 8 m, and between them linearly).
+        let mut worst = 0.0_f64;
+        let mut n = 0;
+        for z in -1000..=1000 {
+            let z = f64::from(z);
+            let Some(y) = height_at(8.0, z) else {
+                continue;
+            };
+            let ground = field.height_at(8.0, z).unwrap();
+            worst = worst.max((y - ground - 0.01 - LIFT_M).abs());
+            n += 1;
+        }
+        println!(
+            "SHEET drawn: {} points, the worst difference from the ground plus the film \
+             {worst:.3e} m; {} triangles",
+            n,
+            meshes.triangles()
+        );
+        assert!(n > 1_500, "the surface is drawn along the line: {n}");
+        // The ground is sampled every 8 m and the surface at every 2 m: between two samples
+        // the drawn surface may leave the plane by what the field's own interpolation does,
+        // which is nothing on a plane. So: within a millimetre.
+        assert!(worst < 1e-3, "the sheet follows the ground: {worst}");
+    }
+
+    /// A field of 2 km rising 5 % to the south with a valley 64 m wide and 6 m deep along x
+    /// every kilometre (the stills' `slope-valley-2km`): the ground a sheet's cell of 16 m
+    /// holds as its mean.
+    fn slope_and_valley() -> HeightField {
+        let nodes = 513;
+        let size = 2048.0;
+        let step = size / (nodes - 1) as f64;
+        let heights: Vec<f64> = (0..nodes)
+            .flat_map(|row| {
+                (0..nodes).map(move |col| {
+                    let x = -0.5 * size + col as f64 * step;
+                    let z = -0.5 * size + row as f64 * step;
+                    let d = (x.rem_euclid(1024.0) - 512.0).abs();
+                    let valley = if d < 32.0 {
+                        6.0 * (1.0 - d / 32.0)
+                    } else {
+                        0.0
+                    };
+                    0.05 * z - valley
+                })
+            })
+            .collect();
+        gamecraft_world::Terrain {
+            size_m: size,
+            cell_m: 8.0,
+            source: gamecraft_world::TerrainSource::Grid {
+                cols: nodes as u32,
+                rows: nodes as u32,
+                heights: gamecraft_world::GridHeights::from(heights),
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .unwrap()
+    }
+
+    /// A film of the sheet is draped over the real ground: at every vertex the drawn height
+    /// is the ground there plus the depth (to a millimetre), on a bank of the valley as on its
+    /// floor, so no bank shows dry where the depth is a film's and no hollow is hidden under
+    /// a level that is not there. Water deeper than the relief within a cell lies level.
+    #[test]
+    fn a_film_of_the_sheet_is_draped_over_the_real_ground_and_a_pond_lies_level() {
+        let field = slope_and_valley();
+        let cell_m = 16.0;
+        // The sheet as the simulation leaves it under 600 s of rain: 12 mm everywhere, its
+        // level the mean ground of its cell plus the depth.
+        let mut cells = Vec::new();
+        let mut pond_cells = Vec::new();
+        for ix in -64..64 {
+            for iz in -64..64 {
+                let (x0, z0) = (ix as f64 * cell_m, iz as f64 * cell_m);
+                let mut sum = 0.0;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        sum += field
+                            .height_at(
+                                x0 + (i as f64 + 0.5) * cell_m / 8.0,
+                                z0 + (j as f64 + 0.5) * cell_m / 8.0,
+                            )
+                            .unwrap_or(0.0);
+                    }
+                }
+                let ground = sum / 64.0;
+                // The cell's relief as the layer reads it with its ground.
+                let relief = gamecraft_sim::relief_m(&field, [ix, iz], cell_m);
+                cells.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: ground + 0.012,
+                    depth_m: 0.012,
+                    wetness: 0.0,
+                    relief_m: relief,
+                });
+                // The pond: the whole sheet filled to 7 m over each cell's mean ground, which
+                // is more than the relief within any cell here: it lies level.
+                pond_cells.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: ground + 7.0,
+                    depth_m: 7.0,
+                    wetness: 0.0,
+                    relief_m: relief,
+                });
+            }
+        }
+        let view = RunoffView {
+            cell_m: 4.0,
+            origin: Default::default(),
+            revision: 0,
+            cells: Box::new([]),
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m,
+                cells: cells.into_boxed_slice(),
+            })),
+        };
+        let meshes = meshes_over(&view, &field, &[]);
+        let pos = &meshes.water.positions;
+        println!(
+            "DRAPE a film of 12 mm over the valley: {} triangles, {} vertices, {} water cells",
+            meshes.triangles(),
+            pos.len(),
+            meshes.water_cells
+        );
+        assert_eq!(meshes.water_cells, 16_384, "every cell of the sheet draws");
+        // Every vertex: the drawn height less the ground there is the depth and the lift.
+        let (mut worst, mut n) = (0.0_f64, 0usize);
+        let mut on_a_bank = 0usize;
+        for p in pos.iter() {
+            let (x, y, z) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+            let Some(ground) = field.height_at(x, z) else {
+                continue;
+            };
+            let d = ((x.rem_euclid(1024.0) - 512.0).abs() - 32.0).abs();
+            if d < 8.0 {
+                on_a_bank += 1;
+            }
+            worst = worst.max((y - ground - 0.012 - LIFT_M).abs());
+            n += 1;
+        }
+        println!(
+            "DRAPE {n} vertices, {on_a_bank} on a bank of the valley: the worst difference from \
+             the ground plus the film {worst:.3e} m"
+        );
+        assert!(n > 100_000, "the film is drawn over the whole map: {n}");
+        assert!(
+            on_a_bank > 1_000,
+            "vertices on the banks of the valley: {on_a_bank}"
+        );
+        assert!(
+            worst < 1e-3,
+            "the film is the ground plus its depth: {worst}"
+        );
+        // The mean ground of a cell over the valley's floor is metres under its bank: a level
+        // surface at that mean would hide the floor under 3 m that are not there, and leave
+        // the bank dry. The drawn film does neither: on the floor it is 12 mm over the floor.
+        let floor = field.height_at(512.0, 0.0).unwrap();
+        let bank = field.height_at(512.0 + 40.0, 0.0).unwrap();
+        assert!(
+            bank - floor > 5.9,
+            "the valley is 6 m deep: {}",
+            bank - floor
+        );
+        // A pond lies level: the same cell with a depth over the relief (7 m in the valley's
+        // cell) is drawn as a level surface, not draped.
+        let pond = RunoffView {
+            cell_m: 4.0,
+            origin: Default::default(),
+            revision: 1,
+            cells: Box::new([]),
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m,
+                cells: pond_cells.into_boxed_slice(),
+            })),
+        };
+        let meshes = meshes_over(&pond, &field, &[]);
+        // Inside the cell of the valley's floor at x 528..544, z -8..8 (the cell 33, 0 with its
+        // corners): the water is deeper than the relief within the cell, so it is not draped.
+        // It lies as the renderer lays a pond: its level at a corner the mean of the cells
+        // around it, over the ground wherever the ground is lower. The ground in the cell
+        // falls 6 m into the valley; the surface falls far less, and is not the ground plus
+        // 7 m anywhere.
+        let (mut lo, mut hi, mut n) = (f64::INFINITY, f64::NEG_INFINITY, 0usize);
+        let mut worst_draped = 0.0_f64;
+        for p in meshes.water.positions.iter() {
+            let (x, y, z) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+            if (528.0..=544.0).contains(&x) && (-8.0..=8.0).contains(&z) {
+                lo = lo.min(y);
+                hi = hi.max(y);
+                n += 1;
+                if let Some(ground) = field.height_at(x, z) {
+                    worst_draped = worst_draped.max((y - ground - 7.0 - LIFT_M).abs());
+                }
+            }
+        }
+        let ground_fall =
+            field.height_at(528.0, 0.0).unwrap() - field.height_at(512.0, 0.0).unwrap();
+        println!(
+            "DRAPE a pond of 7 m over the valley: {n} vertices in the cell from {lo:.3} to {hi:.3} \
+             m (the ground falls {ground_fall:.1} m there); the surface is the ground plus 7 m \
+             nowhere: the nearest {worst_draped:.2} m off"
+        );
+        assert!(n >= 4, "the pond is drawn: {n} vertices");
+        // Not draped: a draped 7 m would follow the ground's 3 m fall; this falls 2.25 m, by
+        // the renderer's own laying of a pond over cells of different mean ground.
+        assert!(
+            hi - lo < ground_fall,
+            "the pond is not draped: {lo} to {hi}"
+        );
+        assert!(
+            worst_draped > 0.5,
+            "the pond is not the ground plus 7 m: {worst_draped}"
+        );
+    }
+
+    /// Two tiles of a draped film beside each other meet on their shared edge without a gap
+    /// and without an overlap: every vertex of the one on the edge has its twin in the other,
+    /// to the micrometre. A seam a pixel high showed across the water of the stills where the
+    /// tiles met.
+    #[test]
+    fn two_tiles_of_a_draped_film_meet_on_their_shared_edge_without_a_gap() {
+        let field = slope_and_valley();
+        let cell_m = 16.0;
+        let mut cells = Vec::new();
+        for ix in -64..64 {
+            for iz in -64..64 {
+                let (x0, z0) = (ix as f64 * cell_m, iz as f64 * cell_m);
+                let mut sum = 0.0;
+                for j in 0..8 {
+                    for i in 0..8 {
+                        sum += field
+                            .height_at(
+                                x0 + (i as f64 + 0.5) * cell_m / 8.0,
+                                z0 + (j as f64 + 0.5) * cell_m / 8.0,
+                            )
+                            .unwrap_or(0.0);
+                    }
+                }
+                cells.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: sum / 64.0 + 0.012,
+                    depth_m: 0.012,
+                    wetness: 0.0,
+                    relief_m: 0.0,
+                });
+            }
+        }
+        let view = RunoffView {
+            cell_m: 4.0,
+            origin: Default::default(),
+            revision: 0,
+            cells: Box::new([]),
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m,
+                cells: cells.into_boxed_slice(),
+            })),
+        };
+        let tiles = tiles(&view);
+        // The tiles along the line z = 0 (the tile row 0) and the row south of it (-1):
+        // their shared edge is z = 0.
+        let at_edge = |mesh: &RunoffMeshes, z_edge: f64| -> Vec<[f64; 3]> {
+            let mut v: Vec<[f64; 3]> = mesh
+                .water
+                .positions
+                .iter()
+                .filter(|p| (f64::from(p[2]) - z_edge).abs() < 1e-6)
+                .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
+                .collect();
+            v.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+            v
+        };
+        let (mut worst, mut twins, mut alone) = (0.0_f64, 0usize, 0usize);
+        // A tile of 16 cells holds the cells 16t - 8 .. 16t + 7, so the tiles t and t + 1
+        // share the edge z = (16t + 8) * 16 m.
+        for tz in -4..4 {
+            let z_edge = ((tz * 16 + 8) * 16) as f64;
+            let north = tiles
+                .get(&TileKey {
+                    sheet: true,
+                    at: [0, tz + 1],
+                })
+                .unwrap();
+            let south = tiles
+                .get(&TileKey {
+                    sheet: true,
+                    at: [0, tz],
+                })
+                .unwrap();
+            let a = at_edge(&tile_meshes([0, tz + 1], north, &field, &[]), z_edge);
+            let b = at_edge(&tile_meshes([0, tz], south, &field, &[]), z_edge);
+            println!(
+                "SEAM tiles 0,{} and 0,{} on z = {z_edge}: {} and {} vertices on the edge; the \
+                 north's first {:?}, the south's first {:?}",
+                tz + 1,
+                tz,
+                a.len(),
+                b.len(),
+                a.first(),
+                b.first()
+            );
+            for p in &a {
+                match b.iter().find(|q| (q[0] - p[0]).abs() < 1e-6) {
+                    Some(q) => {
+                        worst = worst.max((q[1] - p[1]).abs());
+                        twins += 1;
+                    }
+                    None => alone += 1,
+                }
+            }
+        }
+        println!("SEAM {twins} twins, {alone} alone, the worst height difference {worst:.3e} m");
+        assert_eq!(alone, 0, "a vertex of the edge without its twin");
+        assert!(worst < 1e-6, "the twins differ in height: {worst}");
+    }
+
     #[test]
     fn water_on_a_road_lies_on_the_road_and_under_a_bridge_on_the_ground() {
         let field = flat();
@@ -1696,6 +2385,7 @@ mod tests {
             origin: Default::default(),
             revision: 0,
             cells: cells.into_boxed_slice(),
+            sheet: None,
         }
     }
 
@@ -1924,6 +2614,7 @@ mod tests {
             origin: Default::default(),
             revision: 0,
             cells: cells.into_boxed_slice(),
+            sheet: None,
         };
         (field, layer)
     }
@@ -1937,7 +2628,7 @@ mod tests {
         assert!(cut.len() >= 4, "{} tiles", cut.len());
         let parts: Vec<RunoffMeshes> = cut
             .iter()
-            .map(|(tile, cells)| tile_meshes(*tile, cells, view.cell_m, &field, &[]))
+            .map(|(tile, cells)| tile_meshes(tile.at, cells, &field, &[]))
             .collect();
         assert_eq!(
             triangles_of(&parts.iter().map(|p| &p.water).collect::<Vec<_>>()),
@@ -1981,13 +2672,18 @@ mod tests {
         // The far puddle's tile; and the near one's, which lies on a tile's west edge and so
         // has the tile beside it read it too.
         let near = tile_of([-40, 3]);
+        let key = |at: [i64; 2]| TileKey { sheet: false, at };
         assert_eq!(
             cut.keys().copied().collect::<Vec<_>>(),
-            vec![[near[0] - 1, near[1]], near, tile_of([100, 100])]
+            vec![
+                key([near[0] - 1, near[1]]),
+                key(near),
+                key(tile_of([100, 100]))
+            ]
         );
-        assert_eq!(cut[&tile_of([100, 100])].cells.len(), 1);
+        assert_eq!(cut[&key(tile_of([100, 100]))].cells.len(), 1);
         let side = TILE_CELLS as usize;
-        assert!(cut[&near].cells.len() <= (side + 2) * (side + 2));
+        assert!(cut[&key(near)].cells.len() <= (side + 2) * (side + 2));
         // A film that deepens far from the puddles changes no listed tile's fingerprint; one
         // in a listed tile changes that tile's alone.
         let mut far = with.clone();
@@ -2000,17 +2696,17 @@ mod tests {
             c.depth_m = 0.0045;
         }
         let moved = tiles(&view(inside));
-        assert_ne!(moved[&near].signature, cut[&near].signature);
+        assert_ne!(moved[&key(near)].signature, cut[&key(near)].signature);
         assert_eq!(
-            moved[&tile_of([100, 100])].signature,
-            cut[&tile_of([100, 100])].signature
+            moved[&key(tile_of([100, 100]))].signature,
+            cut[&key(tile_of([100, 100]))].signature
         );
         // A cell that says no number is no cell.
         let mut bad = with;
         bad.push(cell(100, 101, f64::NAN, 0.9));
         bad.push(cell(i64::MAX, i64::MIN, 0.5, 0.9));
         let cut = tiles(&view(bad));
-        assert_eq!(cut[&tile_of([100, 100])].cells.len(), 1);
-        assert!(cut.contains_key(&tile_of([i64::MAX, i64::MIN])));
+        assert_eq!(cut[&key(tile_of([100, 100]))].cells.len(), 1);
+        assert!(cut.contains_key(&key(tile_of([i64::MAX, i64::MIN]))));
     }
 }

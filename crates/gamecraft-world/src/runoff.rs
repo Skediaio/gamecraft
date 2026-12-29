@@ -99,6 +99,17 @@ pub struct Runoff {
     /// their `cell` and no two alike. Not written when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cells: Vec<RunoffCell>,
+    /// The water standing on the sheet (`docs/design/run-water.md`, *The sheet*): the rain
+    /// that ponds on a map with more cells than the layer may hold, kept where a session
+    /// keeps the result, as the layer's cells are. The sheet's own cells, at most
+    /// [`crate::limits::SHEET_CELLS_MAX`] of them, in order of their `cell` and no two alike,
+    /// each `sheet_cell_m` to a side. Not written when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sheet: Vec<RunoffCell>,
+    /// The side of a cell of the sheet, metres, a whole multiple of [`Runoff::cell_size`] of
+    /// at most [`RUNOFF_CELL_MAX_M`] times 128. Not written when the sheet is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet_cell_m: Option<f64>,
 }
 
 impl Runoff {
@@ -132,6 +143,7 @@ impl Runoff {
             && self.evaporation_mps.is_none()
             && self.soil_store_m.is_none()
             && self.cells.is_empty()
+            && self.sheet.is_empty()
     }
 
     /// The cell of side `cell_m` that holds the point `x`, `z`, in metres; `None` for a point
@@ -167,27 +179,51 @@ impl Runoff {
     }
 
     /// The cell of a [`RunoffCell`]'s index in the list, by binary search; `Err(i)` is where
-    /// it would go.
-    pub(crate) fn find(&self, cell: [i64; 2]) -> Result<usize, usize> {
+    /// it would go. The sheet's cells are not in it: [`Runoff::sheet_cell_at`].
+    pub fn find(&self, cell: [i64; 2]) -> Result<usize, usize> {
         self.cells.binary_search_by(|kept| kept.cell.cmp(&cell))
     }
 
-    /// How deep the water stands in the cell that holds the point `x`, `z`, metres: 0 where
-    /// the document keeps none there.
+    /// The side of a cell of the sheet, metres, where the document keeps a sheet
+    /// ([`Runoff::sheet`]); `None` where it keeps none.
+    pub fn sheet_cell_size(&self) -> Option<f64> {
+        let cell_m = self.sheet_cell_m?;
+        (self.sheet.is_empty() || cell_m.is_finite()).then_some(cell_m)
+    }
+
+    /// How deep the water stands in the cell that holds the point `x`, `z`, metres: the
+    /// layer's cell where the document keeps one, else the sheet's, 0 where it keeps none.
     pub fn depth_at(&self, x: f64, z: f64) -> f64 {
         Runoff::cell_of(self.cell_size(), x, z)
             .and_then(|cell| self.find(cell).ok())
             .and_then(|i| self.cells.get(i))
-            .map_or(0.0, |kept| kept.depth_m)
+            .map_or_else(
+                || self.sheet_cell_at(x, z).map_or(0.0, |kept| kept.depth_m),
+                |kept| kept.depth_m,
+            )
     }
 
-    /// How soaked the ground is in the cell that holds the point `x`, `z`, 0 to 1: 0 where the
-    /// document keeps no cell there.
+    /// How soaked the ground is in the cell that holds the point `x`, `z`, 0 to 1: the
+    /// layer's cell where the document keeps one, else the sheet's, 0 where it keeps none.
     pub fn wetness_at(&self, x: f64, z: f64) -> f64 {
         Runoff::cell_of(self.cell_size(), x, z)
             .and_then(|cell| self.find(cell).ok())
             .and_then(|i| self.cells.get(i))
-            .map_or(0.0, |kept| kept.wetness)
+            .map_or_else(
+                || self.sheet_cell_at(x, z).map_or(0.0, |kept| kept.wetness),
+                |kept| kept.wetness,
+            )
+    }
+
+    /// The cell of the sheet that holds the point, where the document keeps a sheet and it
+    /// keeps one there.
+    pub fn sheet_cell_at(&self, x: f64, z: f64) -> Option<&RunoffCell> {
+        let cell_m = self.sheet_cell_size()?;
+        let cell = Runoff::cell_of(cell_m, x, z)?;
+        self.sheet
+            .binary_search_by(|kept| kept.cell.cmp(&cell))
+            .ok()
+            .and_then(|i| self.sheet.get(i))
     }
 
     /// The same water on cells `to_m` to a side: every cell's water and soak given to the cell
@@ -227,6 +263,8 @@ impl Runoff {
             rain_m_per_s: self.rain_m_per_s,
             evaporation_mps: self.evaporation_mps,
             soil_store_m: self.soil_store_m,
+            sheet: self.sheet.clone(),
+            sheet_cell_m: self.sheet_cell_m,
             cells: landed
                 .into_iter()
                 .map(|(cell, volume, wetnesses, count)| RunoffCell {
@@ -324,6 +362,88 @@ impl Runoff {
             if kept.depth_m == 0.0 && kept.wetness == 0.0 {
                 return Err(ctx.invalid(
                     format!("{at}.cells[{i}]"),
+                    "no water and no soak",
+                    "a cell keeps water standing on it, a soaked ground, or both",
+                ));
+            }
+        }
+        self.validate_sheet(at)?;
+        Ok(())
+    }
+
+    /// Checks the sheet's cells as the layer's, at their own size, which must be a whole
+    /// multiple of the layer's cell and cover a map with at most
+    /// [`crate::limits::SHEET_CELLS_MAX`] of them.
+    fn validate_sheet(&self, at: &str) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
+        if self.sheet.is_empty() {
+            return Ok(());
+        }
+        let Some(cell_m) = self.sheet_cell_m else {
+            return Err(ctx.invalid(
+                format!("{at}.sheet"),
+                "cells without a size",
+                "name the side of a cell of the sheet in sheet_cell_m",
+            ));
+        };
+        let fine = self.cell_size();
+        let whole = cell_m / fine;
+        if !(cell_m.is_finite() && cell_m > 0.0 && whole >= 1.0 && whole.fract() == 0.0) {
+            return Err(ctx.invalid(
+                format!("{at}.sheet_cell_m"),
+                format!("{cell_m}"),
+                format!("a whole multiple of the layer's cell ({fine} m)"),
+            ));
+        }
+        if self.sheet.len() > crate::limits::SHEET_CELLS_MAX {
+            return Err(ctx.invalid(
+                format!("{at}.sheet"),
+                format!("{} cells", self.sheet.len()),
+                format!(
+                    "the sheet keeps at most {} cells",
+                    crate::limits::SHEET_CELLS_MAX
+                ),
+            ));
+        }
+        for (i, kept) in self.sheet.iter().enumerate() {
+            for axis in kept.cell {
+                if axis.unsigned_abs() > RUNOFF_CELL_INDEX_MAX as u64 {
+                    return Err(ctx.invalid(
+                        format!("{at}.sheet[{i}].cell"),
+                        format!("{:?}", kept.cell),
+                        format!("each index is within {RUNOFF_CELL_INDEX_MAX} cells of the origin"),
+                    ));
+                }
+            }
+            if i > 0
+                && self
+                    .sheet
+                    .get(i - 1)
+                    .is_some_and(|before| kept.cell <= before.cell)
+            {
+                return Err(ctx.invalid(
+                    format!("{at}.sheet[{i}].cell"),
+                    format!("{:?}", kept.cell),
+                    "the cells are in order and no two are the same",
+                ));
+            }
+            ctx.range(
+                format!("{at}.sheet[{i}].depth_m"),
+                kept.depth_m,
+                0.0,
+                RUNOFF_DEPTH_MAX_M,
+                "m",
+            )?;
+            ctx.range(
+                format!("{at}.sheet[{i}].wetness"),
+                kept.wetness,
+                0.0,
+                1.0,
+                "",
+            )?;
+            if kept.depth_m == 0.0 && kept.wetness == 0.0 {
+                return Err(ctx.invalid(
+                    format!("{at}.sheet[{i}]"),
                     "no water and no soak",
                     "a cell keeps water standing on it, a soaked ground, or both",
                 ));

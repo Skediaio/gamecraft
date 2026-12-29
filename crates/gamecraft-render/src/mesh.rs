@@ -98,6 +98,24 @@ impl MeshData {
         index
     }
 
+    /// Appends `other` as it is, beside what the mesh holds: two meshes over the same
+    /// ground in the same frame become one. Texture coordinates are kept when both have
+    /// them, and dropped when either lacks them.
+    pub fn append(&mut self, other: &MeshData) {
+        let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.indices
+            .extend(other.indices.iter().map(|i| i.saturating_add(base)));
+        self.uvs = match (self.uvs.as_mut(), other.uvs.as_ref()) {
+            (Some(mine), Some(theirs)) => Some({
+                mine.extend_from_slice(theirs);
+                std::mem::take(mine)
+            }),
+            _ => None,
+        };
+    }
+
     /// Appends `other`, moved by `transform` (a turn and a move, no scale): the normals
     /// are turned with it.
     fn append_turned(&mut self, other: &MeshData, transform: glam::DMat4) {
