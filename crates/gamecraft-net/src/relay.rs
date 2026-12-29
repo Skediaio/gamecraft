@@ -1508,7 +1508,6 @@ mod tests {
                     inputs: vec![],
                     confirmed: None,
                     holders: 2,
-                    word_holders: 2,
                 },
             },
             Message::Snapshot { seat: 2 },

@@ -1208,7 +1208,6 @@ mod tests {
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),
             holders: 2,
-            word_holders: 2,
         }
     }
 
@@ -1633,7 +1632,6 @@ mod tests {
             inputs,
             confirmed: None,
             holders: 2,
-            word_holders: 2,
         };
         // Nothing is told while the session steps as it should: the scout walks from tick 3,
         // runs from tick 5 (a record the packets carry two ticks ahead of the tick stepped).
@@ -1704,7 +1702,6 @@ mod tests {
             PeerPacket {
                 confirmed: Some(ConfirmedHash { tick, hash: 1 }),
                 holders: 2,
-                word_holders: 2,
                 ..said(tick, tick, tick + 2, vec![])
             },
         );

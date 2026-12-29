@@ -183,26 +183,21 @@ One packet per frame to every peer, over a link that may lose, repeat or overtak
 - `ack`: the newest tick of the *receiver's* inputs the sender holds, so the receiver stops
   repeating them (Fiedler's ack; the sliding window of Ford's talk).
 - `confirmed`: the sender's newest confirmed tick and the state hash of it, once there is one.
-- `holders`: how many holders of seats the sender counted when it told: the epochs of every
-  seat summed, its own included, as it knows them. A told hash is a word about a tick *under a
-  set of holders*: a seat that was left is skipped when ticks are called final, so a hash told
-  while a seat was left for the teller is no word about the ticks above the head that seat was
-  given again on, and the receiver counts it as the former holder's packets and keeps it not.
-  Told under more holders than the receiver counted, the receiver did not hear of the giving
-  again yet: the word is kept with its count and compared once the receiver counts the same
-  (then its own hashes of the ticks above that head were withdrawn by `net.peer.joined`'s
-  `known_through`). Every peer hears the same `Joined`s, so two peers that counted the same
-  hold the same word. 0 in a packet of an older build, which the protocol's version refuses
-  (2026-12-29; the protocol's version is 3 since: a build of version 2 would compare such a
-  word).
-- `word_holders`: the holders the sender counted when it **confirmed** the hash it tells, not
-  those it counts when it tells it. A newcomer on a head below ticks the survivors confirmed
-  gives input for ticks they confirmed without it, and they step and confirm those again. A
-  word of such a tick, confirmed before the newcomer came, is about a world without its input:
-  told by a sender that counts the newcomer already (`holders` says so), it is no word for the
-  receiver, which stepped the tick again. Filed under the holders of the confirmation and
-  compared only with a receiver that counts the same (2026-12-29; the protocol's version is 4
-  since).
+- `holders`: the holders of seats the sender counted when it **confirmed** the hash it tells:
+  the epochs of every seat summed, its own included, as it knew them then. A told hash is a
+  word about a tick *under a set of holders*. A seat that is left is skipped when ticks are
+  called final, so a hash told while a seat was left for the teller is no word about the ticks
+  above the head that seat was given again on. A newcomer on a head below ticks the survivors
+  confirmed gives input for ticks they confirmed without it, and they step and confirm those
+  again: a word of such a tick, confirmed before the newcomer came, is about a world without
+  its input, told by a sender that counts the newcomer already. So the count is that of the
+  confirmation, not of the telling. The receiver keeps a word told under more than it counts
+  until it counts the same (then its own hashes of the ticks above that head were withdrawn
+  by `net.peer.joined`'s `known_through`), and counts one told under fewer as stale
+  (`stale_told`). Every peer hears the same `Joined`s, so two peers that counted the same
+  holders hold the same word. 0 in a packet of an older build, which the protocol's version
+  refuses (2026-12-29; the protocol's version is 3 since: a build of version 2 would compare
+  such a word; 4 since the same day, when the count became that of the confirmation).
 - The welcome of a newcomer lists the seats that were taken and are empty now (`empty`): the
   epoch last said of each in a `Joined`, the characters its holder played as its hello said
   them, and its last word as its leaving told the others. The newcomer counts the seat's

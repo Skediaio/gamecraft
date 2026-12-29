@@ -788,7 +788,6 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 2,
-                word_holders: 2,
             },
         }
         .encode()

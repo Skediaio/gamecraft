@@ -334,22 +334,21 @@ pub struct PeerPacket {
     pub inputs: Vec<TickInputs>,
     /// The sender's newest confirmed tick and the hash of it, once there is one.
     pub confirmed: Option<ConfirmedHash>,
-    /// How many holders of seats the sender counted when it confirmed and told what it
-    /// tells: the epochs of every seat summed, its own included, as it knows them. A told
-    /// hash is a word about a tick under a set of holders: once a seat is given again, the
-    /// ticks above the head it was given on may change, and a hash told under the former
-    /// holder is no word about them. Every peer hears the same `Joined`s, so two peers that
-    /// counted the same holders hold the same word. 0 in a packet of an older build, which
-    /// the protocol's version refuses before it is read: such a build would compare a word
-    /// told under holders that were given again.
+    /// The holders of seats the sender counted when it **confirmed** the hash it tells
+    /// ([`Self::confirmed`]): the epochs of every seat summed, its own included, as it knew
+    /// them then. A told hash is a word about a tick *under a set of holders*. A seat that is
+    /// left is skipped when ticks are called final, so a hash told while a seat was left for
+    /// the teller is no word about the ticks above the head that seat was given again on. A
+    /// newcomer on a head below ticks the survivors confirmed gives input for ticks they
+    /// confirmed without it, and they step and confirm those again: a word of such a tick,
+    /// confirmed before the newcomer came, is about a world without its input, told by a
+    /// sender that counts the newcomer already. So the count is that of the confirmation,
+    /// not of the telling: the receiver keeps a word told under more than it counts until it
+    /// counts the same, and counts one told under fewer as stale. Every peer hears the same
+    /// `Joined`s, so two peers that counted the same holders hold the same word. 0 in a
+    /// packet of an older build, which the protocol's version refuses before it is read.
     #[serde(default)]
     pub holders: u64,
-    /// The holders the sender counted when it confirmed the hash it tells ([`Self::confirmed`]):
-    /// a newcomer on a head below ticks the survivors confirmed changes those ticks, and a
-    /// word of them confirmed before it came is a word about a world without its input, told
-    /// under the sender's holders of then. 0 in a packet of an older build.
-    #[serde(default)]
-    pub word_holders: u64,
 }
 
 /// The epoch a packet of an older build reads with: its seat's first holder.
@@ -677,7 +676,7 @@ pub struct Rollback {
     /// The newest confirmed tick and its hash, once there is one.
     confirmed: Option<ConfirmedHash>,
     /// The holders of seats this peer counted when it confirmed [`Self::confirmed`]: what its
-    /// packet says of the word ([`PeerPacket::word_holders`]).
+    /// packet says of the word ([`PeerPacket::holders`]).
     confirmed_under: u64,
     /// The records each of the last ticks stepped with, by tick (what [`Rollback::inputs_for`]
     /// gave and the tick ran on), from the oldest snapshot on: what the log is made of.
@@ -2153,12 +2152,12 @@ impl Rollback {
             // word is kept with its count and compared once this peer counts the same, and its
             // own hashes of the ticks above that head were withdrawn by then ([`Rollback::known_through`]).
             // The word's holders are those the teller counted when it confirmed it
-            // ([`PeerPacket::word_holders`]), not those it counts now: a newcomer on a head
+            // ([`PeerPacket::holders`]), not those it counts now: a newcomer on a head
             // below ticks the survivors confirmed changes those ticks, and a word of them
             // confirmed before it came is a word about a world without its input. A packet of
             // an older build says 0, and is refused by the protocol's version before it is
             // read: 0 is fewer than any peer counts, so nothing is compared.
-            let word_holders = packet.word_holders;
+            let word_holders = packet.holders;
             if word_holders < holders {
                 self.stats.stale_told = self.stats.stale_told.saturating_add(1);
             } else {
@@ -2857,7 +2856,6 @@ impl Rollback {
         } else {
             self.sampled_through.unwrap_or(0).max(horizon)
         };
-        let holders = self.holders();
         for peer in 0..self.links.len() {
             if peer == self.seat {
                 continue;
@@ -2906,8 +2904,7 @@ impl Rollback {
                     ack: self.held_of(peer),
                     inputs,
                     confirmed: self.confirmed,
-                    word_holders: self.confirmed_under,
-                    holders,
+                    holders: self.confirmed_under,
                 },
             ));
             self.stats.packets_sent = self.stats.packets_sent.saturating_add(1);
@@ -3895,7 +3892,6 @@ mod tests {
             inputs,
             confirmed: None,
             holders: 3,
-            word_holders: 3,
         }
     }
 
@@ -4411,7 +4407,6 @@ mod tests {
             inputs,
             confirmed,
             holders: 3,
-            word_holders: 3,
         };
         let bad = vec![
             // A record for a character the sender does not play.
@@ -4489,7 +4484,6 @@ mod tests {
             inputs: vec![],
             confirmed: None,
             holders: 3,
-            word_holders: 3,
         };
         p.a.rollback_deliver(1, packet.clone());
         p.a.rollback_deliver(1, packet);
@@ -6650,7 +6644,6 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
-                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6688,7 +6681,6 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
-                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6761,7 +6753,6 @@ mod tests {
                 inputs: Vec::new(),
                 confirmed: None,
                 holders: 3,
-                word_holders: 3,
             },
         );
         p.a.run("sim.step", &json!({"ticks": 0})).unwrap();
@@ -6816,7 +6807,6 @@ mod tests {
             }],
             confirmed: Some(ConfirmedHash { tick: 9, hash: 42 }),
             holders: 3,
-            word_holders: 3,
         };
         let text = serde_json::to_string(&packet).unwrap();
         let back: PeerPacket = serde_json::from_str(&text).unwrap();
@@ -7393,7 +7383,6 @@ mod tests {
                     inputs: records,
                     confirmed: None,
                     holders: 3,
-                    word_holders: 3,
                 }
             };
             let let_go = word.final_tick + 1;
@@ -7902,7 +7891,6 @@ mod tests {
             }],
             confirmed: None,
             holders: 3,
-            word_holders: 3,
         };
         let before = counted(&t.a, "former_packets");
         let received = counted(&t.a, "packets_received");
@@ -8322,8 +8310,7 @@ mod tests {
             tick: 4,
             hash: before.unwrap_or(0),
         };
-        let mut packet = word(12, 14, 12, 1, vec![], Some(old_word), 3);
-        packet.word_holders = 2;
+        let packet = word(12, 14, 12, 1, vec![], Some(old_word), 2);
         a.rollback_deliver(1, packet);
         step_one(&mut a);
         assert!(
@@ -8490,7 +8477,6 @@ mod tests {
             inputs,
             confirmed,
             holders,
-            word_holders: holders,
         }
     }
 

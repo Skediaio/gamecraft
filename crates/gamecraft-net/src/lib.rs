@@ -161,7 +161,7 @@ pub use view::{Around, INTERP_TICKS, Pose, Timeline};
 
 /// The version of the protocol this build speaks: the first byte of every packet. 4 since
 /// 2026-12-29: a peer's packet says under how many holders of seats its told hash was
-/// confirmed (`PeerPacket::word_holders`), and a newcomer's welcome carries an empty seat's
+/// confirmed (`PeerPacket::holders`), and a newcomer's welcome carries an empty seat's
 /// last word and characters (`relay::Empty`); a build of version 3 would compare a word
 /// confirmed before a newcomer came, and let an empty seat's character walk on. 3 since
 /// 2026-12-29: a peer's packet says under how many holders of seats its told hashes stand
