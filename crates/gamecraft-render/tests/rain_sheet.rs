@@ -2,7 +2,10 @@
 //! sheet*): 2 km and 8 km of flat asphalt after 600 s of full rain, and the same maps tilted
 //! 5 % with a valley, seen from a standing eye and from 200 m up. The sheet must read as one
 //! even film, with no square of a 16 or 64 m cell showing, and on a slope the water gathers at
-//! the foot. The pictures are written under `out/rainlumps/stills/` for a person to look at.
+//! the foot. A film has no waves of its own (`runoff.rs`: the depth at every vertex): from
+//! a standing eye it does not speckle in the distance, and from above the ground and its roads
+//! are seen through it. The pictures are written under `out/rainlumps/stills/` for a person
+//! to look at.
 //! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`).
 
 #![allow(
@@ -173,6 +176,55 @@ fn changed(a: &Picture, b: &Picture) -> usize {
         .count()
 }
 
+/// How much of the ground's pattern a picture from above shows over the rows `from` to
+/// `to`: the brightness of its brightest tenth of pixels less that of its darkest tenth, the
+/// pixels chosen by `by` (the dry picture), so that a wet picture is read at the same pixels:
+/// the pale roads against the asphalt, a bank against a hollow.
+fn pattern_contrast(p: &Picture, by: &Picture, from: usize, to: usize) -> f64 {
+    let w = p.width as usize;
+    let lum = |px: &[u8; 4]| {
+        0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2])
+    };
+    /// The pixels of the rows `from` to `to` of `p`, row by row.
+    fn band(p: &Picture, w: usize, from: usize, to: usize) -> impl Iterator<Item = &[u8; 4]> {
+        p.rgba
+            .as_chunks::<4>()
+            .0
+            .chunks(w)
+            .skip(from)
+            .take(to - from)
+            .flatten()
+    }
+    let mut chosen: Vec<f64> = band(by, w, from, to).map(lum).collect();
+    chosen.sort_by(f64::total_cmp);
+    let tenth = chosen.len() / 10;
+    let (Some(low), Some(high)) = (
+        chosen.get(tenth),
+        chosen
+            .len()
+            .checked_sub(tenth)
+            .and_then(|at| chosen.get(at)),
+    ) else {
+        return 0.0;
+    };
+    let (mut bright, mut dark) = (0.0, 0.0);
+    let (mut n_bright, mut n_dark) = (0usize, 0usize);
+    for (px, by_px) in band(p, w, from, to).zip(band(by, w, from, to)) {
+        let l = lum(by_px);
+        if l <= *low {
+            dark += lum(px);
+            n_dark += 1;
+        } else if l >= *high {
+            bright += lum(px);
+            n_bright += 1;
+        }
+    }
+    if n_dark == 0 || n_bright == 0 {
+        return 0.0;
+    }
+    bright / n_bright as f64 - dark / n_dark as f64
+}
+
 fn save(name: &str, p: &Picture) {
     let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
         || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/rainlumps/stills"),
@@ -307,7 +359,7 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
             );
             // From a standing eye a film of a centimetre shows to the horizon. From 200 m up
             // a centimetre on dark asphalt is a shade: it may change no pixel by more than
-            // the threshold; the picture is there for a person to look at.
+            // the threshold, but the ground's own pattern must be seen through it.
             if which == 0 {
                 assert!(changed > 0, "{name} {view}: the rain shows");
                 // The specks in the distance: the spread of brightness between neighbouring
@@ -329,6 +381,32 @@ fn the_sheet_of_rain_is_one_film_on_large_maps_and_gathers_at_a_slope_s_foot() {
                      (the band under the horizon): wet {far_wet:.2}, dry {far_dry:.2}",
                     rows * 8 / 10,
                     rows
+                );
+                // A film has no waves of its own: the wet map is no rougher in that band
+                // than the bound, whatever the dry ground's own pattern (9.3 against 1.0 on
+                // the slope before the depth was given).
+                assert!(
+                    far_wet <= 1.5,
+                    "{name} {view}: the film speckles in the distance (spread {far_wet:.2} \
+                     over 1.5; the dry ground {far_dry:.2})"
+                );
+            } else {
+                // From above the ground is seen through the film: its pattern (the pale roads
+                // against the asphalt, a bank against a hollow) keeps at least half the
+                // contrast it has on the dry map over the near half of the picture.
+                let rows = wet.rgba.len() / 4 / wet.width as usize;
+                let (from, to) = (rows / 2, rows * 9 / 10);
+                let dry_contrast = pattern_contrast(&dry, &dry, from, to);
+                let wet_contrast = pattern_contrast(&wet, &dry, from, to);
+                println!(
+                    "STILL {name} {view}: the ground's pattern over rows {from} to {to}, its \
+                     brightest tenth less its darkest: dry {dry_contrast:.1}, through the film \
+                     {wet_contrast:.1}"
+                );
+                assert!(
+                    wet_contrast >= 0.5 * dry_contrast,
+                    "{name} {view}: the film hides the ground: its pattern {wet_contrast:.1} \
+                     through the film, {dry_contrast:.1} dry"
                 );
             }
         }

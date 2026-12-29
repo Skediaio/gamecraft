@@ -4,7 +4,9 @@
 //! follows the ground and not the layer's squares; and the soaked ground, darkened in bands
 //! whose edges follow the soak the same way. A film too thin to draw is only the damp it
 //! leaves. The terrain itself is not moved: the layer is the running world's, and the document
-//! keeps it only when a session keeps the result.
+//! keeps it only when a session keeps the result. The water's mesh carries the depth of the
+//! water at every vertex ([`water_material`]): VisionCraft gives a film no waves of its own by
+//! it and lets the ground show through, and water from the whole depth on keeps its picture.
 //!
 //! Where the water meets the ground, a cell is cut into sub-cells ([`shore_divisions`]) and
 //! the sheet is the part of them under the surface, found by marching squares on the samples:
@@ -141,6 +143,42 @@ fn empty_mesh() -> MeshData {
         normals: Vec::new(),
         uvs: None,
         indices: Vec::new(),
+    }
+}
+
+/// The water's mesh, empty: every vertex carries the depth of the water over the ground under
+/// it, in metres, as its texture coordinate's x ([`push_vertex`]), as its material says
+/// ([`water_material`]). Empty, it already has its coordinates, so the layer's water and the
+/// sheet's keep theirs when they are joined ([`MeshData::append`] drops them when either
+/// lacks them).
+fn empty_water_mesh() -> MeshData {
+    MeshData {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Some(Vec::new()),
+        indices: Vec::new(),
+    }
+}
+
+/// A point of what is drawn over a cell: where it lies, and the depth of the water over the
+/// ground there, metres (0 where the sheet meets the ground). The damp ground's carry 0.
+#[derive(Clone, Copy)]
+struct Point {
+    at: [f64; 3],
+    depth: f64,
+}
+
+/// Adds `point` to `mesh`, looking up: the water's mesh takes the depth as the vertex's
+/// texture coordinate ([`empty_water_mesh`]), the damp ground's takes none.
+fn push_vertex(mesh: &mut MeshData, point: Point) {
+    let Point {
+        at: [x, y, z],
+        depth,
+    } = point;
+    mesh.positions.push([x as f32, y as f32, z as f32]);
+    mesh.normals.push([0.0, 1.0, 0.0]);
+    if let Some(uvs) = mesh.uvs.as_mut() {
+        uvs.push([depth as f32, 0.0]);
     }
 }
 
@@ -364,14 +402,25 @@ fn wetness_at(held: &[Held], node: [i64; 2], own: f64) -> f64 {
 /// the cell's centre and the corner's node on the layer's grid, metres.
 type Corner<'a> = dyn Fn(f64, [i64; 2]) -> f64 + 'a;
 
+/// The depth of the water at a corner of a cell's quad from the ground under the corner and
+/// the corner's node, metres.
+type Depth<'a> = dyn Fn(f64, [i64; 2]) -> f64 + 'a;
+
+/// What the quads of the damp ground say of a depth: none is written ([`push_vertex`]).
+fn no_depth(_: f64, _: [i64; 2]) -> f64 {
+    0.0
+}
+
 /// Adds one quad to `mesh`: the cell's square, each corner where `corner` says of the ground
 /// under it and its node (a corner off the terrain takes the height of the cell's centre, so a
-/// cell at the edge is drawn whole).
+/// cell at the edge is drawn whole), carrying the water's `depth` over the ground under it,
+/// never under zero.
 fn quad(
     mesh: &mut MeshData,
     cell: Held,
     cell_m: f64,
     corner: &Corner<'_>,
+    depth: &Depth<'_>,
     ground: &Ground<'_>,
 ) -> bool {
     let x0 = cell.cell[0] as f64 * cell_m;
@@ -379,31 +428,23 @@ fn quad(
     let (x1, z1) = (x0 + cell_m, z0 + cell_m);
     let corners = [(x0, z0), (x0, z1), (x1, z1), (x1, z0)];
     let nodes = nodes(cell.cell);
-    let mut positions = Vec::with_capacity(4);
+    let mut points = Vec::with_capacity(4);
     for ((x, z), node) in corners.into_iter().zip(nodes) {
         let under = ground
             .height_at(x, z)
             .filter(|h| h.is_finite())
             .unwrap_or(cell.centre);
         let y = corner(under, node);
-        if !y.is_finite() {
+        let d = depth(under, node).max(0.0);
+        if !(y.is_finite() && d.is_finite()) {
             return false;
         }
-        positions.push([x, y, z]);
+        points.push(Point {
+            at: [x, y, z],
+            depth: d,
+        });
     }
-    let Ok(base) = u32::try_from(mesh.positions.len()) else {
-        return false;
-    };
-    let Some(top) = base.checked_add(3) else {
-        return false;
-    };
-    for p in positions {
-        mesh.positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
-    }
-    mesh.normals.extend([[0.0, 1.0, 0.0]; 4]);
-    mesh.indices
-        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, top]);
-    true
+    fan(mesh, &points)
 }
 
 /// A cell's square cut into `n` by `n` sub-cells, with the ground at every sample.
@@ -695,9 +736,9 @@ fn is_wet(mask: &[bool], at: usize) -> bool {
 
 /// Where what is drawn crosses the edge between the samples `a` and `b` of `samples`, one of
 /// them wet and the other dry: the straight crossing between their values, in the same place
-/// from whichever side the edge is met. `None` where their values give no crossing, or where
-/// it falls on the wet sample, which then stands for it.
-fn crossing(samples: &Samples<'_>, mask: &[bool], a: usize, b: usize) -> Option<[f64; 3]> {
+/// from whichever side the edge is met, where the water is 0 deep. `None` where their values
+/// give no crossing, or where it falls on the wet sample, which then stands for it.
+fn crossing(samples: &Samples<'_>, mask: &[bool], a: usize, b: usize) -> Option<Point> {
     let (wa, wb) = (is_wet(mask, a), is_wet(mask, b));
     let (from, to) = if wa && !wb {
         (a, b)
@@ -727,11 +768,14 @@ fn crossing(samples: &Samples<'_>, mask: &[bool], a: usize, b: usize) -> Option<
     );
     let level = l_from + t * (l_to - l_from);
     let ground = g_from + t * (g_to - g_from);
-    Some([
-        xa + t * (xb - xa),
-        level.max(ground) + LIFT_M,
-        za + t * (zb - za),
-    ])
+    Some(Point {
+        at: [
+            xa + t * (xb - xa),
+            level.max(ground) + LIFT_M,
+            za + t * (zb - za),
+        ],
+        depth: 0.0,
+    })
 }
 
 /// Draws over `mesh` the part of the cell of `samples` whose samples are in `mask`, by
@@ -741,9 +785,14 @@ fn crossing(samples: &Samples<'_>, mask: &[bool], a: usize, b: usize) -> Option<
 fn contour(mesh: &mut MeshData, samples: &Samples<'_>, mask: &[bool]) {
     let n = samples.field.n;
     let line = n + 1;
-    let point = |at: usize| -> Option<[f64; 3]> {
+    // A sample's depth: the water over the ground there, which is what `value` is for water
+    // and for a film (the soak's value is never written: the damp ground carries no depth).
+    let point = |at: usize| -> Option<Point> {
         let [x, z] = samples.field.place(at % line, at / line);
-        Some([x, samples.height.get(at).copied()?, z])
+        Some(Point {
+            at: [x, samples.height.get(at).copied()?, z],
+            depth: samples.value.get(at).copied()?,
+        })
     };
     for j in 0..n {
         for i in 0..n {
@@ -768,7 +817,7 @@ fn contour(mesh: &mut MeshData, samples: &Samples<'_>, mask: &[bool]) {
                     / 4.0;
                 if middle <= 0.0 {
                     for k in corners {
-                        let part: Vec<[f64; 3]> = [point(k), crossing(k), crossing(k + 3)]
+                        let part: Vec<Point> = [point(k), crossing(k), crossing(k + 3)]
                             .into_iter()
                             .flatten()
                             .collect();
@@ -795,29 +844,30 @@ fn contour(mesh: &mut MeshData, samples: &Samples<'_>, mask: &[bool]) {
 }
 
 /// Adds triangles over the polygon `poly` to `mesh`, as a fan from its first corner, wound as
-/// [`quad`] winds its corners; fewer than three points, or one that is not a number, draws
-/// nothing.
-fn fan(mesh: &mut MeshData, poly: &[[f64; 3]]) {
-    if poly.len() < 3 || poly.iter().any(|p| p.iter().any(|c| !c.is_finite())) {
-        return;
+/// a quad's corners are wound; fewer than three points, or one whose place or depth is not a
+/// number, draws nothing. Says whether it drew.
+fn fan(mesh: &mut MeshData, poly: &[Point]) -> bool {
+    let whole = |p: &Point| p.at.iter().all(|c| c.is_finite()) && p.depth.is_finite();
+    if poly.len() < 3 || poly.iter().any(|p| !whole(p)) {
+        return false;
     }
     let Ok(base) = u32::try_from(mesh.positions.len()) else {
-        return;
+        return false;
     };
     for p in poly {
-        mesh.positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
-        mesh.normals.push([0.0, 1.0, 0.0]);
+        push_vertex(mesh, *p);
     }
     // A triangle from the first corner to every pair of neighbours after it.
     for k in 2..poly.len() {
         let (Ok(k), Ok(before)) = (u32::try_from(k), u32::try_from(k - 1)) else {
-            return;
+            return true;
         };
         let (Some(here), Some(previous)) = (base.checked_add(k), base.checked_add(before)) else {
-            return;
+            return true;
         };
         mesh.indices.extend_from_slice(&[base, previous, here]);
     }
+    true
 }
 
 /// The samples of a dry cell whose value is above zero (where the sheet could lie) and that
@@ -967,7 +1017,7 @@ fn meshes_where(
             .and_then(|at| cells.get(at).copied())
     };
     let drawn = |cell: [i64; 2]| held_at(cell).is_some_and(|h| h.depth_m >= DRAW_AT_M);
-    let mut water = empty_mesh();
+    let mut water = empty_water_mesh();
     let mut damp: Vec<MeshData> = DAMP_ALPHAS.iter().map(|_| empty_mesh()).collect();
     // The dry cells next to a drawn one, with their own sides they touch it on.
     let mut ring: Vec<([i64; 2], u8)> = Vec::new();
@@ -1006,11 +1056,13 @@ fn meshes_where(
                     contour(&mut water, &samples, &mask);
                 }
             } else if wholly_under(&ground, *cell, view.cell_m, surface) {
+                // The water's depth at a corner: the surface there less the ground under it.
                 quad(
                     &mut water,
                     *cell,
                     view.cell_m,
                     &|under, node| surface_level(cells, node, cell.level).max(under) + LIFT_M,
+                    &|under, node| surface_level(cells, node, cell.level) - under,
                     &ground,
                 );
             } else {
@@ -1077,6 +1129,7 @@ fn meshes_where(
                         *cell,
                         view.cell_m,
                         &|under, _| under + LIFT_M,
+                        &no_depth,
                         &ground,
                     );
                     continue;
@@ -1493,7 +1546,10 @@ pub fn document_view(world: &World) -> Option<Arc<gamecraft_sim::RunoffView>> {
 }
 
 /// The material of the water: VisionCraft's water, translucent, so the ground shows through a
-/// puddle.
+/// puddle, told that the mesh carries the depth of the water at every vertex
+/// ([`empty_water_mesh`]): a film has no waves of its own and the ground is seen through it,
+/// and water from the whole depth on is drawn as ever. A pond or a river the document places
+/// ([`crate::water::pond_material`]) carries no depth and keeps its picture.
 pub fn water_material() -> vc::Material {
     vc::Material {
         base_color: [
@@ -1504,6 +1560,7 @@ pub fn water_material() -> vc::Material {
         ],
         roughness: 0.05,
         surface: vc::Surface::Water,
+        water_depth_in_u: true,
         ..vc::Material::default()
     }
 }
@@ -2708,5 +2765,166 @@ mod tests {
         let cut = tiles(&view(bad));
         assert_eq!(cut[&key(tile_of([100, 100]))].cells.len(), 1);
         assert!(cut.contains_key(&key(tile_of([i64::MAX, i64::MIN]))));
+    }
+    /// The water's vertices with the depth each carries: a depth for every vertex, and none
+    /// on the damp ground.
+    fn carried(meshes: &RunoffMeshes) -> Vec<([f64; 3], f64)> {
+        let water = &meshes.water;
+        let uvs = water.uvs.as_deref().unwrap_or(&[]);
+        assert_eq!(
+            uvs.len(),
+            water.positions.len(),
+            "a depth for every vertex of the water: {} for {}",
+            uvs.len(),
+            water.positions.len()
+        );
+        for mesh in &meshes.damp {
+            assert!(mesh.uvs.is_none(), "the damp ground carries a depth");
+        }
+        water
+            .positions
+            .iter()
+            .zip(uvs)
+            .map(|(p, uv)| {
+                (
+                    [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])],
+                    f64::from(uv[0]),
+                )
+            })
+            .collect()
+    }
+
+    /// Every vertex of the water's mesh carries the depth of the water over the ground under
+    /// it, in metres, as its texture coordinate's x, and the material says so
+    /// ([`water_material`]): VisionCraft gives a film no waves of its own by it, and lets the
+    /// ground show through. A film's is the depth there; water that lies level has its level
+    /// less the ground under the vertex (the mean of the levels around a corner the cells
+    /// share); where the sheet meets the ground it is 0. The damp bands carry none, and a
+    /// pond the document places gives no depth: its picture stays.
+    #[test]
+    fn every_vertex_of_the_water_carries_its_depth_and_the_damp_ground_none() {
+        assert!(
+            water_material().water_depth_in_u,
+            "the material says the mesh carries the depth"
+        );
+        assert!(
+            !crate::water::pond_material().water_depth_in_u,
+            "a pond the document places keeps its picture"
+        );
+
+        // Water that lies level on flat ground: two cells of 10 and of 20 cm, one quad each.
+        // The corner the two share carries the mean of their depths, 15 cm.
+        let field = flat();
+        let drawn = meshes(
+            &view(vec![cell(0, 0, 0.1, 1.0), cell(1, 0, 0.2, 1.0)]),
+            &field,
+        );
+        assert_eq!(drawn.water_cells, 2);
+        let vertices = carried(&drawn);
+        assert_eq!(vertices.len(), 8, "two quads");
+        for z in [0.0, 4.0] {
+            for (x, depth) in [(0.0, 0.1), (4.0, 0.15), (8.0, 0.2)] {
+                let got = vertices
+                    .iter()
+                    .find(|([px, _, pz], _)| *px == x && *pz == z)
+                    .map(|(_, d)| *d)
+                    .unwrap_or(f64::NAN);
+                assert!(
+                    (got - depth).abs() < 1e-6,
+                    "at ({x}, {z}): {got}, not {depth}"
+                );
+            }
+        }
+
+        // A pond in a bowl ends where its water meets the ground, and the sheet's film of
+        // 12 mm lies over the bowl and the meadow: the layer's water and the sheet's, joined.
+        // The pond's depth is its level less the ground under the vertex; a crossing, where
+        // the sheet meets the ground, carries 0; the film's is the depth everywhere.
+        let field = meadow(bowl);
+        let mut sheet = Vec::new();
+        for ix in -2..2 {
+            for iz in -2..2 {
+                sheet.push(RunoffViewCell {
+                    cell: [ix, iz],
+                    level_m: 0.012,
+                    depth_m: 0.012,
+                    wetness: 0.0,
+                });
+            }
+        }
+        let both = RunoffView {
+            sheet: Some(Box::new(gamecraft_sim::SheetView {
+                cell_m: 16.0,
+                cells: sheet.into_boxed_slice(),
+            })),
+            ..bowl_view()
+        };
+        let drawn = meshes_over(&both, &field, &[]);
+        let vertices = carried(&drawn);
+        let (mut film, mut pond, mut crossings) = (0usize, 0usize, 0usize);
+        for ([x, y, z], depth) in &vertices {
+            let ground = bowl(*x, *z);
+            assert!(depth.is_finite() && *depth >= 0.0, "depth {depth}");
+            if (y - LEVEL_M - LIFT_M).abs() < 1e-6 {
+                // The pond lies at its level (in its own cells and in the dry ring beside,
+                // where its sheet crosses): its depth is the level less the ground under the
+                // vertex, 0 where the sheet meets the ground.
+                if *depth == 0.0 {
+                    crossings += 1;
+                    assert!(
+                        (LEVEL_M - ground).abs() < 2e-3,
+                        "a crossing at ({x}, {z}), {} m over the waterline",
+                        LEVEL_M - ground
+                    );
+                } else {
+                    pond += 1;
+                    assert!(
+                        (depth - (LEVEL_M - ground)).abs() < 1e-5,
+                        "the pond at ({x}, {z}): {depth} deep, not {}; drawn at {y}",
+                        LEVEL_M - ground
+                    );
+                }
+            } else {
+                // The film lies on the ground, the depth over it.
+                film += 1;
+                assert!(
+                    (depth - 0.012).abs() < 1e-6 && (y - ground - 0.012 - LIFT_M).abs() < 1e-5,
+                    "the film at ({x}, {z}): {depth} deep, drawn at {y} over {ground}"
+                );
+            }
+        }
+        println!(
+            "DEPTH the pond and the film: {} vertices, {pond} of the pond, {crossings} on its \
+             waterline, {film} of the film",
+            vertices.len()
+        );
+        assert!(pond > 100 && crossings > 0 && film > 100);
+        // The tiles: each one's water carries a depth a vertex.
+        for (tile, cells) in tiles(&both) {
+            let part = tile_meshes(tile.at, &cells, &field, &[]);
+            let _ = carried(&part);
+        }
+
+        // The shore through a cell that lies half on a bank: the water is 50 cm deep up to
+        // where the ground rises over its level (at x = 2.5), and the crossing carries 0.
+        let field = meadow(|x, _| (x - 2.0).clamp(0.0, 3.0));
+        let drawn = meshes(&view(vec![cell(0, 0, 0.5, 0.0)]), &field);
+        assert_eq!(drawn.water_cells, 1);
+        let vertices = carried(&drawn);
+        let (mut deep, mut edge) = (0usize, 0usize);
+        for ([x, _, _], depth) in &vertices {
+            if *depth == 0.0 {
+                edge += 1;
+                assert!((x - 2.5).abs() < 1e-9, "a crossing at x = {x}");
+            } else {
+                deep += 1;
+                assert!(
+                    (depth - 0.5).abs() < 1e-6 && *x < 2.5,
+                    "at x = {x}: {depth}"
+                );
+            }
+        }
+        println!("DEPTH the shore on a bank: {deep} vertices of 50 cm, {edge} on the waterline");
+        assert!(deep > 0 && edge > 0);
     }
 }

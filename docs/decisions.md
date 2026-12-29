@@ -117,7 +117,6 @@ obeyed the reach.
   goes down (`fumbles`, `settle_dropped`): a dropped item is a loose thing and stops at the
   floor with `came_to_floor`, a body that is down swings where it was let go. Said from the
   code; the people are measured, the rest is not.
-||||||| 624b5f4
 
 ### 2026-12-28: On a map with more cells than the water layer may hold, the rain stands on a sheet of coarser cells, stepped by the layer's own code
 
