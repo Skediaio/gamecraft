@@ -377,7 +377,14 @@ fn three_peers_meet_at_a_relay_over_sockets_and_end_on_one_hash_with_a_late_join
         assert_eq!(state["mode"], "relay", "{who}: {state}");
         assert_eq!(state["phase"], "running", "{who}: {state}");
         assert_eq!(state["desync"], Value::Null, "{who}: {state}");
-        assert_eq!(state["confirmed_tick"], end_ticks(), "{who}: {state}");
+        // Confirmed at or past the end tick: the loop ends once every peer confirmed it, and
+        // a peer confirms on meanwhile (the hashes above are compared at the end tick).
+        assert!(
+            state["confirmed_tick"]
+                .as_u64()
+                .is_some_and(|confirmed| confirmed >= end_ticks()),
+            "{who}: {state}"
+        );
         assert_eq!(state["relay"]["bad_frames"], 0, "{who}: {state}");
     }
     // The joiner replayed the confirmed ticks to its head, and stepped the ticks it was
@@ -536,7 +543,11 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
             .unwrap(),
         )
         .unwrap();
-    for _ in 0..100 {
+    // Bounded by wall time, not by a count of loops: on a loaded runner the relay's accept
+    // and the rogue's hello cross later than a hundred loops of a millisecond (CI run of
+    // 2026-12-29: the rogue still pending, and "it left before its hello" for another).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         for event in relay.pump(now) {
             said.push(event.line());
         }
@@ -686,7 +697,11 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
             .unwrap(),
         )
         .unwrap();
-    for _ in 0..100 {
+    // Bounded by wall time, not by a count of loops: on a loaded runner the relay's accept
+    // and the rogue's hello cross later than a hundred loops of a millisecond (CI run of
+    // 2026-12-29: the rogue still pending, and "it left before its hello" for another).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         for event in relay.pump(now) {
             said.push(event.line());
         }
@@ -854,9 +869,13 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
         for event in relay.pump(now) {
             said.push(format!("now {now}: {}", event.line()));
         }
-        // Once the session runs, one hostile frame a frame between the quiet packets: the
-        // rogue says it stepped to the other's tick, so the other goes on stepping.
-        if a.peer.running() && sent < hostile_frames.len() {
+        // Once the session runs and the relay seated the rogue (under load its hello is read
+        // after `a` runs; a `To` of a connection still pending is taken for a second hello,
+        // and the relay refuses it before one hostile frame came through), one hostile frame
+        // a frame between the quiet packets: the rogue says it stepped to the other's tick,
+        // so the other goes on stepping.
+        let rogue_seated = said.iter().any(|line| line.contains("(`rogue`) is seated"));
+        if a.peer.running() && rogue_seated && sent < hostile_frames.len() {
             let tick = a.tick();
             let _ = rogue.send(now, quiet(tick));
             if sent == 0 {
@@ -2228,14 +2247,11 @@ fn a_newcomer_right_after_the_start_beside_an_empty_seat_ends_on_one_hash() {
     }
 }
 
-/// The characters an empty seat played are the hello's, not the last word's records. `c`
-/// holds one input until everything of it is acknowledged (a second of the same record), so
-/// its last word carries no record; it leaves, and a newcomer comes at once. The let-go's
-/// tick steps on one hash on all three: until 2026-12-29 the newcomer joined the seat with
-/// the characters the word's records named (none), and let the seat's character walk on
-/// where the survivors released it.
-#[test]
-fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_names_none() {
+/// A newcomer beside a seat whose holder held one input for `still_for` ticks and left, with
+/// the relay's clock starting at `relay_from`: the let-go's tick steps on one hash on all
+/// three. The word carries the newest record of the seat's character; the relay keeps it for
+/// good, and its records from the seats' final ticks, never from its own clock.
+fn newcomer_beside_a_seat_that_held_its_key(still_for: u64, relay_from: u64) {
     let world = walkers_four();
     let four = RollbackSettings {
         peers: 4,
@@ -2247,8 +2263,8 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
     let mut a = End::connect_in(&relay, &world, 0, "ana", 1, four, 0);
     let mut b = End::connect_in(&relay, &world, 1, "ben", 2, four, 0);
     let mut said = Vec::new();
-    let mut relay_now = 0;
-    let mut now = 0;
+    let mut relay_now = relay_from;
+    let mut now = relay_from;
     for end in [&mut a, &mut b] {
         assert!(
             welcomed(now, &mut relay_now, &mut relay, end, &mut said),
@@ -2288,7 +2304,7 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
     );
     // `c` holds its record still for sixty ticks, so everything it said is acknowledged.
     c.still = true;
-    let still_to = c.tick() + 60;
+    let still_to = c.tick() + still_for;
     play_until(
         &mut now,
         &mut relay_now,
@@ -2306,8 +2322,10 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
         &mut [&mut a, &mut b],
         &mut said,
     );
-    // The word carries the seat's last ticks of records, the newest among them: a newcomer
-    // lets the character go on it, as a survivor does on what its simulation stored.
+    // The word carries the seat's newest record of its character, for as long as the seat
+    // was held: a newcomer lets the character go on it, as a survivor does on what its
+    // simulation stored. (Until 2026-12-29 a record held longer than the relay's window was
+    // dropped from the word, and the character walked on where the survivors let it go.)
     assert!(
         relay.state_json()["peers"][2]["held"]["last_records"]
             .as_u64()
@@ -2352,13 +2370,74 @@ fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_n
         .as_u64()
         .unwrap()
         .min(d.state()["confirmed_tick"].as_u64().unwrap());
+    let mut differing = Vec::new();
     for tick in (lesser - 6)..=lesser {
-        assert_eq!(
-            a.session.rollback().and_then(|r| r.hash_of_tick(tick)),
-            d.session.rollback().and_then(|r| r.hash_of_tick(tick)),
-            "a and d at {tick}"
+        if a.session.rollback().and_then(|r| r.hash_of_tick(tick))
+            != d.session.rollback().and_then(|r| r.hash_of_tick(tick))
+        {
+            differing.push(tick);
+        }
+    }
+    if !differing.is_empty() {
+        // The facts of the parting go to a file: a panic message is cut short.
+        let at = differing[0];
+        let facts = json!({
+            "differing": differing,
+            "a": parting_facts(&a, at),
+            "d": parting_facts(&d, at),
+            "a_link_2": a.state()["links"][2],
+            "d_link_2": d.state()["links"][2],
+            "word": relay.state_json()["peers"][2]["held"],
+            "a_log_260_266": a.session.rollback().map(|r| r.log_since(258)),
+            "d_log_260_266": d.session.rollback().map(|r| r.log_since(258)),
+        });
+        let _ = std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/heldkey-facts.json"),
+            serde_json::to_string_pretty(&facts).unwrap_or_default(),
         );
     }
+    assert!(
+        differing.is_empty(),
+        "a and d differ at {differing:?}: facts in out/heldkey-facts.json"
+    );
+}
+
+/// The characters an empty seat played are the hello's, not the last word's records. `c`
+/// holds one input until everything of it is acknowledged (a second of the same record), so
+/// its last word carries no record the packets under way do not; it leaves, and a newcomer
+/// comes at once. The let-go's tick steps on one hash on all three: until 2026-12-29 the
+/// newcomer joined the seat with the characters the word's records named (none), and let the
+/// seat's character walk on where the survivors released it.
+#[test]
+fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_its_last_word_names_none() {
+    newcomer_beside_a_seat_that_held_its_key(60, 0);
+}
+
+/// The same with the key held for two hundred ticks: longer than the relay's window (a packet's
+/// worth of ticks, 128, and the idle margin) by far, within the session's three hundred. Red,
+/// and card 6 of the report: not the word (it carries the newest record, at tick 62) but the
+/// **replay**. A character whose player holds one key says no record after the first tick (the
+/// same record again is no news), and the simulation keeps the stored one; the log keeps what a
+/// tick stepped *with*, so it has the character on tick 62 and then not until the let-go at
+/// 262. The survivor, whose simulation stored the record, walks the character on from 62 to
+/// 262; the newcomer's replay steps those ticks with no record, which is idle, and the
+/// character stands elsewhere at the let-go: a and d have the same records from 258 on and
+/// another hash from 277 (the facts in `out/heldkey-facts.json`). The rule that closes it: a
+/// tick without a record for a character steps on the character's stored record, in a replay
+/// as in the running simulation; until then the test is `ignore`d, and says so.
+#[test]
+#[ignore = "card 6: a replay steps a tick without a record idle, where the simulation keeps the stored one"]
+fn a_newcomer_is_told_the_characters_an_empty_seat_played_though_it_held_its_key_longer_than_the_window()
+ {
+    newcomer_beside_a_seat_that_held_its_key(200, 0);
+}
+
+/// The same with the relay's clock far on: the relay counts its pumps from when it began, and
+/// a session that waited in the lobby starts at a tick far below that. The word's records are
+/// kept from the ticks the seats said, never from the relay's clock.
+#[test]
+fn a_newcomer_beside_an_empty_seat_is_told_the_word_after_the_relay_waited_long_in_the_lobby() {
+    newcomer_beside_a_seat_that_held_its_key(60, 100_000);
 }
 
 /// What a peer stepped around `tick`, for a parting's report: the records of every tick from
