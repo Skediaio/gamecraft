@@ -1338,7 +1338,7 @@ fn a_packet_of_the_protocol_before_this_one_is_refused_with_a_sentence() {
     let old = [PROTOCOL_VERSION - 1, 1, 0, 0];
     let error = packet_type(&old).unwrap_err();
     assert!(
-        matches!(error, NetError::Version { got, want } if got == u8::from(PROTOCOL_VERSION - 1) && want == PROTOCOL_VERSION),
+        matches!(error, NetError::Version { got, want } if got == PROTOCOL_VERSION - 1 && want == PROTOCOL_VERSION),
         "{error}"
     );
     let sentence = error.to_string();
@@ -1356,7 +1356,7 @@ fn a_packet_of_the_protocol_before_this_one_is_refused_with_a_sentence() {
         matches!(
             client.receive(&old),
             Err(NetError::Version { got, want })
-                if got == u8::from(PROTOCOL_VERSION - 1) && want == PROTOCOL_VERSION
+                if got == PROTOCOL_VERSION - 1 && want == PROTOCOL_VERSION
         ),
         "a client refuses it alike"
     );
