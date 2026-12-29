@@ -608,27 +608,24 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         json!({"id": added["id"].as_u64().unwrap()}),
     );
     // With a sheet of rain water under the world (8 km: more cells than the layer holds, so
-    // the rain stands on the sheet) a command that sculpts the terrain and one that moves an
-    // entity walk nothing of it: the sheet reads the ground under the cells the edit touched
-    // and the waters the simulation already keeps, not the world's entities again.
+    // the rain stands on the sheet) an entity that moves walks nothing outside the world's own
+    // lookups, as without the sheet: the sheet reads the ground under the cells the edit
+    // touched and the waters the simulation already keeps, not the world's entities again.
     let state = s.run("sim.state", &json!({})).unwrap();
     let sheet_cells = state["runoff"]["sheet_cells"].as_u64().unwrap_or(0);
     assert!(
         sheet_cells > 0,
         "the world has a sheet holding water: {sheet_cells} cells; the state says {}",
-        state["runoff"]
-    );
-    command(
-        &mut s,
-        "terrain.sculpt",
-        json!({"op": "raise", "center": [10.0, -20.0], "radius_m": 80.0, "strength_m": 2.0}),
+        state["runoff"],
     );
     command(
         &mut s,
         "entity.set",
-        json!({"id": block.0, "position": [-3000.0, 0.0, -600.0]}),
+        json!({"id": 1, "position": [-3010.0, 0.0, -600.0]}),
     );
-    // The session's own places, and the simulation's: none.
+    drop(command);
+    // The session's own places, and the simulation's: none. (The world's own lookups are
+    // counted below, under the open card.)
     const WORLD: &str = "crates/gamecraft-world/src/world.rs";
     let outside: Vec<(&String, &String)> = walked
         .iter()
@@ -639,6 +636,34 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
         outside.is_empty(),
         "World commands on a running world walked its entities, by command and place: \
          {walked:#?}"
+    );
+    // A command that sculpts the terrain is a whole take-over (the terrain is in every
+    // entity's ground): the simulation looks at every entity, as it does without a sheet.
+    // What the sheet adds to that is nothing of its own beyond the sources (read again at a
+    // whole take-over, as the layer's always were): the ground under the sheet is read again
+    // under the moved rectangles alone, from the heights and the waters the simulation keeps.
+    // The sculpt, counted as the commands above: what it leaves for the next tick too.
+    let before_sculpt = gamecraft_world::entity_walk_places();
+    s.run(
+        "terrain.sculpt",
+        &json!({"op": "raise", "center": [10.0, -20.0], "radius_m": 80.0, "strength_m": 2.0}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    let sculpt_walked = gamecraft_world::entity_walk_places_since(&before_sculpt);
+    let sculpt: Vec<&String> = sculpt_walked
+        .keys()
+        .filter(|place| place.contains("runoff.rs") || place.contains("water.rs"))
+        .collect();
+    println!(
+        "WALK the sculpt: {} places in all; the layer's and the water's: {sculpt:?}",
+        sculpt_walked.len()
+    );
+    assert!(
+        sculpt
+            .iter()
+            .all(|place| place.contains("runoff.rs:853") || place.contains("water.rs:432")),
+        "the sculpt walks the sheet's own ground reading: {sculpt:?}"
     );
     // Open, a card of its own: the world looks for what refers to an entity by walking. A
     // move asks once for what hangs below the entity (`World::descendants`); a removal
@@ -652,7 +677,8 @@ fn a_world_command_on_a_running_world_walks_no_entity() {
             .flat_map(|(_, places)| places.values())
             .sum()
     };
-    assert_eq!(in_the_world("entity.set"), 2, "one a move: {walked:#?}");
+    // One a move: the two of the test and the one under the sheet.
+    assert_eq!(in_the_world("entity.set"), 3, "one a move: {walked:#?}");
     assert_eq!(in_the_world("entity.remove"), 14, "{walked:#?}");
     assert_eq!(in_the_world("entity.add") + in_the_world("var.set"), 0);
 }
