@@ -36,7 +36,7 @@ use gamecraft_world::Component;
 use gamecraft_world::attachments::Attachment;
 use gamecraft_world::gear::{FirstPerson, Worn};
 use gamecraft_world::held::{Focus, Lens};
-use gamecraft_world::{Character, EntityDraft, EntityId, Health, Launcher, Model};
+use gamecraft_world::{Character, EntityDraft, EntityId, Health, Launcher, Model, World};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -606,21 +606,19 @@ fn weapon_pixels(p: &Picture) -> usize {
     ids_in(p, W as usize / 2, H as usize / 2, f64::from(W) / 2.0)[2]
 }
 
-/// A still whose very first picture has a body that has fallen (2026-12-29). The list is made
-/// again for that body in that picture: its box comes with the motion, after the sync, and the
-/// body is drawn in it. What that made again put wrong until that day was the viewer's own
-/// weapon: the list made again stood the weapon back on the body's socket, out of the view,
-/// with the hands closed round nothing, whichever order the host handed the bodies over in.
-/// Now the fallen mate is in its box and the viewer's weapon on the frame the viewer holds it
-/// on, in the order of the command line (the bodies, then the sync) and in that of the window
-/// (the sync, then the bodies), and the two pictures are the same. The mate falls in a real
-/// simulation, as `tests/collapse_picture.rs` has one fall.
-#[test]
-fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_its_hands() {
-    let Some((_gpu, adapter)) = gpu() else {
-        return;
-    };
-    // The viewer, and a mate ahead of it that goes down when a round takes it from the side.
+/// The viewer, and a mate ahead of it that a round takes from the side: the world before the
+/// round, the simulation one tick old and the gun. The mate falls in a real simulation, as
+/// `tests/collapse_picture.rs` has one fall. Shared by the still of the first picture below and
+/// by the window that watches the whole fall
+/// (`a_window_keeps_the_viewer_s_weapon_in_its_hands_while_a_mate_falls_and_lies`).
+fn viewer_and_a_mate() -> (
+    World,
+    gamecraft_world::HeightField,
+    EntityId,
+    gamecraft_sim::Sim,
+    EntityId,
+    EntityId,
+) {
     let (mut world, hf, viewer) =
         soldier(vec![worn(VEST, "vest", "armour", 40, FirstPerson::Both)]);
     let at = [0.6, 0.0, -2.4];
@@ -660,8 +658,23 @@ fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_it
             ..EntityDraft::default()
         })
         .unwrap();
+    // The world before anything moved, for the sync of a window that watches the fall.
+    let before = world.clone();
     let mut sim = gamecraft_sim::Sim::new(world).unwrap();
     sim.step(1);
+    (before, hf, viewer, sim, mate, gun)
+}
+
+/// [`viewer_and_a_mate`], the round fired and the simulation stepped until the mate rests: the
+/// world as it is then, the mate down and lying.
+fn viewer_and_a_mate_that_falls() -> (
+    World,
+    gamecraft_world::HeightField,
+    EntityId,
+    gamecraft_sim::Sim,
+    EntityId,
+) {
+    let (_world, hf, viewer, mut sim, mate, gun) = viewer_and_a_mate();
     sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
     let mut rested = false;
     for _ in 0..900 {
@@ -675,12 +688,20 @@ fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_it
         }
     }
     assert!(rested, "the mate came to rest: {:?}", sim.all_fallen());
-    let world = sim.world().clone();
-    let e = world.entity(mate).unwrap();
+    // The world after the fall, as the still's sync takes it.
+    (sim.world().clone(), hf, viewer, sim, mate)
+}
+
+/// The body of the mate that rests, as a host hands it over: its box is the record's.
+fn mate_at_rest(
+    sim: &gamecraft_sim::Sim,
+    mate: EntityId,
+) -> (gamecraft_render::collapse_pose::Fall, BodyMotion) {
+    let e = sim.world().entity(mate).unwrap();
     assert!(e.is_down(), "the mate is down");
     let fall =
         gamecraft_render::collapse_pose::Fall::of(sim.fallen(mate).unwrap(), e.rotation_y_deg);
-    let mate_motion = BodyMotion {
+    let motion = BodyMotion {
         upright: 0.0,
         reach_m: 1.5,
         life: gamecraft_render::downpose::Life::of(
@@ -691,6 +712,26 @@ fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_it
         fall: Some(fall),
         ..BodyMotion::default()
     };
+    (fall, motion)
+}
+
+/// A still whose very first picture has a body that has fallen (2026-12-29). The list is made
+/// again for that body in that picture: its box comes with the motion, after the sync, and the
+/// body is drawn in it. What that made again put wrong until that day was the viewer's own
+/// weapon: the list made again stood the weapon back on the body's socket, out of the view,
+/// with the hands closed round nothing, whichever order the host handed the bodies over in.
+/// Now the fallen mate is in its box and the viewer's weapon on the frame the viewer holds it
+/// on, in the order of the command line (the bodies, then the sync) and in that of the window
+/// (the sync, then the bodies), and the two pictures are the same. The mate falls in a real
+/// simulation, as `tests/collapse_picture.rs` has one fall.
+#[test]
+fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_its_hands() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    // The viewer, and a mate ahead of it that goes down when a round takes it from the side.
+    let (world, hf, viewer, sim, mate) = viewer_and_a_mate_that_falls();
+    let (fall, mate_motion) = mate_at_rest(&sim, mate);
     let bodies = BTreeMap::from([(viewer, body(false, 0.0)), (mate, mate_motion)]);
     let camera = eyes(0.0, 0.0);
     let t = f64::from(u32::try_from(sim.tick()).unwrap_or(u32::MAX)) * gamecraft_sim::DT;
@@ -747,4 +788,115 @@ fn a_still_whose_first_picture_has_a_fallen_body_keeps_the_viewer_s_weapon_in_it
     let differing = differing_pixels(&before_sync, &after_sync);
     println!("the two orders: {differing} pixels differ");
     assert_eq!(differing, 0, "the two orders draw the same picture");
+}
+
+/// A window keeps the viewer's weapon in its hands while a mate falls and lies (2026-12-30).
+/// The still above covers the first picture of a host that arrives after the fall; the window
+/// draws every frame: it syncs once, while the mate stands, and then hands the bodies over and
+/// advances the clock every tick, as `going_down_the_picture_is_free_of_the_own_body...` does.
+/// A mate falls in a real simulation ([`viewer_and_a_mate`]). From the tick before the round
+/// until thirty ticks after the mate rests, every frame, every rigid item of the viewer is on
+/// the frame the viewer holds the weapon on ([`weapon_in_the_viewer_s_hands`]): a list made
+/// again for the mate while it moves puts it back on the body's socket otherwise. At three
+/// moments (falling, just resting, thirty ticks later) a picture shows the weapon.
+#[test]
+fn a_window_keeps_the_viewer_s_weapon_in_its_hands_while_a_mate_falls_and_lies() {
+    let Some((_gpu, adapter)) = gpu() else {
+        return;
+    };
+    let (before, hf, viewer, mut sim, mate, gun) = viewer_and_a_mate();
+    let dt = gamecraft_sim::DT;
+    // The clock of a window: the scene settles over 1.2 s, as `common::first_person` runs it.
+    let mut t = 1.2;
+    let camera = eyes(0.0, 0.0);
+    let mut window = adapter.renderer_ids();
+    window.set_followed_character(Some(viewer));
+    window.set_hidden_character(Some(viewer));
+    window.set_held(Some(Held::HIP));
+    let standing = BTreeMap::from([(viewer, body(false, 0.0)), (mate, body(false, 0.0))]);
+    assert_eq!(window.sync(&before, Some(&hf)), Vec::<String>::new());
+    window.set_bodies(standing.clone());
+    for _ in 0..5 {
+        t += 0.2;
+        window.advance(camera, t).unwrap();
+    }
+    weapon_in_the_viewer_s_hands(&window, viewer, "standing, before the round");
+
+    // The mate's motion as the host hands it over every tick of its fall.
+    let motion_of = |sim: &gamecraft_sim::Sim| BodyMotion {
+        upright: 0.0,
+        reach_m: 1.5,
+        life: gamecraft_render::downpose::Life::of(
+            sim.downed(mate).is_some_and(|d| !d.is_dead()),
+            sim.world().entity(mate).is_some_and(|e| e.is_down()),
+            sim.up_since_tick(mate),
+        ),
+        fall: sim.fallen(mate).and_then(|fallen| {
+            sim.world()
+                .entity(mate)
+                .map(|e| gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg))
+        }),
+        ..BodyMotion::default()
+    };
+    let bodies_of = |sim: &gamecraft_sim::Sim| {
+        BTreeMap::from([(viewer, body(false, 0.0)), (mate, motion_of(sim))])
+    };
+    let save_at = |window: &mut WorldRenderer, name: &str, at: f64| {
+        let p = picture(window, camera, at);
+        let drawn = weapon_pixels(&p);
+        println!("{name}: {drawn} pixels of the weapon at {at} s");
+        save(name, &p);
+        drawn
+    };
+
+    // The tick before the round: the mate stands.
+    sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
+    let mut frames = 0u32;
+    let mut falling_saved = false;
+    let mut resting_saved = false;
+    let mut resting_at = None;
+    loop {
+        sim.step(1);
+        t += dt;
+        let fallen = sim.fallen(mate).is_some();
+        let resting = sim
+            .fallen(mate)
+            .is_some_and(|f| f.stage == gamecraft_sim::collapse::FallStage::Resting);
+        window.set_bodies(bodies_of(&sim));
+        window.advance(camera, t).unwrap();
+        weapon_in_the_viewer_s_hands(&window, viewer, "falling, every frame");
+        if fallen && !resting && !falling_saved {
+            falling_saved = true;
+            assert!(
+                save_at(&mut window, "fp-window-mate-falling.png", t) > 10_000,
+                "falling: the weapon is in the picture"
+            );
+        }
+        if resting && !resting_saved {
+            resting_saved = true;
+            resting_at = Some(frames);
+            assert!(
+                save_at(&mut window, "fp-window-mate-resting.png", t) > 10_000,
+                "just resting: the weapon is in the picture"
+            );
+        }
+        if let Some(at) = resting_at
+            && frames >= at + 30
+        {
+            break;
+        }
+        frames += 1;
+        assert!(
+            frames < 1_200,
+            "the mate never rested: {:?}",
+            sim.all_fallen()
+        );
+    }
+    assert!(resting_saved, "the mate rested");
+    assert!(
+        save_at(&mut window, "fp-window-mate-lain.png", t) > 10_000,
+        "thirty ticks after it rests: the weapon is in the picture"
+    );
+    let (_, lain) = mate_at_rest(&sim, mate);
+    assert!(lain.fall.is_some(), "the mate lies in the box of its fall");
 }
