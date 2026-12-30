@@ -16737,3 +16737,25 @@ answered with an internal error.
 Why: rule 1 (never crash) and rule 13 (VisionCraft behind one adapter). Not in this card: the
 other inverses of the crate (hold, pose, held, seated, carry, drag, plays), which the door
 covers.
+
+### 2026-12-30: The window sends the weapon fields the character it plays has
+
+The number keys, `KeyQ` and `weapon_previous` always sent `sim.input {weapon: ...}`, which is
+for a character with a `weapons` component. A character whose weapons sit in the slots of its
+`container` refuses `weapon`: the key did nothing for the player, and an error was shown.
+
+- **One place chooses** (`WeaponCarry::of`, `apps/gamecraft/src/input.rs`), from what the
+  character has: `weapon` ("next", "previous" or a slot's index, 0 to 7) for a `weapons`
+  component; `weapon_slot` (the slot's key, 1 to 8), `weapon_switch` or `weapon_previous` for
+  a character whose `container` has weapon slots (`gamecraft_sim::is_kit`, the simulation's own
+  rule, now public); with both, the slots (the items it carries); with neither, nothing is
+  sent, and nothing is an error. `InputRecord::send` and the joined window's tick ask it of the
+  world the session has.
+- **`weapon_previous` keeps each meaning**: the slot before this one, around to the last, for a
+  `weapons` component; the slot held before the last switch for a container's slots
+  (`design/controls.md`, *Carried weapons*).
+- **The fields travel already**: a session of peers and a server receive them as any field of
+  the record (`gamecraft-net`'s `KEYS`).
+
+Why: rule 4 (nothing is hidden) and rule 16 (the simulation knows what a character has; the
+window asks it, in one place).

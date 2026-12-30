@@ -215,8 +215,10 @@ impl Fed {
 }
 
 /// Whether a character has weapon slots: a `character` with a `container` with a `weapon_key`
-/// slot.
-pub(crate) fn is_kit(entity: &Entity) -> bool {
+/// slot. The one rule, for the simulation and for a host that decides which fields of
+/// `sim.input` a character understands (`weapon_slot`, `weapon_switch` and `weapon_previous`
+/// for such a character, `weapon` for one with a `weapons` component).
+pub fn is_kit(entity: &Entity) -> bool {
     entity.character().is_some() && entity.container().is_some_and(Container::has_weapon_slots)
 }
 

@@ -87,9 +87,9 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `zero_up`, `zero_down` | button | `sim.input` (`zero_adjust`: 1 further, -1 nearer): one setting a tick while on, through the launcher's `zeros_m` (`ballistics.md`) | Combat | none |
 | `hold_breath` | button | `sim.input` (`hold_breath`): held, the aim steadies while it aims for a limit, then sways worse until the breath is back (`ballistics.md`, *Hold breath*) | Combat | none |
 | `flashlight` | button | `sim.input` (`flashlight`): a press switches the `light` the character carries on or off (*The flashlight*) | Combat | `KeyL` |
-| `weapon_switch` | button | `sim.input` (`weapon: "next"`): a press draws the next weapon the character carries, around to the first (*Carried weapons*) | Combat | `KeyQ` |
-| `weapon_previous` | button | `sim.input` (`weapon: "previous"`): the weapon before this one, around to the last (*Carried weapons*) | Combat | none |
-| `weapon_slot_1` … `weapon_slot_8` | button | `sim.input` (`weapon`: the slot's index, 0 to 7): the weapon of that slot (*Carried weapons*) | Combat | `Digit1` … `Digit8` |
+| `weapon_switch` | button | `sim.input`: a press draws the next weapon the character carries, around to the first: `weapon: "next"` for a `weapons` component, `weapon_switch` for a character whose `container` has weapon slots (*Carried weapons*) | Combat | `KeyQ` |
+| `weapon_previous` | button | `sim.input`: the weapon before this one (`weapon: "previous"`, around to the last) for a `weapons` component; the one held before the last switch (`weapon_previous`) for a character with weapon slots (*Carried weapons*) | Combat | none |
+| `weapon_slot_1` … `weapon_slot_8` | button | `sim.input`: the weapon of that slot: `weapon` (the slot's index, 0 to 7) for a `weapons` component, `weapon_slot` (the slot's key, 1 to 8) for a character with weapon slots (*Carried weapons*) | Combat | `Digit1` … `Digit8` |
 | `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
 | `free_look` | button | `sim.input` (`head_yaw_deg`, `head_pitch_deg`) | View | `AltLeft` hold, `AltLeft` double tap, `AltRight` hold, `AltRight` double tap |
@@ -577,22 +577,31 @@ cone's half angle, fading to nothing at its edge.
 
 ### Carried weapons
 
-A character carries either a `launcher` or a `weapons` component: named slots, each with its
-own launcher, an optional model and the sockets it is held at and stowed on, and `active`, the
-slot in its hands (`held-weapon.md`, *Carried in slots*). Three engine actions switch it, each
-a press the simulation spends on its tick and each one `weapon` ask of `sim.input`:
+A character carries its weapons one of two ways: a `launcher` or a `weapons` component
+(named slots, each with its own launcher, an optional model and the sockets it is held at and
+stowed on, and `active`, the slot in its hands; `held-weapon.md`, *Carried in slots*), or as
+items in the slots of its `container` (`inventory.md`, *Weapons*: a slot with a `weapon_key`).
+Three engine actions switch them, each a press the simulation spends on its tick:
 
-- `weapon_switch` draws the **next** weapon, around to the first (`"next"`). `KeyQ` by default:
-  the wheel is the pace's (*above*), and Q is where the usual layouts keep the last-weapon key.
-- `weapon_previous` draws the one **before** this one, around to the last (`"previous"`).
-  Nothing binds it by default: a pack or a player binds it where their layout wants it.
-- `weapon_slot_1` to `weapon_slot_8` draw the weapon of that **slot** (the index 0 to 7), on
-  the number keys `Digit1` to `Digit8` by default.
+- `weapon_switch` draws the **next** weapon, around to the first. `KeyQ` by default: the wheel
+  is the pace's (*above*), and Q is where the usual layouts keep the last-weapon key.
+- `weapon_previous` draws the one **before**: for a `weapons` component the slot before this
+  one in its list, around to the last (`weapon: "previous"`); for a `container`'s slots the
+  slot held before the last switch (`weapon_previous`), and nothing while a switch runs.
+- `weapon_slot_1` to `weapon_slot_8` draw the weapon of that **slot**, on the number keys
+  `Digit1` to `Digit8` by default: the index 0 to 7 of a `weapons` component, the key 1 to 8
+  of a `container`'s slot.
 
 The window takes one ask a tick, a slot's press over the next and that over the previous; a
 key held on is one press, not one a tick; a press let go and made again within a tick is a new
-one, sent again as the lamp's is. A character with a plain `launcher` carries nothing to
-switch: the simulation refuses the ask, saying so, and nothing happens. The switch takes the
+one, sent again as the lamp's is. Which fields of `sim.input` carry the ask is decided in one
+place from what the character it plays has (`WeaponCarry::of`): `weapon` for a `weapons`
+component, `weapon_slot`, `weapon_switch` and `weapon_previous` for a character whose
+`container` has weapon slots (with both, the slots: the items it carries), and nothing for a
+character with neither. A character with a plain `launcher` carries nothing to switch: nothing
+is sent and nothing happens. Until 2026-12-30 the window always sent `weapon`, which the
+simulation refuses for a character without `weapons`: the number keys did nothing for a
+character whose weapons sit in its container's slots, and an error was shown. The switch takes the
 slot drawn's `switch_s` (0.8 s by default; an estimate to be matched by a play test), during
 which the character fires nothing; a slot's model is drawn in the first person once the
 renderer draws a slot's model (`held-weapon.md`, *Open*).

@@ -705,6 +705,193 @@ fn the_weapon_switches_reach_the_simulation_through_the_window() {
     assert!(stored[0].get("weapon").is_none(), "{stored:?}");
 }
 
+/// A world with one character at the origin on flat ground, facing north: its weapons are
+/// items in the slots of its `container`, a rifle on key 1 and a sidearm on key 2, the rifle in
+/// its hands (`docs/design/inventory.md`, *Weapons*: a `container` with `weapon_key` slots, as
+/// `inventory.spawn` fills them). No `weapons` component.
+fn container_game() -> (Game, EntityId) {
+    let mut world = World::new("kit", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut game = Game::new(world);
+    let weapon = |id: &str, name: &str, draw_s: f64| {
+        json!({"id": id, "name": name, "components": [
+            {"type": "item", "mass_kg": 1.0, "volume_l": 1.0, "tags": ["weapon"],
+             "hold": {"draw_s": draw_s, "holster_s": 0.3}},
+            {"type": "launcher", "muzzle_velocity_mps": 300.0, "dispersion_mrad": 0,
+             "rate_s": 0.1, "reload_s": 1.0, "fire_modes": ["semi"]}]})
+    };
+    execute(&mut game, "prefab.add", weapon("rifle_k", "Rifle K", 0.6));
+    execute(
+        &mut game,
+        "prefab.add",
+        weapon("sidearm_k", "Sidearm K", 0.4),
+    );
+    let player = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"},
+            {"type": "container", "held": "primary", "slots": [
+                {"name": "primary", "weapon_key": 1, "accepts": {"any": ["weapon"]},
+                 "max_count": 1},
+                {"name": "sidearm", "weapon_key": 2, "accepts": {"any": ["weapon"]},
+                 "max_count": 1}]}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    for (prefab, slot) in [("rifle_k", "primary"), ("sidearm_k", "sidearm")] {
+        execute(
+            &mut game,
+            "inventory.spawn",
+            json!({"prefab": prefab, "into": {"container": player, "slot": slot}}),
+        );
+    }
+    game.frame(DT);
+    (game, EntityId(player))
+}
+
+/// What `sim.state` says of the player's weapon slot: the one held, and the switch under way.
+fn kit_held(game: &mut Game, player: EntityId) -> (Value, bool) {
+    let reply = game
+        .session_mut()
+        .run("sim.state", &json!({"hash": false}))
+        .unwrap();
+    let row = reply["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == json!(player.0))
+        .expect("the player is a character");
+    (row["held"].clone(), row.get("switching").is_some())
+}
+
+/// The parameters of the last `sim.input` the window sent for `player` that says anything of
+/// a weapon, as the journal keeps it; `None` when no record did.
+fn weapon_sent(game: &Game, player: EntityId) -> Option<Value> {
+    game.session()
+        .journal()
+        .unwrap()
+        .entries
+        .iter()
+        .rev()
+        .filter(|e| e.command == "sim.input" && e.params["entity"] == json!(player.0))
+        .find(|e| {
+            ["weapon", "weapon_slot", "weapon_switch", "weapon_previous"]
+                .iter()
+                .any(|field| e.params.get(field).is_some())
+        })
+        .map(|e| e.params.clone())
+}
+
+/// The number keys draw the weapon of a character whose weapons sit in its container's slots
+/// (`weapon_slot`, 1 to 8), as they draw the slot of a `weapons` component (`weapon`, 0 to 7):
+/// the window sends the fields the character it plays has (until 2026-12-30 it always sent
+/// `weapon`, which the simulation refuses for a character without `weapons`, so the key did
+/// nothing and an error was shown). Digit2 ends with the sidearm in hand; KeyQ, the next slot
+/// by key, with the rifle again.
+#[test]
+fn the_number_keys_draw_the_weapon_of_a_slot_of_the_character_s_container() {
+    let (mut game, player) = container_game();
+    assert_eq!(game.player(), Some(player));
+    let _ = game.take_notices();
+    assert_eq!(
+        kit_held(&mut game, player),
+        (json!("primary"), false),
+        "the rifle is in its hands"
+    );
+    // Digit2: the sidearm, on key 2; the switch is under way from the frame's tick on.
+    game.input(Input::Digit2, true);
+    game.frame(DT);
+    game.input(Input::Digit2, false);
+    let (held, switching) = kit_held(&mut game, player);
+    assert!(
+        held == json!("sidearm") || switching,
+        "the key asked for the sidearm: held {held}, switching {switching}"
+    );
+    // Sent the way the character understands: the slot's key, not `weapon`; and no error.
+    let sent = weapon_sent(&game, player).expect("the press was sent");
+    assert_eq!(sent["weapon_slot"].as_f64(), Some(2.0), "{sent}");
+    assert!(sent.get("weapon").is_none(), "{sent}");
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| !n.starts_with("Error:")),
+        "{notices:?}"
+    );
+    let mut frames = 0;
+    while kit_held(&mut game, player) != (json!("sidearm"), false) {
+        game.frame(DT);
+        frames += 1;
+        assert!(frames < 240, "the switch does not end");
+    }
+    // KeyQ: the next slot by key, around to the first: the rifle again.
+    game.input(Input::KeyQ, true);
+    game.frame(DT);
+    game.input(Input::KeyQ, false);
+    let sent = weapon_sent(&game, player).expect("the press was sent");
+    assert_eq!(sent["weapon_switch"], json!(true), "{sent}");
+    assert!(sent.get("weapon").is_none(), "{sent}");
+    let mut frames = 0;
+    while kit_held(&mut game, player) != (json!("primary"), false) {
+        game.frame(DT);
+        frames += 1;
+        assert!(frames < 240, "the switch does not end");
+    }
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| !n.starts_with("Error:")),
+        "{notices:?}"
+    );
+    // The press is spent: the record stored says nothing of it once its tick is over.
+    game.frame(DT);
+    let stored = stored_input(&mut game);
+    assert!(
+        stored.get("weapon_slot").is_none() && stored.get("weapon_switch").is_none(),
+        "{stored}"
+    );
+}
+
+/// A character that carries neither a `weapons` component nor a `container` with weapon slots:
+/// the number keys send nothing of a weapon, and no error is shown.
+#[test]
+fn the_number_keys_send_nothing_for_a_character_without_weapons() {
+    let mut world = World::new("bare", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Bare".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    game.frame(DT);
+    let player = game.player().expect("a character to follow");
+    let _ = game.take_notices();
+    game.input(Input::Digit2, true);
+    game.frame(DT);
+    game.input(Input::Digit2, false);
+    assert!(
+        weapon_sent(&game, player).is_none(),
+        "no record said anything of a weapon: {:?}",
+        weapon_sent(&game, player)
+    );
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| !n.starts_with("Error:")),
+        "{notices:?}"
+    );
+}
+
 /// A world with one character at the origin on flat ground, facing north: it carries a rifle
 /// with fire modes and zero settings, and a lamp that is off.
 fn armed_world() -> World {

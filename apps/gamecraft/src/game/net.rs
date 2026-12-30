@@ -1939,10 +1939,20 @@ impl Game {
         let own = self.own;
         let input = own.and_then(|own| {
             self.player_input(own).map(|(record, raise)| {
-                let spec = self.host.session().spec("sim.input");
-                let params = record.params_for(own, |name| {
-                    spec.is_some_and(|spec| spec.param(name).is_some())
-                });
+                let session = self.host.session();
+                let spec = session.spec("sim.input");
+                // The weapon press in the fields the character has, as the world has it
+                // (`InputRecord::params_for_carry`).
+                let carry = session
+                    .current_world()
+                    .entity(own)
+                    .map(crate::input::WeaponCarry::of)
+                    .unwrap_or(crate::input::WeaponCarry::None);
+                let params = record.params_for_carry(
+                    own,
+                    |name| spec.is_some_and(|spec| spec.param(name).is_some()),
+                    carry,
+                );
                 let params = match params {
                     Value::Object(mut map) => {
                         map.remove("entity");

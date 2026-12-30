@@ -45,7 +45,7 @@ use gamecraft_engine::controls::{
     ACTIONS, ActionMap, Input, Kind, Output, Resolver, Rule, RuleState, Seen, action_of,
 };
 use gamecraft_math::wrap_deg;
-use gamecraft_world::{CameraLook, EntityId};
+use gamecraft_world::{CameraLook, Entity, EntityId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -151,6 +151,35 @@ impl WeaponAsk {
             WeaponAsk::Next => json!("next"),
             WeaponAsk::Previous => json!("previous"),
             WeaponAsk::Slot(index) => json!(index),
+        }
+    }
+}
+
+/// Where a character carries the weapons a press asks for, from what it has
+/// ([`WeaponCarry::of`]): the one place that says which fields of `sim.input` it understands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponCarry {
+    /// A `weapons` component: `weapon` is its switch, `"next"`, `"previous"` or a slot's
+    /// index, 0 to 7 ([`WeaponAsk::to_value`]).
+    Weapons,
+    /// A `character` whose `container` has weapon slots (`gamecraft_sim::is_kit`, a slot
+    /// with a `weapon_key`): `weapon_slot` is a slot's key, 1 to 8, and `weapon_switch` and
+    /// `weapon_previous` are its next and its previous. It refuses `weapon`.
+    Slots,
+    /// Neither: nothing of a weapon is sent, and nothing is an error.
+    None,
+}
+
+impl WeaponCarry {
+    /// From what `entity` has: the slots of its container before a `weapons` component when
+    /// it has both (the items it carries, `docs/design/inventory.md`, *Weapons*).
+    pub fn of(entity: &Entity) -> WeaponCarry {
+        if gamecraft_sim::is_kit(entity) {
+            WeaponCarry::Slots
+        } else if entity.weapons().is_some() {
+            WeaponCarry::Weapons
+        } else {
+            WeaponCarry::None
         }
     }
 }
@@ -446,10 +475,24 @@ impl InputRecord {
         params
     }
 
+    /// The parameters of `sim.input` for a character with a `weapons` component
+    /// ([`Self::params_for_carry`], [`WeaponCarry::Weapons`]).
+    pub fn params_for(&self, entity: EntityId, listed: impl Fn(&str) -> bool) -> Value {
+        self.params_for_carry(entity, listed, WeaponCarry::Weapons)
+    }
+
     /// The parameters of `sim.input` for `entity` with what the engine's spec lists and no
     /// other: the stance, the lean and the free look (the fields the record's own that not
-    /// every engine knows), then the extra actions.
-    pub fn params_for(&self, entity: EntityId, listed: impl Fn(&str) -> bool) -> Value {
+    /// every engine knows), then the extra actions, then the weapon press in the fields the
+    /// character has ([`WeaponCarry`]): `weapon` for a `weapons` component, `weapon_slot` (the
+    /// key, 1 to 8), `weapon_switch` or `weapon_previous` for a character whose container has
+    /// weapon slots, nothing for a character with neither.
+    pub fn params_for_carry(
+        &self,
+        entity: EntityId,
+        listed: impl Fn(&str) -> bool,
+        carry: WeaponCarry,
+    ) -> Value {
         let mut params = self.params(entity);
         if let Some(object) = params.as_object_mut() {
             let mut gated: Vec<(&str, Value)> = vec![
@@ -478,10 +521,26 @@ impl InputRecord {
                     object.insert((*name).to_string(), value.clone());
                 }
             }
-            if let Some(ask) = self.weapon
-                && listed("weapon")
-            {
-                object.insert("weapon".into(), ask.to_value());
+            if let Some(ask) = self.weapon {
+                let mut field = |name: &'static str, value: Value| {
+                    if listed(name) {
+                        object.insert(name.into(), value);
+                    }
+                };
+                match (carry, ask) {
+                    (WeaponCarry::Weapons, _) => field("weapon", ask.to_value()),
+                    (WeaponCarry::Slots, WeaponAsk::Slot(index)) => {
+                        // The slot's key, 1 to 8; `weapon`'s index is 0 to 7.
+                        field("weapon_slot", json!(index.saturating_add(1)));
+                    }
+                    (WeaponCarry::Slots, WeaponAsk::Next) => {
+                        field("weapon_switch", Value::Bool(true));
+                    }
+                    (WeaponCarry::Slots, WeaponAsk::Previous) => {
+                        field("weapon_previous", Value::Bool(true));
+                    }
+                    (WeaponCarry::None, _) => {}
+                }
             }
         }
         params
@@ -556,10 +615,20 @@ impl InputRecord {
     }
 
     /// Stores this record for `entity` through the session (`sim.input`), with the actions
-    /// its spec lists and no other.
+    /// its spec lists and no other, and the weapon press in the fields the character has
+    /// as the world has it ([`WeaponCarry::of`]).
     pub fn send(&self, session: &mut Session, entity: EntityId) -> Result<Value, String> {
         let spec = session.spec("sim.input");
-        let params = self.params_for(entity, |name| spec.is_some_and(|s| s.param(name).is_some()));
+        let carry = session
+            .current_world()
+            .entity(entity)
+            .map(WeaponCarry::of)
+            .unwrap_or(WeaponCarry::None);
+        let params = self.params_for_carry(
+            entity,
+            |name| spec.is_some_and(|s| s.param(name).is_some()),
+            carry,
+        );
         session.run("sim.input", &params).map_err(|e| e.to_string())
     }
 }

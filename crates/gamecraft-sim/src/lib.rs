@@ -406,7 +406,7 @@ pub use incapacity::{DeathCause, Downed};
 /// `without_blood` whole ticks without it ([`ischaemia`] docs, *Reperfusion*): the closed form
 /// of the zone's `reperfusion` block, for a picture, a check or a pack's own rule.
 pub use ischaemia::release_damage;
-pub use kit::{Kit, KitReload, KitState, KitSwitch};
+pub use kit::{Kit, KitReload, KitState, KitSwitch, is_kit};
 pub use loose::{
     HASH_MARK_LOOSE_ITEMS, LooseItem, is_loose_item, item_mass_kg, loose_item_passed_over,
 };
