@@ -200,6 +200,18 @@ impl Bleeding {
         };
     }
 
+    /// Whether a wound bleeding at `rate_ul_per_min` is heavy: alone, on a body that lost
+    /// nothing yet, it would down it within [`crate::treat::HEAVY_BLEED_DOWN_MIN`] minutes,
+    /// counted as a wound counts its down tick ([`Self::down_tick_after`]). A rate of 0 is
+    /// light; a body whose health says nothing sensible (down at once) finds every wound heavy.
+    pub(crate) fn is_heavy(&self, rate_ul_per_min: u64) -> bool {
+        if rate_ul_per_min == 0 {
+            return false;
+        }
+        Self::down_tick_after(0, rate_ul_per_min, self.down_at, 0)
+            <= crate::treat::HEAVY_BLEED_DOWN_TICKS
+    }
+
     /// A heal that gives back `heal_ul_per_min` (in the unit of a rate) is in progress from
     /// the tick `tick` on: the down tick counts at what the loss grows at after it.
     pub(crate) fn set_heal(&mut self, heal_ul_per_min: u64, tick: u64) {
@@ -639,5 +651,33 @@ mod tests {
         // What bled most is still the zone that lost most.
         assert_eq!(b.top().map(|z| z.name.as_str()), Some("abdomen"));
         assert_eq!(b.top().and_then(|z| z.shooter), Some(EntityId(4)));
+    }
+
+    #[test]
+    fn a_wound_is_heavy_that_alone_downs_the_body_within_ten_minutes() {
+        let b = Bleeding::of(&Health::default());
+        // 1750 mL at 175 mL/min is ten minutes, 36,000 ticks: heavy, to the tick.
+        assert_eq!(Bleeding::down_tick_after(0, 175_000, b.down_at, 0), 36_000);
+        assert!(b.is_heavy(175_000));
+        assert!(b.is_heavy(200_000));
+        assert!(b.is_heavy(1_000_000));
+        assert!(!b.is_heavy(174_999));
+        assert!(!b.is_heavy(100_000));
+        assert!(!b.is_heavy(0));
+        // A body whose health says nothing sensible is downed by anything: every wound is heavy.
+        let none = Bleeding::of(&Health {
+            blood_volume_ml: Some(0.0),
+            bleed_down_share: Some(0.0),
+            ..Health::default()
+        });
+        assert!(none.is_heavy(1));
+        assert!(!none.is_heavy(0));
+        // A body with more blood finds the same wound lighter.
+        let big = Bleeding::of(&Health {
+            blood_volume_ml: Some(10_000.0),
+            ..Health::default()
+        });
+        assert!(!big.is_heavy(200_000));
+        assert!(big.is_heavy(350_000));
     }
 }

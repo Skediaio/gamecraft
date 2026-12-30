@@ -373,6 +373,20 @@ impl Session {
     }
 }
 
+/// How a binding names the entity `id`: its name, or `entity <id>` while it has none.
+fn called(world: &World, id: EntityId) -> String {
+    world.entity(id).map_or_else(
+        || format!("entity {}", id.0),
+        |entity| {
+            if entity.name.trim().is_empty() {
+                format!("entity {}", id.0)
+            } else {
+                entity.name.clone()
+            }
+        },
+    )
+}
+
 fn seconds_since(now: u64, then: u64) -> f64 {
     now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
 }
@@ -563,6 +577,48 @@ pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Valu
                 "health.bleeding",
                 json!((rate / BLEEDING_FULL_ML_PER_MIN).clamp(0.0, 1.0)),
             );
+        }
+    }
+    // The wounds and the treatments (`design/ballistics.md`, *Treatment by one key*): read
+    // from the simulation's own record, the numbers `sim.state` lists under `wounds`,
+    // `treating` and `applying`, never computed a second time. The worst zone is the one that
+    // bleeds most now (`gamecraft_sim::Sim::worst_wound`).
+    if let Some(sim) = sim {
+        let bleeding = |w: &gamecraft_sim::WoundState<'_>| w.ml_per_min > 0.0;
+        let wounds: Vec<gamecraft_sim::WoundState<'_>> = sim.wounds(who).filter(bleeding).collect();
+        set("wounds.count", json!(wounds.len()));
+        set(
+            "wounds.untreated",
+            json!(
+                wounds
+                    .iter()
+                    .filter(|w| !w.tourniquet && !w.dressed)
+                    .count()
+            ),
+        );
+        if let Some(worst) = sim.worst_wound(who) {
+            set("wounds.worst", json!(worst.zone));
+            set("wounds.worst_ml_per_min", json!(worst.ml_per_min));
+            set("wounds.worst_dressed", json!(worst.dressed));
+        }
+        set(
+            "wounds.blood_lost_ml",
+            json!(sim.bleeding(who).map_or(0.0, |blood| blood.lost_ml)),
+        );
+        let tick = sim.tick();
+        if let Some(applying) = sim.applying(who) {
+            set("applying.kind", json!(applying.kind.name()));
+            set("applying.zone", json!(applying.zone));
+            set("applying.progress", json!(applying.progress(tick)));
+            set("applying.left_s", json!(applying.left_s(tick)));
+            set("applying.target", json!(called(world, applying.target)));
+        }
+        if let Some(treating) = sim.treating(who) {
+            set("treating.kind", json!(treating.kind.name()));
+            set("treating.zone", json!(treating.zone));
+            set("treating.progress", json!(treating.progress(tick)));
+            set("treating.left_s", json!(treating.left_s(tick)));
+            set("treating.by", json!(called(world, treating.treater)));
         }
     }
     // The breath of a diver (`design/water.md`, *Diving and breath*), only while it keeps

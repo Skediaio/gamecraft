@@ -365,7 +365,7 @@ pub use behaviour::{
     Brain, BrainState, DOINGS, Doing, GRAPH_ID as BEHAVIOUR_GRAPH_ID, GraphRun, Graphs,
     HASH_MARK_GRAPHS, Rhythm,
 };
-pub use bleed::{Blood, TICKS_PER_MINUTE};
+pub use bleed::{Blood, TICKS_PER_MINUTE, WoundState};
 pub use breaking::{Broken, Piece, Planned, break_entity, plan, shares_out, volume_of};
 pub use carry::Reload;
 pub use clips::{
@@ -453,7 +453,8 @@ pub use tools::{
     TOOL_DUMP_STRIP_M, TOOL_DUMP_TICKS, TOOL_HEAP_SKIRT_M, TOOL_SPILL_TICKS, ToolRead,
 };
 pub use treat::{
-    DropReason, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase, TreatSite, Treating,
+    DropReason, HEAVY_BLEED_DOWN_MIN, InterruptReason, MAX_TREAT_S, Treat, TreatKind, TreatPhase,
+    TreatSite, Treating,
 };
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;

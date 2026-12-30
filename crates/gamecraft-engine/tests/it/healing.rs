@@ -772,12 +772,9 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
         input(json!({"target": target, "zone": "leg_left", "item": "Splint"})),
         &["`treat.zone`", "nothing to splint"],
     );
-    refuse(
-        &mut s,
-        "sim.input",
-        input(json!({"target": target, "item": "Dressing"})),
-        &["`treat.zone` is left out", "a dressing goes on one zone"],
-    );
+    // A zone left out is the worst wound the item's kind can treat (2026-12-30,
+    // `design/ballistics.md`, *Treatment by one key*): the dressing goes on the thigh. Said
+    // after the refusals below, since it stores the medic's input.
     refuse(
         &mut s,
         "sim.input",
@@ -812,4 +809,18 @@ fn the_component_catalog_lists_the_treatment_and_what_is_refused_names_the_field
             .any(|i| i["entity"] == json!(_medic)),
         "{state}"
     );
+    // A zone left out is the worst wound the item's kind can treat (2026-12-30,
+    // `design/ballistics.md`, *Treatment by one key*): the dressing goes on the thigh.
+    run(
+        &mut s,
+        "sim.input",
+        input(json!({"target": target, "item": "Dressing"})),
+    );
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(
+        character(&state, target)["treating"]["zone"],
+        json!("leg_right"),
+        "{state}"
+    );
+    run(&mut s, "sim.step", json!({"ticks": 400}));
 }

@@ -3378,3 +3378,87 @@ gives none.
   compartment syndrome, the slow recovery of a limb that is not lost (it has all of what its
   wounds leave it back at once, as before), the minute or two a conversion takes, and a
   treatment of the reperfusion itself: a pack's trigger can give health back on `reperfused`.
+
+## As built: treatment by one key (2026-12-30)
+
+Asked by a game session: the mechanism was there (`sim.input {treat}`, the times, the refusals,
+the events), but `treat` needs its `zone`, and a trigger may not run a play command through the
+input, so no key, no action and no script could start one. Now `body.treat` stands beside the
+input's `treat` as `body.take` stands beside `grab`: a world command a trigger runs inside the
+tick, so a pack binds a key to an action and a trigger on that action runs
+`body.treat {by: "$who"}`. The same treatment starts, with the same events
+(`treating`, `treated`, `treatment_interrupted`, `treatment_dropped`) and the same refusals; the
+command's refusals name the command's own parameters (`kind`, `item`, `zone`, `by`).
+
+**A zone or an item left out** is chosen by the simulation, in one place
+(`gamecraft_sim::Sim::default_treat`, read by the input, the command and an AI alike):
+
+1. **The zone is the worst wound the kind can treat**, ranked by what the kind mends
+   (`TreatmentKind::ranks_by`, beside `applies_to`): a tourniquet and a dressing by what leaves
+   the zone now (`ml_per_min` of `sim.state`), a splint by what its limb's wounds leave it
+   (`Limbs::wound_function`, the number the named zone judges too: the lowest first, and
+   bleeding plays no part). The candidates are the zones the treatment goes on where it has
+   work, by the rule the named zone is judged by: a tourniquet where none is on and something
+   bleeds, a dressing where something is open to it and no tourniquet is on, a splint on a
+   limb that works below the share it raises to and is not lost. So a round through a thigh
+   costs that leg its function, whatever it does to the health, and a splint by default goes
+   on the leg its wounds cost most; a broken bone is no wound share (a limb that works at the
+   share already has nothing to splint, *A splint*), so a broken leg that bleeds nothing is
+   refused as ever. The first of a tie in the order of the body's zones. A kind that takes no zone (a
+   heal, a revive) ignores the rule. Nothing qualifies and the sentence says what the kind
+   needed and what the body has ("entity 7 has nothing a tourniquet can treat: no zone a
+   tourniquet goes on (limb) bleeds without one on already; its wounds are leg_right at 0 mL/min,
+   under a tourniquet"). So a second press goes to the next wound, never to a zone under a
+   tourniquet.
+2. **The item comes from one search** over the items the treater carries and the zones of the
+   target (`Sim::search`): every (item, zone) where the item has work, the zones in the order
+   of the body and on each the items in slot order, a zone named limiting the zones. With no
+   item and no kind named, **the worst wound comes first**: the worst zone where a carried
+   **tourniquet or dressing** has work, by what it bleeds now, is the zone treated, with a
+   tourniquet when a carried one goes on it and it bleeds **heavy**, `HEAVY_BLEED_DOWN_MIN`
+   (10): alone it would lose the down share of the blood within ten minutes, counted as a
+   wound counts its down tick (175 mL/min for the default body: the 200 mL/min thigh of the
+   tests is heavy, 100 is not); any other zone gets a dressing. Where only a tourniquet goes
+   on the worst zone and it bleeds light, the dressing goes on the worst zone where one has
+   work. So a trunk that gushes gets the dressing before a heavy thigh gets the tourniquet,
+   and a second press goes to the thigh; a trunk 1000 open and a thigh at 300 is the test's
+   row for it. Of the kind on its zone, the first item in slot order **with work on that
+   zone** is the one taken: a dressing for limbs only in the first slot is passed over for a
+   torso, and the one in the second slot is taken. With `kind` and no `item`, the first of
+   the kind with work on the zone the kind ranks first by what it mends (the most bleeding
+   for a tourniquet and a dressing, the lowest function for a splint: the same comparison
+   the zone by itself is chosen by). A sentence for what
+   has no default: nothing to treat, nothing carried that has work (naming what is
+   carried), and a light bleeding with a tourniquet only, which says `kind: "tourniquet"`
+   forces one.
+3. **A target left out** is the treater itself (self-aid), in the command and in the input.
+4. **Determinism.** The defaults are resolved in the simulation from the state at the moment
+   of the `treat`, so a treatment by default is the one asked for by name, to the bit: the same
+   hash after the command and the same events to the end (`gamecraft-sim`
+   `tests/it/treat_defaults.rs`). The defaults are in the hash and in a rollback only through
+   the input or the command they came from: a journal keeps `{by, target}` as it was sent, and
+   every peer of a session of peers runs the trigger's `body.treat` from the same state.
+   `HEAVY_BLEED_DOWN_MIN` is a game's number, not a measured one; a pack cannot change it yet.
+
+**Seen.** The HUD binds `wounds.count`, `wounds.untreated`, `wounds.worst`,
+`wounds.worst_ml_per_min`, `wounds.worst_dressed`, `wounds.blood_lost_ml`,
+`applying.kind|zone|progress|left_s|target`
+(what the player does) and `treating.kind|zone|progress|left_s|by` (what is done to the player),
+the numbers of `sim.state` from the simulation's own record (`hud.md`, *Bindings*). Expressions
+read the same: `worst_zone(e)`, `worst_bleeding(e)`, `blood_lost(e)`, `wounds(e)`,
+`zone_treated(e, "zone")`,
+`treating(e)`, `treating_kind(e)`, `treating_zone(e)`, `treating_progress(e)`, `applying(e)`,
+`applying_kind(e)`, `applying_zone(e)`, `applying_progress(e)` (`scenarios.md`), and a menu's
+`when` is an expression. Triggers wait for `treating` and `treatment_dropped` (new) and
+filter `treated`, `treating`, `treatment_interrupted`, `treatment_dropped` and `bleeding`
+by `zone`, the four first by `kind` too.
+
+**The network** (`rollback.md`, *Limits and open*): the input's `treat` stays refused in a
+session of peers, and the host's `body.treat` is refused by the gate like every command of a
+player; a key treats all the same, since the action travels with the record and the trigger runs
+the command inside the tick on every peer (`gamecraft-net` `tests/rollback_treat.rs`).
+
+**Not here.** A tourniquet to take off has no default zone (it names the ones that have one on);
+a character down and alive gets no default (nothing bleeds: `kind: "heal"` or `"revive"` names
+what it needs); the heavy threshold is not a pack's; a game master's command still does not
+travel with a tick.

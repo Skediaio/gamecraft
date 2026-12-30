@@ -128,6 +128,18 @@ moves in the air the picture shows), `count("tag")` (the characters with the tag
   cubic metres of loose soil lying on the ground within `radius_m` of `[x, z]`, as the soil
   layer has it: a heap tipped there; `soil.md`, *Where the moved soil lives*; 0 on a world
   without terrain, an error for a radius below 0 or a number that is not finite),
+  `worst_zone(e)` (since 2026-12-30: the zone of the character that bleeds most now, as its
+  body names it; `""` while no zone bleeds),
+  `worst_bleeding(e)` (how fast that zone bleeds, in mL/min), `blood_lost(e)` (how much blood
+  the character has lost to its wounds, in mL, as `sim.state` says it: `blood_lost_ml`; 0
+  while it does not bleed), `wounds(e)` (how many zones bleed
+  now), `zone_treated(e, "zone")` (1 when a tourniquet or a dressing is on the zone, 0
+  otherwise), `treating(e)` (the id of the character applying a treatment to `e`, 0 while none
+  is), `treating_kind(e)`, `treating_zone(e)`, `treating_progress(e)` (what is applied to `e`,
+  where, and how far, 0 to 1), and `applying(e)` (the id of the character `e` applies a
+  treatment to, 0 while it applies none), `applying_kind(e)`, `applying_zone(e)`,
+  `applying_progress(e)`: what `sim.state` lists under `treating` and `applying`;
+  `ballistics.md`, *Treatment by one key*),
   `record("name")` (since 2026-12-07: the value of a record of the player's runs beside the
   world, `design/records.md`; an error when there is none) and `has_record("name")` (1 when
   it is there, 0 when it is not) read the running

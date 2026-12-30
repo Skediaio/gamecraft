@@ -142,6 +142,7 @@ mod timer_cmds;
 mod tool_cmds;
 mod tool_sound;
 mod tool_sound_cmds;
+mod treat_cmds;
 mod triggers;
 pub mod ui_cmds;
 mod vehicle_cmds;

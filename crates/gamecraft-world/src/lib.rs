@@ -410,8 +410,8 @@ pub use transfer::{
     TransferRequest,
 };
 pub use treatment::{
-    TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatSite,
-    Treatment, TreatmentKind,
+    TREATMENT_BLOOD_MAX_ML_PER_S, TREATMENT_HEALTH_MAX_PER_S, TREATMENT_MAX_S, TreatRank,
+    TreatSite, Treatment, TreatmentKind,
 };
 pub use trimesh::{MAX_MESH_TRIANGLES, MAX_MODEL_TRIANGLES, TriMesh};
 pub use vault::Vault;

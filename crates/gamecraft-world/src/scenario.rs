@@ -10,12 +10,13 @@
 //! the simulation keeps how far it has run down.
 
 use crate::WorldError;
+use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::inventory::is_tag;
 use crate::limits::{
     MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPR_CHARS, MAX_NAME_CHARS, MAX_OBJECTIVES,
-    MAX_TEXT_CHARS, MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
-    TRIGGER_SPEED_MAX_MPS, TRIGGER_TIME_MAX_S,
+    MAX_TEXT_CHARS, MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, MAX_ZONE_NAME_CHARS,
+    TIMER_DURATION_MAX_S, TRIGGER_SPEED_MAX_MPS, TRIGGER_TIME_MAX_S,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -742,6 +743,9 @@ pub enum When {
         /// Only this character, or characters with this tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
+        /// Only this zone of the body, as the body names it (`leg_right`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
     },
     /// A treatment a character was applying to a zone of a character's body is done: a
     /// tourniquet is on (`docs/design/ballistics.md`, *Bleeding*). `who` is the character
@@ -753,6 +757,12 @@ pub enum When {
         /// Only this character, or characters with this tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
+        /// Only this zone of the body, as the body names it (`leg_right`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// Only this kind of treatment (`tourniquet`, `dressing`, `splint`, `heal`, `revive`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::TreatmentKind>,
     },
     /// A treatment a character was applying was interrupted before it was done, and nothing
     /// was applied (`docs/design/ballistics.md`, *Treatment and healing*): the treater moved,
@@ -765,6 +775,49 @@ pub enum When {
         /// Only this character, or characters with this tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
+        /// Only this zone of the body, as the body names it (`leg_right`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// Only this kind of treatment (`tourniquet`, `dressing`, `splint`, `heal`, `revive`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::TreatmentKind>,
+    },
+    /// A character started to apply a treatment to a zone of a character's body
+    /// (`docs/design/ballistics.md`, *Treatment and healing*): `body.treat` or `sim.input`'s
+    /// `treat`, a `treating` event. `who` is the character that applies it (the treated one
+    /// itself for self-aid), `target` the character treated.
+    Treating {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this zone of the body, as the body names it (`leg_right`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// Only this kind of treatment (`tourniquet`, `dressing`, `splint`, `heal`, `revive`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::TreatmentKind>,
+    },
+    /// An application in progress was dropped before it was done, and nothing was applied
+    /// (`docs/design/ballistics.md`, *Treatment and healing*): the treater or the treated one
+    /// went down, died or left, the treater began another treatment, or the item was gone
+    /// before it was out of its slot. `who` is the character that applied it, `target` the
+    /// character treated.
+    TreatmentDropped {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this zone of the body, as the body names it (`leg_right`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// Only this kind of treatment (`tourniquet`, `dressing`, `splint`, `heal`, `revive`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::TreatmentKind>,
     },
     /// A character that was down and alive died: the clock of its incapacitation ran out, or a
     /// hit on it while down hurt more than its `die_above_damage`
@@ -972,7 +1025,9 @@ impl When {
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
             When::Treated { .. } => "treated",
+            When::Treating { .. } => "treating",
             When::TreatmentInterrupted { .. } => "treatment_interrupted",
+            When::TreatmentDropped { .. } => "treatment_dropped",
             When::Died { .. } => "died",
             When::Revived { .. } => "revived",
             When::Reperfused { .. } => "reperfused",
@@ -1030,7 +1085,9 @@ impl When {
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
                 | When::Treated { .. }
+                | When::Treating { .. }
                 | When::TreatmentInterrupted { .. }
+                | When::TreatmentDropped { .. }
                 | When::Died { .. }
                 | When::Revived { .. }
                 | When::Reperfused { .. }
@@ -1075,8 +1132,33 @@ impl When {
             ))
     }
 
+    /// The zone a `zone` filter names, for the events that take one: a bleeding, and every
+    /// event of a treatment.
+    fn zone_filter(&self) -> Option<&str> {
+        match self {
+            When::Bleeding { zone, .. }
+            | When::Treated { zone, .. }
+            | When::Treating { zone, .. }
+            | When::TreatmentInterrupted { zone, .. }
+            | When::TreatmentDropped { zone, .. } => zone.as_deref(),
+            _ => None,
+        }
+    }
+
     fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
         let field = |name: &str| format!("{at}.when.{name}");
+        if let Some(zone) = self.zone_filter()
+            && !is_plain_name(zone, MAX_ZONE_NAME_CHARS)
+        {
+            return Err(ctx.invalid(
+                field("zone"),
+                zone,
+                format!(
+                    "it must be a zone's name as a body names it: 1 to {MAX_ZONE_NAME_CHARS} \
+                     ASCII letters, digits, `-` and `_`, such as \"leg_right\""
+                ),
+            ));
+        }
         match self {
             When::Enter { zone, who } | When::Leave { zone, who } => {
                 zone.validate(ctx, &field("zone"))?;
@@ -1117,9 +1199,11 @@ impl When {
             | When::BodyTaken { who, target }
             | When::BodyReleased { who, target }
             | When::Wounded { who, target }
-            | When::Bleeding { who, target }
-            | When::Treated { who, target }
-            | When::TreatmentInterrupted { who, target }
+            | When::Bleeding { who, target, .. }
+            | When::Treated { who, target, .. }
+            | When::Treating { who, target, .. }
+            | When::TreatmentInterrupted { who, target, .. }
+            | When::TreatmentDropped { who, target, .. }
             | When::Died { who, target }
             | When::Revived { who, target }
             | When::Reperfused { who, target } => {

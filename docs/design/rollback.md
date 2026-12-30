@@ -261,12 +261,12 @@ server's session, a client's and a peer's.
 | `net.receive {seat, packet}` | Hands in a packet that came from `seat`; read before the next step. |
 | `net.leave` | Ends the session here: the links go, and the world goes on playing here alone from where it stands. A peer that is not told of the leave (`net.peer.left`) waits for this one's inputs within the window, then refuses to step, naming it. |
 | `net.state`, `net.profile` | What the peer knows: its seat, the tick, the confirmed tick, each peer's known tick, the ticks stepped on prediction, the rollbacks and the ticks stepped again, the hash checks, the last desync, the rollback a late record waits for (`asked`), the first record beyond the window and how many came, and the packets sent, received, stale and bad. |
-| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway; both as the simulation stores them, so a record given again while it is held is no change (*As built: a record is what the host gave*). Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session, and the input of a vehicle on its own. |
+| `sim.input` | Unchanged in shape. The record is kept for tick *t + 1 + d*, answered as kept, and sent as a change only when it differs from what the tick would have anyway; both as the simulation stores them, so a record given again while it is held is no change (*As built: a record is what the host gave*). Refused for a character another peer plays or nobody does (it would desync); `treat` is refused in the session (a key treats through an action of the record and a trigger that runs `body.treat` inside the tick, since 2026-12-30), and the input of a vehicle on its own. |
 | `sim.step` | One tick a frame (`ticks: 1`; `ticks: 0` pumps without stepping; `seconds` and more ticks are refused). Refused, naming the peer and the ticks, while a peer is not joined or is beyond the window; the packets of that frame are read all the same, and the rollback a late record of them asked for runs before the next tick that steps (`ticks: 0` runs it too). |
 | `sim.state` | Gains `rollback` in the session: the same readings as `net.state`'s, from the simulation itself. |
 | `sim.stop`, `sim.save` | As ever: stopping ends the session; a save is of this peer's world and resumes alone. |
 | `sim.load`, `sim.start` | Refused in a session: `net.leave` first. `sim.stop` ends the session. |
-| a world command, `sim.fire`, `sim.release`, `vehicle.enter`, `body.pick_up`, ... | Refused at the host's level while the session runs: the peers would not hear of it, and each peer simulates the whole world. A trigger's or a script's commands run inside the tick on every peer alike and are not refused. A game master's command that travels with a tick *(planned)*. |
+| a world command, `sim.fire`, `sim.release`, `vehicle.enter`, `body.pick_up`, `body.treat`, ... | Refused at the host's level while the session runs: the peers would not hear of it, and each peer simulates the whole world. A trigger's or a script's commands run inside the tick on every peer alike and are not refused. A game master's command that travels with a tick *(planned)*. |
 | a query, the HUD, the menus, the music | As ever: they read, or are the player's own. |
 
 ## What an agent can ask (rule 4)
@@ -363,7 +363,13 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 - **A world that steps on its input** (`view.turn_based`) does not open a session: its ticks
   are moves, not frames.
 - **A treatment** (`sim.input {treat}`) is refused in a session until it travels with the
-  record.
+  record. Since 2026-12-30 a key treats in a session all the same: the pack binds a key to an
+  action (`controls.md`, *A pack's own actions*), the action travels with the record, and a
+  trigger on it runs `body.treat {by: "$who"}` inside the tick, which every peer runs alike;
+  the simulation chooses the zone and the item on each from the same state, so the defaults
+  are in nothing but the command they came from. The host's own `body.treat` is refused by the
+  gate like every play command of a player (`gamecraft-net` `tests/rollback_treat.rs`: one
+  peer presses, both treat, one hash, over a rollback that steps the start again).
 - **The journal** of a peer records what it ran, and does not replay the session alone: the
   inputs of the others are missing. A journal of every peer's confirmed input, which one
   session replays to the same hash (the oracle above, as a file), is the natural next step.

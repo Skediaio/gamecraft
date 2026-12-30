@@ -1352,6 +1352,8 @@ fn what_is_refused_names_the_field_or_the_item_and_changes_nothing() {
         },
         &["`treat.duration_s`", "without `treat.kind`"],
     );
+    // A kind without its seconds is the carried item of that kind (2026-12-30,
+    // `docs/design/ballistics.md`, *Treatment by one key*): the medic carries no tourniquet.
     refused(
         &mut sim,
         medic,
@@ -1359,21 +1361,23 @@ fn what_is_refused_names_the_field_or_the_item_and_changes_nothing() {
             duration_s: None,
             ..Treat::tourniquet(target, "leg_right", 5.0)
         },
-        &["`treat.kind`", "without `treat.duration_s`"],
+        &[
+            "`treat.kind` is tourniquet without `treat.item`",
+            "carries no tourniquet",
+            "`treat.duration_s`",
+        ],
     );
-    refused(
-        &mut sim,
-        medic,
-        Treat {
-            target,
-            zone: None,
-            item: None,
-            kind: None,
-            duration_s: None,
-            remove: false,
-        },
-        &["`treat`", "`treat.item`", "`treat.kind`"],
-    );
+    // Nothing named is the rule's (2026-12-30, `docs/design/ballistics.md`, *Treatment by
+    // one key*): the dressing on the thigh that bleeds. It starts a treatment, so it is
+    // shown last, after the refusals that change nothing.
+    let by_default = Treat {
+        target,
+        zone: None,
+        item: None,
+        kind: None,
+        duration_s: None,
+        remove: false,
+    };
     refused(
         &mut sim,
         medic,
@@ -1484,6 +1488,33 @@ fn what_is_refused_names_the_field_or_the_item_and_changes_nothing() {
         Treat::tourniquet(target, "foot", 5.0),
         &["`treat.zone` is \"foot\"", "leg_right"],
     );
+    // And nothing named runs, on a field of its own (the rows above used the medic's
+    // dressing up): the dressing goes on the thigh that bleeds.
+    let (w, gun, target, medic) = field(
+        vec![bleeding_thigh()],
+        blood(1000.0, 1000.0),
+        WITHIN_REACH_M,
+        &[],
+        &[("Dressing", Some(dressing())), ("Rounds", None)],
+    );
+    let mut fresh = Sim::new(w).unwrap();
+    let mut log = Vec::new();
+    fire(&mut fresh, gun, 0.0);
+    run(&mut fresh, 1, &mut log);
+    fresh
+        .treat(
+            medic,
+            Treat {
+                target,
+                ..by_default
+            },
+        )
+        .unwrap();
+    let treating = fresh
+        .treating(target)
+        .expect("the dressing is being applied");
+    assert_eq!(treating.kind, TreatKind::Dressing);
+    assert_eq!(treating.zone, "leg_right");
 }
 
 #[test]

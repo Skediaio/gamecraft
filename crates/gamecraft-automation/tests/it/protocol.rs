@@ -867,6 +867,113 @@ fn every_listed_example_runs() {
                 json!({"name": "ballast", "density_kg_m3": 1800, "repose_deg": 30, "cut_resistance_mpa": 6}),
             );
         }
+        // `body.treat`'s example is Scout's self-aid (as the engine's tests/examples.rs gives
+        // it, which would change the example world's hash): a patient by Scout whose thigh
+        // a gun opens, and a dressing in a slot of Scout's, then the wound open and playing.
+        if id == "body.treat" {
+            use gamecraft_world::{
+                Character, Component, Container, EntityDraft, EntityId, Health, HitZone, HitZones,
+                Item, Launcher, Slot, TreatSite, Treatment, TreatmentKind,
+            };
+            let mut world = fresh.session().document().clone();
+            let at = world
+                .entity(EntityId(3))
+                .map(|e| e.position)
+                .unwrap_or([0.0; 3]);
+            let patient_at = [at[0] + 1.5, at[1], at[2]];
+            world
+                .add_entity(EntityDraft {
+                    name: "Gun".to_owned(),
+                    position: [patient_at[0] + 0.105, patient_at[1], patient_at[2] + 10.0],
+                    components: vec![Component::Launcher(Launcher {
+                        muzzle_velocity_mps: 922.0,
+                        mass_kg: 0.00402,
+                        ballistic_coefficient: 135.0,
+                        dispersion_mrad: 0.0,
+                        rate_s: 0.1,
+                        magazine: 30,
+                        reload_s: 2.5,
+                        damage_per_joule: 0.0,
+                        muzzle_height_m: 0.4,
+                        max_flight_s: 10.0,
+                        sound_range_m: 0.0,
+                        diameter_mm: Some(5.7),
+                        penetrator: 0.6,
+                        tissue_depth_m: Some(0.2),
+                        ..Launcher::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            let mut thigh = HitZone::defaults()
+                .into_iter()
+                .find(|z| z.name == "leg_right")
+                .unwrap();
+            thigh.bleed_ml_per_min = Some(100.0);
+            world
+                .add_entity(EntityDraft {
+                    name: "Patient".to_owned(),
+                    position: patient_at,
+                    components: vec![
+                        Component::Character(Character::default()),
+                        Component::Health(Health {
+                            max: 100.0,
+                            current: 100.0,
+                            armor: 0.0,
+                            blood_volume_ml: Some(5000.0),
+                            bleed_down_share: Some(0.35),
+                            incapacitation: None,
+                        }),
+                        Component::HitZones(HitZones { zones: vec![thigh] }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            let dressing = world
+                .add_entity(EntityDraft {
+                    name: "Dressing".to_owned(),
+                    position: [at[0], at[1] + 1.0, at[2]],
+                    components: vec![
+                        Component::Item(Item::default()),
+                        Component::Treatment(Treatment {
+                            kind: TreatmentKind::Dressing,
+                            applies_to: Some(vec![
+                                TreatSite::Limb,
+                                TreatSite::Junctional,
+                                TreatSite::Truncal,
+                            ]),
+                            duration_s: 4.0,
+                            stop_share: Some(0.9),
+                            function_share: None,
+                            health_per_s: None,
+                            blood_ml_per_s: None,
+                            up_to: None,
+                            revive_health: None,
+                        }),
+                    ],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            world
+                .entity_mut(EntityId(3))
+                .unwrap()
+                .set_component(Component::Container(Container {
+                    slots: vec![Slot::named("kit")],
+                    ..Container::default()
+                }));
+            world.stow(dressing, EntityId(3), "kit").unwrap();
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+            let gun = fresh
+                .session()
+                .document()
+                .entities()
+                .find(|e| e.name == "Gun")
+                .map(|e| e.id.0)
+                .unwrap_or_default();
+            ok(&mut fresh, "sim.fire", json!({"entity": gun}));
+            ok(&mut fresh, "sim.step", json!({"ticks": 60}));
+        }
         // The timer commands' examples name the timer `chime`: the example world has no
         // timers (giving it one would change its hash), so the session gets one first.
         if id.starts_with("timer.") && id != "timer.add" {
@@ -1254,10 +1361,16 @@ fn every_listed_example_runs() {
         // example world has none: giving it one would change its hash), and the play
         // ones a running simulation; so does `query.contacts`. Not the throwing three nor
         // the dragging two: their examples ran above with their own world and simulation.
+        // (`body.treat` keeps the patient its block above gave the example world.)
         if (id.starts_with("body.")
             && !matches!(
                 id,
-                "body.pick_up" | "body.put_down" | "body.throw" | "body.take" | "body.release"
+                "body.pick_up"
+                    | "body.put_down"
+                    | "body.throw"
+                    | "body.take"
+                    | "body.release"
+                    | "body.treat"
             ))
             || id == "query.contacts"
         {

@@ -414,6 +414,8 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "sights", 105),
     gpu("gamecraft-cli", "stackfall_pictures", 55),
     gpu("gamecraft-cli", "tumble_pictures", 75),
+    // Three stills of 1280x720 of the HUD of the wounds and of a treatment: an estimate.
+    gpu("gamecraft-cli", "wounds_pictures", 45),
     // Thirteen stills of 1280x720 in four tests: six with the HUD over a whole round through
     // `serve` and a menu, and seven of the start menu's Host and Join screens (2026-12-20: the
     // host's typed name, typed address and Flemish Dutch at 100 % and 150 %): an estimate at

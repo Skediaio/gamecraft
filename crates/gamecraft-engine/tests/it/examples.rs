@@ -126,6 +126,14 @@ fn session_with_parent(playing: bool) -> Session {
 /// session starts, which is no undo step. `body.release` needs the hold already.
 const NEEDS_DRAG: [&str; 2] = ["body.take", "body.release"];
 
+/// Commands whose example needs a body that bleeds within Scout's reach and a dressing Scout
+/// carries: the example world has one character (giving it another would change its hash), so
+/// they run on the example world with a `Patient` added a metre and a half east of Scout, its
+/// right thigh bleeding 100 mL/min from a round of a harmless gun in tick 1, and with Scout
+/// given a container whose slot holds a dressing, added to the document before the session
+/// starts, which is no undo step.
+const NEEDS_TREAT: [&str; 1] = ["body.treat"];
+
 fn session_with_casualty(held: bool) -> Session {
     let mut world = example().document().clone();
     let at = world
@@ -169,6 +177,117 @@ fn session_with_casualty(held: bool) -> Session {
         )
         .unwrap();
     }
+    s
+}
+
+/// The example world with a patient that bleeds by Scout, for `body.treat`'s example
+/// ([`NEEDS_TREAT`]): playing, the wound open and bleeding.
+fn session_with_patient() -> Session {
+    use gamecraft_world::{
+        Character, Component, Container, EntityDraft, EntityId, Health, HitZone, HitZones, Item,
+        Launcher, Slot, Treatment, TreatmentKind,
+    };
+    let mut world = example().document().clone();
+    let at = world.entity_mut(EntityId(3)).unwrap().position;
+    // The gun 10 m north of the patient, at the height of its right thigh, firing south.
+    let patient_at = [at[0] + 1.5, at[1], at[2]];
+    world
+        .add_entity(EntityDraft {
+            name: "Gun".to_owned(),
+            position: [patient_at[0] + 0.105, patient_at[1], patient_at[2] + 10.0],
+            components: vec![Component::Launcher(Launcher {
+                muzzle_velocity_mps: 922.0,
+                mass_kg: 0.00402,
+                ballistic_coefficient: 135.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.1,
+                magazine: 30,
+                reload_s: 2.5,
+                damage_per_joule: 0.0,
+                muzzle_height_m: 0.4,
+                max_flight_s: 10.0,
+                sound_range_m: 0.0,
+                diameter_mm: Some(5.7),
+                penetrator: 0.6,
+                tissue_depth_m: Some(0.2),
+                ..Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let thigh = {
+        let mut zone = HitZone::defaults()
+            .into_iter()
+            .find(|z| z.name == "leg_right")
+            .unwrap();
+        zone.bleed_ml_per_min = Some(100.0);
+        zone
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Patient".to_owned(),
+            position: patient_at,
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Health(Health {
+                    max: 100.0,
+                    current: 100.0,
+                    armor: 0.0,
+                    blood_volume_ml: Some(5000.0),
+                    bleed_down_share: Some(0.35),
+                    incapacitation: None,
+                }),
+                Component::HitZones(HitZones { zones: vec![thigh] }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    // A dressing in a slot of Scout's.
+    let dressing = world
+        .add_entity(EntityDraft {
+            name: "Dressing".to_owned(),
+            position: [at[0], at[1] + 1.0, at[2]],
+            components: vec![
+                Component::Item(Item::default()),
+                Component::Treatment(Treatment {
+                    kind: TreatmentKind::Dressing,
+                    applies_to: Some(vec![
+                        gamecraft_world::TreatSite::Limb,
+                        gamecraft_world::TreatSite::Junctional,
+                        gamecraft_world::TreatSite::Truncal,
+                    ]),
+                    duration_s: 4.0,
+                    stop_share: Some(0.9),
+                    function_share: None,
+                    health_per_s: None,
+                    blood_ml_per_s: None,
+                    up_to: None,
+                    revive_health: None,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let scout = world.entity_mut(EntityId(3)).unwrap();
+    scout.components.push(Component::Container(Container {
+        slots: vec![Slot::named("kit")],
+        ..Container::default()
+    }));
+    world.stow(dressing, EntityId(3), "kit").unwrap();
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s.run("sim.fire", &serde_json::json!({"entity": "Gun"}))
+        .unwrap();
+    s.run("sim.step", &serde_json::json!({"ticks": 60}))
+        .unwrap();
+    let state = s.run("sim.state", &serde_json::json!({})).unwrap();
+    let patient = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "Patient")
+        .expect("the patient is in the state");
+    assert!(patient.get("wounds").is_some(), "{patient}");
     s
 }
 
@@ -887,6 +1006,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_hands(name != "body.pick_up")
     } else if NEEDS_DRAG.contains(&name) {
         session_with_casualty(name == "body.release")
+    } else if NEEDS_TREAT.contains(&name) {
+        session_with_patient()
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_TASK) {

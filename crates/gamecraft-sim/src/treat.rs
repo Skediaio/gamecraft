@@ -11,6 +11,32 @@
 //!   seconds the game gives (`{target, zone, kind: "tourniquet", duration_s}`), as built on
 //!   2026-12-01: a tourniquet has no numbers but the time, so it needs no item. Every other
 //!   kind has numbers that are a pack's, so it comes from an item.
+//! - **A zone or an item left out** (2026-12-30, *Treatment by one key*). `sim.input` and
+//!   `body.treat` take a treatment with no zone, no item or neither, and the simulation
+//!   chooses by one rule ([`Sim::default_treat`]), for the input, the command and an AI
+//!   alike. The **zone** is the worst wound the kind can treat, ranked by what the kind mends
+//!   ([`gamecraft_world::treatment::TreatRank`]): a tourniquet and a dressing on the zone
+//!   that bleeds most now, among the zones the treatment goes on where it has work (a
+//!   tourniquet where none is on, a dressing where something is open to it); a splint on the
+//!   limb whose function by its wounds is lowest, below the share it raises to, bleeding or
+//!   not; the first of a tie in the order of the body's zones. A kind that takes no zone
+//!   ignores it. The **item** comes from one search over the items the treater carries and
+//!   the zones of the target ([`Sim::search`]): every (item, zone) where the item has work,
+//!   the zones in the order of the body and on each the items in slot order, the zone named
+//!   limiting the zones. With no item and no kind named, **the worst wound comes first**: the
+//!   worst zone where a carried **tourniquet or dressing** has work, by what it bleeds now,
+//!   is the zone treated, with a tourniquet when a carried one goes on it and it bleeds heavy
+//!   ([`HEAVY_BLEED_DOWN_MIN`]: alone it would down the body within that many minutes), else
+//!   with a dressing; where only a tourniquet has work and the zone bleeds light, a dressing
+//!   goes on the worst zone where one has work. So a trunk that gushes gets the dressing
+//!   before a heavy limb gets the tourniquet, and the next press goes to the limb; of the
+//!   kind on its zone, the first item in slot order that has work there is the one taken (a
+//!   dressing for limbs only is passed over for a torso). With `kind` named and no item, the
+//!   first of the kind with work on the zone the kind ranks first. A sentence for what has no
+//!   default: nothing to treat, nothing carried that has work, and a light bleeding with a
+//!   tourniquet only, which says `kind` forces one. What starts is the treatment asked for
+//!   by name, to the bit: the defaults are in the input or the command they came from, and
+//!   in nothing else.
 //! - **What they do when they are done**, at the start of the tick `start + ticks` (whole
 //!   ticks, `ceil(seconds * TICK_HZ)`, rounded up; 0 to [`MAX_TREAT_S`]). A **tourniquet**
 //!   takes its zone's bleeding away whole and marks the zone, so a later wound there opens
@@ -68,16 +94,34 @@
 //!   ([`crate::Sim::downed`]).
 
 use gamecraft_world::limits::MAX_ZONES;
-use gamecraft_world::treatment::TREATMENT_MAX_S;
+use gamecraft_world::treatment::{TREATMENT_MAX_S, TreatRank};
 use gamecraft_world::{Entity, EntityId, Treatment as TreatmentData, World};
 use serde::{Deserialize, Serialize};
 
-use crate::bleed::{Bleeding, WoundState, rate_ul_per_min};
+use crate::bleed::{Bleeding, WoundState, ZoneBleed, rate_ul_per_min};
 use crate::events::EventKind;
 use crate::{Cause, DT, Input, PendingDown, Sim, SimError, TICK_HZ};
 
 /// Most seconds an application may take (`duration_s`): ten minutes, the longest step.
 pub const MAX_TREAT_S: f64 = TREATMENT_MAX_S;
+
+/// Most minutes a wound may take to down the body alone and still be light, when an item is
+/// left out (2026-12-30): on the worst zone where a carried tourniquet or a dressing has
+/// work, a zone that alone would lose the down share of the blood within this many minutes
+/// bleeds heavy, and gets the tourniquet where a carried one goes on it; any other zone gets
+/// a dressing. Ten: the default body (5000 mL, down at 0.35) loses its 1750 mL
+/// in ten minutes at 175 mL/min, so a gushing limb (the 200 mL/min of the tests) is heavy and
+/// an ooze (100 mL/min) is not. A game's number, not a measured one; a pack cannot change it
+/// yet. Judged as a wound counts its down tick ([`crate::bleed::Bleeding::is_heavy`]).
+pub const HEAVY_BLEED_DOWN_MIN: f64 = 10.0;
+
+/// The same in ticks, the unit a down tick is counted in ([`crate::bleed::Bleeding::is_heavy`]):
+/// [`HEAVY_BLEED_DOWN_MIN`] minutes, a whole number of them.
+pub const HEAVY_BLEED_DOWN_TICKS: u64 =
+    (HEAVY_BLEED_DOWN_MIN as u64) * crate::bleed::TICKS_PER_MINUTE;
+
+/// [`HEAVY_BLEED_DOWN_MIN`] is whole: the ticks are the minutes times the ticks of one.
+const _: () = assert!(HEAVY_BLEED_DOWN_MIN as u64 as f64 == HEAVY_BLEED_DOWN_MIN);
 
 pub use gamecraft_world::treatment::TreatSite;
 /// What a character applies: the kinds there are, as `sim.input` takes them and the events
@@ -147,6 +191,19 @@ impl Treat {
             target,
             zone: zone.map(str::to_owned),
             item: Some(item.to_owned()),
+            kind: None,
+            duration_s: None,
+            remove: false,
+        }
+    }
+
+    /// A treatment of `target` with its zone, its item and its kind left out: the simulation
+    /// chooses them ([`Sim::default_treat`]).
+    pub fn by_default(target: EntityId) -> Treat {
+        Treat {
+            target,
+            zone: None,
+            item: None,
             kind: None,
             duration_s: None,
             remove: false,
@@ -417,6 +474,77 @@ fn capsule_distance((a, b, _): ([f64; 3], [f64; 3], f64), eye: Option<[f64; 3]>)
         .sqrt()
 }
 
+/// A treatment the rule may choose when an item or a zone is left out: an item the treater
+/// carries, with what it is called, or a tourniquet by its kind, which is no item.
+#[derive(Clone)]
+struct Candidate {
+    name: Option<String>,
+    data: TreatmentData,
+}
+
+/// A candidate on one zone of a target where it has work ([`Sim::search`]): the zone and
+/// what its kind ranks by there ([`Sim::work_on`]).
+#[derive(Clone)]
+struct Found {
+    candidate: Candidate,
+    zone: String,
+    rank: f64,
+}
+
+impl Found {
+    /// The item of this entry and the zone it goes on; `None` for a treatment by its kind,
+    /// which is no item.
+    fn picked(&self) -> Option<Picked> {
+        Some(Picked {
+            item: self.candidate.name.clone()?,
+            zone: Some(self.zone.clone()),
+        })
+    }
+}
+
+/// What the rule picks for an item left out: the item, and the zone it goes on for a kind
+/// that takes one; `None` for a kind that takes none (a heal, a revive).
+struct Picked {
+    item: String,
+    zone: Option<String>,
+}
+
+/// Whether a zone that measures `a` ranks before one that measures `b` by what a kind mends
+/// ([`TreatRank`]): the one comparison of the rule, for each of its searches. The most
+/// bleeding first, the lowest function first; a kind that takes no zone (`None`) ranks
+/// nothing, so the first found stays.
+fn ranks_first(rank_by: Option<TreatRank>, a: f64, b: f64) -> bool {
+    match rank_by {
+        Some(TreatRank::Bleeding) => a > b,
+        Some(TreatRank::Function) => a < b,
+        None => false,
+    }
+}
+
+/// Of the entries with work, the one on the zone that ranks first ([`ranks_first`]): the
+/// first of a tie in the order found, which is the body's zones, then the slots.
+fn worst<'a>(
+    found: impl IntoIterator<Item = &'a Found>,
+    rank_by: Option<TreatRank>,
+) -> Option<&'a Found> {
+    found.into_iter().reduce(|best, f| {
+        if ranks_first(rank_by, f.rank, best.rank) {
+            f
+        } else {
+            best
+        }
+    })
+}
+
+/// Of the entries of the `kind` with work, the one on the zone the kind ranks first: the
+/// most bleeding for a tourniquet and a dressing, the lowest function for a splint.
+fn worst_of_kind(found: &[Found], kind: TreatKind) -> Option<&Found> {
+    worst(
+        found.iter().filter(|f| f.candidate.data.kind == kind),
+        kind.ranks_by(),
+    )
+}
+
 impl Sim {
     /// Why `treater` cannot start `treat` now, if it cannot, changing nothing: every refusal
     /// [`Sim::treat`] gives, for a host that applies other changes of the same command only
@@ -534,6 +662,491 @@ impl Sim {
             .flatten()
     }
 
+    /// The worst bleeding wound of the character `id`: of the zones that bleed now, any site,
+    /// the one that bleeds most, the first of a tie in the order of the body's zones;
+    /// `None` while no zone of it bleeds. What the HUD and the expressions show as the worst
+    /// zone ([`Self::wounds`] gives the same numbers); what an item left out judges is the
+    /// worst zone where something carried has work ([`Self::item_left_out`]), so that the zone
+    /// judged is the zone treated.
+    pub fn worst_wound(&self, id: EntityId) -> Option<WoundState<'_>> {
+        let (zone, _) = self.worst_by_bleeding(id)?;
+        self.bleeds.get(&id)?.zone(&zone).map(ZoneBleed::state)
+    }
+
+    /// The zone that bleeds most now of the character `id`, with what it bleeds in whole
+    /// microlitres a minute: the zones of the body in their order first, then any the record
+    /// keeps that the body no longer names, in the record's order; the first of a tie wins.
+    fn worst_by_bleeding(&self, id: EntityId) -> Option<(String, u64)> {
+        let record = self.bleeds.get(&id)?;
+        let mut best: Option<(String, u64)> = None;
+        let mut seen: Vec<String> = Vec::new();
+        for zone in self.world.entity(id).map(|e| e.zones()).unwrap_or_default() {
+            if let Some(bleed) = record.zone(&zone.name)
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, rate)| bleed.rate_ul_per_min() > *rate)
+            {
+                best = Some((zone.name.clone(), bleed.rate_ul_per_min()));
+            }
+            seen.push(zone.name);
+        }
+        for bleed in record.wounds() {
+            if !seen.iter().any(|name| name == bleed.zone) {
+                let rate = record
+                    .zone(bleed.zone)
+                    .map_or(0, ZoneBleed::rate_ul_per_min);
+                if rate > 0 && best.as_ref().is_none_or(|(_, r)| rate > *r) {
+                    best = Some((bleed.zone.to_owned(), rate));
+                }
+            }
+        }
+        best.filter(|(_, rate)| *rate > 0)
+    }
+
+    /// What the treatment `data` has to do on the zone `name` of `target`, by its kind's
+    /// ranking ([`gamecraft_world::treatment::TreatRank`]): what the zone bleeds now for a
+    /// tourniquet (none on it) or a dressing (something open to it, none on it), the function
+    /// of its limb by its wounds for a splint (below the share it raises to, the limb whole).
+    /// `None` where the treatment goes on no site of the zone or has nothing to do there.
+    fn work_on(
+        &self,
+        target: EntityId,
+        data: &TreatmentData,
+        name: &str,
+        zone: &gamecraft_world::HitZone,
+    ) -> Option<f64> {
+        if !data.goes_on(zone) {
+            return None;
+        }
+        match data.kind {
+            TreatKind::Tourniquet => {
+                let rate = self.zone_rate(target, name);
+                (rate > 0).then_some(rate as f64)
+            }
+            TreatKind::Dressing => {
+                let bleed = self.bleeds.get(&target).and_then(|b| b.zone(name))?;
+                // Under a tourniquet nothing leaves the zone: a dressing there waits for the
+                // tourniquet to come off, and is asked for by name.
+                if bleed.tourniqueted || bleed.open_ul_per_min() == 0 {
+                    return None;
+                }
+                Some(bleed.rate_ul_per_min() as f64)
+            }
+            TreatKind::Splint => {
+                let limb = zone.limb?;
+                let limbs = self.limbs_of(target);
+                let share = data.function_share.unwrap_or(0.0);
+                let now = limbs.wound_function(limb);
+                (!limbs.is_lost(limb) && now < share).then_some(now)
+            }
+            // A heal and a revive take no zone.
+            TreatKind::Heal | TreatKind::Revive => None,
+        }
+    }
+
+    /// The zone a treatment `data` goes on when its zone is left out and it is no item the
+    /// rule looks for (a tourniquet by its kind): among the zones of `target` where it has
+    /// work ([`Self::search`], [`Self::work_on`]), the one its kind ranks first
+    /// ([`gamecraft_world::treatment::TreatRank`]: the most bleeding, the lowest function),
+    /// the first of a tie in the order of the body's zones. A sentence when there is none.
+    fn zone_left_out(&self, target: EntityId, data: &TreatmentData) -> Result<String, SimError> {
+        let candidates = [Candidate {
+            name: None,
+            data: data.clone(),
+        }];
+        let found = self.search(target, &candidates, None);
+        worst(&found, data.kind.ranks_by())
+            .map(|f| f.zone.clone())
+            .ok_or_else(|| SimError::BadInput(self.nothing_to_treat(target, data)))
+    }
+
+    /// The sentence of a zone left out where the treatment has nothing to do: what the kind
+    /// needed and what the target has.
+    fn nothing_to_treat(&self, target: EntityId, data: &TreatmentData) -> String {
+        let kind = data.kind;
+        let sites = data
+            .sites()
+            .iter()
+            .map(|s| s.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let need = match kind {
+            TreatKind::Tourniquet => {
+                format!("no zone a {kind} goes on ({sites}) bleeds without one on already")
+            }
+            TreatKind::Dressing => {
+                format!("no zone a {kind} goes on ({sites}) bleeds something a dressing can stop")
+            }
+            TreatKind::Splint => format!(
+                "no limb a {kind} goes on ({sites}) works below the {:.2} it raises one to",
+                data.function_share.unwrap_or(0.0)
+            ),
+            TreatKind::Heal | TreatKind::Revive => format!("a {kind} takes no zone"),
+        };
+        let wounds: Vec<String> = self
+            .wounds(target)
+            .map(|w| {
+                let on = if w.tourniquet {
+                    ", under a tourniquet"
+                } else if w.dressed {
+                    ", dressed"
+                } else {
+                    ""
+                };
+                format!("{} at {} mL/min{on}", w.zone, w.ml_per_min)
+            })
+            .collect();
+        let have = if wounds.is_empty() {
+            "no wound of it is recorded".to_owned()
+        } else {
+            format!("its wounds are {}", wounds.join(", "))
+        };
+        format!(
+            "`treat.zone` is left out: entity {target} has nothing a {kind} can treat: {need}; {have}"
+        )
+    }
+
+    /// What the zone `zone` of the character `target` bleeds now, in whole microlitres a
+    /// minute; 0 for a zone that is not recorded.
+    fn zone_rate(&self, target: EntityId, zone: &str) -> u64 {
+        self.bleeds
+            .get(&target)
+            .and_then(|b| b.zone(zone))
+            .map_or(0, ZoneBleed::rate_ul_per_min)
+    }
+
+    /// From what rate, millilitres a minute, a wound of the character `target` alone downs it
+    /// within [`HEAVY_BLEED_DOWN_MIN`] minutes: its down share of its blood over that time.
+    fn heavy_threshold(&self, target: EntityId) -> f64 {
+        self.world
+            .entity(target)
+            .and_then(Entity::health)
+            .map_or(0.0, |h| {
+                h.bleed_down_share() * h.blood_volume_ml() / HEAVY_BLEED_DOWN_MIN
+            })
+    }
+
+    /// What the treater carries that is a treatment, in slot order ([`World::contents`]:
+    /// each container's slots in order): its entity, its `treatment` and what it is called
+    /// (its prefab's id or its name).
+    fn treatment_items(&self, treater: EntityId) -> Vec<(EntityId, &TreatmentData, &str)> {
+        self.world
+            .contents(treater)
+            .into_iter()
+            .filter_map(|id| {
+                let entity = self.world.entity(id)?;
+                let data = entity.treatment()?;
+                let called = entity.prefab.as_deref().unwrap_or(entity.name.as_str());
+                Some((id, data, called))
+            })
+            .collect()
+    }
+
+    /// What the treater carries, by name in slot order: each name once, as a sentence lists
+    /// it.
+    fn carried_names(&self, treater: EntityId) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (_, _, called) in self.treatment_items(treater) {
+            if !names.iter().any(|n| n == called) {
+                names.push(called.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The rule's candidates among what the treater carries, in slot order: the items of the
+    /// `kinds`.
+    fn rule_candidates(&self, treater: EntityId, kinds: &[TreatKind]) -> Vec<Candidate> {
+        self.treatment_items(treater)
+            .into_iter()
+            .filter(|(_, data, _)| kinds.contains(&data.kind))
+            .map(|(_, data, called)| Candidate {
+                name: Some(called.to_owned()),
+                data: data.clone(),
+            })
+            .collect()
+    }
+
+    /// The one search of the rule ([`Self::default_treat`]): every (zone, candidate) where
+    /// the candidate has work ([`Self::work_on`]), the zones of `target` in the order of
+    /// its body ([`Entity::zones`]) and on each the candidates in the order given, which for
+    /// what a treater carries is the slot order; the zone `zone` names, when it names one,
+    /// is the only zone. What each ranks by is its kind's ([`TreatRank`]), so [`worst`] over
+    /// the result ranks the zones, and on a tie the first in the body's order wins.
+    fn search(&self, target: EntityId, candidates: &[Candidate], zone: Option<&str>) -> Vec<Found> {
+        let mut found = Vec::new();
+        for hit_zone in self
+            .world
+            .entity(target)
+            .map(|e| e.zones())
+            .unwrap_or_default()
+        {
+            if zone.is_some_and(|name| name != hit_zone.name) {
+                continue;
+            }
+            for candidate in candidates {
+                if let Some(rank) = self.work_on(target, &candidate.data, &hit_zone.name, &hit_zone)
+                {
+                    found.push(Found {
+                        candidate: candidate.clone(),
+                        zone: hit_zone.name.clone(),
+                        rank,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    /// The zone the item called `item` goes on when its zone is left out: `None` for a kind
+    /// that takes no zone (a heal, a revive); else, among the zones where it has work, the
+    /// one its kind ranks first, as [`Self::zone_left_out`] says. Refused as
+    /// [`Self::carried_treatment`] is when the treater carries no such item.
+    fn zone_of_item(
+        &self,
+        treater: EntityId,
+        target: EntityId,
+        item: &str,
+    ) -> Result<Option<String>, SimError> {
+        let (data, _) = self.carried_treatment(treater, item)?;
+        if data.kind.ranks_by().is_none() {
+            return Ok(None);
+        }
+        let candidates = [Candidate {
+            name: Some(item.to_owned()),
+            data: data.clone(),
+        }];
+        let found = self.search(target, &candidates, None);
+        worst(&found, data.kind.ranks_by())
+            .map(|f| Some(f.zone.clone()))
+            .ok_or_else(|| SimError::BadInput(self.nothing_to_treat(target, &data)))
+    }
+
+    /// The item a treatment takes when neither `treat.item` nor `treat.kind` is named, over
+    /// the items the treater carries and the zones of the target ([`Self::search`]; the zone
+    /// named limits the zones): **the worst wound comes first**. The worst zone where a
+    /// carried **tourniquet or dressing** has work, by what it bleeds now, is the zone
+    /// treated: with a tourniquet when a carried one goes on it and it bleeds heavy
+    /// ([`Bleeding::is_heavy`]), else with a dressing; where only a tourniquet has work
+    /// there and the zone bleeds light, a dressing goes on the worst zone where one has
+    /// work. So a trunk that gushes gets the dressing before a heavy limb gets the
+    /// tourniquet, and the next press goes to the limb. Of the kind on its zone, the first
+    /// item in slot order. Refused, with the sentence that says which was wanted and why,
+    /// when nothing carried has work.
+    fn item_left_out(&self, treater: EntityId, treat: &Treat) -> Result<Picked, SimError> {
+        let target = treat.target;
+        let carried = self.treatment_items(treater);
+        let names = self.carried_names(treater);
+        let candidates =
+            self.rule_candidates(treater, &[TreatKind::Tourniquet, TreatKind::Dressing]);
+        let found = self.search(target, &candidates, treat.zone.as_deref());
+        // The sentence: a dressing is wanted, and `judged` says of which zone and why.
+        let refused = |judged: Option<(String, u64)>| {
+            SimError::BadInput(self.no_item_of_kind(
+                treater,
+                target,
+                TreatKind::Dressing,
+                &carried,
+                &names,
+                judged.as_ref(),
+            ))
+        };
+        // The worst zone where something carried has work; with none, the sentence speaks of
+        // the zone named, else of the worst that bleeds.
+        let Some(worst_zone) = worst(&found, Some(TreatRank::Bleeding)) else {
+            let judged = treat
+                .zone
+                .as_deref()
+                .map(|zone| (zone.to_owned(), self.zone_rate(target, zone)))
+                .or_else(|| self.worst_by_bleeding(target));
+            return Err(refused(judged));
+        };
+        let zone = worst_zone.zone.as_str();
+        // Of a kind, the first item in slot order with work on that zone.
+        let on_zone = |kind: TreatKind| {
+            found
+                .iter()
+                .find(|f| f.candidate.data.kind == kind && f.zone == zone)
+        };
+        let heavy = self
+            .bleeds
+            .get(&target)
+            .is_some_and(|b| b.is_heavy(self.zone_rate(target, zone)));
+        let chosen = if heavy {
+            on_zone(TreatKind::Tourniquet)
+        } else {
+            None
+        }
+        .or_else(|| on_zone(TreatKind::Dressing))
+        .or_else(|| worst_of_kind(&found, TreatKind::Dressing));
+        chosen
+            .and_then(Found::picked)
+            .ok_or_else(|| refused(Some((zone.to_owned(), self.zone_rate(target, zone)))))
+    }
+
+    /// The item when `treat.kind` is named and `treat.item` is not: of that kind, the first
+    /// in slot order with work on the zone the kind ranks first by what it mends
+    /// ([`TreatRank`]: the most bleeding, the lowest function; the one named, when the zones
+    /// were limited to it); a kind that takes no zone (a heal, a revive) takes the first of
+    /// the kind carried. Refused as [`Self::item_left_out`] is when none has work.
+    fn item_of_kind(
+        &self,
+        treater: EntityId,
+        treat: &Treat,
+        kind: TreatKind,
+    ) -> Result<Picked, SimError> {
+        let target = treat.target;
+        let carried = self.treatment_items(treater);
+        let names = self.carried_names(treater);
+        let refused = || {
+            SimError::BadInput(self.no_item_of_kind(treater, target, kind, &carried, &names, None))
+        };
+        // A kind that takes no zone (a heal, a revive): the first of the kind in slot order.
+        if !kind.is_zonal() {
+            return carried
+                .iter()
+                .find(|(_, data, _)| data.kind == kind)
+                .map(|(_, _, called)| Picked {
+                    item: (*called).to_owned(),
+                    zone: None,
+                })
+                .ok_or_else(refused);
+        }
+        let candidates = self.rule_candidates(treater, &[kind]);
+        let found = self.search(target, &candidates, treat.zone.as_deref());
+        worst_of_kind(&found, kind)
+            .and_then(Found::picked)
+            .ok_or_else(refused)
+    }
+
+    /// The sentence of no item of the `kind` wanted among what `treater` carries (`carried`,
+    /// in slot order, and their `names`): what it carries, and, for a kind the rule chose
+    /// (`judged`: the zone it judged and what that bleeds), why it wanted that kind. A light
+    /// bleeding with a tourniquet carried says `kind` forces one.
+    fn no_item_of_kind(
+        &self,
+        treater: EntityId,
+        target: EntityId,
+        kind: TreatKind,
+        carried: &[(EntityId, &TreatmentData, &str)],
+        names: &[String],
+        judged: Option<&(String, u64)>,
+    ) -> String {
+        // Whether something carried is of the kind (it then goes on no zone with work, or
+        // the zone is not one it goes on): the sentence says so, and names what is carried.
+        let of_the_kind = carried.iter().any(|(_, data, _)| data.kind == kind);
+        let what = if names.is_empty() {
+            "carries no treatment item at all; put one in a slot of a container it carries"
+                .to_owned()
+        } else if of_the_kind {
+            format!(
+                "carries a {kind}, but none that goes on a zone with work; it carries {}",
+                names.join(", ")
+            )
+        } else {
+            format!("carries no {kind}; it carries {}", names.join(", "))
+        };
+        let Some((zone, rate)) = judged else {
+            let by_kind = if kind == TreatKind::Tourniquet {
+                ", or give `treat.duration_s` for one without an item"
+            } else {
+                ""
+            };
+            return format!(
+                "`treat.kind` is {kind} without `treat.item`: entity {treater} {what}{by_kind}"
+            );
+        };
+        let threshold = self.heavy_threshold(target);
+        let why = if *rate == 0 {
+            format!("hit zone {zone} bleeds nothing now")
+        } else {
+            let how = if self.bleeds.get(&target).is_some_and(|b| b.is_heavy(*rate)) {
+                "heavy"
+            } else {
+                "light"
+            };
+            format!(
+                "hit zone {zone} bleeds {} mL/min, {how} (heavy is from {threshold} mL/min: what \
+                 alone would down the body within {HEAVY_BLEED_DOWN_MIN} minutes)",
+                *rate as f64 / 1000.0
+            )
+        };
+        let forces = if kind == TreatKind::Dressing
+            && carried
+                .iter()
+                .any(|(_, data, _)| data.kind == TreatKind::Tourniquet)
+        {
+            "; give `treat.kind` \"tourniquet\" to force one"
+        } else {
+            ""
+        };
+        format!(
+            "`treat.item` is left out: a {kind} is wanted, since {why}, and entity {treater} {what}{forces}"
+        )
+    }
+
+    /// What a treatment with its zone or its item left out comes to: both filled in by the
+    /// rule (the module docs, *A zone or an item left out*), from one search
+    /// ([`Self::search`]): an item the rule picks comes with its zone, and an item named
+    /// gets its zone from the same search. Nothing else is checked. A sentence for what has
+    /// no default: nothing the kind can treat, nothing of the kind carried. A form that is
+    /// complete or refused comes back as it is.
+    fn with_defaults(&self, treater: EntityId, treat: &Treat) -> Result<Treat, SimError> {
+        let mut filled = treat.clone();
+        // Whether the zone is the rule's to choose: it is left out, the treatment is not a
+        // tourniquet to take off (that names its zone), and the target is a body to treat.
+        let zone_to_choose = treat.zone.is_none()
+            && !treat.remove
+            && self
+                .world
+                .entity(treat.target)
+                .is_some_and(|e| e.character().is_some() && e.health().is_some());
+        match (&treat.item, &treat.kind, treat.duration_s, treat.remove) {
+            // Neither an item nor a kind: the item and the zone by the rule.
+            (None, None, None, false) => {
+                let picked = self.item_left_out(treater, treat)?;
+                filled.item = Some(picked.item);
+                if zone_to_choose {
+                    filled.zone = picked.zone;
+                }
+            }
+            // A kind without its seconds: the carried item of the kind, and from now on the
+            // item is the treatment (an item and a kind both is refused below, as ever).
+            (None, Some(kind), None, false) => {
+                let picked = self.item_of_kind(treater, treat, *kind)?;
+                filled.item = Some(picked.item);
+                filled.kind = None;
+                if zone_to_choose {
+                    filled.zone = picked.zone;
+                }
+            }
+            // An item named and its zone left out: the zone by its kind's ranking.
+            (Some(item), _, _, _) if zone_to_choose => {
+                filled.zone = self.zone_of_item(treater, treat.target, item)?;
+            }
+            // A tourniquet by its kind with its seconds, and its zone left out: the zone by
+            // its ranking.
+            (None, Some(kind), Some(seconds), _) if zone_to_choose => {
+                let data = self.by_kind(*kind, seconds)?;
+                if data.kind.ranks_by().is_some() {
+                    filled.zone = Some(self.zone_left_out(treat.target, &data)?);
+                }
+            }
+            // Any other form is refused or read as it was, in [`Self::resolve_treat`].
+            _ => {}
+        }
+        Ok(filled)
+    }
+
+    /// What `treat` comes to with its zone or its item left out: both filled in by the rule
+    /// of the module docs (*A zone or an item left out*), as [`Self::treat`] reads it; a
+    /// sentence for what has no default. Changes nothing: for an AI, a host or an answer that
+    /// says what a press will do. A form that is complete or refused comes back as it is, and
+    /// [`Self::check_treat`] says whether it runs.
+    pub fn default_treat(&self, treater: EntityId, treat: &Treat) -> Result<Treat, SimError> {
+        self.with_defaults(treater, treat)
+    }
+
     /// Everything `treat` needs to be, checked against the running world: the application
     /// as it will be kept, done at the start of its tick. Every refusal names the field, the
     /// character or the zone.
@@ -555,6 +1168,10 @@ impl Sim {
             }
             _ => {}
         }
+        // A zone or an item left out comes from the rule first; what follows reads the rest
+        // as it did (`treat` names the fields of the filled form).
+        let filled = self.with_defaults(treater, treat)?;
+        let treat = &filled;
         let (data, item) = match (&treat.item, &treat.kind, &treat.duration_s, treat.remove) {
             (Some(_), _, _, true) => {
                 return Err(bad(
@@ -766,6 +1383,25 @@ impl Sim {
         }
         let zones = target.zones();
         let zone = match (&treat.zone, kind.is_zonal()) {
+            (None, true) if remove => {
+                // A tourniquet comes off a zone that is named: the ones with one on are
+                // listed. One put on has its zone chosen by the rule (`with_defaults`).
+                let on: Vec<&str> = self.tourniquets(treat.target).collect();
+                return Err(bad(if on.is_empty() {
+                    format!(
+                        "`treat.zone` is left out: entity {} has no tourniquet on, so there is \
+                         nothing to take off",
+                        treat.target
+                    )
+                } else {
+                    format!(
+                        "`treat.zone` is left out: say which zone's tourniquet to take off; \
+                         entity {} has one on: {}",
+                        treat.target,
+                        on.join(", ")
+                    )
+                }));
+            }
             (None, true) => {
                 let names: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
                 return Err(bad(format!(

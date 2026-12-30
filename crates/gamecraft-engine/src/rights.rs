@@ -85,6 +85,8 @@ const OWN: &[(&str, &str, Acts)] = &[
     ("body.throw", "entity", Acts::Held),
     ("body.take", "by", Acts::Character),
     ("body.release", "entity", Acts::Dragged),
+    // `body.treat`'s treater is `by`; the one it treats is `target`, itself by default.
+    ("body.treat", "by", Acts::Character),
 ];
 
 /// The commands that are the player's own: its screen, its menus, its music and its records,
@@ -198,6 +200,8 @@ mod tests {
         // `body.take`'s `entity` is the body that is down: the character that takes hold is
         // `by`; `body.release` acts for the one that drags it.
         assert_eq!(own_target("body.take"), Some(("by", Acts::Character)));
+        assert_eq!(own_target("body.treat"), Some(("by", Acts::Character)));
+        assert_eq!(right_of("body.treat", Scope::Play), Right::Own);
         assert_eq!(own_target("body.release"), Some(("entity", Acts::Dragged)));
         assert_eq!(Right::GameMaster.name(), "game_master");
     }

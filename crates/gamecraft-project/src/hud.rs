@@ -158,6 +158,34 @@ pub const BINDINGS: &[(&str, BindKind)] = &[
     ("vehicle.speed_kmh", BindKind::Number),
     ("vehicle.gear", BindKind::Number),
     ("vehicle.engine_rpm", BindKind::Number),
+    // The wounds of the character (`docs/design/ballistics.md`, *Treatment by one key*): the
+    // zones that bleed now, the worst of them (the zone that bleeds most now, whatever is
+    // carried; a treatment by default goes on the worst zone where something carried has
+    // work, which may be another) and whether a dressing is on it, and how many bleeding
+    // zones have nothing on. The numbers are `sim.state`'s `wounds`. `wounds.worst*` read
+    // `null` while no zone bleeds.
+    ("wounds.count", BindKind::Number),
+    ("wounds.untreated", BindKind::Number),
+    ("wounds.worst", BindKind::Text),
+    ("wounds.worst_ml_per_min", BindKind::Number),
+    ("wounds.worst_dressed", BindKind::Bool),
+    // What the character has lost to its wounds so far, mL (`sim.state`'s `blood_lost_ml`);
+    // 0 while it does not bleed.
+    ("wounds.blood_lost_ml", BindKind::Number),
+    // The treatment the character applies itself (`sim.state`'s `applying`) and the one
+    // applied to it (`treating`): what, where, how far (0 to 1), the seconds until it is done,
+    // and for whom (`target`: the one treated, the character itself for self-aid) or by whom
+    // (`by`: the treater). `null` while none runs, and then a widget bound to one is not drawn.
+    ("applying.kind", BindKind::Text),
+    ("applying.zone", BindKind::Text),
+    ("applying.progress", BindKind::Number),
+    ("applying.left_s", BindKind::Number),
+    ("applying.target", BindKind::Text),
+    ("treating.kind", BindKind::Text),
+    ("treating.zone", BindKind::Text),
+    ("treating.progress", BindKind::Number),
+    ("treating.left_s", BindKind::Number),
+    ("treating.by", BindKind::Text),
 ];
 
 /// The prefix of a binding that reads a variable of the world: `var.<name>`, the variable
@@ -2422,6 +2450,60 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(e.contains("{vars.x} is not a placeholder"), "{e}");
+    }
+
+    #[test]
+    fn the_wounds_and_the_treatments_are_bindings_of_their_kinds() {
+        // The numbers are numbers, the zones and the kinds texts, the dressed flag a boolean;
+        // a `when` on one of them reads it as any binding, and `treated.*` is none.
+        for (name, kind) in [
+            ("wounds.count", BindKind::Number),
+            ("wounds.untreated", BindKind::Number),
+            ("wounds.blood_lost_ml", BindKind::Number),
+            ("wounds.worst", BindKind::Text),
+            ("wounds.worst_ml_per_min", BindKind::Number),
+            ("wounds.worst_dressed", BindKind::Bool),
+            ("applying.kind", BindKind::Text),
+            ("applying.zone", BindKind::Text),
+            ("applying.progress", BindKind::Number),
+            ("applying.left_s", BindKind::Number),
+            ("applying.target", BindKind::Text),
+            ("treating.kind", BindKind::Text),
+            ("treating.zone", BindKind::Text),
+            ("treating.progress", BindKind::Number),
+            ("treating.left_s", BindKind::Number),
+            ("treating.by", BindKind::Text),
+        ] {
+            assert_eq!(binding_kind(name), Some(kind), "{name}");
+        }
+        for not in ["treated.by", "wounds", "treating", "applying.kind.of"] {
+            assert_eq!(binding_kind(not), None, "{not}");
+        }
+        let wounds = parse(&profile(json!([
+            {"kind": "text", "bind": "wounds.worst", "format": "WORST {}"},
+            {"kind": "bar", "bind": "treating.progress", "range": [0, 1], "length": 0.2,
+             "when": {"bind": "treating.by", "op": "!=", "value": ""}},
+            {"kind": "text", "bind": "applying.left_s", "format": "{1} S",
+             "when": {"bind": "wounds.worst_dressed", "op": "==", "value": false}}
+        ])))
+        .unwrap();
+        // Each once, in name order.
+        assert_eq!(
+            wounds.binds(),
+            [
+                "applying.left_s",
+                "treating.by",
+                "treating.progress",
+                "wounds.worst",
+                "wounds.worst_dressed"
+            ]
+        );
+        let e = parse(&profile(json!([
+            {"kind": "text", "bind": "treated.by", "format": "{}"}
+        ])))
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("treated.by") && e.contains("treating.by"), "{e}");
     }
 
     #[test]

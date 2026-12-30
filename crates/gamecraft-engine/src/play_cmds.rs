@@ -178,9 +178,20 @@ const DOOR_DOC: &str = "{entity, open, locked, angle_deg, swing_deg, open_s, key
     asked_by, held_by, close_after_s, closes_in_s, closes_by}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
-const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a treatment the \
-    character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body (a heal \
-    takes no zone: it is for the whole body). One of two forms. `item` names a treatment item the \
+const TREAT_DOC: &str = "{target?, zone?, item | kind, duration_s, remove?}: a treatment the \
+    character applies, itself allowed (self-aid), to the zone `zone` of `target`'s body \
+    (`target` left out: the character itself; a heal takes no zone: it is for the whole body). \
+    One of two forms, or neither: `zone` and `item` left out are chosen by the simulation's one \
+    rule, as `body.treat` chooses them (design/ballistics.md, *Treatment by one key*): the \
+    zone is the worst wound the kind can treat, ranked by what the kind mends (a tourniquet and \
+    a dressing on the zone that bleeds most, a splint on the limb that works worst; ties by the \
+    body's zone order), and the item, with no kind named, is chosen with its zone, the worst
+    wound first: the worst zone where a carried tourniquet or a dressing has work is the zone
+    treated, with a tourniquet when a carried one goes on it and it bleeds heavy (alone it
+    would down the body within ten minutes), else with a dressing (ties by slot order); where
+    only a tourniquet goes on the worst zone and it bleeds light, the dressing goes on the
+    worst zone where one has work; with `kind` and no `item`, the carried item of that
+    kind. `item` names a treatment item the \
     character carries (its prefab's id or its name, in a slot of a container it carries): its \
     `treatment` component says the kind (`tourniquet`, `dressing`, `splint`, `heal`, `revive`), the zones it \
     goes on, how long the application takes and its effect, and one unit of it is used up when it \
@@ -212,12 +223,16 @@ const TREAT_DOC: &str = "{target, zone?, item | kind, duration_s, remove?}: a tr
     kind but a tourniquet without an item, an item the character does not carry or that is no \
     treatment, a zone the target does not have or that the treatment does not go on, a zone with \
     nothing to dress or to splint, a tourniquet to take off where none is, a zone being treated by \
-    another, a target out of reach, and a treater that is moving, in the air or firing. `treat` is \
+    another, a target out of reach, and a treater that is moving, in the air or firing; and for \
+    what was left out, nothing the kind can treat and nothing of the kind carried (a light \
+    bleeding with a tourniquet only: the sentence says `kind` forces one). `treat` is \
     not kept in the stored input; `sim.state` lists a character's wounds (what each zone bleeds, \
     whether a tourniquet or a dressing is on it), the splints on its limbs, the application on it \
     as `treating` and the one it applies as `applying`, each with its progress, the tick the \
     item is out of its slot (`out_at_tick`), which part is on (`phase`) and the seconds until it \
-    is done (`left_s`) (design/ballistics.md, Treatment and healing).";
+    is done (`left_s`) (design/ballistics.md, Treatment and healing, Treatment by one key). In a \
+    session of peers `treat` is refused: a key treats through an action and a trigger that runs \
+    `body.treat` inside the tick, on every peer alike.";
 
 /// The fields `treat` takes, as its errors name them.
 const TREAT_FIELDS: [&str; 6] = ["target", "zone", "item", "kind", "duration_s", "remove"];
@@ -1920,7 +1935,7 @@ fn of_treat<T>(read: Result<T, CommandError>) -> Result<T, CommandError> {
 /// field is checked, and named as `treat.<field>` when it is wrong. Which form it is, and
 /// what the running world says of it, the simulation checks when it starts the treatment,
 /// naming the field the same way.
-fn treat_param(p: &Params<'_>, sim: &Sim) -> Result<Option<Treat>, CommandError> {
+fn treat_param(p: &Params<'_>, sim: &Sim, id: EntityId) -> Result<Option<Treat>, CommandError> {
     let Some(v) = p.value("treat") else {
         return Ok(None);
     };
@@ -1937,8 +1952,8 @@ fn treat_param(p: &Params<'_>, sim: &Sim) -> Result<Option<Treat>, CommandError>
         }
     }
     let inner = Params::new(Some(object));
-    let target = of_treat(inner.entity_named("target", sim.world()))?
-        .ok_or_else(|| bad("missing `treat.target` (the character treated: its id or name)"))?;
+    // The character treated: the one named, else the character whose input it is (self-aid).
+    let target = of_treat(inner.entity_named("target", sim.world()))?.unwrap_or(id);
     let zone = of_treat(inner.str("zone"))?.map(str::to_owned);
     let item = of_treat(inner.str("item"))?.map(str::to_owned);
     let remove = of_treat(inner.bool("remove"))?.unwrap_or(false);
@@ -2023,10 +2038,12 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         if p.has("treat") {
             return Err(failed(
-                "`treat`: a session of peers carries input records only, and a treatment is \
-                 the host's hand on the moment, which the other peers would not see; net.leave \
-                 first, or have a trigger or a script treat inside a tick, which every peer \
-                 runs alike (docs/design/rollback.md, Limits and open)",
+                "`treat`: a session of peers carries input records only, so a treatment asked \
+                 for here would not reach the other peers. Bind a key to an action of the \
+                 pack (controls.json, *A pack's own actions*) and let a trigger on that \
+                 action run `body.treat` with `by: \"$who\"` inside the tick: every peer runs \
+                 it alike, and the simulation chooses the zone and the item on each. Or \
+                 net.leave first (docs/design/rollback.md, Limits and open)",
             ));
         }
         let Some(rollback) = session.rollback() else {
@@ -2113,7 +2130,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     // command are applied together or not at all. The treatment is checked against the
     // input this command is about to store (a character asked to walk here treats nobody),
     // once that input is built.
-    let treat = treat_param(&p, sim)?;
+    let treat = treat_param(&p, sim, id)?;
     let [ex, _, ez] = entity.position;
     // The record a further `sim.input` patches: the one stored on the simulation or, in a
     // session of peers, the newest this peer kept for the tick it is for.

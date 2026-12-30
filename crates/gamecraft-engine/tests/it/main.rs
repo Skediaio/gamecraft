@@ -153,6 +153,7 @@ mod tool_sound;
 mod tools;
 mod tourniquet;
 mod transfer;
+mod treat_cmd;
 mod triggers;
 mod turns;
 mod ui_fold;

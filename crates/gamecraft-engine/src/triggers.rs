@@ -33,7 +33,7 @@ use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::palette::Role;
-use gamecraft_sim::{Event, EventKind, Sim};
+use gamecraft_sim::{Event, EventKind, Sim, TreatKind};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,8 +63,11 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// rolled (`body.teleport`, since 2026-12-07); and what puts a vehicle's parking brake on or
 /// lets it go (`vehicle.park`, since 2026-12-22: a machine that works standing is parked as
 /// its driver sits down); and what sets a vehicle that lies over back on its wheels
-/// (`vehicle.right`, since 2026-12-24).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 21] = [
+/// (`vehicle.right`, since 2026-12-24); and what makes a character apply a treatment to a zone
+/// of a body between two ticks (`body.treat`, since 2026-12-30: a key treats through an action
+/// and a trigger on it, `docs/design/ballistics.md`, *Treatment by one key*; the simulation
+/// chooses the zone and the item, on every peer alike).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 22] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -86,6 +89,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 21] = [
     "record.set",
     "record.remove",
     "body.teleport",
+    "body.treat",
 ];
 
 /// Whether a command of any scope may run inside a trigger's `do`.
@@ -506,6 +510,8 @@ impl Happening {
                 Happening::Sim(EventKind::TreatmentInterrupted { .. }),
                 When::TreatmentInterrupted { .. },
             )
+            | (Happening::Sim(EventKind::Treating { .. }), When::Treating { .. })
+            | (Happening::Sim(EventKind::TreatmentDropped { .. }), When::TreatmentDropped { .. })
             | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
@@ -986,6 +992,32 @@ fn passes(
 /// keeps says it, as `World::find` reads a reference: a whole number is an id, anything else
 /// a name. A `tag:` filter never passes: the entity's tags went with it. Never an error: an
 /// id or name that is not this entity's is no match, not a dangling reference.
+/// What a bleeding or a treatment event says of a zone and a kind: its zone, and its kind
+/// (`None` for a bleeding). `None` for any other event.
+fn zone_and_kind(kind: &EventKind) -> Option<(&str, Option<TreatKind>)> {
+    match kind {
+        EventKind::Bleeding { zone, .. } => Some((zone.as_str(), None)),
+        EventKind::Treating { zone, kind, .. }
+        | EventKind::Treated { zone, kind, .. }
+        | EventKind::TreatmentDropped { zone, kind, .. }
+        | EventKind::TreatmentInterrupted { zone, kind, .. } => Some((zone.as_str(), Some(*kind))),
+        _ => None,
+    }
+}
+
+/// What a trigger's `when` filters a bleeding or a treatment event by: the zone and the kind
+/// it waits for, either left out. `None` for any other event.
+fn wanted_zone_and_kind(when: &When) -> Option<(Option<&str>, Option<TreatKind>)> {
+    match when {
+        When::Bleeding { zone, .. } => Some((zone.as_deref(), None)),
+        When::Treated { zone, kind, .. }
+        | When::Treating { zone, kind, .. }
+        | When::TreatmentInterrupted { zone, kind, .. }
+        | When::TreatmentDropped { zone, kind, .. } => Some((zone.as_deref(), *kind)),
+        _ => None,
+    }
+}
+
 fn names_the_broken(
     filter: Option<&EntityRef>,
     target: EntityId,
@@ -1055,6 +1087,15 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
     ) = (when, kind)
         && (min_speed_mps.is_some_and(|min| *speed_mps < min)
             || max_speed_mps.is_some_and(|max| *speed_mps > max))
+    {
+        return Ok(None);
+    }
+    // A bleeding waits for its zone, and the events of a treatment for a zone and a kind
+    // (`docs/design/ballistics.md`, *Treatment by one key*): a dressing on a leg, a revive.
+    if let (Some((wanted_zone, wanted_kind)), Some((said_zone, said_kind))) =
+        (wanted_zone_and_kind(when), zone_and_kind(kind))
+        && (wanted_zone.is_some_and(|zone| zone != said_zone)
+            || wanted_kind.is_some_and(|kind| Some(kind) != said_kind))
     {
         return Ok(None);
     }
@@ -1235,9 +1276,11 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::TaskStarted { who, target }
         | When::TaskDone { who, target }
         | When::Wounded { who, target }
-        | When::Bleeding { who, target }
-        | When::Treated { who, target }
-        | When::TreatmentInterrupted { who, target } => (target.as_ref(), who.as_ref(), "target"),
+        | When::Bleeding { who, target, .. }
+        | When::Treated { who, target, .. }
+        | When::Treating { who, target, .. }
+        | When::TreatmentInterrupted { who, target, .. }
+        | When::TreatmentDropped { who, target, .. } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
     let turned = match kind {

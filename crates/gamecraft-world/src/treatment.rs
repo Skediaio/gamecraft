@@ -82,6 +82,16 @@ impl TreatmentKind {
             TreatmentKind::Tourniquet | TreatmentKind::Dressing | TreatmentKind::Splint
         )
     }
+
+    /// What a zone is ranked by when this kind's zone is left out ([`TreatRank`]); `None` for
+    /// a kind that takes no zone ([`Self::is_zonal`]), which ignores the rule.
+    pub fn ranks_by(self) -> Option<TreatRank> {
+        match self {
+            TreatmentKind::Tourniquet | TreatmentKind::Dressing => Some(TreatRank::Bleeding),
+            TreatmentKind::Splint => Some(TreatRank::Function),
+            TreatmentKind::Heal | TreatmentKind::Revive => None,
+        }
+    }
 }
 
 /// Where a treatment can go: the sites of a body's zones. A zone with a `limb` is a limb's
@@ -115,6 +125,20 @@ impl TreatSite {
     pub fn parse(name: &str) -> Option<TreatSite> {
         Self::ALL.into_iter().find(|site| site.name() == name)
     }
+}
+
+/// What a kind of treatment mends first when its zone is left out
+/// (`gamecraft_sim::treat`, *A zone left out*): the measure its candidates are ranked by,
+/// beside the sites it goes on (`applies_to`). Each kind by what it mends: a tourniquet and a
+/// dressing by what leaves the zone now, a splint by the function of its limb. The simulation
+/// keeps the numbers; this says which to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreatRank {
+    /// What leaves the zone by its bleeding, the most first: a tourniquet's and a dressing's.
+    Bleeding,
+    /// The function of its limb by its wounds, the lowest first: a splint's.
+    Function,
 }
 
 /// What treating with an item does: the `treatment` component of an item. Which fields it
@@ -165,6 +189,12 @@ impl Treatment {
     /// The sites it can go on; empty for a heal.
     pub fn sites(&self) -> &[TreatSite] {
         self.applies_to.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether it goes on the zone `zone`: the zone is of one of its sites
+    /// ([`crate::HitZone::takes`]).
+    pub fn goes_on(&self, zone: &crate::HitZone) -> bool {
+        self.sites().iter().any(|site| zone.takes(*site))
     }
 
     /// The share of its `max` health a heal restores up to; 1 when it says none.
@@ -372,6 +402,51 @@ mod tests {
         assert!(!TreatmentKind::Heal.is_zonal());
         assert!(!TreatmentKind::Revive.is_zonal());
         assert!(TreatmentKind::Dressing.is_zonal());
+        // What a zone is ranked by when left out: by what the kind mends, and nothing for a
+        // kind that takes no zone.
+        assert_eq!(
+            TreatmentKind::Tourniquet.ranks_by(),
+            Some(TreatRank::Bleeding)
+        );
+        assert_eq!(
+            TreatmentKind::Dressing.ranks_by(),
+            Some(TreatRank::Bleeding)
+        );
+        assert_eq!(TreatmentKind::Splint.ranks_by(), Some(TreatRank::Function));
+        assert_eq!(TreatmentKind::Heal.ranks_by(), None);
+        assert_eq!(TreatmentKind::Revive.ranks_by(), None);
+        assert_eq!(
+            serde_json::to_value(TreatRank::Function).unwrap(),
+            "function"
+        );
+        // Whether a treatment goes on a zone: by its sites.
+        let thigh = crate::HitZone::defaults()
+            .into_iter()
+            .find(|z| z.name == "leg_right")
+            .unwrap();
+        let thorax = crate::HitZone::defaults()
+            .into_iter()
+            .find(|z| z.name == "thorax")
+            .unwrap();
+        let tourniquet = Treatment {
+            kind: TreatmentKind::Tourniquet,
+            applies_to: Some(vec![TreatSite::Limb]),
+            duration_s: 10.0,
+            stop_share: None,
+            function_share: None,
+            health_per_s: None,
+            blood_ml_per_s: None,
+            up_to: None,
+            revive_health: None,
+        };
+        assert!(tourniquet.goes_on(&thigh));
+        assert!(!tourniquet.goes_on(&thorax));
+        let heal = Treatment {
+            kind: TreatmentKind::Heal,
+            applies_to: None,
+            ..tourniquet
+        };
+        assert!(!heal.goes_on(&thigh), "a heal goes on no zone");
         assert_eq!(TreatmentKind::parse("revive"), Some(TreatmentKind::Revive));
         assert_eq!(TreatmentKind::Revive.name(), "revive");
         // The last kind: the ones before it keep the numbers the state hash writes.

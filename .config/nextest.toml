@@ -165,6 +165,7 @@ binary_id(=gamecraft-cli::scorecard_pictures) |
 binary_id(=gamecraft-cli::sights) |
 binary_id(=gamecraft-cli::stackfall_pictures) |
 binary_id(=gamecraft-cli::tumble_pictures) |
+binary_id(=gamecraft-cli::wounds_pictures) |
 binary_id(=gamecraft-cli::kindle_isle_pictures) |
 binary_id(=gamecraft-cli::spoilbank_pictures) |
 binary_id(=gamecraft-cli::world_file_pack)

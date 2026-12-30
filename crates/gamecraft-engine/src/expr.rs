@@ -34,6 +34,7 @@
 use crate::session::Session;
 use crate::spec::{CommandSpec, ParamType, excerpt, nearest};
 use gamecraft_math::Portable;
+use gamecraft_sim::Treating;
 use gamecraft_world::limits::MAX_EXPR_CHARS;
 use gamecraft_world::{Condition, EntityId, VarValue, When, World};
 use rhai::packages::{ArithmeticPackage, LogicPackage, Package};
@@ -192,7 +193,70 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
     (
         "facing",
         "facing(entity): the way its front points as [x, y, z], a vector of length 1 (its \
-        [0, 0, -1] turned to the world: [0, 0, -1] points north, [1, 0, 0] east)",
+         [0, 0, -1] turned to the world: [0, 0, -1] points north, [1, 0, 0] east)",
+    ),
+    (
+        "worst_zone",
+        "worst_zone(entity): the zone of the character that bleeds most now, as its body \
+         names it; \"\" while no zone bleeds",
+    ),
+    (
+        "worst_bleeding",
+        "worst_bleeding(entity): how fast that zone bleeds, in mL/min; 0 while no zone bleeds",
+    ),
+    (
+        "blood_lost",
+        "blood_lost(entity): how much blood the character has lost to its wounds, in mL, as \
+         sim.state says it (blood_lost_ml); 0 while it does not bleed",
+    ),
+    (
+        "wounds",
+        "wounds(entity): how many zones of the character bleed now",
+    ),
+    (
+        "zone_treated",
+        "zone_treated(entity, \"zone\"): 1 when a tourniquet or a dressing is on the zone, 0 \
+         when none is or the zone is not recorded",
+    ),
+    (
+        "treating",
+        "treating(entity): the id of the character applying a treatment to this one, 0 while \
+         none is",
+    ),
+    (
+        "treating_kind",
+        "treating_kind(entity): what is applied to the character (tourniquet, dressing, \
+         splint, heal, revive); \"\" while nothing is",
+    ),
+    (
+        "treating_zone",
+        "treating_zone(entity): the zone of the character a treatment is applied to; \"\" \
+         while nothing is, and for a heal",
+    ),
+    (
+        "treating_progress",
+        "treating_progress(entity): how far the treatment applied to the character is, 0 to 1; \
+         0 while none is",
+    ),
+    (
+        "applying",
+        "applying(entity): the id of the character this one applies a treatment to, 0 while it \
+         applies none",
+    ),
+    (
+        "applying_kind",
+        "applying_kind(entity): what the character applies (tourniquet, dressing, splint, heal, \
+         revive); \"\" while it applies nothing",
+    ),
+    (
+        "applying_zone",
+        "applying_zone(entity): the zone the character applies its treatment to; \"\" while it \
+         applies none, and for a heal",
+    ),
+    (
+        "applying_progress",
+        "applying_progress(entity): how far the treatment the character applies is, 0 to 1; 0 \
+         while it applies none",
     ),
 ];
 
@@ -608,9 +672,35 @@ pub(crate) struct Host {
     held: BTreeMap<EntityId, EntityId>,
     /// How fast each rigid body moves, metres per second (`speed`), by entity; while playing.
     speed: BTreeMap<EntityId, f64>,
+    /// The tick of the simulation (`treating_progress` and `applying_progress` read how far
+    /// an application is by it).
+    tick: u64,
+    /// The wounds of each character, as `sim.state` lists them (`wounds`, `zone_treated`), by
+    /// character, in the order they were opened.
+    wounds: BTreeMap<EntityId, Vec<WoundRead>>,
+    /// The worst bleeding wound of each character (`worst_zone`, `worst_bleeding`): its zone
+    /// and what it bleeds now, mL/min.
+    worst: BTreeMap<EntityId, (String, f64)>,
+    /// What each bleeding character has lost (`blood_lost`), mL, from the record the down tick
+    /// counts (`sim.state`'s `blood_lost_ml`); absent while it does not bleed.
+    lost: BTreeMap<EntityId, f64>,
+    /// The treatment applied to each character (`treating` and its kin), by the one treated.
+    treating: BTreeMap<EntityId, Treating>,
+    /// The treatment each character applies itself (`applying` and its kin), by the treater.
+    applying: BTreeMap<EntityId, Treating>,
     /// The records of the player's runs beside the world (`record`), as an expression reads
     /// them.
     records: RecordsView,
+}
+
+/// A wound as the functions of an expression read it: the zone, what it bleeds now in mL/min,
+/// and whether a tourniquet or a dressing is on it.
+#[derive(Clone, Debug, PartialEq)]
+struct WoundRead {
+    zone: String,
+    ml_per_min: f64,
+    tourniquet: bool,
+    dressed: bool,
 }
 
 /// The records as an expression reads them: the store of the session as it stands, through
@@ -663,6 +753,12 @@ impl Host {
             went_on: BTreeSet::new(),
             held: BTreeMap::new(),
             speed: BTreeMap::new(),
+            tick: 0,
+            wounds: BTreeMap::new(),
+            worst: BTreeMap::new(),
+            lost: BTreeMap::new(),
+            treating: BTreeMap::new(),
+            applying: BTreeMap::new(),
             records: RecordsView::default(),
         }
     }
@@ -679,6 +775,12 @@ impl Host {
                 went_on: BTreeSet::new(),
                 held: BTreeMap::new(),
                 speed: BTreeMap::new(),
+                tick: 0,
+                wounds: BTreeMap::new(),
+                worst: BTreeMap::new(),
+                lost: BTreeMap::new(),
+                treating: BTreeMap::new(),
+                applying: BTreeMap::new(),
                 records,
             };
         };
@@ -694,6 +796,37 @@ impl Host {
                 (rigid.id, (x * x + y * y + z * z).sqrt())
             })
             .collect();
+        let tick = sim.tick();
+        let mut wounds = BTreeMap::new();
+        let mut worst = BTreeMap::new();
+        let mut lost = BTreeMap::new();
+        let mut treating = BTreeMap::new();
+        let mut applying = BTreeMap::new();
+        for id in &characters {
+            wounds.insert(
+                *id,
+                sim.wounds(*id)
+                    .map(|w| WoundRead {
+                        zone: w.zone.to_owned(),
+                        ml_per_min: w.ml_per_min,
+                        tourniquet: w.tourniquet,
+                        dressed: w.dressed,
+                    })
+                    .collect(),
+            );
+            if let Some(w) = sim.worst_wound(*id) {
+                worst.insert(*id, (w.zone.to_owned(), w.ml_per_min));
+            }
+            if let Some(blood) = sim.bleeding(*id) {
+                lost.insert(*id, blood.lost_ml);
+            }
+            if let Some(treating_one) = sim.treating(*id) {
+                treating.insert(*id, treating_one);
+            }
+            if let Some(applying_one) = sim.applying(*id) {
+                applying.insert(*id, applying_one);
+            }
+        }
         Host {
             world: sim.world().clone(),
             ground: sim.ground().map(|g| g.field),
@@ -702,6 +835,12 @@ impl Host {
             went_on: sim.actions_went_on().clone(),
             held: sim.holdings().map(|(who, held)| (who, held.body)).collect(),
             speed,
+            tick,
+            wounds,
+            worst,
+            lost,
+            treating,
+            applying,
             records,
         }
     }
@@ -1229,6 +1368,178 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
                     Some(VarValue::Text(s)) => Ok(Dynamic::from(s.clone())),
                     None => Err(runtime(format!("no variable `{name}`"))),
                 }
+            },
+        );
+    }
+    // The wounds and the treatments (`design/ballistics.md`, *Treatment by one key*): what
+    // `sim.state` lists, read from the snapshot; an entity that is not errors as the others.
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "worst_zone",
+            move |value: Dynamic| -> Result<String, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .worst
+                    .get(&id)
+                    .map_or_else(String::new, |(zone, _)| zone.clone()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "worst_bleeding",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.worst.get(&id).map_or(0.0, |(_, rate)| *rate))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "blood_lost",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.lost.get(&id).copied().unwrap_or(0.0))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "wounds",
+            move |value: Dynamic| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.wounds.get(&id).map_or(0, |wounds| {
+                    wounds.iter().filter(|w| w.ml_per_min > 0.0).count() as INT
+                }))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "zone_treated",
+            move |value: Dynamic, zone: rhai::ImmutableString| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(i64::from(host.wounds.get(&id).is_some_and(|wounds| {
+                    wounds
+                        .iter()
+                        .any(|w| w.zone == zone.as_str() && (w.tourniquet || w.dressed))
+                })))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "treating",
+            move |value: Dynamic| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.treating.get(&id).map_or(0, |t| id_of(t.treater)))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "treating_kind",
+            move |value: Dynamic| -> Result<String, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .treating
+                    .get(&id)
+                    .map_or_else(String::new, |t| t.kind.name().to_owned()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "treating_zone",
+            move |value: Dynamic| -> Result<String, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .treating
+                    .get(&id)
+                    .map_or_else(String::new, |t| t.zone.clone()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "treating_progress",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .treating
+                    .get(&id)
+                    .map_or(0.0, |t| t.progress(host.tick)))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "applying",
+            move |value: Dynamic| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host.applying.get(&id).map_or(0, |t| id_of(t.target)))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "applying_kind",
+            move |value: Dynamic| -> Result<String, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .applying
+                    .get(&id)
+                    .map_or_else(String::new, |t| t.kind.name().to_owned()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "applying_zone",
+            move |value: Dynamic| -> Result<String, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .applying
+                    .get(&id)
+                    .map_or_else(String::new, |t| t.zone.clone()))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "applying_progress",
+            move |value: Dynamic| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                Ok(host
+                    .applying
+                    .get(&id)
+                    .map_or(0.0, |t| t.progress(host.tick)))
             },
         );
     }

@@ -377,17 +377,16 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
             "`tightness`",
         ],
     );
+    // A target left out is the treater itself (2026-12-30, `design/ballistics.md`,
+    // *Treatment by one key*): self-aid, shown in `treat_cmd.rs`. Here the medic is off the
+    // ground after the rows above, so what is refused first is the stillness, as for any
+    // treatment; a zone left out is the worst wound the kind goes on, in its own test below,
+    // since it starts a treatment.
     refuse(
         &mut s,
         "sim.input",
         input(json!({"zone": "leg_right", "kind": "tourniquet", "duration_s": 5})),
-        &["missing `treat.target`"],
-    );
-    refuse(
-        &mut s,
-        "sim.input",
-        input(json!({"target": target, "kind": "tourniquet", "duration_s": 5})),
-        &["`treat.zone` is left out", "a tourniquet goes on one zone"],
+        &["`entity` names", "to treat"],
     );
     refuse(
         &mut s,
@@ -395,11 +394,18 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
         input(json!({"target": target, "zone": "leg_right", "duration_s": 5})),
         &["`treat.duration_s` is given without `treat.kind`"],
     );
+    // A kind without its seconds is the carried item of that kind (2026-12-30,
+    // `design/ballistics.md`, *Treatment by one key*): the medic carries none, and the
+    // sentence names the kind and the way out.
     refuse(
         &mut s,
         "sim.input",
         input(json!({"target": target, "zone": "leg_right", "kind": "tourniquet"})),
-        &["`treat.kind` is given without `treat.duration_s`"],
+        &[
+            "`treat.kind` is tourniquet",
+            "carries no treatment item",
+            "`treat.duration_s`",
+        ],
     );
     // Out of reach: the medic is 1.5 m from the target, `Second` 4 m.
     refuse(
@@ -499,5 +505,40 @@ fn what_is_refused_names_the_field_and_changes_nothing() {
         "sim.input",
         json!({"entity": "Second", "treat": with("leg_left")}),
         &["`treat.target`", "down"],
+    );
+}
+
+#[test]
+fn a_zone_left_out_is_the_worst_wound_the_kind_goes_on() {
+    // 2026-12-30, `design/ballistics.md`, *Treatment by one key*: the thigh, the one that
+    // bleeds; and the tourniquet is the one the kind names.
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s, [THIGH_X_M, 0.0, 0.0], THIGH_M, 0.2);
+    let target = add_soldier(
+        &mut s,
+        "Target",
+        [0.0, 0.0, -10.0],
+        json!([{"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35,
+                "damage": 0.6, "limb": "leg_right", "bleed_ml_per_min": 200}]),
+    );
+    add_soldier(&mut s, "Medic", [MEDIC_X_M, 0.0, -10.0], json!([]));
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Medic", "treat": {"target": target, "kind": "tourniquet", "duration_s": 5}}),
+    );
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    let c = character(&state, target);
+    assert_eq!(c["treating"]["zone"], json!("leg_right"), "{state}");
+    assert_eq!(c["treating"]["kind"], json!("tourniquet"), "{state}");
+    run(&mut s, "sim.step", json!({"ticks": 400}));
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(
+        character(&state, target)["tourniquets"],
+        json!(["leg_right"]),
+        "{state}"
     );
 }
