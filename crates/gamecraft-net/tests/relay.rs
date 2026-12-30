@@ -1019,6 +1019,7 @@ fn a_peer_of_another_world_a_taken_seat_and_hostile_bytes_are_refused_or_counted
                 entities: None,
                 name: "rogue".into(),
                 token: 0,
+                protocol: gamecraft_net::PROTOCOL_VERSION,
             }
             .encode()
             .unwrap(),
@@ -1184,6 +1185,7 @@ fn a_stranger_whose_hello_comes_first_is_refused_and_the_worlds_peer_is_seated()
                 entities: None,
                 name: "rogue".into(),
                 token: 0,
+                protocol: gamecraft_net::PROTOCOL_VERSION,
             }
             .encode()
             .unwrap(),
@@ -1281,6 +1283,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
                 entities: Some(vec![ben]),
                 name: "rogue".into(),
                 token: 0,
+                protocol: gamecraft_net::PROTOCOL_VERSION,
             }
             .encode()
             .unwrap(),
@@ -1362,6 +1365,7 @@ fn a_seated_connection_sending_hostile_frames_is_counted_and_refused_and_the_oth
             entities: Some(vec![ben]),
             name: "rogue".into(),
             token: 0,
+            protocol: gamecraft_net::PROTOCOL_VERSION,
         }
         .encode()
         .unwrap(),
@@ -3709,4 +3713,376 @@ fn a_seat_the_relay_still_holds_is_taken_again_by_its_holder() {
     assert_eq!(a.state()["links"][1]["epoch"], 2);
     assert_eq!(again.relay.state_json()["peers"][1]["held"]["takings"], 2);
     again.token_in_nothing(&[&mut a, &mut back], token);
+}
+
+/// What every refusal of another protocol version says: that the versions differ, this
+/// build's, the other's (`theirs`) and what to do.
+fn assert_version_sentence(reason: &str, theirs: &str) {
+    use gamecraft_net::PROTOCOL_VERSION;
+    assert!(reason.contains("the protocol version differs"), "{reason}");
+    assert!(
+        reason.contains(&format!("protocol {PROTOCOL_VERSION}")),
+        "{reason}"
+    );
+    assert!(reason.contains(theirs), "{reason}");
+    assert!(
+        reason.contains("run the same version on every window and the relay"),
+        "{reason}"
+    );
+}
+
+/// The card, the hello and the welcome say the protocol version the build speaks. A hello
+/// of another version is refused by the relay before it is seated, with a sentence naming
+/// both versions and what to do; a hello without the field is one of a build older than it,
+/// and is refused the same way (its version reads as none). Until 2026-12-30 none of the
+/// three said it: windows of one version at a relay of another were both seated, sent 2400
+/// packets each and received none, counted as bad at the relay only, and stood for ever.
+#[test]
+fn a_hello_of_another_protocol_version_or_of_an_older_build_is_refused_with_a_sentence() {
+    use gamecraft_net::relay::Message;
+    use gamecraft_net::{PROTOCOL_VERSION, engine, fingerprint};
+
+    let world = walkers();
+    let mut relay = Relay::bind("127.0.0.1:0", 2, &world).unwrap();
+    relay.start_wait(20);
+    let mut said = Vec::new();
+    let now = 1;
+    let newer = PROTOCOL_VERSION.wrapping_add(1);
+    // Two hellos, as two builds of other versions write them: one of the version after this
+    // one's, one of a build before the field said anything (without it).
+    let hello_of = |protocol: Option<u8>| {
+        let mut hello = json!({
+            "type": "hello",
+            "engine": engine(),
+            "fingerprint": fingerprint(&world),
+            "seat": 1,
+            "peers": 2,
+            "input_delay_ticks": 2,
+            "entities": null,
+            "name": "other",
+        });
+        if let Some(protocol) = protocol {
+            hello["protocol"] = json!(protocol);
+        }
+        hello.to_string().into_bytes()
+    };
+    let mut refusals = Vec::new();
+    // What the cards said of the version, asserted once the refusals are (the behaviour
+    // first).
+    let mut card_versions = Vec::new();
+    for (which, theirs, protocol) in [
+        ("newer", format!("and the peer {newer};"), Some(newer)),
+        (
+            "older",
+            "and the peer an older one that does not say its version".to_string(),
+            None,
+        ),
+    ] {
+        let mut rogue = SocketLink::connect(&relay.url(), 6).unwrap();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // The relay's card comes first, and names its version.
+        let card = loop {
+            for event in relay.pump(now) {
+                said.push(event.line());
+            }
+            if let Some(frame) = rogue.receive(now) {
+                break serde_json::from_slice::<Value>(&frame).expect("the card is JSON");
+            }
+            assert!(
+                std::time::Instant::now() < by,
+                "the card did not come within 30 s: {said:#?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        card_versions.push(card["protocol"].clone());
+        let _ = rogue.send(now, hello_of(protocol));
+        let mut got = Vec::new();
+        loop {
+            for event in relay.pump(now) {
+                said.push(event.line());
+            }
+            if let Some(frame) = rogue.receive(now) {
+                got.push(frame);
+            }
+            if rogue.closed()
+                && got
+                    .iter()
+                    .any(|frame| matches!(Message::decode(frame), Ok(Message::Refused { .. })))
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < by,
+                "the {which} build's hello was not refused within 30 s: relay {}, said {said:#?}",
+                relay.state_json()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        refusals.push((which, theirs, got));
+    }
+    for (at, (which, theirs, got)) in refusals.iter().enumerate() {
+        let reason = got
+            .iter()
+            .filter_map(|frame| match Message::decode(frame) {
+                Ok(Message::Refused { reason }) => Some(reason),
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("no refusal reached the {which} build: {said:#?}"));
+        assert_version_sentence(&reason, theirs);
+        let line = said
+            .iter()
+            .find(|line| line.contains("was refused") && line.contains(theirs.as_str()))
+            .unwrap_or_else(|| panic!("{which}: the relay did not say it: {said:#?}"));
+        assert!(line.contains("the protocol version differs"), "{line}");
+        assert_eq!(
+            card_versions[at],
+            json!(PROTOCOL_VERSION),
+            "the card names the relay's version"
+        );
+    }
+    let state = relay.state_json();
+    assert_eq!(state["refused"], 2, "{state}");
+    // The hellos were read as messages and refused for what they said, not as bad frames.
+    assert_eq!(state["bad_packets"], 0, "{state}");
+    assert_eq!(state["protocol"], PROTOCOL_VERSION, "{state}");
+    assert_eq!(state["peers"][1]["state"], "absent", "{state}");
+}
+
+/// A seated peer of which every frame is bad is ended with a reason after a named number of
+/// frames, never left standing: the others are told it left, and play on. A good frame in
+/// between starts the count over, so one bad packet among good ones ends nobody (the
+/// hostile-frames test sends one bad frame between quiet packets, and its rogue is refused
+/// for its second hello only). Until 2026-12-30 the relay counted the bad frames and went
+/// on for ever.
+#[test]
+fn a_seated_peer_whose_every_frame_is_bad_is_ended_with_a_reason_after_sixty_frames() {
+    use gamecraft_engine::rollback::PeerPacket;
+    use gamecraft_net::relay::{BAD_FRAMES_IN_A_ROW, Message};
+    use gamecraft_net::{engine, fingerprint};
+
+    let world = walkers();
+    let mut relay = Relay::bind("127.0.0.1:0", 3, &world).unwrap();
+    relay.start_wait(20);
+    let mut rogue = SocketLink::connect(&relay.url(), 5).unwrap();
+    let ben = entity(&world, "ben");
+    rogue
+        .send(
+            1,
+            Message::Hello {
+                engine: engine(),
+                fingerprint: fingerprint(&world),
+                seat: 1,
+                peers: 3,
+                input_delay_ticks: 2,
+                entities: Some(vec![ben]),
+                name: "rogue".into(),
+                token: 0,
+                protocol: gamecraft_net::PROTOCOL_VERSION,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let mut a = End::connect(&relay, &world, 0, "ana", 1);
+    // The mixed rounds step this peer past the harness's end tick: it goes on here.
+    a.end = 1_000;
+    // Both are seated before the start, with the relay's clock still (as the hostile-frames
+    // test does).
+    let mut said: Vec<String> = Vec::new();
+    let seated_by = std::time::Instant::now();
+    let mut now = 0;
+    while !(said.iter().any(|line| line.contains("(`rogue`) is seated"))
+        && said.iter().any(|line| line.contains("(`peer0`) is seated")))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        a.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        assert!(
+            seated_by.elapsed() < std::time::Duration::from_secs(20),
+            "both were not seated: {said:#?}"
+        );
+    }
+    let quiet = |tick: u64| {
+        Message::To {
+            seat: 0,
+            packet: PeerPacket {
+                tick,
+                epoch: 1,
+                final_tick: tick,
+                clock: 0,
+                seen: Some(tick),
+                held: false,
+                paced: false,
+                frame: 0,
+                waited: 0,
+                ack: tick,
+                inputs: Vec::new(),
+                confirmed: None,
+                holders: 2,
+            },
+        }
+        .encode()
+        .unwrap()
+    };
+    let bad = [
+        vec![0xff, 0x00, 0x7f, 0x80, 0x01],
+        br#"{"type": "nope", "x": 1}"#.to_vec(),
+        br#"{"type": "start", "tick": 0}"#.to_vec(),
+    ];
+    // What the relay read of the rogue.
+    let read_of_rogue = |relay: &Relay| {
+        relay.state_json()["peers"][1]["counted"]["packets_received"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    // The session runs once the relay said start: the clock goes on.
+    let runs_by = std::time::Instant::now();
+    while !a.peer.running() {
+        now += 1;
+        a.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        let _ = rogue.receive(now);
+        assert!(
+            runs_by.elapsed() < std::time::Duration::from_secs(30),
+            "the session did not start: {}",
+            a.state()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // A bad frame before a good one, three times as many rounds as the bound: the count
+    // starts over at every good frame, and nobody is ended (what the relay said of the run
+    // is kept and asserted once the end came: the behaviour first).
+    let rounds = 3 * BAD_FRAMES_IN_A_ROW;
+    let mixed_by = std::time::Instant::now();
+    let mut in_a_row = Vec::new();
+    for _ in 0..rounds {
+        let tick = a.tick();
+        // The bad frame first, the good one after it: the run the relay keeps is 0 at the
+        // end of every round.
+        let _ = rogue.send(now, bad[usize::try_from(tick % 3).unwrap_or(0)].clone());
+        let _ = rogue.send(now, quiet(tick));
+        let read = read_of_rogue(&relay) + 2;
+        loop {
+            now += 1;
+            a.frame(now);
+            for event in relay.pump(now) {
+                said.push(format!("now {now}: {}", event.line()));
+            }
+            if read_of_rogue(&relay) >= read {
+                in_a_row.push(relay.state_json()["peers"][1]["bad_in_a_row"].clone());
+                break;
+            }
+            assert!(
+                mixed_by.elapsed() < std::time::Duration::from_secs(60),
+                "the relay did not read the rogue's frames in time: {said:#?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    let state = relay.state_json();
+    assert_eq!(state["refused"], 0, "{state}");
+    assert_eq!(state["peers"][1]["state"], "present", "{state}");
+    assert!(
+        state["bad_packets"].as_u64().unwrap() >= rounds,
+        "the bad frames were counted: {state}"
+    );
+    assert!(a.peer.ended().is_none(), "{}", a.state());
+    // Then only bad frames: the relay ends the connection with a sentence after exactly
+    // the named number of them.
+    let bad_before = relay.stats().bad_packets;
+    let ended_by = std::time::Instant::now();
+    let mut got = Vec::new();
+    let mut sent = 0;
+    loop {
+        now += 1;
+        if relay.state_json()["peers"][1]["state"] == "present" {
+            let _ = rogue.send(now, bad[usize::try_from(sent % 3).unwrap_or(0)].clone());
+            sent += 1;
+        }
+        a.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        if let Some(frame) = rogue.receive(now) {
+            got.push(frame);
+        }
+        if rogue.closed()
+            && got
+                .iter()
+                .any(|frame| matches!(Message::decode(frame), Ok(Message::Refused { .. })))
+        {
+            break;
+        }
+        assert!(
+            ended_by.elapsed() < std::time::Duration::from_secs(30),
+            "the rogue sent {sent} bad frames and was not ended: relay {}, said {said:#?}",
+            relay.state_json()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let reason = got
+        .iter()
+        .filter_map(|frame| match Message::decode(frame) {
+            Ok(Message::Refused { reason }) => Some(reason),
+            _ => None,
+        })
+        .next()
+        .expect("the refusal reached the rogue");
+    assert!(
+        reason.contains(&format!(
+            "cannot read the last {BAD_FRAMES_IN_A_ROW} messages of this player"
+        )) && reason.contains("run the same version on every window and the relay"),
+        "{reason}"
+    );
+    let read = relay.stats().bad_packets - bad_before;
+    assert_eq!(
+        read, BAD_FRAMES_IN_A_ROW,
+        "ended after the named number of bad frames in a row, not {read}"
+    );
+    // The mixed rounds before: the run was 0 at the end of every one (the good frame started
+    // the count over), so nobody was ended for them.
+    assert!(
+        in_a_row.iter().all(|seen| seen == 0),
+        "a bad frame among good ones was counted a run: {in_a_row:?}"
+    );
+    let state = relay.state_json();
+    assert_eq!(state["refused"], 1, "{state}");
+    assert_eq!(state["peers"][1]["state"], "absent", "{state}");
+    assert!(
+        said.iter().any(|line| line.contains("Peer 1 was refused: ")
+            && line.contains("run the same version on every window and the relay")),
+        "{said:#?}"
+    );
+    // The other peer was told the rogue left, and plays on.
+    let left_by = std::time::Instant::now();
+    while a.state()["links"][1]["left"] != true {
+        now += 1;
+        a.frame(now);
+        assert!(
+            left_by.elapsed() < std::time::Duration::from_secs(10),
+            "the other peer was not told the rogue left: {}",
+            a.state()
+        );
+    }
+    let before = a.tick();
+    let plays_by = std::time::Instant::now();
+    while a.tick() < before + 10 {
+        now += 1;
+        a.frame(now);
+        for event in relay.pump(now) {
+            said.push(format!("now {now}: {}", event.line()));
+        }
+        assert!(
+            plays_by.elapsed() < std::time::Duration::from_secs(10),
+            "the other peer did not play on: {}",
+            a.state()
+        );
+    }
+    assert_eq!(a.state()["phase"], "running", "{}", a.state());
+    a.refused_nothing("a");
 }

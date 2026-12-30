@@ -321,6 +321,9 @@ All headless, all a pure function of the seeds (so they are pinned), native and 
 | a frame of unchanged input is a packet of 80 bytes as JSON (479 with a record) | `gamecraft-net` `tests/rollback.rs` |
 | a see-saw on a hinge, a ball dropped on it, two peers over a link of three frames with five frames of packets dropped: both peers and one session end on one hash, and the checkpoints are compared natively and as wasm | `gamecraft-wasmcheck` `rollback-seesaw` |
 | a page (the window's own frame loop, and the page itself in headless Chromium) and a native peer over a real relay with delay, jitter, loss and duplicates play the seesaw to its pinned hash, each confirmed through 180; a page that joins late replays to the head's hash and ends on the native peer's; a page of another world or of a taken seat is refused and shows why | `gamecraft` `tests/relay_page.rs`, `apps/gamecraft/browser-smoke/relay-smoke.mjs` (2026-12-19) |
+| a hello of another protocol version, or one of a build before the field said none, is refused by the relay before it is seated with a sentence naming both versions and *run the same version on every window and the relay*, whatever else the hello has amiss; a card or a welcome of another version, or without the field, ends the peer with the same sentence before it says hello or takes anything of the welcome, told once, `reason` in `net.state`; this build reads an older build's card, hello and welcome (version none) and an older build refuses this one's as no message, never a panic | `gamecraft-net` `tests/relay.rs`, `relay` unit, `rollback` unit (2026-12-30) |
+| a seated peer whose every frame is bad is ended after `BAD_FRAMES_IN_A_ROW` (60) in a row with a sentence, the others told it left and playing on, exactly 60 counted; a bad frame between good ones starts the count over, so 180 of them end nobody | `gamecraft-net` `tests/relay.rs` (2026-12-30) |
+| a page at a relay of another protocol version (a listener saying a card or a welcome as another build writes them) is told why in a line the page shows, is in no session again and plays on; the window's tests refuse a `gamecraft-cli` that speaks another protocol or is older than a source it is built from, with a sentence, before they begin | `gamecraft` `tests/relay_page.rs`, `tests/common/cli.rs`, `apps/gamecraft-cli` `tests/cli.rs` (2026-12-30) |
 | one peer drives the excavator of `tool-dig` from its seat, through the `actions` of its record, and digs while another watches: over a loopback of 0 ms and of 120 ms with a tick of jitter and 5 % loss, three seeds each, and three peers over sockets and a relay with a late joiner that replays 839 ticks through the cut, all end on one hash, the hash of a session alone replaying the log of what they stepped; the state hash covers the tool's load and every sample of the soil layer (`hash_tools`) | `gamecraft-net` `tests/rollback_dig.rs`, `tests/relay_dig.rs` (2026-12-21; `design/networking.md`, *As built: moved ground and tools*) |
 | the dig over a link of no latency is the script on one session: the driver's peer keeps the script's twelve records, each at its tick, the watcher's peer none, and both end on the hash of a session alone given the script at the ticks it is for | `gamecraft-net` `tests/rollback_dig.rs` (2026-12-21; *As built: a record is what the host gave*) |
 | a record given again each frame is one record on the wire, as the simulation stores it; a look the host did not give is the facing of the tick the record steps, on both peers | `gamecraft-engine` `rollback` unit (2026-12-21) |
@@ -571,9 +574,11 @@ of a relay (`gamecraft-cli serve --relay --world WORLD`), which simulates nothin
 the world the session plays (the file every peer opens; it reads the fingerprint only). A
 browser's page cannot accept a connection, so peers do not meet each other: each connects to
 the relay, whose card (the HTTP upgrade's answer) says the world's fingerprint from the first
-connection on and the input delay and number of peers, so a peer of another world ends before
-it says hello. The first frame of a connection is its hello (the engine, the fingerprint, the
-seat asked for, the peers, the delay, the characters it plays and its name); the relay seats
+connection on, the input delay and number of peers, and the protocol version the relay's
+build speaks (since 2026-12-30), so that a peer of another world ends before it
+says hello. The first frame of a connection is its hello (the engine, the fingerprint, the
+seat asked for, the peers, the delay, the characters it plays, its name and its protocol
+version); the relay seats
 it, tells the others (`Joined`), and starts the session when every seat is taken or
 `START_WAIT_TICKS` (600) passed since the first hello, holding the start while a connection
 that said no hello yet may still say it (`HELLO_WAIT_TICKS`). **The world is checked twice,
@@ -592,6 +597,43 @@ that closed its connection is; a packet of a tick far ahead, a record of a chara
 sender does not play or a record beyond its delay is counted and dropped by the receiver. The
 relay forwards packets as they are and nothing else; `faults` gives its links a latency, a
 jitter, a loss and a duplication in the tests.
+
+**The protocol version, refused by both sides** (2026-12-30). The card, the hello and the
+welcome say the version the build speaks (`relay::Message`'s `protocol`, this build's
+[`PROTOCOL_VERSION`]; a message without the field is one of a build before that day, `.52`
+and before, and reads as none). The relay refuses a hello of another version in
+`Relay::check_hello` before it looks at anything else, with a sentence that names both
+versions and says *run the same version on every window and the relay*; a peer that reads a
+card of another version ends on it before it says hello, and one that reads a welcome of
+another version ends before it takes anything of it (the token, the peers), with the same
+sentence (`relay::version_differs`): an old relay cannot refuse a peer of a newer version, so
+the peer ends itself. The window shows that sentence where it shows a refusal (a notice, and
+a line for the page), the command line says it and ends, and a peer's `net.state` carries it
+in `reason`. Until that day none of the three said it: windows of protocol 5 at a relay of
+protocol 4 were both seated (*The session starts*), sent 2400 packets each, received none
+(the packets were `Taken::Bad`, counted at the relay only: a peer's `net.state` said
+`bad_packets: 0`) and stood for ever at tick 8, `waiting_for: [1]`. A build before the field
+cannot read a card, a welcome or a hello of this one (a relay message never carried a field
+it does not know, `deny_unknown_fields`): it counts the frame as no message and never
+panics; an old page says its hello without reading the card, and the relay refuses it with
+the sentence; an old native window waits for the card to say its hello, and ends at
+`HELLO_WAIT_TICKS` with the sentence that names the relay and asks whether it is one.
+
+**A seated peer whose every frame is bad is ended.** Whatever the handshake, two builds that
+read each other's hello may not read each other's packets; so a peer whose last
+`BAD_FRAMES_IN_A_ROW` (60: a second of one receiver's messages) messages in a row the relay
+cannot read is ended with a sentence that says so (*the relay cannot read the last 60
+messages of this player ...*), names the relay's version and what to do (`relay::bad_frames`):
+refused, told left to the others, and they play on. A message the relay reads starts the
+count over, so one bad packet among good ones ends nobody. The relay's `net.state` says its
+`protocol` and, per peer, `bad_in_a_row`.
+
+**For the release notes, in one line:** a window of .52 at a relay of .53 cannot read the
+relay's card, says no hello and is told after five seconds that the relay said nothing (a
+page of .52 is refused with the version's sentence, for it says its hello unread); a window
+of .53 at a relay of .52 ends at once with *the protocol version differs: this build speaks
+protocol 5 and the relay an older one that does not say its version; run the same version on
+every window and the relay*.
 
 **A peer's end** is `PeerSession` (`crates/gamecraft-net/src/rollback.rs`, module `session`)
 over one `SocketLink`: the hello, the welcome, the start, the `Joined` and `Left` of the
@@ -671,7 +713,10 @@ relay the transport (`NetBackend::peers`); from then `net.send`, `net.receive` a
 `net.peer.*` are refused, since the relay carries the packets and says who joined.
 `net.state` and `net.profile` answer with the peer's session. The CLI has `serve --relay
 --world WORLD`, and a headless peer in `join` (`--peers`, `--seat`, `--settle`, `--wait`,
-`--pace`, `--script` or `--walk`). The window opens and joins a relay with the same commands (`docs/control-protocol.md`).
+`--pace`, `--script` or `--walk`); `gamecraft-cli --version` names the protocol the build
+speaks (`(protocol N)`, 2026-12-30), which the window's tests read beside their own binary
+to refuse a stale command line before it looks like a hang. The window opens and joins a relay
+with the same commands (`docs/control-protocol.md`).
 
 ## As built: the page as a peer (2026-12-19)
 

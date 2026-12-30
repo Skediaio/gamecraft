@@ -19,6 +19,14 @@ fn version_and_help() {
     let v = run(&["--version"]);
     assert_eq!(v.code, 0);
     assert!(v.out.starts_with("gamecraft-cli "), "{}", v.out);
+    // The protocol the build speaks: the window's tests read it to refuse a stale command
+    // line before it looks like a hang (2026-12-30).
+    assert!(
+        v.out
+            .contains(&format!("(protocol {})", gamecraft_net::PROTOCOL_VERSION)),
+        "{}",
+        v.out
+    );
     for flag in ["help", "--help", "-h"] {
         let h = run(&[flag]);
         assert_eq!(h.code, 0, "{flag}");

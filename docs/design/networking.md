@@ -292,7 +292,10 @@ aimed well. A game changes the cap, or turns it off, in its `network` rule.
 **The handshake.** A client states its protocol version, its engine version and build, its
 target and the **fingerprint** of its project (the packs' files and what the host hands the
 simulation beyond the document). Another protocol or engine version is refused with a sentence
-naming both, another fingerprint with "open the same game".
+naming both, another fingerprint with "open the same game". A peer at a relay states it too,
+in its hello, and reads it in the relay's card and welcome: another version is refused by the
+relay at the hello and by the peer at the card or the welcome, with the same sentence
+(*As built: the protocol version at a relay*, 2026-12-30).
 
 **A join costs the document and the neighbourhood.** The server sends what its document
 differs by from the project both opened (the edits of the session, as one compacted
@@ -1629,7 +1632,9 @@ A word said to begin more than 600 ticks in the server's future is malformed. An
 word or an error that names the field; a number out of its range is held into it.
 
 The protocol version is 2: a packet of version 1 is refused with the sentence of
-`NetError::Version`, on both sides.
+`NetError::Version`, on both sides. (It is 5 since 2026-12-30, as `PROTOCOL_VERSION` says;
+the version moves when a packet's bytes change, never for a sentence or a field of the
+relay's JSON messages, which say it instead: *As built: the protocol version at a relay*.)
 
 **Who.** Each seat is told of the bodies it holds: the bodies of its own characters and those
 that came within `enter_m` of them. A seat that comes near later, or joins late, is told a
@@ -1704,6 +1709,53 @@ caused it was stepped, and a record stepped on a prediction is taken back with t
 
 goes on falling in its settling. Not of the network (a session alone does the same): the
 settling has no floor under the world.
+
+## As built: the protocol version at a relay (2026-12-30)
+
+A server's packet says its protocol version in its first byte, and one of another version is
+refused on both sides (*As built: a body that falls*). The relay of a session of peers speaks
+JSON messages, and until this day none of them said the version: windows of protocol 5 at a
+relay of protocol 4 were both seated, sent 2400 packets each, received none (counted as bad at
+the relay only) and stood for ever. Now **the card, the hello and the welcome say it**
+(`relay::Message`'s `protocol`; without the field, a build of `.52` and before, it reads as
+none), and this is what is refused, and by whom:
+
+- **By the relay**, at the hello (`Relay::check_hello`, before anything else is looked at):
+  another version, or none. The sentence names both versions and says *run the same version
+  on every window and the relay*; the connection is closed with it.
+- **By the peer**, at the card (before it says hello) and at the welcome (before it takes
+  anything of it): the same sentence (`relay::version_differs`), for an old relay cannot
+  refuse a peer of a newer version. The window shows it where it shows a refusal, the command
+  line ends with it, and the peer's `net.state` carries it in `reason`.
+- **By the relay, after the handshake**, when nothing else tells two builds apart: a seated
+  peer whose last `BAD_FRAMES_IN_A_ROW` (60) messages in a row the relay cannot read is ended
+  with a sentence naming the relay's version and what to do (*the relay cannot read the last
+  60 messages of this player ...*), and told left to the others; a message it reads starts
+  the count over.
+
+A build before the field reads none of this build's card, welcome or hello (a relay message
+never carried a field it does not know): it counts the frame as no message and never panics.
+An old page says its hello without reading the card and is refused by the relay with the
+sentence; an old native window waits for the card and ends at `HELLO_WAIT_TICKS` with the
+sentence that asks whether the address is a relay's. **For the release notes, in one line:**
+a window of .52 at a relay of .53 cannot read the relay's card, says no hello and is told
+after five seconds that the relay said nothing (a page of .52 is refused with the version's
+sentence, for it says its hello unread); a window of .53 at a relay of .52 ends at once with
+*the protocol version differs: this build speaks protocol 5 and the relay an older one that
+does not say its version; run the same version on every window and the relay*. The window's tests refuse a
+`gamecraft-cli` of another protocol or older than a source it is built from before they
+begin (`gamecraft-cli --version` names the protocol). The protocol version itself did not
+move: no packet's bytes changed. `design/rollback.md`, *As built over sockets*.
+
+| Test | Oracle |
+|---|---|
+| `gamecraft-net` `relay` `a_hello_of_another_protocol_version_or_of_an_older_build_is_refused_with_a_sentence` | over sockets: the card names the relay's version; a hello saying the next version, and one without the field, are refused before either is seated, the sentence reaches the rogue and the relay's lines, both versions and what to do named; 2 refused, 0 bad packets, the seat absent |
+| `a_seated_peer_whose_every_frame_is_bad_is_ended_with_a_reason_after_sixty_frames` | a rogue seated before the start sends 180 rounds of a good and a bad frame: nobody ended, `bad_in_a_row` 0 throughout; then bad frames only: ended after exactly 60, the sentence naming the version and what to do, the other peer told it left and stepping on |
+| `gamecraft-net` `rollback` unit `a_card_or_a_welcome_of_another_protocol_version_or_of_an_older_build_ends_the_peer_with_a_sentence` | a card of another version, or without the field: refused before any hello went out, the connection closed, `phase` `refused`, `reason` the sentence, 0 bad frames; a welcome likewise before the token is taken; a welcome of this build's version welcomes, and this build's hello says the version |
+| `gamecraft-net` `relay` unit `another_protocol_version_is_refused_first_of_all_and_the_card_and_welcome_say_ours` | a hello with everything else amiss too says the version first; the card, the welcome and `net.state` say `PROTOCOL_VERSION` |
+| `the_messages_of_an_older_build_are_read_with_no_version_and_it_refuses_ours_as_no_message` | stored texts: this build's card, hello and welcome carry the version and are written back word for word; an older build's texts, without it, read as version none and are the older build's own; the older build's definitions refuse this build's texts as `unknown field protocol`, never a panic |
+| `gamecraft` `relay_page` `a_page_at_a_relay_of_another_protocol_version_is_told_why_and_ends` | a listener saying a card or a welcome as another build writes them: the page's line starts *The relay refused this window: the protocol version differs*, names both and what to do, is told on the console too, the page is in no session and its world goes on; no hello went out for a card, one saying this build's version for a welcome |
+| `apps/gamecraft-cli` `cli` `version_and_help` | `--version` says `(protocol N)` |
 
 ## The step plan
 

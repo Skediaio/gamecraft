@@ -27,12 +27,18 @@
 #[allow(dead_code)]
 mod peers;
 
+// `gamecraft-cli` beside the window's binary, refused with a sentence when it is stale or
+// speaks another protocol (2026-12-30: a stale one looked like a hang).
+#[path = "common/cli.rs"]
+mod command_line;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use command_line::cli;
 use gamecraft::game::Game;
 use gamecraft_world::EntityId;
 use gamecraft_world::joint::{Joint, JointKind, Revolute};
@@ -61,26 +67,6 @@ const A_QUARTER: Duration = Duration::from_millis(250);
 /// runs in real time beside the page; a wait bounded by a count of frames would be a
 /// wall-clock bound in disguise.
 const HOLD_S: u64 = 30;
-
-/// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
-/// for the command line's tests; alone, `cargo build --locked -p gamecraft-cli` first), or
-/// where `GAMECRAFT_CLI` said at compile time.
-fn cli() -> PathBuf {
-    if let Some(cli) = option_env!("GAMECRAFT_CLI") {
-        return PathBuf::from(cli);
-    }
-    let cli = std::path::Path::new(env!("CARGO_BIN_EXE_gamecraft"))
-        .parent()
-        .expect("the folder of the window's binary")
-        .join("gamecraft-cli");
-    assert!(
-        cli.is_file(),
-        "`{}` is not there: build the command line first (`cargo build --locked -p \
-         gamecraft-cli`)",
-        cli.display()
-    );
-    cli
-}
 
 /// Keeps a scene's file for the browser smoke (`browser-smoke/relay-smoke.mjs --dir`), at
 /// the workspace's `out/relay-page/`.
@@ -789,6 +775,187 @@ fn shown(game: &Game, id: EntityId) -> [f64; 3] {
         .and_then(|sim| sim.character_state(id))
         .expect("the character is simulated")
         .position
+}
+
+/// A page at a relay of another protocol version is told why and ends: the window's code
+/// path of the page ends on the relay's card, before it says hello, or on its welcome, with
+/// the sentence that names both versions and what to do, in a line kept for the page and
+/// told on the console; it is in no session again and goes on playing its own world. The
+/// relay is a listener of this machine that says a card and a welcome as a build of another
+/// version writes them: one of the version after this one's, and one of a build older than
+/// the field, without it. An old relay cannot refuse a peer of a newer version, so the peer
+/// ends itself (2026-12-30: until then both were seated, sent their packets for ever and
+/// received none, and stood).
+#[test]
+fn a_page_at_a_relay_of_another_protocol_version_is_told_why_and_ends() {
+    use gamecraft_net::Link;
+    use gamecraft_net::relay::Message;
+    use gamecraft_net::{PROTOCOL_VERSION, engine, fingerprint};
+
+    let world = walkers_world();
+    let newer = PROTOCOL_VERSION.wrapping_add(1);
+    let with_version = |mut message: Value, protocol: Option<u8>| {
+        if let Some(protocol) = protocol {
+            message["protocol"] = json!(protocol);
+        }
+        message.to_string().into_bytes()
+    };
+    let card = || {
+        json!({
+            "type": "relay", "seats": 2, "input_delay_ticks": 2,
+            "fingerprint": fingerprint(&world), "engine": engine(), "started": false,
+        })
+    };
+    let welcome = || {
+        json!({
+            "type": "welcome", "seat": 1, "peers": 2, "input_delay_ticks": 2,
+            "others": [{"seat": 0, "entities": null, "epoch": 1}],
+            "late": false, "token": 7, "epoch": 1, "empty": [],
+        })
+    };
+    for (which, theirs, protocol, at_the) in [
+        (
+            "newer",
+            format!("and the relay {newer};"),
+            Some(newer),
+            "card",
+        ),
+        (
+            "older",
+            "and the relay an older one that does not say its version".to_string(),
+            None,
+            "card",
+        ),
+        (
+            "newer",
+            format!("and the relay {newer};"),
+            Some(newer),
+            "welcome",
+        ),
+        (
+            "older",
+            "and the relay an older one that does not say its version".to_string(),
+            None,
+            "welcome",
+        ),
+    ] {
+        let mut listener = gamecraft_net::Listener::bind("127.0.0.1:0").expect("a listener");
+        let mut page = Game::new(world.clone());
+        page.join_peers(&listener.url(), 1, 2, "page")
+            .expect("the window opens its link to the relay");
+        assert_eq!(page.net_role(), Some("peer"));
+        let (mut told, mut shown) = (Vec::<String>::new(), Vec::<String>::new());
+        let mut hellos = Vec::new();
+        let began = Instant::now();
+        let mut last = 0.0;
+        // The listener's link lives until the page ended, so its end cannot overtake what
+        // it said.
+        let mut kept = None;
+        // Frames the page as a browser does, in real time, until it is in no session; the
+        // listener answers the connection when it comes.
+        while let Some(role) = page.net_role() {
+            assert_eq!(role, "peer");
+            let now = began.elapsed().as_secs_f64();
+            page.frame(now - last);
+            last = now;
+            told.extend(page.take_notices());
+            shown.extend(page.take_peer_lines());
+            if let Some((_, mut relay)) = listener.accept() {
+                let said = if at_the == "card" {
+                    with_version(card(), protocol)
+                } else {
+                    // A card of this build's version: the page says hello.
+                    let frame = with_version(card(), Some(PROTOCOL_VERSION));
+                    let _ = relay.send(0, frame);
+                    let hello = loop {
+                        if let Some(frame) = relay.receive(0) {
+                            break frame;
+                        }
+                        let now = began.elapsed().as_secs_f64();
+                        page.frame(now - last);
+                        last = now;
+                        told.extend(page.take_notices());
+                        shown.extend(page.take_peer_lines());
+                        assert!(
+                            began.elapsed() < Duration::from_secs(10),
+                            "{which}: the page said no hello within 10 s:\n  {}",
+                            told.join("\n  ")
+                        );
+                        std::thread::sleep(Duration::from_millis(1));
+                    };
+                    hellos.push(hello);
+                    with_version(welcome(), protocol)
+                };
+                let _ = relay.send(0, said);
+                kept = Some(relay);
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "{which}, at the {at_the}: the page is in the session still ({}) after 10 \
+                 s:\n  {}",
+                page.net_brief()["peer"]["phase"],
+                told.join("\n  ")
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(kept);
+        let line = shown
+            .iter()
+            .find(|line| line.contains("refused"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{which}, at the {at_the}: no refusal was shown:\n  {}",
+                    told.join("\n  ")
+                )
+            });
+        assert!(
+            line.starts_with("The relay refused this window: the protocol version differs"),
+            "{which}, at the {at_the}: {line}"
+        );
+        assert!(
+            line.contains(theirs.as_str())
+                && line.contains(&format!("protocol {PROTOCOL_VERSION}"))
+                && line.contains("run the same version on every window and the relay"),
+            "{which}, at the {at_the}: {line}"
+        );
+        assert!(
+            told.iter().any(|said| said == line),
+            "{which}: the console was not told:\n  {}",
+            told.join("\n  ")
+        );
+        // The card ended the page before its hello; the welcome after it, and that hello
+        // said this build's version.
+        assert_eq!(
+            hellos.len(),
+            if at_the == "welcome" { 1 } else { 0 },
+            "{which}, at the {at_the}"
+        );
+        for hello in &hellos {
+            let hello = match Message::decode(hello) {
+                Ok(hello @ Message::Hello { .. }) => serde_json::to_value(&hello).unwrap(),
+                other => panic!("not a hello: {other:?}"),
+            };
+            assert_eq!(hello["protocol"], PROTOCOL_VERSION, "{hello}");
+        }
+        assert_eq!(
+            page.net_brief()["peer"],
+            Value::Null,
+            "{:?}",
+            page.net_brief()
+        );
+        // The world goes on as it stands: the page plays its own world.
+        let tick = run(&mut page, "sim.state", json!({}))["tick"]
+            .as_u64()
+            .expect("a tick");
+        page.frame(0.1);
+        let after = run(&mut page, "sim.state", json!({}))["tick"]
+            .as_u64()
+            .expect("a tick");
+        assert!(
+            after > tick,
+            "{which}, at the {at_the}: {tick} then {after}"
+        );
+    }
 }
 
 /// How far `a` stands from `b`, on the ground.

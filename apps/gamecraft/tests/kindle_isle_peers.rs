@@ -31,12 +31,18 @@
     clippy::indexing_slicing
 )]
 
+// `gamecraft-cli` beside the window's binary, refused with a sentence when it is stale or
+// speaks another protocol (2026-12-30: a stale one looked like a hang).
+#[path = "common/cli.rs"]
+mod command_line;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use command_line::cli;
 use gamecraft::game::{Follows, Game, Start};
 use gamecraft_engine::controls::Input;
 use gamecraft_net::Relay;
@@ -643,26 +649,6 @@ fn the_host_types_the_relay_s_address_and_net_open_gets_it() {
         "the relay knows the host by its name: {:?}",
         relay.present()
     );
-}
-
-/// `gamecraft-cli`, built beside the window's own binary (`cargo test --workspace` builds it
-/// for the command line's tests; alone, `cargo build --locked -p gamecraft-cli` first), or
-/// where `GAMECRAFT_CLI` said at compile time (`tests/relay_page.rs` does the same).
-fn cli() -> PathBuf {
-    if let Some(cli) = option_env!("GAMECRAFT_CLI") {
-        return PathBuf::from(cli);
-    }
-    let cli = PathBuf::from(env!("CARGO_BIN_EXE_gamecraft"))
-        .parent()
-        .expect("the folder of the window's binary")
-        .join("gamecraft-cli");
-    assert!(
-        cli.is_file(),
-        "`{}` is not there: build the command line first (`cargo build --locked -p \
-         gamecraft-cli`)",
-        cli.display()
-    );
-    cli
 }
 
 /// What the relay said on its standard error, drained on its own thread (a pipe nobody reads

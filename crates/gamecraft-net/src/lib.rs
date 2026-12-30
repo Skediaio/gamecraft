@@ -63,8 +63,9 @@
 //!   `gamecraft-cli serve --net`, the window's `net.host` and the MCP server share. A
 //!   browser's WebSocket is the page's own, behind the same trait.
 //! - [`relay`]: the server process in a relay role for a session of peers
-//!   (`docs/design/rollback.md`, *The relay*): the handshake that refuses another world,
-//!   build, delay or seat with a sentence, the start at an agreed tick, the forwarding of the
+//!   (`docs/design/rollback.md`, *The relay*): the handshake that refuses another protocol
+//!   version, world, build, delay or seat with a sentence, the start at an agreed tick, the
+//!   forwarding of the
 //!   peers' packets, and the records a late joiner replays ([`Relay`], native only: it
 //!   listens on a socket); its [`relay::Message`]s are every target's, and
 //!   [`rollback::PeerSession`] is a peer's end of it over any [`Transport`] (a socket, the

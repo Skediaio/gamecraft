@@ -58,7 +58,13 @@ fn dispatch(raw: &[String]) -> Res {
         "--help" | "-h" => return commands::print(help::HELP),
         "help" => return help_for(rest),
         "--version" | "-V" => {
-            return commands::print(&format!("gamecraft-cli {}", env!("CARGO_PKG_VERSION")));
+            // The protocol the build speaks: a window's test reads it beside its own binary
+            // and refuses a stale command line before it looks like a hang (2026-12-30).
+            return commands::print(&format!(
+                "gamecraft-cli {} (protocol {})",
+                env!("CARGO_PKG_VERSION"),
+                gamecraft_net::PROTOCOL_VERSION
+            ));
         }
         "commands" => commands::list(rest),
         "run" => commands::run(rest),

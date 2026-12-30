@@ -225,7 +225,7 @@ impl Peer {
 /// [`Transport`]: a socket natively, the page's WebSocket in a browser.
 mod session {
     use super::*;
-    use crate::relay::{HELLO_WAIT_TICKS, Message};
+    use crate::relay::{HELLO_WAIT_TICKS, Message, version_differs};
     use crate::{NetError, identity};
     use gamecraft_engine::rollback::{ConfirmedHash, TickInputs};
     use gamecraft_world::World;
@@ -255,8 +255,9 @@ mod session {
         /// The session runs: a tick a frame steps and the packets travel.
         Running,
         /// The relay refused the hello, or its card said a session this peer is not of
-        /// (another world, delay or peers count) and the peer ended before it said hello,
-        /// saying why; the connection is closed.
+        /// (another protocol version, world, delay or peers count) and the peer ended
+        /// before it said hello, or its welcome said one (another version) and the peer
+        /// ended before it took anything of it, saying why; the connection is closed.
         Refused(String),
         /// The connection ended, or the handshake got no answer; the session is over.
         Failed(String),
@@ -527,6 +528,7 @@ mod session {
                 entities: own.clone(),
                 name: name.to_string(),
                 token,
+                protocol: crate::PROTOCOL_VERSION,
             };
             let greeted = hello.encode().is_ok_and(|frame| link.greet(frame));
             Ok(PeerSession {
@@ -838,9 +840,19 @@ mod session {
                     input_delay_ticks,
                     fingerprint,
                     engine,
+                    protocol,
                     ..
                 } if self.phase == Phase::Connecting => {
-                    let differs = if seats != self.settings.peers {
+                    // The protocol version first: two builds that differ there differ in
+                    // whatever else (2026-12-30). An old relay cannot refuse a peer of a
+                    // newer version, so the peer ends itself with the relay's own sentence.
+                    let differs = if protocol != crate::PROTOCOL_VERSION {
+                        Some(version_differs(
+                            crate::PROTOCOL_VERSION,
+                            protocol,
+                            "the relay",
+                        ))
+                    } else if seats != self.settings.peers {
                         Some(format!(
                             "the relay seats {seats} peers and this peer is one of {} (net.open's \
                              `peers`)",
@@ -888,6 +900,7 @@ mod session {
                         entities: self.own.clone(),
                         name: self.name.clone(),
                         token: self.token,
+                        protocol: crate::PROTOCOL_VERSION,
                     };
                     match hello.encode().and_then(|frame| self.link.send(now, frame)) {
                         Ok(()) => {
@@ -906,7 +919,19 @@ mod session {
                     token,
                     epoch,
                     empty,
+                    protocol,
                 } if self.phase == Phase::Helloed => {
+                    // Before anything of the welcome is taken (the token, the peers): a
+                    // relay of another version, or of a build older than the field, ends
+                    // this peer with the same sentence the relay would have for its hello
+                    // (2026-12-30).
+                    if protocol != crate::PROTOCOL_VERSION {
+                        self.refused(
+                            version_differs(crate::PROTOCOL_VERSION, protocol, "the relay"),
+                            events,
+                        );
+                        return;
+                    }
                     if seat != self.seat {
                         self.fail(
                             format!(
@@ -1417,6 +1442,7 @@ mod tests {
                 fingerprint: Some(fingerprint),
                 engine: None,
                 started: false,
+                protocol: crate::PROTOCOL_VERSION,
             }
             .encode()
             .expect("the card is written");
@@ -1556,6 +1582,157 @@ mod tests {
         );
         assert!(fake.borrow().closed, "the connection is closed");
     }
+
+    /// What every refusal of another protocol version says: that the versions differ, this
+    /// build's, the relay's (`theirs`) and what to do.
+    fn assert_version_sentence(reason: &str, theirs: &str) {
+        assert!(reason.contains("the protocol version differs"), "{reason}");
+        assert!(
+            reason.contains(&format!("protocol {}", crate::PROTOCOL_VERSION)),
+            "{reason}"
+        );
+        assert!(reason.contains(theirs), "{reason}");
+        assert!(
+            reason.contains("run the same version on every window and the relay"),
+            "{reason}"
+        );
+    }
+
+    /// The card and the welcome say the relay's protocol version. One of another version, or
+    /// one without it (a build older than the field, read as none), ends this peer with the
+    /// sentence that names both versions and what to do: an old relay cannot refuse a peer
+    /// of a newer version, so the peer ends itself (2026-12-30; until then both were seated,
+    /// sent their packets for ever and received none). The card is refused before the hello,
+    /// the welcome before anything of it is taken (the token, the peers), and `net.state`
+    /// carries the sentence in `reason`. A welcome of this build's version welcomes as ever.
+    #[test]
+    fn a_card_or_a_welcome_of_another_protocol_version_or_of_an_older_build_ends_the_peer_with_a_sentence()
+     {
+        let world = two_characters();
+        let settings = RollbackSettings::default();
+        let fingerprint = crate::identity::fingerprint(&world);
+        let newer = crate::PROTOCOL_VERSION.wrapping_add(1);
+        let with_version = |mut message: Value, protocol: Option<u8>| {
+            if let Some(protocol) = protocol {
+                message["protocol"] = json!(protocol);
+            }
+            message.to_string().into_bytes()
+        };
+        let card = || {
+            json!({
+                "type": "relay", "seats": 2, "input_delay_ticks": 2,
+                "fingerprint": fingerprint, "engine": null, "started": false,
+            })
+        };
+        let welcome = || {
+            json!({
+                "type": "welcome", "seat": 1, "peers": 2, "input_delay_ticks": 2,
+                "others": [{"seat": 0, "entities": null, "epoch": 1}],
+                "late": false, "token": 7, "epoch": 1, "empty": [],
+            })
+        };
+        // A peer's end over a socket (it says the hello when its host reads the card), on
+        // the host's session with seat 0 joined.
+        let connect = || {
+            let mut host = Session::new(world.clone());
+            host.run("sim.start", &Value::Null).unwrap();
+            host.join_rollback(settings, 1, None).unwrap();
+            let (link, fake) = FakeLink::new(false);
+            let peer = session::PeerSession::over(
+                Box::new(link),
+                "ws://127.0.0.1:1/",
+                settings,
+                1,
+                None,
+                "window",
+                &world,
+                0,
+            )
+            .expect("a peer's end");
+            (peer, host, fake)
+        };
+        for (which, theirs, protocol) in [
+            ("newer", format!("and the relay {newer};"), Some(newer)),
+            (
+                "older",
+                "and the relay an older one that does not say its version".to_string(),
+                None,
+            ),
+        ] {
+            // The card: ended before the hello went out.
+            let (mut peer, mut host, fake) = connect();
+            fake.borrow_mut()
+                .inbox
+                .push_back(with_version(card(), protocol));
+            let events = peer.before_tick(1, &mut host);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [session::PeerEvent::Refused(reason)] if reason.contains("the protocol version differs")
+                ),
+                "the {which} build's card: {events:?}"
+            );
+            assert_version_sentence(peer.ended().expect("ended"), &theirs);
+            assert!(fake.borrow().closed, "the connection is closed");
+            assert_eq!(fake.borrow().hellos(), 0, "no hello went out");
+            let state = peer.state_json(&host);
+            assert_eq!(state["phase"], "refused", "{state}");
+            assert_version_sentence(state["reason"].as_str().expect("the reason"), &theirs);
+            assert_eq!(state["relay"]["bad_frames"], 0, "{state}");
+            // The welcome: ended before anything of it was taken.
+            let (mut peer, mut host, fake) = connect();
+            fake.borrow_mut()
+                .inbox
+                .push_back(with_version(card(), Some(crate::PROTOCOL_VERSION)));
+            assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+            assert_eq!(peer.phase(), &session::Phase::Helloed);
+            let hello = match Message::decode(&fake.borrow().sent[0]) {
+                Ok(hello) => hello,
+                Err(e) => panic!("the hello is a message: {e}"),
+            };
+            assert_eq!(
+                serde_json::to_value(&hello).expect("JSON")["protocol"],
+                json!(crate::PROTOCOL_VERSION),
+                "{hello:?}"
+            );
+            fake.borrow_mut()
+                .inbox
+                .push_back(with_version(welcome(), protocol));
+            let events = peer.before_tick(2, &mut host);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [session::PeerEvent::Refused(reason)] if reason.contains("the protocol version differs")
+                ),
+                "the {which} build's welcome: {events:?}"
+            );
+            assert_version_sentence(peer.ended().expect("ended"), &theirs);
+            assert!(fake.borrow().closed, "the connection is closed");
+            assert!(peer.token().is_none(), "the welcome's token was not taken");
+            assert!(
+                matches!(peer.phase(), session::Phase::Refused(_)),
+                "{:?}",
+                peer.phase()
+            );
+        }
+        // A welcome of this build's version welcomes as ever.
+        let (mut peer, mut host, fake) = connect();
+        fake.borrow_mut()
+            .inbox
+            .push_back(with_version(card(), Some(crate::PROTOCOL_VERSION)));
+        assert_eq!(peer.before_tick(1, &mut host), Vec::new());
+        fake.borrow_mut()
+            .inbox
+            .push_back(with_version(welcome(), Some(crate::PROTOCOL_VERSION)));
+        assert_eq!(
+            peer.before_tick(2, &mut host),
+            vec![session::PeerEvent::Welcomed {
+                seat: 1,
+                late: false
+            }]
+        );
+        assert_eq!(peer.token(), Some(7));
+    }
     /// A peer's end over a link that says nothing, welcomed beside seat 0 in a session of
     /// two (so it runs), on the host's session with seat 0 joined, saying the token `token`.
     fn running_beside_seat_0_with(
@@ -1595,6 +1772,7 @@ mod tests {
                 epoch: 1,
             }],
             empty: vec![],
+            protocol: crate::PROTOCOL_VERSION,
             late: false,
             token,
             epoch: 1,
@@ -1905,6 +2083,7 @@ mod tests {
                 epoch: 1,
             }],
             empty: vec![],
+            protocol: crate::PROTOCOL_VERSION,
             late: false,
             token: 7,
             epoch: 1,

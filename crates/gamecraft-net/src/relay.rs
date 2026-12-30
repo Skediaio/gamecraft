@@ -16,7 +16,13 @@
 //! the relay takes: CI run 50486896804, 2026-12-19), a peer of another world is
 //! [`Message::Refused`] and never plays. The first hello is the session's for the input delay
 //! and the engine build, and one that differs is refused with a sentence naming what differs.
-//! The session
+//! **The protocol version comes first** (2026-12-30): the card, the hello and the welcome say
+//! it ([`Message::Relay`], [`Message::Hello`], [`Message::Welcome`]), the relay refuses a
+//! hello of another version with [`version_differs`], and a peer that reads a card or a
+//! welcome of another version ends itself with the same sentence
+//! (`rollback::PeerSession`); a seated peer whose every frame is bad is ended after
+//! [`BAD_FRAMES_IN_A_ROW`] of them, for nothing else tells two builds apart once both were
+//! seated. The session
 //! **starts** when every seat is taken, or [`START_WAIT_TICKS`] after the first hello with
 //! the seats that are there ([`Relay::start_wait`]; a connection that said no hello yet
 //! holds the start for as long as its hello may come); the seats absent at the start are
@@ -127,15 +133,23 @@ pub struct Empty {
 pub enum Message {
     /// The relay to a new connection, first of all: the session it seats: the world's
     /// fingerprint (a relay told no world, before 2026-12-19, said `None` until the first
-    /// hello), and the engine build once a hello said it.
+    /// hello), the engine build once a hello said it, and the protocol version the relay's
+    /// build speaks ([`crate::PROTOCOL_VERSION`]; since 2026-12-30). A peer of another
+    /// version ends on the card ([`rollback::PeerSession`]).
     Relay {
         seats: u8,
         input_delay_ticks: u8,
         fingerprint: Option<u64>,
         engine: Option<String>,
         started: bool,
+        /// The protocol version of the relay's build. 0 as a card of a build older than
+        /// this field reads: it said none.
+        #[serde(default)]
+        protocol: u8,
     },
-    /// The handshake of a peer: what it is, what world it opened, where it sits.
+    /// The handshake of a peer: what it is, what world it opened, where it sits, and the
+    /// protocol version its build speaks (since 2026-12-30): the relay refuses another
+    /// version before it seats the peer ([`Relay::check_hello`]).
     Hello {
         engine: String,
         fingerprint: u64,
@@ -148,10 +162,15 @@ pub enum Message {
         /// comes back on the seat it left sends it; 0 for a peer that holds none.
         #[serde(default)]
         token: u64,
+        /// The protocol version of the peer's build. 0 as a hello of a build older than
+        /// this field reads: it said none.
+        #[serde(default)]
+        protocol: u8,
     },
     /// The relay's answer: the seat is this peer's, the others listed are present. `late`:
     /// the session runs, and a snapshot is on its way. `token` is the seat's, the holder's to
-    /// come back with; `epoch` counts the takings of the seat, this one included.
+    /// come back with; `epoch` counts the takings of the seat, this one included; `protocol`
+    /// is the relay's version (since 2026-12-30): a peer of another ends on it.
     Welcome {
         seat: u8,
         peers: u8,
@@ -171,6 +190,10 @@ pub enum Message {
         /// Empty in a welcome of an older build.
         #[serde(default)]
         empty: Vec<Empty>,
+        /// The protocol version of the relay's build. 0 as a welcome of a build older than
+        /// this field reads: it said none.
+        #[serde(default)]
+        protocol: u8,
     },
     /// The relay refuses the connection, saying why; it is closed after this.
     Refused { reason: String },
@@ -223,6 +246,49 @@ pub enum Message {
 /// The epoch a message of an older build reads with: its seat's first holder.
 fn first_holder() -> u64 {
     1
+}
+
+/// The sentence that ends a connection of another protocol version, the relay's for a peer's
+/// hello ([`Relay::check_hello`]) and a peer's for the relay's card or welcome
+/// (`rollback::PeerSession`): the same words on both sides, so that whoever reads them knows
+/// what happened and what to do. `mine` is the version of the one that says it, `theirs` the
+/// other's as its message said it (0: a build older than the field, which said none), and
+/// `other` who that is.
+///
+/// Until 2026-12-30 the card, the hello and the welcome said no version: windows of one
+/// version at a relay of another were both seated, sent 2400 packets each, received none
+/// (the packets were `Taken::Bad`, counted at the relay only) and stood for ever.
+pub fn version_differs(mine: u8, theirs: u8, other: &str) -> String {
+    let theirs = if theirs == 0 {
+        "an older one that does not say its version".to_string()
+    } else {
+        theirs.to_string()
+    };
+    format!(
+        "the protocol version differs: this build speaks protocol {mine} and {other} \
+         {theirs}; run the same version on every window and the relay"
+    )
+}
+
+/// How many messages in a row a seated peer may say that the relay cannot read ([`Taken::Bad`])
+/// before its connection is ended with a sentence ([`bad_frames`]): a second of one
+/// receiver's messages at sixty a second. A frame that is a
+/// message starts the count over, so one bad packet among good ones ends nobody. Until
+/// 2026-12-30 the relay counted them and the peer stood for ever (`net.state` says the run
+/// in `bad_in_a_row`).
+pub const BAD_FRAMES_IN_A_ROW: u64 = 60;
+
+/// Why a seated peer whose last [`BAD_FRAMES_IN_A_ROW`] frames were none the relay reads is
+/// ended: the frames of another protocol version are those, and nothing else tells the two
+/// builds apart once both were seated.
+#[cfg(not(target_arch = "wasm32"))]
+fn bad_frames() -> String {
+    format!(
+        "the relay cannot read the last {BAD_FRAMES_IN_A_ROW} messages of this player in a \
+         row: they may come from a build of another protocol version (this relay speaks \
+         protocol {}); run the same version on every window and the relay",
+        crate::PROTOCOL_VERSION
+    )
 }
 
 impl Message {
@@ -444,6 +510,9 @@ struct Peer {
     served_by: Option<u8>,
     since_tick: u64,
     bad_packets: u64,
+    /// The messages in a row that the relay could not read: ended at
+    /// [`BAD_FRAMES_IN_A_ROW`] ([`bad_frames`]), and 0 again after a frame that was one.
+    bad_in_a_row: u64,
 }
 
 /// A connection that said no hello yet.
@@ -701,6 +770,7 @@ impl Relay {
             fingerprint: Some(self.world),
             engine: self.session.as_ref().map(|card| card.engine.clone()),
             started: self.started.is_some(),
+            protocol: crate::PROTOCOL_VERSION,
         }
     }
 
@@ -735,6 +805,7 @@ impl Relay {
                     "original": peer.original,
                     "since_tick": peer.since_tick,
                     "bad_packets": peer.bad_packets,
+                    "bad_in_a_row": peer.bad_in_a_row,
                     "counted": peer.link.counters().to_json(),
                 })
             })
@@ -742,6 +813,7 @@ impl Relay {
         json!({
             "role": "relay",
             "url": self.url(),
+            "protocol": crate::PROTOCOL_VERSION,
             "seats": self.seats,
             "input_delay_ticks": self.session.as_ref().map(|card| card.input_delay_ticks),
             "fingerprint": format!("{:016x}", self.world),
@@ -805,12 +877,14 @@ impl Relay {
                         entities,
                         name,
                         token,
+                        protocol,
                     }) => {
                         let checked = self.check_hello(
                             seat,
                             peers,
                             input_delay_ticks,
                             fingerprint,
+                            protocol,
                             &engine,
                             &name,
                             token,
@@ -862,10 +936,12 @@ impl Relay {
     }
 
     /// Whether a hello is one of this session, field by field; the error names what differs.
-    /// A seat that was taken before is its holder's: only a hello with the token of its
-    /// welcome is seated on it ([`Relay::supersede`] when the relay still holds the seat's
-    /// connection); another is refused, saying the seat is another player's. The token is in
-    /// no sentence.
+    /// The protocol version comes first (since 2026-12-30): a peer of another version, or of
+    /// a build older than the field, is refused with [`version_differs`], before anything
+    /// else is looked at, for two builds that differ there differ in whatever else. A seat
+    /// that was taken before is its holder's: only a hello with the token of its welcome is
+    /// seated on it ([`Relay::supersede`] when the relay still holds the seat's connection);
+    /// another is refused, saying the seat is another player's. The token is in no sentence.
     #[allow(clippy::too_many_arguments)]
     fn check_hello(
         &self,
@@ -873,10 +949,18 @@ impl Relay {
         peers: u8,
         input_delay_ticks: u8,
         fingerprint: u64,
+        protocol: u8,
         engine: &str,
         name: &str,
         token: u64,
     ) -> Result<(), String> {
+        if protocol != crate::PROTOCOL_VERSION {
+            return Err(version_differs(
+                crate::PROTOCOL_VERSION,
+                protocol,
+                "the peer",
+            ));
+        }
         if peers != self.seats {
             return Err(format!(
                 "the session seats {} peers and the peer says {peers}: net.open's `peers` \
@@ -1076,6 +1160,7 @@ impl Relay {
             token,
             epoch,
             empty,
+            protocol: crate::PROTOCOL_VERSION,
         };
         // The parts first, on the connection the welcome goes on: they are of the welcome.
         // Written as every message is: a part that cannot be written refuses the connection.
@@ -1133,6 +1218,7 @@ impl Relay {
                 served_by: None,
                 since_tick: now,
                 bad_packets: 0,
+                bad_in_a_row: 0,
             },
         );
         self.last_said.insert(seat, BTreeMap::new());
@@ -1231,11 +1317,24 @@ impl Relay {
             let closed = peer.link.closed();
             for frame in &frames {
                 match self.take_from(seat, frame, events) {
-                    Taken::Ok => {}
+                    Taken::Ok => {
+                        if let Some(peer) = self.peers.get_mut(&seat) {
+                            peer.bad_in_a_row = 0;
+                        }
+                    }
                     Taken::Bad => {
                         self.stats.bad_packets = self.stats.bad_packets.saturating_add(1);
-                        if let Some(peer) = self.peers.get_mut(&seat) {
+                        let in_a_row = self.peers.get_mut(&seat).map_or(0, |peer| {
                             peer.bad_packets = peer.bad_packets.saturating_add(1);
+                            peer.bad_in_a_row = peer.bad_in_a_row.saturating_add(1);
+                            peer.bad_in_a_row
+                        });
+                        // A seated peer of which every frame is bad is ended with a reason,
+                        // never left standing: nothing else tells two builds of other
+                        // versions apart once both were seated (2026-12-30).
+                        if in_a_row >= BAD_FRAMES_IN_A_ROW {
+                            self.refuse_peer(seat, bad_frames(), events);
+                            break;
                         }
                     }
                     Taken::OutOfTurn(reason) => {
@@ -1804,6 +1903,7 @@ const NOT_A_RELAY_MESSAGE: &str = "this is a relay for a session of peers, not a
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PROTOCOL_VERSION;
 
     fn hello() -> Message {
         Message::Hello {
@@ -1815,6 +1915,7 @@ mod tests {
             entities: Some(vec![EntityId(3)]),
             name: "window".into(),
             token: 0,
+            protocol: PROTOCOL_VERSION,
         }
     }
 
@@ -2096,6 +2197,7 @@ mod tests {
                 fingerprint: None,
                 engine: None,
                 started: false,
+                protocol: PROTOCOL_VERSION,
             },
             Message::Welcome {
                 seat: 1,
@@ -2107,6 +2209,7 @@ mod tests {
                     epoch: 1,
                 }],
                 empty: vec![],
+                protocol: PROTOCOL_VERSION,
                 late: false,
                 token: 7,
                 epoch: 1,
@@ -2265,6 +2368,7 @@ mod tests {
                 3,
                 2,
                 crate::fingerprint(&other),
+                PROTOCOL_VERSION,
                 "gamecraft 0.1.0",
                 "stranger",
                 0,
@@ -2278,7 +2382,16 @@ mod tests {
         // The world's hello is one of the session.
         let fingerprint = crate::fingerprint(&world);
         relay
-            .check_hello(1, 3, 2, fingerprint, "gamecraft 0.1.0", "ana", 0)
+            .check_hello(
+                1,
+                3,
+                2,
+                fingerprint,
+                PROTOCOL_VERSION,
+                "gamecraft 0.1.0",
+                "ana",
+                0,
+            )
             .expect("the world's peer");
     }
 
@@ -2325,7 +2438,16 @@ mod tests {
         relay.seed(9);
         // The first taking: `check_hello` lets a hello without a token through.
         relay
-            .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", 0)
+            .check_hello(
+                1,
+                2,
+                2,
+                fingerprint,
+                PROTOCOL_VERSION,
+                "gamecraft 0.1.0",
+                "ben",
+                0,
+            )
             .expect("the first taking needs no token");
         let token = relay.tokens.draw();
         relay.held.insert(
@@ -2348,7 +2470,16 @@ mod tests {
         // the token, or with another, it is another player's.
         for wrong in [0, token.wrapping_add(2)] {
             let why = relay
-                .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "x", wrong)
+                .check_hello(
+                    1,
+                    2,
+                    2,
+                    fingerprint,
+                    PROTOCOL_VERSION,
+                    "gamecraft 0.1.0",
+                    "x",
+                    wrong,
+                )
                 .expect_err("not the holder");
             assert!(
                 why.contains("another player's") && why.contains("token"),
@@ -2357,7 +2488,171 @@ mod tests {
             assert!(!why.contains(&token.to_string()), "{why}");
         }
         relay
-            .check_hello(1, 2, 2, fingerprint, "gamecraft 0.1.0", "ben", token)
+            .check_hello(
+                1,
+                2,
+                2,
+                fingerprint,
+                PROTOCOL_VERSION,
+                "gamecraft 0.1.0",
+                "ben",
+                token,
+            )
             .expect("the holder comes back on the seat it left");
+    }
+
+    /// Another version, or none, is refused before anything else is looked at: even a hello
+    /// of another world and a taken seat says the version first (two builds that differ
+    /// there differ in whatever else). The card and the welcome say the relay's version, and
+    /// so does its `net.state`.
+    #[test]
+    fn another_protocol_version_is_refused_first_of_all_and_the_card_and_welcome_say_ours() {
+        let world = World::new("relay-unit", 7);
+        let fingerprint = crate::fingerprint(&world);
+        let relay = Relay::bind("127.0.0.1:0", 2, &world).expect("a relay");
+        for other in [0u8, PROTOCOL_VERSION.wrapping_add(1), u8::MAX] {
+            let why = relay
+                .check_hello(9, 7, 99, fingerprint ^ 1, other, "another build", " ", 5)
+                .expect_err("another version");
+            assert_eq!(
+                why,
+                version_differs(PROTOCOL_VERSION, other, "the peer"),
+                "{other}"
+            );
+        }
+        relay
+            .check_hello(
+                1,
+                2,
+                2,
+                fingerprint,
+                PROTOCOL_VERSION,
+                "gamecraft 0.1.0",
+                "ana",
+                0,
+            )
+            .expect("this build's version");
+        match relay.card() {
+            Message::Relay { protocol, .. } => assert_eq!(protocol, PROTOCOL_VERSION),
+            other => panic!("the card: {other:?}"),
+        }
+        assert_eq!(relay.state_json()["protocol"], PROTOCOL_VERSION);
+        let welcome = Message::Welcome {
+            seat: 1,
+            peers: 2,
+            input_delay_ticks: 2,
+            others: Vec::new(),
+            late: false,
+            token: 7,
+            epoch: 1,
+            empty: Vec::new(),
+            protocol: PROTOCOL_VERSION,
+        };
+        assert_eq!(
+            serde_json::to_value(&welcome).expect("JSON")["protocol"],
+            PROTOCOL_VERSION
+        );
+    }
+
+    /// The messages of a build before the field (`.52` and before), as it wrote them: this
+    /// build reads them, and the version reads as none (0), so a peer of one is refused and
+    /// a peer of a relay of one ends. And the other way round, what an old build makes of a
+    /// new card, welcome and hello: a relay message never carried a field it does not know
+    /// (`deny_unknown_fields`, as ever), so it refuses the frame as no message, counted, and
+    /// never panics: an old page says its hello without reading the card and is refused by
+    /// the relay with the version's sentence, and an old native window, which waits for the
+    /// card to say hello, ends at `HELLO_WAIT_TICKS` with the sentence that names the relay
+    /// and asks whether it is one.
+    #[test]
+    fn the_messages_of_an_older_build_are_read_with_no_version_and_it_refuses_ours_as_no_message() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+        #[allow(dead_code)]
+        enum Old {
+            Relay {
+                seats: u8,
+                input_delay_ticks: u8,
+                fingerprint: Option<u64>,
+                engine: Option<String>,
+                started: bool,
+            },
+            Hello {
+                engine: String,
+                fingerprint: u64,
+                seat: u8,
+                peers: u8,
+                input_delay_ticks: u8,
+                entities: Option<Vec<EntityId>>,
+                name: String,
+                #[serde(default)]
+                token: u64,
+            },
+            Welcome {
+                seat: u8,
+                peers: u8,
+                input_delay_ticks: u8,
+                others: Vec<Other>,
+                late: bool,
+                #[serde(default)]
+                token: u64,
+                #[serde(default = "first_holder")]
+                epoch: u64,
+                #[serde(default)]
+                empty: Vec<Empty>,
+            },
+        }
+        let version = format!("\"protocol\":{PROTOCOL_VERSION}");
+        // This build's texts, as its `encode` writes them (asserted below).
+        let ours = [
+            format!(
+                "{{\"type\":\"relay\",\"seats\":2,\"input_delay_ticks\":2,\"fingerprint\":42,\
+                 \"engine\":null,\"started\":false,{version}}}"
+            ),
+            format!(
+                "{{\"type\":\"hello\",\"engine\":\"gamecraft 0.1.0\",\"fingerprint\":42,\
+                 \"seat\":1,\"peers\":2,\"input_delay_ticks\":2,\"entities\":null,\
+                 \"name\":\"window\",\"token\":0,{version}}}"
+            ),
+            format!(
+                "{{\"type\":\"welcome\",\"seat\":1,\"peers\":2,\"input_delay_ticks\":2,\
+                 \"others\":[],\"late\":false,\"token\":7,\"epoch\":1,\"empty\":[],{version}}}"
+            ),
+        ];
+        // The same without the field: what a build before it wrote.
+        let theirs = ours
+            .iter()
+            .map(|text| text.replace(&format!(",{version}"), ""))
+            .collect::<Vec<_>>();
+        for (text, old) in ours.iter().zip(&theirs) {
+            let read = Message::decode(text.as_bytes()).expect("this build reads its own");
+            assert_eq!(
+                String::from_utf8(read.encode().expect("written")).expect("text"),
+                *text,
+                "the stored text is what this build writes"
+            );
+            let version_of = |message: &Message| match message {
+                Message::Relay { protocol, .. }
+                | Message::Hello { protocol, .. }
+                | Message::Welcome { protocol, .. } => *protocol,
+                other => panic!("a card, a hello or a welcome: {other:?}"),
+            };
+            assert_eq!(version_of(&read), PROTOCOL_VERSION, "{text}");
+            // The old build's text: read as one of none.
+            let read = Message::decode(old.as_bytes()).expect("an older build's text is read");
+            assert_eq!(version_of(&read), 0, "{old}");
+            assert!(
+                serde_json::from_str::<Old>(old).is_ok(),
+                "the old build reads its own: {old}"
+            );
+            // What the old build makes of this one's text: no message, never a panic.
+            let refused = match serde_json::from_str::<Old>(text) {
+                Ok(_) => panic!("an old build read this build's text: {text}"),
+                Err(e) => e,
+            };
+            assert!(
+                refused.to_string().contains("unknown field `protocol`"),
+                "{text}: {refused}"
+            );
+        }
     }
 }
