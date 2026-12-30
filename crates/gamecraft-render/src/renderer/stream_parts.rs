@@ -510,6 +510,7 @@ fn entity_cost(
 /// the build before keeps the one it has.
 fn settle_blocks(
     r: &mut vc::Renderer,
+    counts: &ListCounts,
     cells: &mut BTreeMap<Cell, HlodBuilt>,
     blocks: &mut BTreeMap<Cell, HlodBuilt>,
 ) {
@@ -536,7 +537,7 @@ fn settle_blocks(
         .values_mut()
         .filter(|block| block.pending.is_some() && block.triangles > 0 && block.item.is_none())
     {
-        block.item = Some(r.add_lod_item(&[], &[]));
+        block.item = Some(door::add_lod_item(r, counts, &[], &[]));
     }
 }
 
@@ -789,6 +790,7 @@ impl WorldRenderer {
                     pond_material,
                     room_atlases,
                     uploads,
+                    instance_lists,
                     ..
                 } = self;
                 let mut scene = Scene {
@@ -806,6 +808,7 @@ impl WorldRenderer {
                     cache: far_cache,
                     plant_meshes,
                     uploads,
+                    counts: instance_lists,
                 };
                 cell_items(
                     &mut scene,
@@ -1117,6 +1120,7 @@ impl WorldRenderer {
                 cache: &mut self.far_cache,
                 plant_meshes: &mut self.plant_meshes,
                 uploads: &mut self.uploads,
+                counts: &self.instance_lists,
             };
             for key in wanted {
                 if let Some(chunk) = mesh::terrain_chunk_at(field, key[0], key[1])
@@ -1189,6 +1193,7 @@ impl WorldRenderer {
                 cache: &mut self.far_cache,
                 plant_meshes: &mut self.plant_meshes,
                 uploads: &mut self.uploads,
+                counts: &self.instance_lists,
             };
             // A cable hangs between the entities its ends belong to, which stand in cells:
             // it is planned over the view, with them.
@@ -1249,7 +1254,12 @@ impl WorldRenderer {
             );
         }
         self.hlod_builds += built as u64;
-        settle_blocks(&mut self.renderer, &mut cells, &mut blocks);
+        settle_blocks(
+            &mut self.renderer,
+            &self.instance_lists,
+            &mut cells,
+            &mut blocks,
+        );
         let far_ms = lap.take();
         self.built.hlod = cells;
         self.built.horizon = blocks;

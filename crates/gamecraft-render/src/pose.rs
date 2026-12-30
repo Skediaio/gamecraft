@@ -519,11 +519,16 @@ impl Skeleton {
     /// matrix, which scales and moves the whole model about its origin (the fit's scale is
     /// uniform, so it does not change a rotation).
     pub fn palette_with(&self, globals: &[Mat4], fit: Mat4) -> Vec<Mat4> {
-        self.joints
+        let mut rows: Vec<Mat4> = self
+            .joints
             .iter()
             .enumerate()
             .map(|(i, j)| fit * matrix(globals, i) * j.inverse_bind)
-            .collect()
+            .collect();
+        // Affine to the bit, as the renderer wants a palette: an inverse bind matrix is an
+        // inverse, and f32 leaves 1.0000001 in its last place for some rests.
+        crate::renderer::door::palette_in_place(&mut rows);
+        rows
     }
 
     /// The palette as [`Skeleton::palette_with`] gives it, with the joints flagged in `hidden`
@@ -531,7 +536,8 @@ impl Skeleton {
     /// joint's own posed place ([`HIDDEN_SCALE`]), so the skin over it closes on itself instead
     /// of leaving an open shell: the viewer's own body in the first person is drawn this way.
     pub fn palette_hiding(&self, globals: &[Mat4], fit: Mat4, hidden: &[bool]) -> Vec<Mat4> {
-        self.joints
+        let mut rows: Vec<Mat4> = self
+            .joints
             .iter()
             .enumerate()
             .map(|(i, j)| {
@@ -546,7 +552,10 @@ impl Skeleton {
                     row
                 }
             })
-            .collect()
+            .collect();
+        // Affine to the bit, as [`Self::palette_with`] writes it.
+        crate::renderer::door::palette_in_place(&mut rows);
+        rows
     }
 
     /// The palette that draws the body as nothing: every joint's row is the same, and shrinks

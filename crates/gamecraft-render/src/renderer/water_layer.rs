@@ -568,8 +568,14 @@ impl WorldRenderer {
             }
         }
         // One level of detail, never culled by distance: the parts are drawn in this order.
-        let item =
-            (!parts.is_empty()).then(|| self.renderer.add_lod_item(&parts, &[Mat4::IDENTITY]));
+        let item = (!parts.is_empty()).then(|| {
+            door::add_lod_item(
+                &mut self.renderer,
+                &self.instance_lists,
+                &parts,
+                &[Mat4::IDENTITY],
+            )
+        });
         self.runoff.made = self.runoff.made.saturating_add(1);
         self.runoff.triangles = self
             .runoff

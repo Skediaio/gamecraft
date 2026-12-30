@@ -312,6 +312,7 @@ impl Fall {
             frame: Mat4::from_translation(centre.as_vec3()) * Mat4::from_quat(turn.as_quat()),
             tilt: Mat4::from_quat(tilt.as_quat()),
             yaw: Mat4::from_quat(turned(DVec3::Y, deg_to_rad(yaw)).normalize().as_quat()),
+            turn: turn.as_quat(),
             size: size.as_vec3(),
             lift: lift as f32,
         }
@@ -397,6 +398,9 @@ pub struct Swing {
     pub tilt: Mat4,
     /// The turn of the body about the vertical through its feet, to the way it lies.
     pub yaw: Mat4,
+    /// The turn of the frame as a whole: the tilt about the axis its head goes round, then
+    /// the yaw ([`Swing::inverse`]).
+    pub turn: Quat,
     /// The box at this moment.
     pub size: Vec3,
     /// How far the box was lifted out of the ground for its corners.
@@ -404,6 +408,16 @@ pub struct Swing {
 }
 
 impl Swing {
+    /// The other way round of [`Self::frame`]: the rigid transform it is, inverted as one, the
+    /// turn undone about the frame's origin and the frame's middle stepped back. Exactly
+    /// affine, its last row 0, 0, 0, 1 to the bit: the general inverse of a rigid frame
+    /// leaves 1.0000001 there for some turns, and the renderer refuses such a matrix (until
+    /// 2026-12-30 that ended the window on some ticks of a fall in a clip of the pack).
+    pub fn inverse(&self) -> Mat4 {
+        Mat4::from_quat(self.turn.conjugate())
+            * Mat4::from_translation(-self.frame.w_axis.truncate())
+    }
+
     /// Where the middle of the box is in the frame of the body that turns with it (before its
     /// yaw and its tilt are undone): half the box's length up from the sole, and the lift, as
     /// that frame sees the world's up.
@@ -621,8 +635,8 @@ pub fn of_clip(
     // the fall, so at its end nothing of the file's own swing is left.
     let to_box = fall.swing(1.0, start).frame * measured.frame.inverse();
     let blend = screw(Mat4::IDENTITY, to_box, share).unwrap_or(Mat4::IDENTITY);
-    let fit =
-        fall.swing(share, start).frame.inverse() * blend * Mat4::from_scale(Vec3::splat(scale));
+    // The frame's rigid inverse ([`Swing::inverse`]): the fit is affine to the bit.
+    let fit = fall.swing(share, start).inverse() * blend * Mat4::from_scale(Vec3::splat(scale));
     let outside_m = outside(
         &joints_in(skeleton, &rig.space(&pose.locals), fit),
         fall.size,
@@ -2462,6 +2476,88 @@ mod tests {
                 "at {share}: {err} m, more than the share {share} of {end}"
             );
         }
+    }
+
+    /// The last row of `m`, as bits: what the renderer sees of it.
+    fn last_row(m: &Mat4) -> [f32; 4] {
+        [m.x_axis.w, m.y_axis.w, m.z_axis.w, m.w_axis.w]
+    }
+
+    /// The fit of a clip, for a fall whose head goes `head_deg` and that lies on `lies`, for
+    /// a body that stood `height_m` tall with `radius_m`, at the tick `tick` of its fall.
+    fn clip_fit(
+        skeleton: &Skeleton,
+        clip: &Clip,
+        head_deg: f32,
+        lies: LiesOn,
+        height_m: f32,
+        radius_m: f32,
+        tick: u64,
+    ) -> Option<Mat4> {
+        let mut f = fall(head_deg, lies);
+        f.own = false;
+        f.down_s = 1.0;
+        f.size = Vec3::from_array(
+            measure(
+                skeleton,
+                &skeleton
+                    .rig
+                    .space(&Pose::from_clip(&skeleton.rig, clip, 1.0).locals),
+                1.0,
+            )?
+            .size,
+        );
+        let start = Start {
+            height_m,
+            thick_m: 0.25,
+            radius_m,
+            prone: false,
+        };
+        let time = f.since_s() + (tick as f64) * gamecraft_sim::DT;
+        of_clip(skeleton, &f, &start, clip, time, 1.0).map(|placed| placed.fit)
+    }
+
+    /// The fit of a clip is affine to the bit at every tick of every fall: its last row is
+    /// exactly 0, 0, 0, 1, as the renderer wants an instance matrix. Until 2026-12-30 the
+    /// frame's general f32 inverse left 1.0000001 there on some ticks (the sweep below found
+    /// it first at the seventh tick of a body falling ahead, on its side), and the renderer's
+    /// assertion on a matrix that is not affine ended the window.
+    #[test]
+    fn the_fit_of_a_clip_is_affine_to_the_bit() {
+        let skeleton = mannequin();
+        let clip = back_fall(&skeleton, [0.05, 0.12, 0.9]);
+        // The numbers the sweep found, kept.
+        let fit = clip_fit(&skeleton, &clip, 0.0, LiesOn::Side, 1.8, 0.3, 7).expect("posed");
+        assert_eq!(last_row(&fit), [0.0, 0.0, 0.0, 1.0], "affine to the bit");
+        // The sweep: 24 headings, three sides, two bodies, 61 ticks, every fit affine and finite.
+        let mut count = 0;
+        for head_deg in (0..360).step_by(15) {
+            for lies in [LiesOn::Side, LiesOn::Supine, LiesOn::Prone] {
+                for (height_m, radius_m) in [(1.8f32, 0.3f32), (1.65, 0.25)] {
+                    for tick in 0..=60u64 {
+                        let Some(fit) = clip_fit(
+                            &skeleton,
+                            &clip,
+                            head_deg as f32,
+                            lies,
+                            height_m,
+                            radius_m,
+                            tick,
+                        ) else {
+                            continue;
+                        };
+                        assert!(
+                            fit.is_finite() && last_row(&fit) == [0.0, 0.0, 0.0, 1.0],
+                            "head {head_deg}, {lies:?}, {height_m} m of radius {radius_m}, tick \
+                             {tick}: {:?}",
+                            last_row(&fit)
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 24 * 3 * 2 * 61, "every fit was posed");
     }
 
     #[test]

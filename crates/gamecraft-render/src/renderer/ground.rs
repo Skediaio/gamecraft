@@ -363,6 +363,7 @@ impl WorldRenderer {
             cache: &mut self.far_cache,
             plant_meshes: &mut self.plant_meshes,
             uploads: &mut self.uploads,
+            counts: &self.instance_lists,
         };
         scene.loads(&carriers);
         for problem in problems {
@@ -413,6 +414,7 @@ impl WorldRenderer {
                 far_cache,
                 plant_meshes,
                 uploads,
+                instance_lists,
                 ground_drawn,
                 terrain_material,
                 ..
@@ -432,6 +434,7 @@ impl WorldRenderer {
                 cache: far_cache,
                 plant_meshes,
                 uploads,
+                counts: instance_lists,
             };
             // The terrain chunks, each replaced where it stands; one the scene has not is
             // added, as a whole build adds it.
@@ -649,6 +652,7 @@ impl WorldRenderer {
                 far_cache,
                 plant_meshes,
                 uploads,
+                instance_lists,
                 stream_parts,
                 ..
             } = self;
@@ -667,6 +671,7 @@ impl WorldRenderer {
                 cache: far_cache,
                 plant_meshes,
                 uploads,
+                counts: instance_lists,
             };
             let Some(parts) = stream_parts.as_mut() else {
                 return false;

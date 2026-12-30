@@ -1,5 +1,6 @@
 //! The world renderer: the only module that touches VisionCraft's renderer
-//! (`visioncraft-render`). A VisionCraft API change lands here.
+//! (`visioncraft-render`). A VisionCraft API change lands here. The matrices it is given as
+//! instances and palettes go through one door ([`door`]), which writes them affine.
 
 use crate::StreamingStats;
 use crate::attachments;
@@ -77,6 +78,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use visioncraft_render as vc;
 use web_time::Instant;
 
+pub(crate) mod door;
 mod far_ahead;
 pub(crate) mod far_cache;
 mod ground;
@@ -1353,11 +1355,16 @@ fn upload_level(
 /// Makes the one item of a far level's uploaded meshes, once: false when it stands already or
 /// no mesh could be uploaded. It has no instance: a frame gives it one where the level takes
 /// over ([`WorldRenderer::place_far_cells`]).
-fn stand_up(r: &mut vc::Renderer, first_cascade: Option<u8>, level: &mut HlodBuilt) -> bool {
+fn stand_up(
+    r: &mut vc::Renderer,
+    counts: &ListCounts,
+    first_cascade: Option<u8>,
+    level: &mut HlodBuilt,
+) -> bool {
     if level.parts.is_empty() {
         return false;
     }
-    let item = r.add_lod_item(&std::mem::take(&mut level.parts), &[]);
+    let item = door::add_lod_item(r, counts, &std::mem::take(&mut level.parts), &[]);
     // Out of the cascades before `first_cascade`, the first that ends where the level takes over
     // or beyond (a cell's by [`shadows::Cascades::first_for_cell`], a block's by
     // [`shadows::Cascades::first_for`]): before the item's first frame (VisionCraft keeps a
@@ -2472,7 +2479,7 @@ fn as_slices<'a>(given: &'a [Cow<'a, [Mat4]>]) -> Vec<&'a [Mat4]> {
 /// characters in different cells, posed apart, took each other's pose every frame after the
 /// first).
 fn send_palettes(
-    renderer: &mut vc::Renderer,
+    lists: &mut Lists<'_>,
     item: vc::ItemId,
     order: &[u32],
     given: &[&[Mat4]],
@@ -2486,7 +2493,7 @@ fn send_palettes(
     }
     for (k, palette) in given.iter().enumerate() {
         let index = order.get(k).copied().unwrap_or(0) as usize;
-        renderer.set_instance_palette(item, index, palette)?;
+        door::set_instance_palette(lists.renderer, lists.count, item, index, palette)?;
     }
     Ok(given.len())
 }
@@ -2710,10 +2717,10 @@ fn send_at_level(
         }
         if give != Give::Palettes {
             return lists
-                .set_skinned_instances(item, instances, &as_slices(given), give)
+                .skinned(item, instances, &as_slices(given), give)
                 .map(|_| (given.len(), Some(vc::Renderer::instance_order(instances))));
         }
-        return send_palettes(lists.renderer, item, order, &as_slices(given)).map(|n| (n, None));
+        return send_palettes(lists, item, order, &as_slices(given)).map(|n| (n, None));
     }
     let mine: Vec<&[Mat4]> = places
         .iter()
@@ -2725,10 +2732,10 @@ fn send_at_level(
             .filter_map(|&i| instances.get(i).copied())
             .collect();
         lists
-            .set_skinned_instances(item, &at, &mine, give)
+            .skinned(item, &at, &mine, give)
             .map(|_| (mine.len(), Some(vc::Renderer::instance_order(&at))))
     } else {
-        send_palettes(lists.renderer, item, order, &mine).map(|n| (n, None))
+        send_palettes(lists, item, order, &mine).map(|n| (n, None))
     }
 }
 
@@ -4537,6 +4544,7 @@ impl WorldRenderer {
         if let Err(e) = renderer.set_terrain_layers(&default_layers()) {
             setup_problems.push(format!("The terrain layers could not be set up: {e}."));
         }
+        let instance_lists = Arc::new(ListCounts::default());
         let mut unit = |m: MeshData| upload_mesh(&mut renderer, &m);
         let units = match (
             unit(mesh::unit_box()),
@@ -4584,11 +4592,21 @@ impl WorldRenderer {
             let hole_material = renderer.add_material(&matte(marks::HOLE_RGB));
             // The dust is blended, which casts no shadow and takes no occlusion: an opaque
             // puff darkened the wall under it. A hole is too thin to cast one either.
-            let hole = renderer.add_lod_item(&[(u.cylinder, hole_material, f32::INFINITY)], &[]);
+            let hole = door::add_lod_item(
+                &mut renderer,
+                &instance_lists,
+                &[(u.cylinder, hole_material, f32::INFINITY)],
+                &[],
+            );
             renderer.set_item_shadow_cascades(hole, u8::MAX);
             // A scuff is the same flat mesh in its own lighter colour, as thin and as shadowless.
             let scuff_material = renderer.add_material(&matte(marks::SCUFF_RGB));
-            let scuff = renderer.add_lod_item(&[(u.cylinder, scuff_material, f32::INFINITY)], &[]);
+            let scuff = door::add_lod_item(
+                &mut renderer,
+                &instance_lists,
+                &[(u.cylinder, scuff_material, f32::INFINITY)],
+                &[],
+            );
             renderer.set_item_shadow_cascades(scuff, u8::MAX);
             // The dust is blended, which casts no shadow and takes no occlusion; its image
             // is a soft radial falloff, so a puff has no edge. A blended material has one
@@ -4617,7 +4635,12 @@ impl WorldRenderer {
                             double_sided: true,
                             ..Default::default()
                         });
-                        dust.push(renderer.add_lod_item(&[(quad, material, f32::INFINITY)], &[]));
+                        dust.push(door::add_lod_item(
+                            &mut renderer,
+                            &instance_lists,
+                            &[(quad, material, f32::INFINITY)],
+                            &[],
+                        ));
                     }
                 }
             }
@@ -4658,7 +4681,12 @@ impl WorldRenderer {
                         ..Default::default()
                     },
                 });
-                let item = renderer.add_lod_item(&[(mesh, material, f32::INFINITY)], &[]);
+                let item = door::add_lod_item(
+                    &mut renderer,
+                    &instance_lists,
+                    &[(mesh, material, f32::INFINITY)],
+                    &[],
+                );
                 renderer.set_item_shadow_cascades(item, u8::MAX);
                 (item, material)
             });
@@ -4832,7 +4860,7 @@ impl WorldRenderer {
             stream_parts: None,
             plant_meshes: PlantMeshes::default(),
             uploads: UploadCounts::default(),
-            instance_lists: Arc::new(ListCounts::default()),
+            instance_lists,
             fallen_posed: std::cell::Cell::new(0),
             fallen_placed: std::cell::Cell::new(0),
             vehicles: None,
@@ -5583,6 +5611,10 @@ impl WorldRenderer {
         problems.extend(self.font_notes.iter().cloned());
         problems.extend(self.particle_problems.iter().cloned());
         problems.extend(self.sprite_problem.iter().cloned());
+        // The door's refusals ([`door`]): counted since the renderer was made, said once.
+        if self.instance_lists.refused.load(Ordering::Relaxed) > 0 {
+            problems.push(door::REFUSED_LINE.to_string());
+        }
         problems
     }
 
@@ -6456,9 +6488,12 @@ impl WorldRenderer {
         match upload_mesh(&mut self.renderer, &mesh) {
             Ok(id) => {
                 let material = self.renderer.add_material(&crate::tracks::material());
-                let item = self
-                    .renderer
-                    .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                let item = door::add_lod_item(
+                    &mut self.renderer,
+                    &self.instance_lists,
+                    &[(id, material, f32::INFINITY)],
+                    &[Mat4::IDENTITY],
+                );
                 self.tracks.item = Some((item, id, material));
             }
             Err(e) => problems.push(format!(
@@ -6505,9 +6540,12 @@ impl WorldRenderer {
             match upload_mesh(&mut self.renderer, &mesh) {
                 Ok(id) => {
                     let material = self.renderer.add_material(&crate::ruts::material(band));
-                    let item = self
-                        .renderer
-                        .add_lod_item(&[(id, material, f32::INFINITY)], &[Mat4::IDENTITY]);
+                    let item = door::add_lod_item(
+                        &mut self.renderer,
+                        &self.instance_lists,
+                        &[(id, material, f32::INFINITY)],
+                        &[Mat4::IDENTITY],
+                    );
                     self.ruts.items.push((item, id, material));
                 }
                 Err(e) => problems.push(format!(
@@ -7858,8 +7896,11 @@ impl WorldRenderer {
         let mut at_rest = move_models::AtRest::default();
         for group in characters {
             self.fallen_placed.set(self.fallen_placed.get() + 1);
-            let (instances, left_out) =
+            let (mut instances, left_out) =
                 group.placed_in(world, hidden, &self.hands, &hidden_joints, &self.bodies);
+            // Every instance affine to the bit ([`door`]): a fit's last row is rounding, and
+            // the renderer refuses one that is not exact.
+            door::instances_in_place(&mut instances);
             // The list is the one the items hold but for instances that moved within their
             // ground cells: each is written where every item has it, and no list is given
             // (`renderer/move_models.rs`; `docs/decisions.md`, 2026-12-24).
@@ -7868,7 +7909,13 @@ impl WorldRenderer {
                 && let Some(places) = group.places_of_moved(&instances)
             {
                 for (item, index, now) in places {
-                    self.renderer.set_instance(item, index as usize, now);
+                    door::set_instance(
+                        &mut self.renderer,
+                        &self.instance_lists,
+                        item,
+                        index as usize,
+                        now,
+                    );
                     self.instance_lists.writes.fetch_add(1, Ordering::Relaxed);
                     at_rest.place(item, index);
                 }
@@ -9561,7 +9608,7 @@ impl WorldRenderer {
                                 count: &count,
                                 renderer: &mut *renderer,
                             }
-                            .set_instances(item.item, &group.instances);
+                            .instances(item.item, &group.instances);
                             Ok((0, None))
                         }
                         _ => Ok((0, None)),
@@ -9724,7 +9771,7 @@ impl WorldRenderer {
                 };
                 for item in &group.items {
                     if let Some(index) = item.order.get(listed) {
-                        renderer.set_instance(item.item, *index as usize, frame);
+                        door::set_instance(renderer, &count, item.item, *index as usize, frame);
                     }
                 }
                 bone_frames.push((group_index, listed, frame));
@@ -10046,6 +10093,7 @@ impl WorldRenderer {
             renderer,
             built,
             posed,
+            instance_lists,
             ..
         } = self;
         for (g, at, matrix, _, _) in moved {
@@ -10054,7 +10102,13 @@ impl WorldRenderer {
             };
             for item in &group.items {
                 if let Some(index) = item.order.get(at) {
-                    renderer.set_instance(item.item, *index as usize, matrix);
+                    door::set_instance(
+                        renderer,
+                        instance_lists,
+                        item.item,
+                        *index as usize,
+                        matrix,
+                    );
                     // Placed afresh: a pose of the frame before has nothing to put back.
                     posed.retain(|(moved, old_index, _)| {
                         *moved != item.item || *old_index != *index
@@ -10111,7 +10165,13 @@ impl WorldRenderer {
     /// Puts back every instance a play or a kick moved at the frame before.
     fn restore_poses(&mut self) {
         for (item, index, rest) in std::mem::take(&mut self.posed) {
-            self.renderer.set_instance(item, index as usize, rest);
+            door::set_instance(
+                &mut self.renderer,
+                &self.instance_lists,
+                item,
+                index as usize,
+                rest,
+            );
             // The rest is written over it: what the posing of the parts held of that place
             // is no longer what the renderer holds ([`part_poses`]).
             self.part_poses.forget((item.index(), index));
@@ -10139,6 +10199,7 @@ impl WorldRenderer {
             held,
             hands,
             last_world,
+            instance_lists,
             ..
         } = self;
         // What the plays pose is put on the list of what the next frame puts back, and
@@ -10191,7 +10252,14 @@ impl WorldRenderer {
                 let sorted: Vec<NodePlay> = plays.iter().map(|(play, _)| *play).collect();
                 let locals = playback::nodes(&animation.rig, &sorted, time_s);
                 let space = animation.rig.space(&locals);
-                pose_row_in_space(renderer, row, &m.movers, &space, &mut put_back);
+                pose_row_in_space(
+                    renderer,
+                    instance_lists,
+                    row,
+                    &m.movers,
+                    &space,
+                    &mut put_back,
+                );
                 for (k, (_, of)) in plays.iter().enumerate() {
                     if let Some(at) = of
                         && playback::wanted(&sorted, k, time_s)
@@ -10229,7 +10297,15 @@ impl WorldRenderer {
                     Some(Ok(m)) => &m.movers,
                     _ => &[],
                 };
-                pose_row(renderer, row, movers, None, Some(kick), &mut put_back);
+                pose_row(
+                    renderer,
+                    instance_lists,
+                    row,
+                    movers,
+                    None,
+                    Some(kick),
+                    &mut put_back,
+                );
             }
         }
         for group in &built.characters {
@@ -10258,6 +10334,7 @@ impl WorldRenderer {
                 };
                 pose_row(
                     renderer,
+                    instance_lists,
                     RowRef {
                         asset: &row.asset,
                         items: &group.items,
@@ -10490,7 +10567,7 @@ impl WorldRenderer {
                         self.part_poses.placed(place);
                         continue;
                     }
-                    renderer.set_instance(item.item, index as usize, now);
+                    door::set_instance(renderer, &count, item.item, index as usize, now);
                     count.writes.fetch_add(1, Ordering::Relaxed);
                     self.part_poses.written(place, item.item, index, now, &rest);
                 }
@@ -10499,7 +10576,7 @@ impl WorldRenderer {
         // What is held and was not placed in this frame, its vehicle having no place for it
         // now, goes back to its rest, once, and is forgotten.
         for (_, held) in self.part_poses.end_frame() {
-            renderer.set_instance(held.item, held.index as usize, held.rest);
+            door::set_instance(renderer, &count, held.item, held.index as usize, held.rest);
             count.writes.fetch_add(1, Ordering::Relaxed);
         }
         // The cylinders: one item, every wheel without a node.
@@ -10537,6 +10614,7 @@ impl WorldRenderer {
             reload_offsets,
             hands,
             last_world,
+            instance_lists,
             ..
         } = self;
         let mut put_back = part_poses::PutBack {
@@ -10576,6 +10654,7 @@ impl WorldRenderer {
                         if since.is_finite() && since >= 0.0 {
                             pose_row(
                                 renderer,
+                                instance_lists,
                                 row,
                                 &m.movers,
                                 Some((&animation.rig, clip, at, false)),
@@ -10602,7 +10681,14 @@ impl WorldRenderer {
                             let Some(node) = animation.node_of(base) else {
                                 continue;
                             };
-                            if pose_row_node(renderer, row, node, moved, &mut put_back) {
+                            if pose_row_node(
+                                renderer,
+                                instance_lists,
+                                row,
+                                node,
+                                moved,
+                                &mut put_back,
+                            ) {
                                 reload_offsets
                                     .insert((*entity, base.to_owned()), moved.w_axis.truncate());
                             }
@@ -10633,6 +10719,7 @@ impl WorldRenderer {
             held_parts,
             hands,
             last_world,
+            instance_lists,
             ..
         } = self;
         let mut put_back = part_poses::PutBack {
@@ -10724,7 +10811,13 @@ impl WorldRenderer {
                         };
                         let matrix = rest * mover.motion(&space);
                         if matrix != rest {
-                            renderer.set_instance(item.item, index as usize, matrix);
+                            door::set_instance(
+                                renderer,
+                                instance_lists,
+                                item.item,
+                                index as usize,
+                                matrix,
+                            );
                             put_back.push(item.item, index, rest);
                         }
                     }
@@ -10749,6 +10842,7 @@ impl WorldRenderer {
             out,
             hands,
             last_world,
+            instance_lists,
             ..
         } = self;
         let mut put_back = part_poses::PutBack {
@@ -10779,7 +10873,9 @@ impl WorldRenderer {
                     };
                     // Shrunk to a hundred-thousandth (a zero matrix is not affine, and the
                     // renderer refuses one): nothing a picture shows.
-                    renderer.set_instance(
+                    door::set_instance(
+                        renderer,
+                        instance_lists,
                         item.item,
                         index as usize,
                         rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
@@ -11022,7 +11118,7 @@ impl WorldRenderer {
             return None;
         }
         let (scale, _, _) = rest.to_scale_rotation_translation();
-        let item = self.renderer.add_lod_item(&drawn, &[]);
+        let item = door::add_lod_item(&mut self.renderer, &self.instance_lists, &drawn, &[]);
         self.renderer.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
         Some(NodeItem {
@@ -11975,6 +12071,15 @@ impl WorldRenderer {
         self.instance_lists.checks.load(Ordering::Relaxed)
     }
 
+    /// How many instance or palette matrices since the renderer was made were not given to
+    /// VisionCraft ([`crate::renderer::door`]): not finite, or not affine beyond the last row
+    /// the door writes as exactly 0, 0, 0, 1. The instance kept what it had, the list or the
+    /// palette the one it had, and the renderer's problems say so once. A count for tests: a
+    /// world drawn as meant gives none.
+    pub fn instances_refused(&self) -> u64 {
+        self.instance_lists.refused.load(Ordering::Relaxed)
+    }
+
     /// Where the time of the last live frame's pose went ([`PoseTimings`]). Zeros before any.
     pub fn last_pose_timings(&self) -> PoseTimings {
         self.pose_timings
@@ -12331,6 +12436,7 @@ impl WorldRenderer {
             cache: &mut self.far_cache,
             plant_meshes: &mut self.plant_meshes,
             uploads: &mut self.uploads,
+            counts: &self.instance_lists,
         };
         let natural = self.natural.clone();
         scene.roads(
@@ -12433,7 +12539,12 @@ impl WorldRenderer {
             .values_mut()
             .filter(|block| block.pending.is_some() && block.triangles > 0 && block.item.is_none())
         {
-            block.item = Some(self.renderer.add_lod_item(&[], &[]));
+            block.item = Some(door::add_lod_item(
+                &mut self.renderer,
+                &self.instance_lists,
+                &[],
+                &[],
+            ));
         }
         self.built.hlod = cells;
         self.built.horizon = blocks;
@@ -12591,6 +12702,7 @@ impl WorldRenderer {
             plant_species,
             coarsest,
             problems,
+            instance_lists,
             ..
         } = self;
         let Some(block) = built.horizon.get_mut(&cell) else {
@@ -12640,7 +12752,7 @@ impl WorldRenderer {
             models,
         );
         let first = cascades.map(|c| c.first_for(level.near_m));
-        stand_up(renderer, first, &mut level);
+        stand_up(renderer, instance_lists, first, &mut level);
         if let Some(old) = old {
             renderer.remove_item(old);
         }
@@ -13364,7 +13476,7 @@ fn set_far_shown(lists: &mut Lists<'_>, item: &mut HlodBuilt, shown: bool) {
     let Some(id) = item.item else { return };
     if item.shown != shown {
         let instances: &[Mat4] = if shown { &[Mat4::IDENTITY] } else { &[] };
-        lists.set_instances(id, instances);
+        lists.instances(id, instances);
         item.shown = shown;
     }
 }
@@ -13819,6 +13931,7 @@ type Playing<'a> = (&'a keyframes::Rig, &'a keyframes::Clip, f64, bool);
 /// list has it is remembered in `put_back`, with where that is ([`part_poses::PutBack::push`]).
 fn pose_row(
     r: &mut vc::Renderer,
+    counts: &ListCounts,
     row: RowRef<'_>,
     movers: &[Mover],
     playing: Option<Playing<'_>>,
@@ -13851,7 +13964,7 @@ fn pose_row(
             (Some(_), None) => with_kick,
         };
         if matrix != rest {
-            r.set_instance(item.item, index as usize, matrix);
+            door::set_instance(r, counts, item.item, index as usize, matrix);
             put_back.push(item.item, index, rest);
         }
     }
@@ -13863,6 +13976,7 @@ fn pose_row(
 /// in `put_back`.
 fn pose_row_in_space(
     r: &mut vc::Renderer,
+    counts: &ListCounts,
     row: RowRef<'_>,
     movers: &[Mover],
     space: &[Mat4],
@@ -13883,7 +13997,7 @@ fn pose_row_in_space(
         };
         let matrix = rest * mover.motion(space);
         if matrix.is_finite() && matrix != rest {
-            r.set_instance(item.item, index as usize, matrix);
+            door::set_instance(r, counts, item.item, index as usize, matrix);
             put_back.push(item.item, index, rest);
         }
     }
@@ -13894,6 +14008,7 @@ fn pose_row_in_space(
 /// elsewhere (`put_back`): what the picture then shows.
 fn pose_row_node(
     r: &mut vc::Renderer,
+    counts: &ListCounts,
     row: RowRef<'_>,
     node: usize,
     moved: Mat4,
@@ -13914,7 +14029,7 @@ fn pose_row_node(
         let Some(&index) = item.order.get(row.at) else {
             continue;
         };
-        r.set_instance(item.item, index as usize, matrix);
+        door::set_instance(r, counts, item.item, index as usize, matrix);
         put_back.push(item.item, index, rest);
         any = true;
     }
@@ -14075,7 +14190,7 @@ struct FallenPose {
 /// the lists given whole ([`WorldRenderer::instance_lists`]) and the instances written in
 /// their place ([`WorldRenderer::instance_writes`]).
 #[derive(Default)]
-struct ListCounts {
+pub(crate) struct ListCounts {
     lists: AtomicU64,
     writes: AtomicU64,
     /// Lists given as a move ([`WorldRenderer::instance_list_moves`]).
@@ -14083,6 +14198,9 @@ struct ListCounts {
     /// Entries of the list of what to put back that were looked at for instances written in
     /// place ([`WorldRenderer::put_back_checks`]).
     checks: AtomicU64,
+    /// Instance or palette matrices the door ([`door`]) did not give the renderer: not finite,
+    /// or not affine beyond what it writes ([`WorldRenderer::instances_refused`]).
+    pub(crate) refused: AtomicU64,
 }
 
 /// An item's instance list whole ([`vc::Renderer::set_instances`]), counted in `lists`: a
@@ -14094,7 +14212,7 @@ fn give_instances(
     instances: &[Mat4],
 ) {
     lists.lists.fetch_add(1, Ordering::Relaxed);
-    renderer.set_instances(item, instances);
+    door::set_instances(renderer, lists, item, instances, false);
 }
 
 /// VisionCraft's renderer with the count of the instance lists it was given whole since the
@@ -14107,7 +14225,7 @@ struct Lists<'a> {
 
 impl Lists<'_> {
     /// An item's instance list whole, counted ([`give_instances`]).
-    fn set_instances(&mut self, item: vc::ItemId, instances: &[Mat4]) {
+    fn instances(&mut self, item: vc::ItemId, instances: &[Mat4]) {
         give_instances(self.count, self.renderer, item, instances);
     }
 
@@ -14120,22 +14238,21 @@ impl Lists<'_> {
     /// The same for a skinned item's instances with their palettes
     /// ([`vc::Renderer::set_skinned_instances`]), or as a move
     /// ([`vc::Renderer::move_skinned_instances`], [`Give::Move`]).
-    fn set_skinned_instances(
+    fn skinned(
         &mut self,
         item: vc::ItemId,
         instances: &[Mat4],
         palettes: &[&[Mat4]],
         give: Give,
     ) -> Result<(), String> {
-        if give == Give::Move {
+        let moved = give == Give::Move;
+        door::set_skinned_instances(self.renderer, self.count, item, instances, palettes, moved)?;
+        if moved {
             self.count.moves.fetch_add(1, Ordering::Relaxed);
-            return self
-                .renderer
-                .move_skinned_instances(item, instances, palettes);
+        } else {
+            self.count.lists.fetch_add(1, Ordering::Relaxed);
         }
-        self.count.lists.fetch_add(1, Ordering::Relaxed);
-        self.renderer
-            .set_skinned_instances(item, instances, palettes)
+        Ok(())
     }
 }
 
@@ -15599,6 +15716,9 @@ struct Scene<'a> {
     /// What the builds uploaded since the renderer was made
     /// ([`WorldRenderer::terrain_chunk_uploads`]).
     uploads: &'a mut UploadCounts,
+    /// The renderer's counts ([`WorldRenderer::instance_lists`]): what the door counts a
+    /// refused matrix in ([`door`]).
+    counts: &'a ListCounts,
 }
 
 /// What the scene's builds uploaded since the renderer was made, counted (AGENTS.md rule 18):
@@ -15647,7 +15767,7 @@ impl Scene<'_> {
             .iter()
             .map(|&(mesh, material)| (mesh, material, f32::INFINITY))
             .collect();
-        let id = self.r.add_lod_item(&lods, instances);
+        let id = door::add_lod_item(self.r, self.counts, &lods, instances);
         self.built.items.push(id);
         self.count_instances(instances.len());
         id
@@ -16012,9 +16132,12 @@ impl Scene<'_> {
         for ((_, color, _, by), (kind, instances, ids, near)) in groups {
             let material = self.color(color.map(f32::from_bits));
             if near > 0.0 {
-                let item = self
-                    .r
-                    .add_lod_item(&[(units.of(kind), material, near as f32)], &instances);
+                let item = door::add_lod_item(
+                    self.r,
+                    self.counts,
+                    &[(units.of(kind), material, near as f32)],
+                    &instances,
+                );
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
@@ -16139,17 +16262,24 @@ impl Scene<'_> {
             let material = self.color(color.map(f32::from_bits));
             let until = f64::from_bits(until_bits);
             let item = if until > 0.0 {
-                let item = self
-                    .r
-                    .add_lod_item(&[(mesh, material, until as f32)], &[Mat4::IDENTITY]);
+                let item = door::add_lod_item(
+                    self.r,
+                    self.counts,
+                    &[(mesh, material, until as f32)],
+                    &[Mat4::IDENTITY],
+                );
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 // Its mesh is in world coordinates: the renderer cannot tell its cell.
                 let (x, z) = block_of(cell);
                 self.r.set_item_stand_in(item, Some(vc::StandIn::Of(x, z)));
                 item
             } else {
-                self.r
-                    .add_lod_item(&[(mesh, material, f32::INFINITY)], &[Mat4::IDENTITY])
+                door::add_lod_item(
+                    self.r,
+                    self.counts,
+                    &[(mesh, material, f32::INFINITY)],
+                    &[Mat4::IDENTITY],
+                )
             };
             self.built.items.push(item);
             if on_ground {
@@ -16262,7 +16392,7 @@ impl Scene<'_> {
                 for part in &level.plants {
                     self.plant(part);
                 }
-                if stand_up(self.r, first, level) {
+                if stand_up(self.r, self.counts, first, level) {
                     *built += 1;
                     *bytes = bytes.saturating_add(level.bytes);
                 }
@@ -16309,7 +16439,7 @@ impl Scene<'_> {
                 meshes,
                 resident,
             );
-            if stand_up(self.r, first, &mut level) {
+            if stand_up(self.r, self.counts, first, &mut level) {
                 *built += 1;
             }
             *bytes = bytes.saturating_add(level.bytes);
@@ -17006,7 +17136,7 @@ impl Scene<'_> {
         mover: Option<usize>,
         by: Option<vc::StandIn>,
     ) -> RowItem {
-        let item = self.r.add_lod_item(parts, instances);
+        let item = door::add_lod_item(self.r, self.counts, parts, instances);
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.r.set_item_stand_in(item, by);
         self.built.items.push(item);
@@ -17066,7 +17196,7 @@ impl Scene<'_> {
         instances: &[Mat4],
         asset: &str,
     ) -> Option<RowItem> {
-        match self.r.add_skinned_item(mesh, material, instances) {
+        match door::add_skinned_item(self.r, self.counts, mesh, material, instances) {
             Ok(item) => {
                 self.built.items.push(item);
                 Some(RowItem {
@@ -17117,7 +17247,7 @@ impl Scene<'_> {
             let Some(mesh) = self.add_mesh(&mesh, &format!("water {named}")) else {
                 continue;
             };
-            let item = self.r.add_item(mesh, material, &[Mat4::IDENTITY]);
+            let item = door::add_item(self.r, self.counts, mesh, material, &[Mat4::IDENTITY]);
             self.built.items.push(item);
             self.built.ponds.push(PondItem {
                 entity: pond.entity,
@@ -17282,7 +17412,7 @@ impl Scene<'_> {
                     .iter()
                     .map(|&(mesh, material)| (mesh, material, near as f32))
                     .collect();
-                let item = self.r.add_lod_item(&lods, &instances);
+                let item = door::add_lod_item(self.r, self.counts, &lods, &instances);
                 self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
                 self.r.set_item_stand_in(item, by);
                 self.built.items.push(item);
@@ -17375,7 +17505,8 @@ impl Scene<'_> {
                     }
                 };
             let material = self.add_material(&decal_material(&key, texture));
-            let item = self.r.add_lod_item(&[(quad, material, until as f32)], &[]);
+            let item =
+                door::add_lod_item(self.r, self.counts, &[(quad, material, until as f32)], &[]);
             self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
             self.built.items.push(item);
             self.built.decals.push(DecalItem {
@@ -17571,9 +17702,12 @@ impl Scene<'_> {
             };
             let material = self.add_material(&crate::glow::material(&group.glow, atlas));
             let instances: Vec<Mat4> = group.placed.iter().map(|(_, at)| *at).collect();
-            let item = self
-                .r
-                .add_lod_item(&[(quad, material, FAR_M as f32)], &instances);
+            let item = door::add_lod_item(
+                self.r,
+                self.counts,
+                &[(quad, material, FAR_M as f32)],
+                &instances,
+            );
             // A glow casts no shadow: an opaque quad in front of a wall would shade the wall.
             self.r.set_item_shadow_cascades(item, u8::MAX);
             self.built.items.push(item);

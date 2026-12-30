@@ -16701,3 +16701,39 @@ cars.
 Why: rule 4 (the picture, a round and an enemy must agree on where a body is), rule 3, rule 7
 (a seat is a stable reference). Not in this card: a ragdoll, carrying a body out of a car
 (`throw.rs` refuses a body that is down today, as one that is not a thing it takes: a card).
+
+### 2026-12-30: Every matrix given to the renderer as an instance or a palette goes through one door, which writes it affine
+
+The fit of a clip's fall (`collapse_pose::of_clip`) is the product of the inverse of a rigid
+frame (a box's) with a blend. Glam's general f32 inverse of that frame comes out with
+1.0000001 in the last place of its last row on some inputs (the determinant times the
+reciprocal of its rounded self), and the renderer asserts an instance's last row is exactly
+0, 0, 0, 1. On some ticks of some falls in a clip of the pack (found: the seventh tick of a
+body falling ahead, on its side) the assertion ended the window, and `attachment.posed`
+answered with an internal error.
+
+- **At the source**, the frame is inverted as the rigid transform it is
+  (`collapse_pose::Swing::inverse`: the turn's conjugate, the centre stepped back), so the
+  fit is affine to the bit at every tick of every fall (`the_fit_of_a_clip_is_affine_to_the_bit`,
+  a sweep over 8,784 fits). The other inverses of the crate are left as they are: their
+  products reach the renderer through the door.
+- **One door** between this crate's matrices and VisionCraft's instances and palettes
+  (`renderer::door`): `set_instance`, `set_instances`, `move_instances`,
+  `set_skinned_instances`, `move_skinned_instances`, `set_instance_palette` and the three
+  that make an item. It writes the last row exactly 0, 0, 0, 1 when it is within
+  `door::SLACK` (1e-5: rounding is steps of 1.2e-7, a last row that means perspective is of
+  order 1), keeping x's w, which the renderer keeps spare for the wind. A matrix that is not
+  finite, or beyond the slack, is not given: the instance keeps what it had, the list or the
+  palette the one it had, the refusal is counted (`WorldRenderer::instances_refused`) and said
+  once among the renderer's problems. No path panics. A list that is already exact is handed
+  over as it is; one that needs its last rows written is copied into a list the thread keeps,
+  so a frame allocates nothing once it is warm; the palettes are written affine where they are
+  made (`Skeleton::palette_with`).
+- **A test keeps it so**: `door::nothing_reaches_the_renderer_but_through_the_door` reads the
+  crate's sources and fails on a call to one of those entry points outside the door.
+- **No picture changes**: the stills of `collapse_picture`, `down_pose` and `get_up` are the
+  same files before and after.
+
+Why: rule 1 (never crash) and rule 13 (VisionCraft behind one adapter). Not in this card: the
+other inverses of the crate (hold, pose, held, seated, carry, drag, plays), which the door
+covers.

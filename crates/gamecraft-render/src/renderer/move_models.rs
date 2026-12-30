@@ -113,8 +113,9 @@ pub(super) fn give_list(
     as_move: bool,
 ) {
     if as_move {
-        renderer.move_instances(item, now);
-        counts.moves.fetch_add(1, Ordering::Relaxed);
+        if door::set_instances(renderer, counts, item, now, true) {
+            counts.moves.fetch_add(1, Ordering::Relaxed);
+        }
     } else {
         give_instances(counts, renderer, item, now);
     }
@@ -144,8 +145,7 @@ pub(super) fn place_list(
     // list was given, so the order is still the one it was sorted in.
     let order = vc::Renderer::instance_order(held);
     for ((before, now), index) in held.iter_mut().zip(now).zip(order) {
-        if before != now {
-            renderer.set_instance(item, index as usize, *now);
+        if before != now && door::set_instance(renderer, counts, item, index as usize, *now) {
             counts.writes.fetch_add(1, Ordering::Relaxed);
             *before = *now;
         }
@@ -387,10 +387,11 @@ impl WorldRenderer {
                         let Some(&index) = item.order.get(at) else {
                             continue;
                         };
-                        renderer.set_instance(item.item, index as usize, *now);
-                        counts.writes.fetch_add(1, Ordering::Relaxed);
-                        at_rest.place(item.item, index);
-                        part_poses.forget((item.item.index(), index));
+                        if door::set_instance(renderer, counts, item.item, index as usize, *now) {
+                            counts.writes.fetch_add(1, Ordering::Relaxed);
+                            at_rest.place(item.item, index);
+                            part_poses.forget((item.item.index(), index));
+                        }
                     }
                 }
             } else {

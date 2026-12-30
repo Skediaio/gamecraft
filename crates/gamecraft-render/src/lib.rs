@@ -137,7 +137,7 @@ pub mod plays;
 pub mod pose;
 pub mod reload;
 pub mod reload_clip;
-mod renderer;
+pub(crate) mod renderer;
 pub mod reticle;
 pub mod rig;
 pub mod road_surface;

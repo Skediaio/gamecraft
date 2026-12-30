@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::skinned::{BODY, body, differing, gpu, gpu_pair};
+use common::soldier::{WEAPON, read, slot, sockets_of};
 use gamecraft_render::collapse_pose::{Fall, OUTSIDE_OK_M};
 use gamecraft_render::downpose::Life;
 use gamecraft_render::model;
@@ -32,7 +33,7 @@ use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer};
 use gamecraft_sim::collapse::{FallStage, Fallen};
 use gamecraft_sim::{DT, Sim};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Model, Terrain, World,
+    Character, Component, EntityDraft, EntityId, Health, Launcher, Model, Terrain, Weapons, World,
 };
 use glam::Vec3;
 
@@ -64,6 +65,11 @@ fn health(current: f64) -> Component {
 /// A world with a flat ground, and a character that falls at `at` facing `yaw_deg`, showing the
 /// mannequin (`Character::falling`).
 fn falling<const N: usize>(at: [([f64; 3], f64); N]) -> (World, gamecraft_world::HeightField) {
+    falling_slice(&at)
+}
+
+/// [`falling`] for any number of characters.
+fn falling_slice(at: &[([f64; 3], f64)]) -> (World, gamecraft_world::HeightField) {
     let mut world = World::new("fall", 1);
     world.terrain = Some(Terrain {
         size_m: 64.0,
@@ -74,7 +80,7 @@ fn falling<const N: usize>(at: [([f64; 3], f64); N]) -> (World, gamecraft_world:
     world.environment.time_of_day_h = 14.0;
     world.environment.wind_speed_mps = 0.0;
     world.environment.cloud_cover = 0.35;
-    for (at, yaw) in at {
+    for &(at, yaw) in at {
         add_falling(&mut world, at, yaw);
     }
     let hf = world
@@ -943,43 +949,20 @@ fn a_clip_of_the_pack_is_played_from_the_record_and_ends_in_its_box() {
         .map(|e| e.id)
         .next()
         .expect("the character");
-    // The box of the clip, as the host measures it in its last key (gamecraft_project::
-    // clip_falls::last_key): not a number guessed here.
     let glb = fall_body();
-    let (document, buffers) = {
-        let (_, bin) = gamecraft_project::model::split_glb(&glb).expect("a glb");
-        let bin = bin.unwrap_or_default();
-        let gltf = gltf::Gltf::from_slice(&glb).expect("the file reads");
-        let buffers: Vec<Option<Vec<u8>>> = std::iter::once(Some(bin.to_vec()))
-            .chain((1..gltf.buffers().len()).map(|_| None))
-            .collect();
-        (gltf.document, buffers)
-    };
-    let names = BTreeMap::new();
-    let source = gamecraft_project::retarget::Source::from_gltf(&document, &buffers, 0, 60.0)
-        .expect("the clip samples");
-    let measured = gamecraft_project::clip_falls::last_key(&source, &names)
-        .expect("the clip's last key has a head, feet and shoulders");
-    let size = measured.size;
-    // The clip the file holds, as the host read it: a fall on its back, the head going back,
-    // for a body that stood.
-    world.set_model_clips(gamecraft_world::ModelClips::from([(
-        BODY.to_string(),
-        vec![gamecraft_world::ModelClip {
-            name: "fall_back".into(),
-            duration_s: 1.0,
-            loops: false,
-            fall: Some(Box::new(gamecraft_world::ClipFall {
-                stance: vec![gamecraft_world::FallStance::Stand],
-                hit_from: gamecraft_world::BodySide::ALL.to_vec(),
-                moving: None,
-                head: gamecraft_world::BodySide::Back,
-                lies: gamecraft_world::LiesOn::Supine,
-                down_s: 1.0,
-                size: Some(size),
-            })),
-        }],
-    )]));
+    // The box of the clip, as the host measures it in its last key ([`pack_fall`]).
+    let clips = pack_fall(
+        &glb,
+        gamecraft_world::BodySide::Back,
+        gamecraft_world::LiesOn::Supine,
+    );
+    let size = clips
+        .get(BODY)
+        .and_then(|c| c.first())
+        .and_then(|c| c.fall.as_deref())
+        .and_then(|f| f.size)
+        .expect("the clip's box, as the host measured it");
+    world.set_model_clips(clips);
     let sim = downed(world, &[who], &[0.0]);
     let record = sim.fallen(who).expect("it fell");
     assert_eq!(
@@ -1508,4 +1491,336 @@ fn a_model_read_ahead_and_taken_while_a_body_lies_there_poses_it_anew_once() {
         "the pose was made once, not again at every picture: {poses:?}"
     );
     assert_eq!(poses.last(), Some(&1), "and then it stood still: {poses:?}");
+}
+
+/// The clip the file holds, as the host read it: a fall for a body that stood whose head goes
+/// `head` and that ends on `lies`, with the box the host measures round its last key
+/// (`gamecraft_project::clip_falls::last_key`): not a number guessed here.
+fn pack_fall(
+    glb: &[u8],
+    head: gamecraft_world::BodySide,
+    lies: gamecraft_world::LiesOn,
+) -> gamecraft_world::ModelClips {
+    let (_, bin) = gamecraft_project::model::split_glb(glb).expect("a glb");
+    let bin = bin.unwrap_or_default();
+    let gltf = gltf::Gltf::from_slice(glb).expect("the file reads");
+    let buffers: Vec<Option<Vec<u8>>> = std::iter::once(Some(bin.to_vec()))
+        .chain((1..gltf.buffers().len()).map(|_| None))
+        .collect();
+    let names = BTreeMap::new();
+    let source = gamecraft_project::retarget::Source::from_gltf(&gltf.document, &buffers, 0, 60.0)
+        .expect("the clip samples");
+    let measured = gamecraft_project::clip_falls::last_key(&source, &names)
+        .expect("the clip's last key has a head, feet and shoulders");
+    gamecraft_world::ModelClips::from([(
+        BODY.to_string(),
+        vec![gamecraft_world::ModelClip {
+            name: "fall_back".into(),
+            duration_s: 1.0,
+            loops: false,
+            fall: Some(Box::new(gamecraft_world::ClipFall {
+                stance: vec![gamecraft_world::FallStance::Stand],
+                hit_from: gamecraft_world::BodySide::ALL.to_vec(),
+                moving: None,
+                head,
+                lies,
+                down_s: 1.0,
+                size: Some(measured.size),
+            })),
+        }],
+    )])
+}
+
+/// The sides a round comes from, every 45 degrees: a body falls ahead, sideways and back.
+const FROM_DEG: [f64; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+
+/// The clip of the pack as the renderer reads it: `fall_back` of the mannequin's file.
+fn clip_of(glb: &[u8]) -> (CharacterRig, gamecraft_render::keyframes::Clip) {
+    let parsed = model::parse(glb, &|_: &str| None).expect("the mannequin with its clip reads");
+    let rig = parsed.rig.expect("a rig");
+    let animation = parsed.animation.as_ref().expect("the file has clips");
+    let clip = animation
+        .clip("fall_back")
+        .and_then(|c| animation.clips.get(c))
+        .expect("the clip `fall_back`")
+        .clone();
+    (rig, clip)
+}
+
+/// The fall of the clip that drifted before the fix: the head goes ahead (the way the body
+/// faced), the body ends on its side. The simulation's record of it has `head_deg` 0 and lies
+/// on its side, the numbers `collapse_pose::tests::the_fit_of_a_clip_is_affine_to_the_bit`
+/// keeps: its fit's last row came out as 0 0 0 1.0000001 at the seventh tick of the fall.
+fn ahead_side_clips() -> gamecraft_world::ModelClips {
+    pack_fall(
+        &fall_body(),
+        gamecraft_world::BodySide::Front,
+        gamecraft_world::LiesOn::Side,
+    )
+}
+
+/// A world with a character every 3 m along x, each downed by a round from the side
+/// `FROM_DEG[i]` in the second tick, all showing the mannequin with its clip, falling ahead
+/// on its side ([`ahead_side_clips`]).
+fn eight_falling() -> (World, gamecraft_world::HeightField, Vec<EntityId>) {
+    let at = places(&FROM_DEG);
+    let (mut world, hf) = falling_slice(&at);
+    let who: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+    world.set_model_clips(ahead_side_clips());
+    (world, hf, who)
+}
+
+/// Where a character downed from each of `sides` stands: every 3 m along x, in the order of
+/// [`FROM_DEG`].
+fn places(sides: &[f64]) -> Vec<([f64; 3], f64)> {
+    sides
+        .iter()
+        .map(|from| {
+            let x = -10.5 + 3.0 * FROM_DEG.iter().position(|f| f == from).unwrap_or(0) as f64;
+            ([x, 0.0, 0.0], 0.0)
+        })
+        .collect()
+}
+
+/// The example weapon in each character's right hand (`common::soldier::slot`): the picture
+/// places it at the body's fit, instance by instance, where the renderer's assertion on a
+/// matrix that is not affine is.
+fn arm(world: &mut World, who: &[EntityId]) {
+    world.set_model_sockets(sockets_of(&[
+        (BODY, &body()),
+        (WEAPON, &read("examples/models/example-weapon.glb")),
+    ]));
+    for id in who {
+        if let Some(e) = world.entity_mut(*id) {
+            e.components.push(Component::Weapons(Weapons {
+                slots: vec![slot("hand_r")],
+                active: 0,
+            }));
+        }
+    }
+}
+
+/// Downs every character from its side, and gives the guns.
+fn down_all(world: &mut World, who: &[EntityId]) -> Vec<EntityId> {
+    who.iter()
+        .zip(FROM_DEG)
+        .map(|(id, from)| gun(world, *id, from))
+        .collect()
+}
+
+/// The sides among `FROM_DEG` whose fall, at some tick, has a fit whose last row is not
+/// exactly 0, 0, 0, 1 ([`gamecraft_render::collapse_pose::of_clip`]), with the tick and the row.
+fn drifting_sides() -> Vec<(f64, u64, [f32; 4])> {
+    let glb = fall_body();
+    let (rig, clip) = clip_of(&glb);
+    let sk = &rig.skeleton;
+    let (mut world, _, who) = eight_falling();
+    let guns = down_all(&mut world, &who);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    for (gun, from) in guns.iter().zip(FROM_DEG) {
+        sim.fire(*gun, Some(from + 180.0), Some(0.0)).unwrap();
+    }
+    sim.step(1);
+    for id in &who {
+        assert!(
+            sim.world().entity(*id).is_some_and(|e| e.is_down()),
+            "{id:?} was not downed"
+        );
+    }
+    let mut found = Vec::new();
+    for _ in 0..900 {
+        for (id, from) in who.iter().zip(FROM_DEG) {
+            let (Some(fallen), Some(e)) = (sim.fallen(*id), sim.world().entity(*id)) else {
+                continue;
+            };
+            let fall = Fall::of(fallen, e.rotation_y_deg);
+            let start = gamecraft_render::collapse_pose::Start::of(&fall);
+            let stood = gamecraft_render::pose::Motion {
+                upright: if start.prone { 0.2 } else { 1.0 },
+                reach_m: 1.5,
+                ..gamecraft_render::pose::Motion::default()
+            };
+            let stance = sk.stance(&rig.stance, &stood);
+            let scale = stance.fit.transform_vector3(Vec3::X).length();
+            if let Some(placed) = gamecraft_render::collapse_pose::of_clip(
+                sk,
+                &fall,
+                &start,
+                &clip,
+                clock(&sim),
+                scale,
+            ) {
+                let fit = placed.fit;
+                let row = [fit.x_axis.w, fit.y_axis.w, fit.z_axis.w, fit.w_axis.w];
+                if row != [0.0, 0.0, 0.0, 1.0] {
+                    found.push((from, sim.tick(), row));
+                }
+            }
+        }
+        if sim
+            .all_fallen()
+            .values()
+            .all(|f| f.stage == FallStage::Resting)
+        {
+            break;
+        }
+        sim.step(1);
+    }
+    found
+}
+
+/// The fit of a clip is affine to the bit at every tick of a real fall, from every side a
+/// round can come: the last row of what the renderer is given for a body that falls in a clip
+/// of the pack is exactly 0, 0, 0, 1. Until 2026-12-30 it came out as 0 0 0 1.0000001 on the
+/// seventh tick of a fall ahead on its side (the general f32 inverse of the frame it is made
+/// from), and the renderer's assertion on a matrix that is not affine ended the window.
+#[test]
+fn the_fit_of_a_clip_is_affine_at_every_tick_of_a_real_fall() {
+    let found = drifting_sides();
+    assert!(
+        found.is_empty(),
+        "a fit whose last row is not affine: {found:?}"
+    );
+}
+
+/// Every tick of a fall in a clip of the pack is drawn: characters with the example weapon in
+/// hand are downed, and every tick until all rest the host hands the records over and a picture
+/// is made, as a window does. The side whose fit drifted before the fix (a fall ahead, on its
+/// side) is drawn alone while any drifts, so the fault is seen as it was: the renderer's
+/// assertion on the weapon's instance matrix, placed at the body's fit, ended the window at the
+/// ninth tick. Now the renderer takes every instance and says nothing: nothing is refused
+/// ([`WorldRenderer::instances_refused`]). Once no side drifts, every side is drawn. At rest
+/// every joint of every body is in its box. `fall-clip-eight-<n>.png` every fifteenth tick.
+#[test]
+fn every_tick_of_a_fall_in_a_clip_is_drawn() {
+    let Some((_guard, mut r)) = gpu() else {
+        return;
+    };
+    let glb = fall_body();
+    let sk = clip_of(&glb).0.skeleton;
+    // Each side once, in the order they were downed from.
+    let mut drifting: Vec<f64> = Vec::new();
+    for (from, _, _) in drifting_sides() {
+        if !drifting.contains(&from) {
+            drifting.push(from);
+        }
+    }
+    let sides = if drifting.is_empty() {
+        FROM_DEG.to_vec()
+    } else {
+        drifting
+    };
+    let (mut world, hf) = falling_slice(&places(&sides));
+    let who: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+    world.set_model_clips(ahead_side_clips());
+    arm(&mut world, &who);
+    let guns: Vec<EntityId> = who
+        .iter()
+        .zip(&sides)
+        .map(|(id, from)| gun(&mut world, *id, *from))
+        .collect();
+    let mut sim = Sim::new(world).unwrap();
+    r.provide_asset(BODY, glb);
+    r.provide_asset(WEAPON, read("examples/models/example-weapon.glb"));
+    sim.step(1);
+    for (gun, from) in guns.iter().zip(&sides) {
+        sim.fire(*gun, Some(from + 180.0), Some(0.0)).unwrap();
+    }
+    sim.step(1);
+    for id in &who {
+        assert!(
+            sim.world().entity(*id).is_some_and(|e| e.is_down()),
+            "{id:?} was not downed"
+        );
+    }
+    let world = sim.world().clone();
+    assert_eq!(
+        r.sync(&world, Some(&hf)),
+        Vec::<String>::new(),
+        "nothing is said"
+    );
+    let camera = camera([0.0, 9.0, 12.0], [0.0, 0.2, 0.0]);
+    let mut ticks = 0u32;
+    let mut poses: Vec<Vec<Vec<f32>>> = Vec::new();
+    loop {
+        r.set_bodies(motions(&sim));
+        let time = clock(&sim);
+        let picture = r
+            .render(&PictureRequest {
+                width: 480,
+                height: 270,
+                camera,
+                time_s: time,
+                shadow_filter: None,
+                exposure: None,
+            })
+            .expect("a picture of every tick of the fall");
+        assert!(
+            picture.problems.is_empty(),
+            "tick {}: {:?}",
+            sim.tick(),
+            picture.problems
+        );
+        // The record of every body, once it has one, names the pack's clip.
+        for id in &who {
+            if let Some(fallen) = sim.fallen(*id) {
+                assert_eq!(
+                    (fallen.fall.as_str(), fallen.own),
+                    ("fall_back", false),
+                    "{id:?}: the record names the pack's clip"
+                );
+            }
+        }
+        let palette: Vec<Vec<f32>> = who
+            .iter()
+            .map(|id| {
+                r.character_palette(*id)
+                    .expect("every body is posed")
+                    .iter()
+                    .flat_map(|m| m.to_cols_array())
+                    .collect()
+            })
+            .collect();
+        if poses.last() != Some(&palette) {
+            poses.push(palette);
+        }
+        if let Some(dir) = std::env::var_os("GAMECRAFT_OUT_DIR")
+            && ticks.is_multiple_of(15)
+        {
+            let dir = PathBuf::from(dir).join("fall-picture");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("fall-clip-eight-{ticks:03}.png"));
+            std::fs::write(
+                &path,
+                gamecraft_render::encode_png(&picture.rgba, picture.width, picture.height).unwrap(),
+            )
+            .unwrap();
+            println!("wrote {}", path.display());
+        }
+        let resting = sim
+            .all_fallen()
+            .values()
+            .all(|f| f.stage == FallStage::Resting);
+        if resting {
+            break;
+        }
+        sim.step(1);
+        ticks += 1;
+        assert!(ticks < 900, "not at rest: {:?}", sim.all_fallen());
+    }
+    assert!(ticks >= 55, "the fall took {ticks} ticks");
+    assert!(
+        poses.len() >= 40,
+        "the clip plays over the fall: {} poses",
+        poses.len()
+    );
+    for id in &who {
+        let (out, worst) = worst_out(&r, *id, &sk);
+        assert!(
+            out <= OK_M,
+            "{id:?}: {worst} is {out} m out of the box at rest"
+        );
+    }
+    assert_eq!(r.instances_refused(), 0, "nothing was refused");
 }
