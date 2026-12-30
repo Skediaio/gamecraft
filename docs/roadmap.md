@@ -1881,6 +1881,13 @@ drawn unclothed. In this order:
 of a head (skin, eyes, brows, lashes, hair) is worked out from now on beside step 1, not after
 it, and is judged on pictures drawn by the engine itself.
 
+**The bar** (the developer, 2026-12-31): people as real as in the best looking open-world games
+of today, not "good for a generated person". So two levels of one recipe: a **near** person, for
+a talk, a mirror or the first person's hands (light under the skin, pores and wrinkles that move
+with the face, wet eyes, hair as strands), and a **crowd** person of the same recipe for
+everybody farther away. What the renderer lacks for it is built in VisionCraft. The faces that
+move (5) belong to this bar and are not an extra: a face that stands still never looks alive.
+
 *Done when* an agent makes twenty people of one build and skin colour with twenty faces in one
 command, they walk about in Chromium at the frame rate the mannequin has, and a person tells
 them apart.
