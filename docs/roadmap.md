@@ -87,6 +87,9 @@ milestone below has a *Done when*. The order:
    said at once (`decisions.md`).
 4. **What is open in M3, M6, M7, M8 and M11**, in the order the examples run into it,
    with the gaps below.
+5. **Realistic people** (the developer, 2026-12-30; M6, *People as recipes*): a person is a
+   recipe over one base body, so an agent or a player makes any adult and as many variants as
+   it wants, with what must stay the same locked.
 
 The two decisions that blocked general use are taken: physics is Rapier behind one module
 (2026-11-28) and scripting is Rhai behind a facade (2026-11-29; `decisions.md`).
@@ -1859,6 +1862,24 @@ its four mocap commands are done since 2026-12-06 (next); the `anim.*` that play
 rules since 2026-12-08 (*Layers hide what they cover*, `design/characters.md`: a worn item's
 `hides` are not drawn in the body nor in any lower layer, by the region of each triangle, and
 `entity.get`'s `gear` and `view.render`'s `covered_triangles` say what was left out).
+
+**People as recipes** (the developer, 2026-12-30): realistic people, wholly customisable, with
+nothing said twice. A person is a short list of values over one base body (CC0), not a model of
+its own; a recipe inherits from another, and a variant is a seed with the parts that stay the
+same locked (twenty people of one skin colour and build, each with another face). All of it is
+data of a pack and commands; the editor is a screen on the same commands. Adults only, never
+drawn unclothed. In this order:
+
+1. *(planned)* The recipe, the shapes of body and face, inheritance and seeded variants, drawn
+   on the canonical skeleton with every clip, socket and piece of gear that exists.
+2. *(planned)* Skin and eyes.
+3. *(planned)* Hair and beards: cards first, strands later.
+4. *(planned)* Clothes that follow every body, and the editor's screen.
+5. *(planned)* A face that moves: blinking, looks, speech.
+
+*Done when* an agent makes twenty people of one build and skin colour with twenty faces in one
+command, they walk about in Chromium at the frame rate the mannequin has, and a person tells
+them apart.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
