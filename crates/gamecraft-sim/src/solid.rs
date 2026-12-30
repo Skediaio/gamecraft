@@ -33,6 +33,14 @@ const CEILING_TOLERANCE_M: f64 = 0.01;
 /// exactly, so this only tells a top from any other height.
 const ON_THE_TOP_M: f64 = 1e-9;
 
+/// How far a character's circle may be in a body and still rest on it, metres: no more than
+/// the rounding of a push ([`Solid::body_overlap`]). A push puts the circle a radius from a
+/// face, and read back that distance is a radius give or take a rounding of the coordinates
+/// (a circle resting on a face at -2 of a body centred on the origin is 0.2999999999999998
+/// from it); a few of those are 1e-10 even at the coordinate limit of the world. What a
+/// place clear of every solid may still be in one ([`crate::motion`], `after_bodies`).
+pub(crate) const RESTING_ON_A_BODY_M: f64 = 1e-9;
+
 /// How far apart, metres, the samples lie that find where a line enters a prism grown by a
 /// circle ([`Prism::along`]); halved while the circle is smaller than twice this. A prism's
 /// walls are at least a step apart once grown by a character's circle.
@@ -1139,7 +1147,13 @@ impl Solid {
 
     /// The horizontal correction of an actual overlap, including low bodies that
     /// moved into the character after its movement step. The second value is a
-    /// reachable ledge height when the character can get clear by stepping up.
+    /// reachable ledge height when the character can get clear by stepping up. A circle that
+    /// rests on the body, in it by no more than [`RESTING_ON_A_BODY_M`], is not overlapping it:
+    /// its correction is the rounding of the push, and leaves it where it is. Until this rule
+    /// (2026-12-30) such a circle was one the body had moved into, its correction did not
+    /// clear it, and the pass after the bodies moved took the way out by the box's sides: a
+    /// character that walked straight into a car's nose was carried 0.8 m to the car's side
+    /// in one tick, and back to the nose every few ticks along the side.
     pub(crate) fn body_overlap(
         &self,
         p: [f64; 2],
@@ -1153,6 +1167,10 @@ impl Solid {
             return None;
         }
         let clear = self.footprint_push(p, radius, feet, head)?;
+        let (dx, dz) = (clear[0] - p[0], clear[1] - p[1]);
+        if dx * dx + dz * dz <= RESTING_ON_A_BODY_M * RESTING_ON_A_BODY_M {
+            return None;
+        }
         let step = (feet >= bottom - ON_THE_TOP_M
             && top <= feet + STEP_HEIGHT_M
             && !matches!(self.footprint, Footprint::Ball { .. }))
@@ -2453,6 +2471,80 @@ mod tests {
         assert_eq!(push_from_rect(0.0, 0.0, 1.0, 1.0, 0.5), Some((1.5, 0.0)));
         assert_eq!(push_from_rect(-0.1, 0.9, 1.0, 1.0, 0.5), Some((-0.1, 1.5)));
         assert_eq!(push_from_rect(-0.9, 0.1, 1.0, 1.0, 0.5), Some((-1.5, 0.1)));
+    }
+
+    /// The solid of a box of `size` (x, y, z) with its bottom at `bottom`, its centre on
+    /// (`x`, `z`), turned by `yaw`.
+    fn turned_box(x: f64, z: f64, bottom: f64, size: [f64; 3], yaw: f64) -> Solid {
+        Solid::from_box(&ModelBox {
+            center: [x, bottom + size[1] / 2.0, z],
+            half: [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0],
+            yaw_deg: yaw,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+        })
+        .unwrap()
+    }
+
+    /// How far the circle of `radius` at `p` reads in the upright box `body`, with no rule
+    /// but the push's own: the radius less its distance from the footprint (0 when clear).
+    fn raw_depth(body: &Solid, p: [f64; 2], radius: f64) -> f64 {
+        let Footprint::Rect {
+            half_x,
+            half_z,
+            sin,
+            cos,
+        } = body.footprint
+        else {
+            return 0.0;
+        };
+        let [cx, cz] = body.centre;
+        let (lx, lz) = Solid::to_local(sin, cos, p[0] - cx, p[1] - cz);
+        let (qx, qz) = (lx.clamp(-half_x, half_x), lz.clamp(-half_z, half_z));
+        let dist = ((lx - qx) * (lx - qx) + (lz - qz) * (lz - qz)).sqrt();
+        (radius - dist).max(0.0)
+    }
+
+    /// A circle pushed off a body rests on it. Read back, the pushed place is the radius
+    /// from the body give or take the rounding of the push: without the resting rule the
+    /// push saw the place it had just cleared as in the body again, by that rounding, and
+    /// the pass after the bodies moved carried the character off to a side of the box
+    /// (2026-12-30). The rounding is an ulp of the coordinates, 4e-12 at 20 km, a few of
+    /// those on a turned box: under [`RESTING_ON_A_BODY_M`] everywhere the world reaches.
+    #[test]
+    fn a_circle_pushed_off_a_body_rests_on_it_however_turned_and_far_the_body_is() {
+        let (radius, feet, height) = (0.3, 0.0, 1.8);
+        let mut worst = 0.0_f64;
+        let mut pushed = 0;
+        for (x, z) in [(0.0, 0.0), (20000.0, 20000.0)] {
+            for yaw in [0.0, 30.0, 45.0, 137.0] {
+                let body = turned_box(x, z, 0.6, [1.8, 0.6, 4.0], yaw);
+                for step in 0..720 {
+                    let (sin, cos) = deg_to_rad(f64::from(step) * 0.5).psin_cos();
+                    for reach in [0.0, 0.5, 1.0, 1.5, 2.0, 2.2, 2.2999, 2.4, 2.6] {
+                        let p = [x + sin * reach, z + cos * reach];
+                        let Some((clear, _)) = body.body_overlap(p, radius, feet, height) else {
+                            continue;
+                        };
+                        pushed += 1;
+                        worst = worst.max(raw_depth(&body, clear, radius));
+                        assert!(
+                            body.body_overlap(clear, radius, feet, height).is_none(),
+                            "the push of {p:?} rests at {clear:?}, read {:.3e} m in",
+                            raw_depth(&body, clear, radius)
+                        );
+                    }
+                }
+            }
+        }
+        assert!(pushed > 1000, "{pushed} places were pushed");
+        eprintln!(
+            "the worst rounding that reads as in: {worst:.3e} m, over {pushed} pushed places"
+        );
+        assert!(
+            worst > 0.0 && worst < RESTING_ON_A_BODY_M,
+            "the worst rounding that reads as in: {worst:.3e} m"
+        );
     }
 
     #[test]

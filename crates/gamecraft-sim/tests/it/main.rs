@@ -86,6 +86,7 @@ mod lying_rest;
 mod models;
 mod mounts;
 mod movement;
+mod noseslip;
 mod orientation;
 mod pace;
 mod pane_zones;

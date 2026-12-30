@@ -8,6 +8,69 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-30: A circle resting on a body is not in it
+
+A character that walked straight into the nose of a still car was carried 0.8 m sideways to
+the car's side in the tick it touched the nose, and put back 0.29 m to the nose every few
+ticks while it walked along the side (found by a control of the drag; `tests/it/noseslip.rs`).
+Measured with a trace of each stage: the step is right (`Surroundings::push_out` leaves the
+character at the nose, its circle a radius from the hull), and the pass after the bodies moved
+(`motion.rs`, `Surroundings::after_bodies`) then reads that circle as in the hull, by a
+rounding (`-2.3` less `-2.0` is `0.2999999999999998`, under the radius `0.3`); its own
+correction is the same place, so it clears nothing, and the way out by the box's sides
+(`Solid::body_exits`) takes the nearest side that does clear it: `-1.2`, the car's west side.
+The same rounding on that side (`-1.2` plus `0.9`) puts it back to the nose. In the oracle
+every cell of the car was red (160 of 480: 16 angles, 5 lateral offsets, walking and running)
+and no cell of a static or a turned box: the step against fixed solids never does it.
+
+- **The rule** (`solid.rs`, `Solid::body_overlap`): an overlap whose correction is at most
+  `RESTING_ON_A_BODY_M` (1 nm) is a circle resting on the body, and no overlap. The rounding
+  is an ulp of the coordinates: 2e-16 at the origin, 4e-12 at 20 km, a few of those on a
+  turned box (`a_circle_pushed_off_a_body_rests_on_it_however_turned_and_far_the_body_is`);
+  the far car is walked into at 8 000 m, the farthest the terrain reaches.
+- **Asked only after the bodies moved.** `body_overlap` is `after_bodies`'s alone; the step's
+  `push_out` is as it was, so a world where nobody touches a body hashes as it did.
+- **A body that really moves into a character makes room as ever**: by the push off the body
+  where the place is clear, else by the nearest side of its box. A car rolling into a
+  standing character at 0.5 and 3 m/s, head on or brushing its side, moves it by its own step
+  and no more; a character in a gap just wide enough between two bodies stays.
+- **A place counts as clear of every solid when every solid says so**
+  (`Surroundings::clear_of_every_solid`). The resting rule alone brought a fault to light:
+  a cube sliding into a character with a wall behind it pushed the character into the wall
+  by the cube's step every tick (1.5 cm, 9.9 cm by the time the cube stopped), where before
+  it had been put out by the way out. The push pass (`push_out`) has no place for both
+  solids: it alternates between them and ends on the last one's push, in the wall, whatever
+  the order of their ids; the candidate was asked only of the body it came from, and that
+  place counted as clear. Before the resting rule the same rounding hid it, and the way out
+  fired instead. Now each solid around the place is asked by itself, within the same
+  tolerance: the place is refused, and the way out by the body's box takes the free side as
+  it did (`a_body_squeezing_a_character_against_a_wall_never_pushes_it_into_the_wall`: a wall
+  1 m and 0.1 m thick, a cube at 1 and 3 m/s). It costs solids only when a body really
+  overlaps a character, and then one question per solid around the candidate place: a
+  character walking into a still car asks 2 solids a tick on both sides of the rule; a car
+  at 0.5 m/s pushing one along 11 a tick where it asked 0 before (the place was never
+  clear, so the question was never reached); the lanes of `character-body-lanes`, three
+  walkers and three crates, 48.5 a tick in contact on both sides of the rule.
+- **The pins that moved** are four, all in worlds where somebody rests against a crate, a
+  body, and nowhere else (the wasmcheck suite's other 118 scenarios are bit-identical, and
+  `wasm-hash` compares 4 845 hashes natively and in wasm). `held.rs` in the engine: the
+  scout held in the gate went x 8.9500536652 and 8.9500536676 by turns as the way out by
+  the crate's box was taken and undone every tick its circle read as in the crate, and now
+  stays at 8.9500536676 (`PINNED_CRATE`); on its way round the dropped crate it was put
+  back to the crate's west side while it slid over the corner, so its detour differs by 7 cm
+  and its arrival by 1 cm (`PINNED_HELD`). Their twins in `gamecraft-wasmcheck`: the
+  `held-back` scenario's arrival, and its failure at the gate, whose hash is the state's
+  and so holds that arrived scout (3.6 mm otherwise; the Second, the Guard, the Crate, the
+  seventh second, the reason and the two tries are the same to the bit), and
+  `character-body-lanes`, where only the walker that pushes the light crate differs, by a
+  micron at its first contact, carried on by the crate's contacts (19 µm after sixty ticks).
+- **Left for a card of its own: the pinch.** Two bodies that leave a character no room at
+  all have no good answer today: two cubes landing beside one in a gap just wide enough and
+  sliding 2.9 mm into it have the way out by a cube's box put the character 0.8 m aside in
+  one tick (`measure_two_cubes_landing_beside_a_character_in_a_gap`, ignored, a
+  measurement), as before the resting rule. The way out was meant for a correction that
+  runs into the edge of the world, and fires for want of room between solids too.
+
 ### 2026-12-29: A body that is down is dragged by a press of its own, and turns with the pull
 
 A character with a `drag` block takes hold of a character that is down, on foot or in a

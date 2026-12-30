@@ -829,6 +829,20 @@ tipped cylinder uses its oriented bounding box for character movement. A rider f
 body's translation while grounded, and the surface beneath its new position gives its support
 height.
 
+**A circle resting on a body is not in it** (2026-12-30, `decisions.md`). After the bodies
+moved, a character's circle that a body overlaps by more than the rounding of a push
+(`solid.rs`, `RESTING_ON_A_BODY_M`, 1 nm) is made room for: by the push off that body where
+that place is clear of every solid, else by the nearest side of the body's box that is; clear
+of every solid is asked of each solid around the place by itself (`Surroundings::
+clear_of_every_solid`), for a push pass has no answer where two solids leave no room: it
+alternates between them and ends on the last one's push. A
+circle that rests on the body, a rounding short of touching it (`-2.3` less `-2.0` is
+`0.2999999999999998`), is left where it is. Until this rule such a circle read as moved into,
+its own correction left it where it was, and the way out by the box's sides carried a
+character that walked straight into a car's nose 0.8 m to the car's side in one tick, and
+back to the nose every few ticks along the side (`tests/it/noseslip.rs`: every side and
+corner of the car, a box and a turned box, at 16 angles, walking and running).
+
 **Decision (2026-12-04).** Each character has a position-based kinematic capsule sized for its
 current posture. The walking controller blocks against bodies of any mass. The capsule only
 contacts bodies of up to 100 kg, so walking cannot impart a solver impulse to heavier bodies.

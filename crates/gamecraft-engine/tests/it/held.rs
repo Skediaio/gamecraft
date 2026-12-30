@@ -27,9 +27,20 @@ use serde_json::{Value, json};
 
 /// The state hash at the end of `a_box_dropped_on_the_way_holds_the_scout_by_it_and_it_gets_round`:
 /// the hold, the detour and the simulation are the same on every platform.
-const PINNED_HELD: &str = "d924525ef2060954";
+/// Repinned 2026-12-30 for the resting rule (`decisions.md`, a circle resting on a body is
+/// not in it). The scout is held by the crate, a body, at the same place as before; on its
+/// way round it, sliding along the crate's face and over its corner, the pass after the
+/// bodies moved read its circle as in the crate by a rounding, tick by tick, and took the
+/// way out by the crate's box: back to the west side's line (x -1.2856) at the fifth and the
+/// seventh tick of the detour. Now it slides on where the step leaves it: 7 cm apart at
+/// that seventh tick, 10 cm at the arrival, and the hash with it.
+const PINNED_HELD: &str = "91f66d52024efe48";
 /// The state hash at the end of `a_crate_in_the_only_gate_holds_the_scout_and_its_order_fails_saying_why`.
-const PINNED_CRATE: &str = "3ea618d7ffe42797";
+/// Repinned 2026-12-30 for the resting rule: held by the crate in the gate from 1.5 s on, its
+/// x went 8.9500536652 and 8.9500536676 by turns as the way out by the crate's box was taken
+/// and undone, every tick its resting circle read as in the crate; now it stays at
+/// 8.9500536676. The hold, the tries and the failure are as they were.
+const PINNED_CRATE: &str = "3ba32b4c6808a9e6";
 /// The state hash at the end of `one_that_waits_for_a_character_on_its_way_is_held_by_it_and_nothing_is_tried`.
 const PINNED_QUEUE: &str = "cbacba764f24212b";
 /// The state hash at the end of `a_guard_in_the_only_gate_holds_the_scout_and_its_order_fails_naming_the_guard`.

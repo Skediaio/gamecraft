@@ -1015,6 +1015,14 @@ fn the_rigid_body_scene_hashes_are_pinned_and_every_body_came_to_rest() {
     assert_eq!(o.hashes[11].1, "14", "{:?}", o.hashes[11]);
 }
 
+/// Repinned 2026-12-30 for the resting rule (`decisions.md`, a circle resting on a body is
+/// not in it): only Walker 4, which pushes the light crate, and that crate differ. Traced
+/// tick by tick against the base (`entity.get` after every tick): identical until the tick
+/// Walker 4's circle first rests against the crate, where the base's pass after the bodies
+/// moved moved it a micron otherwise than the step did; the crate's contacts carry the
+/// difference on (19 µm after sixty ticks), and the hashes of tick 180 and 240 with it.
+/// Walker 0 boarding its crate, Walker 8 against the heavy one and that crate are the same
+/// to the bit, and so are the hashes up to tick 120.
 #[test]
 fn characters_walk_onto_push_and_stop_against_dynamic_crates() {
     let o = outcome("character-body-lanes");
@@ -1029,8 +1037,8 @@ fn characters_walk_onto_push_and_stop_against_dynamic_crates() {
             ("tick 0", "394bd5ea6fa2383d"),
             ("tick 60", "a929fce07b9bca95"),
             ("tick 120", "941c0ac0f10e86d9"),
-            ("tick 180", "c1155abb91313f02"),
-            ("tick 240", "3a2ab8117d8b4622"),
+            ("tick 180", "6201dba11d2820cb"),
+            ("tick 240", "3d87f7e242909c77"),
         ]
     );
 }
@@ -2324,12 +2332,23 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
 /// tick (`cover_rays`, `cover_weighs`), so the text of the answer changed once more; the state
 /// hash at every second is what it was, and of the 92 scenarios of before this is the only
 /// hash that moved.
+/// Repinned 2026-12-30 for the resting rule (`decisions.md`): the arrival moved. The scout
+/// stands against the crate, a body, and then slides along it on its way round; until then
+/// the pass after the bodies moved read its resting circle as in the crate by a rounding,
+/// tick by tick, and took the way out by the crate's box: put back to the crate's west
+/// side while it slid over the corner, so its way round differed by 7 cm there and its
+/// arrival by 1 cm (its twin in the engine, `held.rs`, shows the trace).
+/// The failure moved with it, and with nothing else: at the failure the Second
+/// (40.3943276591227, -0.45), the Guard (40, 0) and the Crate are the same to the bit, the
+/// failure is at the seventh second with the same reason and two tries, nobody rests on a
+/// body at the gate; but the hash is the state's, which holds the scout too, who went on
+/// drifting after it arrived (9.76927, -0.15548 before, 9.77292, -0.15488 now: 3.6 mm).
 /// The hash of `sim.state`'s answer when the scout is got round the crate and has arrived,
 /// and the state hash when the second one's order failed at the gate: the finding, the tries
 /// and the failure are the same on every target (the browser's half is `cargo xtask
 /// wasm-hash`).
-const HELD_BACK_ARRIVED: &str = "f4d760dfcd9938cf";
-const HELD_BACK_FAILED: &str = "e6d78a77e898760a";
+const HELD_BACK_ARRIVED: &str = "2651a00a2f4da04d";
+const HELD_BACK_FAILED: &str = "f49e26e06cc0e93b";
 
 #[test]
 fn the_held_back_scenario_is_got_round_the_crate_and_fails_at_the_gate() {

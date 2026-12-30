@@ -48,7 +48,7 @@ use crate::dive;
 use crate::index::SpatialIndex;
 use crate::pace;
 use crate::runoff::Runoff;
-use crate::solid::{Solid, Solids};
+use crate::solid::{RESTING_ON_A_BODY_M, Solid, Solids};
 use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
 use crate::vault::{self, Vault, VaultKind};
 use crate::water::{Waters, refused, wade_flow_share, wade_share};
@@ -1150,6 +1150,18 @@ impl Surroundings<'_> {
 
     /// The new position after a body has moved. Resolve a new overlap and recheck
     /// the support at the carried position, without running a second movement tick.
+    ///
+    /// A circle resting on a body is no overlap ([`Solid::body_overlap`], 2026-12-30): it is
+    /// left where it is. A body that moved into the character by more than the rounding of a
+    /// push makes room as ever: by the push off that body where that place is clear of every
+    /// solid, else by the nearest side of the body's box that is. Until the resting rule a
+    /// character at a car's nose was read as moved into, its own correction left it where it
+    /// was, and the way out by the box's sides carried it 0.8 m to the car's side in a tick.
+    /// Clear of every solid is asked of each solid around the place
+    /// ([`Surroundings::clear_of_every_solid`]), not of a push pass over them all: where two
+    /// solids leave the circle no room a pass alternates between them and ends on the last
+    /// one's push, a place in the other, which until 2026-12-30 counted as clear (a cube
+    /// sliding into a character with a wall behind it pushed it into the wall).
     pub(crate) fn after_bodies(
         &self,
         position: [f64; 3],
@@ -1203,10 +1215,11 @@ impl Surroundings<'_> {
                     let [x, z] = self.push_out(point, y, character, posture);
                     let (x, z) = self.clamp_horizontal(x, z);
                     let candidate = [x, z];
-                    solid
-                        .body_overlap(candidate, character.radius_m, y, height)
-                        .is_none()
-                        .then_some(candidate)
+                    (self.clear_of_every_solid(candidate, y, character, posture)
+                        && solid
+                            .body_overlap(candidate, character.radius_m, y, height)
+                            .is_none())
+                    .then_some(candidate)
                 };
                 let exit = resolve(clear).or_else(|| {
                     solid
@@ -1233,6 +1246,32 @@ impl Surroundings<'_> {
         } else {
             (position, false)
         }
+    }
+
+    /// Whether the circle of a character at `p` (x, z), its feet at `feet`, is out of every
+    /// solid around it: no solid would push it further than a body lets it rest
+    /// ([`RESTING_ON_A_BODY_M`]). Asked of each solid by itself: [`Surroundings::push_out`]
+    /// has no answer where two solids leave the circle no room (it alternates between them
+    /// and ends on the last one's push, whatever the order of their ids), so it cannot say.
+    /// Counts the solids it asks, once each, as a push pass does.
+    fn clear_of_every_solid(
+        &self,
+        p: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> bool {
+        let around = self.around(p[0], p[1], character.radius_m);
+        self.count(around.len());
+        let height = posture.collider_height(character);
+        around.iter().all(|solid| {
+            solid
+                .push(p, character.radius_m, feet, height)
+                .is_none_or(|q| {
+                    let (dx, dz) = (q[0] - p[0], q[1] - p[1]);
+                    dx * dx + dz * dz <= RESTING_ON_A_BODY_M * RESTING_ON_A_BODY_M
+                })
+        })
     }
 
     /// Advances one character one tick, and says how it landed when it did ([`Stepped`]).
