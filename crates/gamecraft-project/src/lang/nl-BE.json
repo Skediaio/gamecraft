@@ -140,6 +140,7 @@
     "gm.journal.edit.redo": "opnieuw gedaan",
     "gm.journal.sim.release": "entity {id} teruggegeven",
     "action.hold_breath": "Adem inhouden (ingedrukt): het richten wordt even steviger en zwiept dan tot het herstelt",
+    "action.grab": "Een lichaam dat neerligt vastpakken, of het loslaten",
     "action.interact": "Iets gebruiken",
     "action.inventory": "Het inventarisscherm openen of sluiten",
     "action.inventory_drop": "Op het inventarisscherm: het item onder de aanwijzer op de grond laten vallen",

@@ -64,6 +64,7 @@ pub const REFERENCE_KEYS: &[&str] = &[
     "downed_by",
     "asked_by",
     "held_by",
+    "dragged_by",
     "sees",
     "recipients",
     "instances",

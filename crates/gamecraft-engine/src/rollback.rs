@@ -3914,8 +3914,26 @@ mod tests {
                 for record in &changes.records {
                     let all = serde_json::to_value(&record.input).unwrap();
                     let mut input = serde_json::Map::new();
-                    for field in ["forward", "right", "run", "jump", "yaw_deg", "pitch_deg"] {
-                        input.insert(field.into(), all[field].clone());
+                    for field in [
+                        "forward",
+                        "right",
+                        "run",
+                        "jump",
+                        "yaw_deg",
+                        "pitch_deg",
+                        // The presses a character may give too (a drag's `grab`, since
+                        // 2026-12-29); left out when the record has them off.
+                        "interact",
+                        "fire",
+                        "aiming",
+                        "vault",
+                        "grab",
+                    ] {
+                        if let Some(value) = all.get(field)
+                            && !value.is_null()
+                        {
+                            input.insert(field.into(), value.clone());
+                        }
                     }
                     input.insert("entity".into(), json!(record.entity.0));
                     s.run("sim.input", &Value::Object(input)).unwrap();
@@ -5817,6 +5835,134 @@ mod tests {
                 s.rollback().unwrap().desync()
             );
         }
+    }
+
+    /// A world with the car of the dead driver, its driver down from tick 10, and `Walker`
+    /// beside the driver's door with a `drag` block, facing the car: it takes the driver out
+    /// of its seat and drags it away while three peers play.
+    fn dragged_driver_world() -> World {
+        let mut world = dead_driver_world(10);
+        let walker = world
+            .entities()
+            .find(|e| e.name == "Walker")
+            .map(|e| e.id)
+            .expect("Walker");
+        {
+            let entity = world.entity_mut(walker).unwrap();
+            entity.position = [-1.6, 0.0, -0.5];
+            entity.rotation_y_deg = 270.0;
+            entity.character_mut().unwrap().drag = Some(Default::default());
+        }
+        world
+            .add_entity(EntityDraft {
+                name: "Cara".to_owned(),
+                position: [8.0, 0.0, 8.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world.validate().unwrap();
+        world
+    }
+
+    /// Walker's record: a press of `grab` in tick 20, once the driver is down in its seat,
+    /// and from tick 30 its forward, which backs it away from the body (west).
+    fn drag_record(who: char, at: u64) -> Option<Value> {
+        // Walker's alone: the dead driver and Cara give none.
+        if who != 'b' {
+            return None;
+        }
+        match at {
+            20 => Some(json!({"grab": true})),
+            30.. => Some(json!({"forward": 1})),
+            _ => None,
+        }
+    }
+
+    /// A body taken out of a seat and dragged is dragged alike on two peers, on a joiner that
+    /// comes late, and in the replay: the driver is out of its seat, Walker drags it, and the
+    /// body lies west of the car on every one of them; all end on the hash of one session
+    /// that stepped the log, none desynced. The play command of the drag is refused in a
+    /// session of peers: the record is the way.
+    #[test]
+    fn a_body_dragged_out_of_a_seat_is_dragged_alike_on_two_peers_on_a_late_joiner_and_in_the_replay()
+     {
+        let mut t = late_join_over_slow_link(dragged_driver_world(), drag_record);
+        let driver = characters(&t.world)[0];
+        let walker = t.walker;
+        let replay = {
+            let log = t.a.rollback().unwrap().log_since(1);
+            let ticks = t.a.rollback().unwrap().tick();
+            reference_of_log_in(t.world.clone(), &log, ticks)
+        };
+        let mut replay = replay;
+        let hash = hash_of(&mut replay);
+        let mut others: Vec<(&str, &mut Session)> = vec![
+            ("a", &mut t.a),
+            ("b", &mut t.b),
+            ("c", &mut t.c),
+            ("the replay", &mut replay),
+        ];
+        for (who, s) in others.iter_mut() {
+            let sim = s.live().unwrap();
+            assert!(
+                sim.seated(driver).is_none(),
+                "{who}: the driver left its seat"
+            );
+            assert_eq!(
+                sim.dragging_of(driver),
+                Some(walker),
+                "{who}: Walker drags the driver"
+            );
+            // Out by the exit search and dragged from there: the driver lies on the ground,
+            // more than a metre and a half from its seat, its shoulders at Walker's hands.
+            let at = sim.world().entity(driver).unwrap().position;
+            assert!(at[1] < 0.3, "{who}: on the ground: {at:?}");
+            // The car's driver's seat is at [-0.4, 0, -0.5] in its frame (`dead_driver_world`).
+            let car = sim
+                .world()
+                .entities()
+                .find(|e| e.name == "Car")
+                .map(|e| e.position)
+                .expect("the car");
+            let dx = at[0] - car[0] + 0.4;
+            let dz = at[2] - car[2] + 0.5;
+            assert!(
+                (dx * dx + dz * dz).sqrt() > 1.5,
+                "{who}: the body was dragged from its seat: {at:?}"
+            );
+            let dragging = sim.drag(walker).expect("Walker drags");
+            let point = dragging.point;
+            assert!(
+                (point[2] + 0.3 + gamecraft_sim::drag::DRAG_HANDS_AHEAD_M).abs() < 0.15,
+                "{who}: the shoulders at the hands: {point:?}"
+            );
+        }
+        let hashes: Vec<(&str, String)> = [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)]
+            .iter_mut()
+            .map(|(who, s)| (*who, hash_of(s)))
+            .collect();
+        for (who, s) in [("a", &mut t.a), ("b", &mut t.b), ("c", &mut t.c)] {
+            assert_eq!(
+                hash_of(s),
+                hash,
+                "peer {who}: the peers {hashes:?}, the replay {hash}"
+            );
+            assert!(
+                s.rollback().unwrap().desync().is_none(),
+                "peer {who}: {:?}",
+                s.rollback().unwrap().desync()
+            );
+        }
+        // The play command of the drag is refused in a session of peers: the record is the way.
+        let e =
+            t.b.run("body.release", &json!({"entity": driver}))
+                .unwrap_err()
+                .to_string();
+        assert!(
+            e.contains("body.release") && e.contains("input records only"),
+            "{e}"
+        );
     }
 
     /// What [`Session::nested`] does, on its own: a command run inside it is a tick's. In a

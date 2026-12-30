@@ -697,6 +697,28 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A character took hold of a character that is down to drag it
+    /// (`docs/design/physics.md`, *Dragging a body*): a press of `grab` or `body.take`. `who`
+    /// is the character, `target` the body.
+    BodyTaken {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this body, or bodies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A character let go of a body it dragged, or the hold ended by itself (the holder
+    /// down, seated, swimming or gone; the body up again, gone, floating or too far). `who`
+    /// is the character, `target` the body.
+    BodyReleased {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this body, or bodies with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
     /// A hit started the clock of a zone with `down_after_s`: the character will go down
     /// when the simulation reaches a later tick, unless it goes down earlier
     /// (`docs/design/ballistics.md`, *Bodies*). `who` is the shooter, `target` the character
@@ -945,6 +967,8 @@ impl When {
             When::PickedUp { .. } => "picked_up",
             When::PutDown { .. } => "put_down",
             When::Thrown { .. } => "thrown",
+            When::BodyTaken { .. } => "body_taken",
+            When::BodyReleased { .. } => "body_released",
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
             When::Treated { .. } => "treated",
@@ -1001,6 +1025,8 @@ impl When {
                 | When::PickedUp { .. }
                 | When::PutDown { .. }
                 | When::Thrown { .. }
+                | When::BodyTaken { .. }
+                | When::BodyReleased { .. }
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
                 | When::Treated { .. }
@@ -1088,6 +1114,8 @@ impl When {
             | When::PickedUp { who, target }
             | When::PutDown { who, target }
             | When::Thrown { who, target }
+            | When::BodyTaken { who, target }
+            | When::BodyReleased { who, target }
             | When::Wounded { who, target }
             | When::Bleeding { who, target }
             | When::Treated { who, target }

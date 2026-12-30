@@ -1869,6 +1869,25 @@ impl World {
             .collect()
     }
 
+    /// The characters a kept world has dragging one of `bodies`, in id order
+    /// (`Character::dragging`): the entities a change to those bodies (a `character` component
+    /// taken off) or their removal can leave dragging what is no longer a body, checked as by
+    /// [`World::validate_change`].
+    pub fn dragging_in(&self, bodies: &[EntityId]) -> Vec<EntityId> {
+        if bodies.is_empty() {
+            return Vec::new();
+        }
+        self.entities
+            .values()
+            .filter(|e| {
+                e.character()
+                    .and_then(|c| c.dragging)
+                    .is_some_and(|body| bodies.binary_search(&body).is_ok())
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
     /// The vehicles whose seats' `controls` name one of `ids`, in id order: a change to the
     /// entity an actuator is can leave a control naming what is no longer an actuator of that
     /// vehicle, checked again as by [`World::validate_change`].
@@ -2864,6 +2883,12 @@ impl World {
                 // removed: its seat may be gone or renamed under it. Looked for only where a
                 // vehicle is among them, as it is a walk of the world (AGENTS.md rule 18).
                 let vehicles = merged(changes.changed.clone(), changes.removed.clone());
+                let bodies = vehicles.clone();
+                let is_body = |id: EntityId| {
+                    self.entity(id).is_some_and(|e| e.character().is_some())
+                        || before
+                            .is_some_and(|b| b.entity(id).is_some_and(|e| e.character().is_some()))
+                };
                 let is_vehicle = |id: EntityId| {
                     self.entity(id).is_some_and(|e| e.vehicle().is_some())
                         || before
@@ -2879,6 +2904,13 @@ impl World {
                 }
                 if vehicles.iter().any(|&id| is_vehicle(id)) {
                     keys = merged(keys, self.seated_in(&vehicles));
+                }
+                // A character a kept world has dragging a body the change touched or removed
+                // (`bodies`, the same changed and removed as above): its body may be gone or
+                // no character any more. Looked for only where a character is among them, as
+                // it is a walk of the world.
+                if bodies.iter().any(|&id| is_body(id)) {
+                    keys = merged(keys, self.dragging_in(&bodies));
                 }
                 // A seat's control names an actuator: an entity of the change that has a joint
                 // (now or before: its actuator may have gone) takes the vehicles whose seats
@@ -2941,6 +2973,7 @@ impl World {
                 self.check_doors(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_seats(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 self.check_fellings(keys.iter().filter_map(|key| self.entities.get(*key)))?;
+                self.check_drags(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 layers::check_entity_layers(
                     self,
                     keys.iter().filter_map(|key| self.entities.get(*key)),
@@ -2963,6 +2996,7 @@ impl World {
                 self.check_doors(self.entities.values())?;
                 self.check_seats(self.entities.values())?;
                 self.check_fellings(self.entities.values())?;
+                self.check_drags(self.entities.values())?;
                 layers::check_entity_layers(self, self.entities.values())?;
                 self.check_physics_counts(None, None)?;
                 self.entities.len()
@@ -3662,6 +3696,77 @@ impl World {
                 "no entity of this world has that id; name the entity the felling made \
                  (plant.fell makes it), or set it to null when the trunk is gone",
             ));
+        }
+        Ok(())
+    }
+
+    /// The kept drags of the characters among `checked` (`Character::dragging`;
+    /// `design/physics.md`, *Dragging a body*): each names an entity of the world that has a
+    /// `character` component, not itself, and no other character drags the same body. A
+    /// fault is refused naming `character.dragging`, the value and the nearest valid one.
+    /// Whether the body is down is not a document's to say: a start ends the hold in its first
+    /// tick if the body is up (`gamecraft_sim::drag`).
+    fn check_drags<'a>(&self, checked: impl Iterator<Item = &'a Entity>) -> Result<(), WorldError> {
+        let dragging: Vec<&Entity> = checked
+            .filter(|entity| entity.character().is_some_and(|c| c.dragging.is_some()))
+            .collect();
+        if dragging.is_empty() {
+            return Ok(());
+        }
+        // Every body dragged in the world, and by whom: a body is dragged by one character.
+        // One walk of the world, only where a kept drag is checked.
+        let mut holders: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+        for entity in self.entities.values() {
+            if let Some(body) = entity.character().and_then(|c| c.dragging) {
+                holders.entry(body).or_default().push(entity.id);
+            }
+        }
+        for entity in dragging {
+            let Some(body) = entity.character().and_then(|c| c.dragging) else {
+                continue;
+            };
+            let ctx = Ctx::entity(entity.id);
+            if body == entity.id {
+                return Err(ctx.invalid(
+                    "character.dragging",
+                    body,
+                    "a character drags another one; name the body it has taken hold of, or take \
+                     `dragging` off the character",
+                ));
+            }
+            match self.entities.get(body) {
+                None => {
+                    return Err(ctx.invalid(
+                        "character.dragging",
+                        body,
+                        "no entity of this world has that id; name the character whose body it \
+                         drags, or take `dragging` off the character",
+                    ));
+                }
+                Some(named) if named.character().is_none() => {
+                    return Err(ctx.invalid(
+                        "character.dragging",
+                        format!("entity {body}"),
+                        "that entity has no `character` component, and a body that is dragged \
+                         is a character's; name a character of this world, or take `dragging` \
+                         off the character",
+                    ));
+                }
+                Some(_) => {}
+            }
+            if let Some(other) = holders
+                .get(&body)
+                .and_then(|others| others.iter().find(|&&other| other != entity.id))
+            {
+                return Err(ctx.invalid(
+                    "character.dragging",
+                    body,
+                    format!(
+                        "entity {other} drags entity {body} already; a body is dragged by one \
+                         character: take `dragging` off the other"
+                    ),
+                ));
+            }
         }
         Ok(())
     }

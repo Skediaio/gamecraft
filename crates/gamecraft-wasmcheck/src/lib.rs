@@ -387,6 +387,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::looting,
     },
     Scenario {
+        name: "drag-body",
+        run: scenarios::drag_body,
+    },
+    Scenario {
         name: "item-tumble",
         run: scenarios::item_tumble,
     },

@@ -46,6 +46,24 @@ impl Sim {
         }
     }
 
+    /// [`Sim::loaded`], and for a character that drags a body the walking and running speeds
+    /// of its `drag` block's share too ([`crate::drag`] docs): it never runs while it drags.
+    pub(crate) fn loaded_for_a_drag<'a>(
+        &self,
+        id: EntityId,
+        character: &'a Character,
+    ) -> Cow<'a, Character> {
+        let loaded = self.loaded(id, character);
+        if !self.dragging.contains_key(&id) {
+            return loaded;
+        }
+        let share = character.drag.map(|drag| drag.speed_share()).unwrap_or(1.0);
+        let mut slowed = loaded.into_owned();
+        slowed.walk_speed_mps *= share;
+        slowed.run_speed_mps = slowed.walk_speed_mps;
+        Cow::Owned(slowed)
+    }
+
     /// Works out the load factors of character `id` again from the world as it is.
     fn refresh_load(&mut self, id: EntityId) {
         let has_curve = self

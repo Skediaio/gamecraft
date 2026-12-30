@@ -1519,6 +1519,24 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[Binding::press(Input::F1), Binding::press(Input::PadSelect)],
     ),
+    // Taking hold of a body that is down and dragging it (`docs/design/physics.md`,
+    // *Dragging a body*): a press takes hold of the nearest such body in reach and in front
+    // of the character, or lets go of the one it drags. A press of its own, not `interact`:
+    // beside a body that is down `interact` already searches a lootable body and enters a
+    // vehicle beside it. O is bound to nothing else in the engine, the game master's mode
+    // and the examples; the pad's d-pad up to nothing.
+    action(
+        "grab",
+        "Take hold of a body that is down, or let go of it",
+        Group::Interface,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[
+            Binding::press(Input::KeyO),
+            Binding::press(Input::PadDpadUp),
+        ],
+    ),
     // `interact` is also the way into a vehicle and out of it (`docs/design/controls.md`,
     // *Driving*): beside a vehicle with seats it takes the nearest free seat with a door,
     // and seated it leaves the seat. F is bound beside E for that, in every mode.

@@ -987,6 +987,21 @@ impl Sim {
             .physics
             .velocity(vehicle)
             .map_or([0.0; 3], |v| v.linear);
+        if !self.bodies.contains_key(&who) {
+            return Err(SimError::NotACharacter(who));
+        }
+        // A body it dragged is let go of: its hands go to the seat ([`crate::drag`]).
+        if let Some(target) = self.dragging.remove(&who) {
+            let tick = self.tick;
+            self.push_event(
+                tick,
+                EventKind::BodyReleased {
+                    who,
+                    target,
+                    reason: crate::drag::ReleaseReason::Seated,
+                },
+            );
+        }
         let Some(body) = self.bodies.get_mut(&who) else {
             return Err(SimError::NotACharacter(who));
         };
@@ -1099,7 +1114,12 @@ impl Sim {
 
     /// The ground the character `who` leaves onto from `seat` of `vehicle`, `None` when there
     /// is none within [`EXIT_SEARCH_MAX_M`] of the exit point.
-    fn exit_place(&self, who: EntityId, vehicle: &Entity, seat: &Seat) -> (Option<[f64; 3]>, u64) {
+    pub(crate) fn exit_place(
+        &self,
+        who: EntityId,
+        vehicle: &Entity,
+        seat: &Seat,
+    ) -> (Option<[f64; 3]>, u64) {
         let (character, posture) = {
             let found = self
                 .world
@@ -1150,7 +1170,7 @@ impl Sim {
 
     /// Takes `who` out of its seat and stands it at `at`: the vehicle's controls go with the
     /// seat, its treatment is dropped, and the event says where it stands.
-    fn unseat_at(&mut self, who: EntityId, at: [f64; 3]) {
+    pub(crate) fn unseat_at(&mut self, who: EntityId, at: [f64; 3]) {
         let Some(seated) = self.bodies.get(&who).and_then(|b| b.seated) else {
             return;
         };

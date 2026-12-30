@@ -2781,6 +2781,10 @@ impl Game {
                         life,
                         // A body in its hands (`gamecraft_render::carry`).
                         carry: live.and_then(|sim| sim.carry(id)),
+                        // A body that is down in its hold (`gamecraft_render::drag`).
+                        drag: live.and_then(|sim| sim.drag(id)),
+                        dragged: live.is_some_and(|sim| sim.dragging_of(id).is_some()),
+                        dragged_normal: live.and_then(|sim| sim.lying_normal(id)),
                         // The seat's own clip and its points for the hands.
                         place: live.and_then(|sim| sim.seat_place(id)),
                         // A body that has fallen: the simulation's record of its fall, as the

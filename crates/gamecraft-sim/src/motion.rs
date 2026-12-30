@@ -157,6 +157,31 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
     }
 }
 
+/// How a body that is down is pulled while a character drags it ([`crate::drag`]): the
+/// horizontal velocity its shoulders are pulled at, metres per second, and the way it lies
+/// once this tick has turned it, as a yaw in degrees (the turn follows from the pull, and is
+/// refused where it would put the body in a wall: then it is the yaw it has).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pull {
+    /// The horizontal velocity (x, z), metres per second.
+    pub(crate) velocity: [f64; 2],
+    /// The yaw the body lies at after the step, degrees.
+    pub(crate) yaw_deg: f64,
+}
+
+/// What moves a character besides its input: a body that takes no input (one that is down)
+/// moves only by a pull; one that gives way walks the course chosen for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Led {
+    /// Nothing: its input alone, or nothing at all.
+    None,
+    /// The way avoidance chose for it ([`crate::avoid`]), a unit vector: it walks along that
+    /// instead of along its input, at the same speed.
+    Course((f64, f64)),
+    /// A body that is down, pulled by its shoulders ([`crate::drag`]).
+    Pull(Pull),
+}
+
 /// The way (x, z) an input points a character: along its facing and sideways, the
 /// `(forward, right)` pair clamped to the unit disc; or along `course` (a unit vector) when
 /// it is steered that way. Finite input stays finite; a course that is not finite is not a
@@ -1212,9 +1237,11 @@ impl Surroundings<'_> {
 
     /// Advances one character one tick, and says how it landed when it did ([`Stepped`]).
     /// `course` is the way it walks instead of along its input, when it gives way this tick,
-    /// and `discs` the characters with the right of way over it that it is kept out of
-    /// ([`crate::avoid`]); both empty for a character that does not steer, which moves exactly
-    /// as it did before either existed. `under_by` says why the character is under water
+    /// and `led` says what moves it besides its input ([`Led`]): a course for a character that
+    /// gives way, with `discs` the characters with the right of way over it that it is kept
+    /// out of ([`crate::avoid`]); a pull for a body that is down and dragged; nothing for a
+    /// character that does neither, which moves exactly as it did before either existed.
+    /// `under_by` says why the character is under water
     /// ([`crate::dive::Under`]): a diver's eye was under at the end of the last tick, so below
     /// the level it floats at it goes where its input asks instead of floating up at once; a
     /// body that is down floats in deep water at the surface as a body lying in the water
@@ -1224,11 +1251,16 @@ impl Surroundings<'_> {
         state: State,
         character: &Character,
         input: Option<&Input>,
-        course: Option<(f64, f64)>,
+        led: Led,
         discs: &[Disc],
         under_by: dive::Under,
     ) -> Stepped {
         let dive::Under { diver, down } = under_by;
+        let (course, pull) = match led {
+            Led::None => (None, None),
+            Led::Course(course) => (Some(course), None),
+            Led::Pull(pull) => (None, Some(pull)),
+        };
         let [x0, y0, z0] = state.position;
         // The `swim` block of the character, on: `None` for every character without one or
         // with it off, which never floats and is refused by deep water as it always was.
@@ -1334,8 +1366,19 @@ impl Surroundings<'_> {
         let posture = body.posture;
         // Afloat, the character swims: its swimming speed along the way it faces or is
         // steered, whatever it asks about running or its pace; and it jumps not.
-        let (rotation_y_deg, (vx, vz), jump) = match input {
-            Some(i) => (
+        let (rotation_y_deg, (vx, vz), jump) = match (input, pull) {
+            // A body that is down takes no input: the pull moves it, and turns it as the pull
+            // did ([`crate::drag`]). It jumps not.
+            (None, Some(pull)) => (
+                if pull.yaw_deg.is_finite() {
+                    pull.yaw_deg
+                } else {
+                    state.rotation_y_deg
+                },
+                (pull.velocity[0], pull.velocity[1]),
+                false,
+            ),
+            (Some(i), _) => (
                 i.yaw_deg,
                 match swim.filter(|_| afloat) {
                     Some(swim) => swimming_velocity(i, swim, body.limbs.speed_share(), course),
@@ -1345,7 +1388,7 @@ impl Surroundings<'_> {
                 },
                 i.jump && posture.may_run() && !afloat,
             ),
-            None => (state.rotation_y_deg, (0.0, 0.0), false),
+            (None, None) => (state.rotation_y_deg, (0.0, 0.0), false),
         };
         // A vault in progress: the feet follow the path, whatever the input asks of them.
         if body.vaulting.is_some() {
@@ -1385,7 +1428,9 @@ impl Surroundings<'_> {
         // What the character set out at this tick ([`Stepped::wanted`]): before the flow of
         // the water carries it along, so that a body that only stands in a stream set out to
         // do nothing. (Not `wanted`: further down that is the place it wants to step to.)
-        let set_out = [vx, vz];
+        // A pull is not a walk: a dragged body set out to do nothing, whoever measures the
+        // progress of a character that walks ([`crate::held_back`]).
+        let set_out = if pull.is_some() { [0.0, 0.0] } else { [vx, vz] };
         // The flow carries it: a swimmer by the whole of it, a wader by a share of it that
         // grows with the depth at its feet. What it asks of its legs is slowed by the water
         // first, as before; the push comes on top of that, and is part of its step: deep water

@@ -8,6 +8,26 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-29: A body that is down is dragged by a press of its own, and turns with the pull
+
+A character with a `drag` block takes hold of a character that is down, on foot or in a
+seat, and drags it over the ground by its shoulders (`design/physics.md`, *Dragging a body*).
+
+- **A press of its own, `grab`, not `interact`**: beside a body that is down `interact` already searches a lootable body and enters a
+  vehicle beside it; a drag that came first would keep a medic from a body to search, and one
+  that came last could never take the driver out of a car. `KeyO` and the pad's d-pad up are
+  bound to it: `KeyG` is the game master's take-over and the driving layer's differential
+  lock.
+- **The body turns with the pull**, a tractrix: the shoulders go to the hands, the feet keep
+  their place but for the length of the body. A body that kept the yaw of its fall
+  would slide sideways or feet first for the whole way.
+- **Reach and facing are the existing readers'** (`treat`'s distance to the nearest point of
+  the body, `throw`'s 45 degrees in front): no new reach, no line of sight, as a medic's.
+- **The slack is measured from the holder**, not from its hands point, and defaults to 3 m:
+  a body at the edge of reach (2 m) lying with its head the other way has its shoulders that
+  far off; a hold begun within reach holds.
+- **Left out, a one-handed shot while dragging**: the holder fires nothing; a card.
+
 ### 2026-12-28: What is put under the ground comes up, and what falls past it lies on the floor of the world
 
 The people of a vehicle that stopped at the floor of the world (2026-12-27) landed with

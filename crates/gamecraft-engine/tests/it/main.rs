@@ -34,6 +34,7 @@ mod dive;
 mod door_queries;
 mod doors;
 mod down_after;
+mod drag;
 mod drivetrain;
 mod edge_fall_save;
 mod edge_floor_state;

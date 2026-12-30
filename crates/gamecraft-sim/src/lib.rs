@@ -292,6 +292,7 @@ mod decompose;
 mod derived;
 mod dive;
 mod doors;
+pub mod drag;
 pub mod drive;
 pub mod drivetrain;
 mod events;
@@ -383,6 +384,7 @@ pub use dive::{
     Diving,
 };
 pub use doors::{DoorState, door_stands_open, doors_standing_open, world_with_doors_standing};
+pub use drag::{DRAG_HANDS_AHEAD_M, Dragging};
 pub use drive::{
     DRIVE_ARRIVE_M, DRIVE_GIVE_UP_S, DRIVE_SPEED_DEFAULT_MPS, DRIVE_SPEED_MAX_MPS, DriveOrder,
 };
@@ -980,6 +982,14 @@ pub struct Input {
     /// once, when it turns true.
     #[serde(default, skip_serializing_if = "is_off")]
     pub seat_previous: bool,
+    /// A press: the character takes hold of the nearest character that is down within its
+    /// reach and in front of it, to drag it, or lets go of the one it holds
+    /// ([`drag`] docs; a character whose `character` has a `drag` block). True for the tick it
+    /// is tried and cleared then, whether or not anything was taken; the ticks that follow do
+    /// not ask it again. Written only when it is true, never part of the state hash (what it
+    /// set is: the drag itself). Default false; a world that never presses keeps its hash.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub grab: bool,
 }
 
 impl Input {
@@ -1053,6 +1063,7 @@ impl Input {
             diff_lock: false,
             seat_next: false,
             seat_previous: false,
+            grab: false,
             ..self.clone()
         }
     }
@@ -1087,6 +1098,7 @@ impl Input {
             && self.brake == 0.0
             && !self.seat_next
             && !self.seat_previous
+            && !self.grab
     }
 }
 
@@ -1200,6 +1212,7 @@ impl Default for Input {
             diff_lock: false,
             seat_next: false,
             seat_previous: false,
+            grab: false,
         }
     }
 }
@@ -1359,6 +1372,10 @@ pub enum SimError {
     /// says why and names the mass and the limit, the distance and the reach, or what stands
     /// in the way.
     Throw(String),
+    /// A body that is down cannot be taken hold of or let go of ([`drag`] docs): the sentence
+    /// says why, naming the distance and the reach, the vehicle and its speed, or the seat
+    /// whose exit has no free ground.
+    Drag(String),
 }
 
 impl fmt::Display for SimError {
@@ -1423,6 +1440,7 @@ impl fmt::Display for SimError {
             ),
             Self::Door(why) => f.write_str(why),
             Self::Throw(why) => f.write_str(why),
+            Self::Drag(why) => f.write_str(why),
         }
     }
 }
@@ -2075,6 +2093,9 @@ pub struct Sim {
     /// The rigid body in the hands of each character that holds one, by character
     /// ([`throw`] docs): part of the state hash while there is any.
     holding: BTreeMap<EntityId, throw::Holding>,
+    /// The character that is down each character drags, by the one that drags it
+    /// ([`drag`] docs): part of the state hash while there is any.
+    dragging: BTreeMap<EntityId, EntityId>,
     /// The items a character dropped or threw and that are still moving, by item ([`loose`]
     /// docs): part of the state hash while there is any.
     loose_items: BTreeMap<EntityId, loose::Loose>,
@@ -2425,6 +2446,7 @@ impl Sim {
             presses: BTreeMap::new(),
             drives: BTreeMap::new(),
             holding: BTreeMap::new(),
+            dragging: BTreeMap::new(),
             loose_items: BTreeMap::new(),
             fellings: Vec::new(),
             settling: Vec::new(),
@@ -2491,6 +2513,7 @@ impl Sim {
         }
         self.keep_seats_in_document();
         self.keep_falls_in_document();
+        self.keep_drags_in_document();
         self.world.runoff = self.runoff.document();
         self.world
     }
@@ -5758,11 +5781,14 @@ impl Sim {
             // A body on a vault fires nothing and aims at nothing; nor does one in deep water:
             // it swims, and keeps its weapon up ([`water`] docs, *Swimming*).
             // With a body in its hands the primary action charges a throw, not a shot.
+            // With a body that is down in its hold, both hands on its shoulders, it fires
+            // nothing ([`drag`] docs).
             let off_hands = self
                 .bodies
                 .get(&id)
                 .is_some_and(|b| b.vaulting.is_some() || b.swimming)
-                || self.holding.contains_key(&id);
+                || self.holding.contains_key(&id)
+                || self.dragging.contains_key(&id);
             // A switch under way (a character that carries weapons) fires nothing.
             let switching = keeping != Keeping::Own
                 && self
@@ -6558,6 +6584,8 @@ impl Sim {
             let transfers = self.finish_transfers(stepping);
             // What cannot hold a body any longer lets go of it first.
             let mut let_go = self.keep_holdings();
+            // And what cannot go on dragging a body lets go of it ([`drag`]).
+            let let_drag: Vec<EventKind> = self.keep_drags();
             let mut downs = self.expire_pending(stepping);
             // Then the characters down and alive whose clock ran out die.
             downs.extend(self.expire_downs(stepping));
@@ -6613,6 +6641,9 @@ impl Sim {
             }
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
+            // The pulls of this tick, before anyone moves: a body that is dragged goes
+            // towards its holder's hands ([`Sim::drag_pulls`]), through its own step below.
+            let pulls = self.drag_pulls();
             // Who set out to walk and what came of it ([`held_back`]).
             let mut walked: Vec<crate::held_back::Walked> = Vec::new();
             let mut progresses: BTreeMap<EntityId, f64> = BTreeMap::new();
@@ -6691,7 +6722,11 @@ impl Sim {
                     state.body.climbing = None;
                     None
                 } else {
-                    self.inputs.get(&id).cloned()
+                    // One that drags a body walks backwards, facing it, and runs, jumps and
+                    // vaults not ([`drag`] docs).
+                    self.inputs
+                        .get(&id)
+                        .map(|stored| self.drag_input(id, stored))
                 };
                 // A ladder: the behaviour asks for the climb of the link it reached, and the
                 // body goes up from where it stands ([`climb`]) until it lets go (the ask
@@ -6839,16 +6874,19 @@ impl Sim {
                 }
                 // One that gives way walks the course chosen for it and is kept out of the
                 // characters with the right of way over it; every other moves as before.
-                let (course, discs) = match crowd.as_ref().and_then(|c| c.course(id)) {
-                    Some(course) => {
+                // A body that is dragged moves by its pull alone ([`Sim::drag_pulls`]).
+                let (led, discs) = match (pulls.get(&id), crowd.as_ref().and_then(|c| c.course(id)))
+                {
+                    (Some(pull), _) => (motion::Led::Pull(*pull), Vec::new()),
+                    (None, Some(course)) => {
                         let feet = state.position[1];
                         let top = feet + state.body.posture.collider_height(character);
                         let discs = crowd
                             .as_ref()
                             .map_or_else(Vec::new, |c| c.right_of_way(id, feet, top));
-                        (Some(course), discs)
+                        (motion::Led::Course(course), discs)
                     }
-                    None => (None, Vec::new()),
+                    (None, None) => (motion::Led::None, Vec::new()),
                 };
                 let Stepped {
                     state: next,
@@ -6858,9 +6896,9 @@ impl Sim {
                     wanted,
                 } = around.step(
                     state,
-                    &self.loaded(id, character),
+                    &self.loaded_for_a_drag(id, character),
                     input.as_ref(),
-                    course,
+                    led,
                     &discs,
                     dive::Under {
                         // A diver: its eye was under water at the end of the last tick
@@ -6940,6 +6978,17 @@ impl Sim {
                     && let Some(kind) = self.hold_tick(id, i.fire)
                 {
                     throws.push(kind);
+                }
+                // A press of `grab`: the character takes hold of the nearest body that is down
+                // or lets go of the one it drags ([`drag`] docs). Spent on this tick, whether
+                // or not anything was taken. Its event is this tick's.
+                if input.as_ref().is_some_and(|i| i.grab)
+                    && let Some(stored) = self.inputs.get_mut(&id)
+                {
+                    stored.grab = false;
+                    if let Some(kind) = self.press_grab(id) {
+                        let_go.push(kind);
+                    }
                 }
                 // A jump that begins this tick may make a carrier let go ([`Sim::fumbles`]).
                 if jumped {
@@ -7164,6 +7213,9 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in let_go.drain(..) {
+                self.push_event(tick, kind);
+            }
+            for kind in let_drag {
                 self.push_event(tick, kind);
             }
             for kind in vaults {
@@ -8457,6 +8509,10 @@ impl Sim {
             self.take_kept_seats(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
         let kept_falls =
             self.take_kept_falls(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
+        // And the holds a kept world has on bodies that are down (`docs/design/physics.md`,
+        // *Dragging a body*), read the same way.
+        let kept_drags =
+            self.take_kept_drags(&mut world, changes.as_ref().map(|c| c.changed.as_slice()));
         // `None`: keep the current ground. It is taken as it stands when the caller hands it
         // over as built, and it is the same when it follows from the same recipe: the same
         // terrain and, for every entity the change touched, the same flattening road or none.
@@ -9016,6 +9072,7 @@ impl Sim {
         self.sync_physics(&running, touched.as_deref());
         // Who a kept world has seated, where the physics holds the vehicle now.
         self.restore_seats(kept_seats);
+        self.restore_drags(kept_drags);
         self.move_door_colliders();
         // Who a kept world has lying, and the bodies whose ground or wall the change touched.
         self.restore_falls(kept_falls);
@@ -9041,6 +9098,10 @@ impl Sim {
         }
         // What cannot hold any longer lets go.
         for kind in self.keep_holdings() {
+            self.push_event(self.tick, kind);
+        }
+        // And what cannot drag any longer ([`drag`]).
+        for kind in self.keep_drags() {
             self.push_event(self.tick, kind);
         }
         self.takeover_reads = read;
@@ -10973,6 +11034,8 @@ impl Sim {
         // before: the vehicle's body is in the bodies' mark.
         self.hash_seats(&mut hasher);
         self.hash_drives(&mut hasher);
+        // Written only while anybody drags a body that is down ([`drag`] docs).
+        self.hash_drags(&mut hasher);
         // Written only while any item a character let go of is still moving, so a world where
         // nobody drops anything hashes as it did before the mechanism existed (`loose` docs):
         // the item's own pose is in the bodies' mark.

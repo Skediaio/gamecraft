@@ -39,6 +39,9 @@ pub struct Eased {
     pub raised: Option<f32>,
     /// The body it carries or carried last, and how far its hands are on it.
     pub carrying: Option<(Carry, f32)>,
+    /// The body that is down it drags or dragged last, and how far the drag pose is in
+    /// ([`crate::drag`]).
+    pub dragging: Option<(gamecraft_sim::Dragging, f32)>,
     /// How it lies in the water; `None` before the first tick.
     pub water: Option<WaterState>,
     /// How fast its facing turns, degrees per second, positive counter-clockwise.
@@ -74,6 +77,7 @@ pub fn run(track: &GaitTrack, set: Option<&LocomotionClips>, clips: &[Clip]) -> 
     let mut eased = Eased::default();
     let mut water = WaterState::default();
     let mut hands: Option<f32> = None;
+    let mut pulled: Option<f32> = None;
     let mut facings: VecDeque<f32> = VecDeque::with_capacity(TURN_TICKS);
     for run in &track.runs {
         let tick = &run.tick;
@@ -86,6 +90,8 @@ pub fn run(track: &GaitTrack, set: Option<&LocomotionClips>, clips: &[Clip]) -> 
         let pose = WaterPose::of(tick.swimming, tick.under_water, tick.velocity[1], tick.down);
         // The hands are free for a body only on its feet and out of the water.
         let holds = tick.carrying && !(tick.seated || tick.down || pose != WaterPose::None);
+        // The hands are on a body that is down only on its feet and out of the water.
+        let pulls = tick.dragging && !(tick.seated || tick.down || pose != WaterPose::None);
         let mut done = 0;
         while done < run.ticks {
             let n = chunk(done, run.ticks - done);
@@ -103,6 +109,9 @@ pub fn run(track: &GaitTrack, set: Option<&LocomotionClips>, clips: &[Clip]) -> 
             }));
             hands = Some(hands.map_or(f32::from(holds), |before| {
                 crate::carry::fade(before, holds, dt)
+            }));
+            pulled = Some(pulled.map_or(f32::from(pulls), |before| {
+                crate::carry::fade(before, pulls, dt)
             }));
             let played = water.step(pose, clips, dt);
             if tick.seated {
@@ -125,6 +134,7 @@ pub fn run(track: &GaitTrack, set: Option<&LocomotionClips>, clips: &[Clip]) -> 
         eased.water = Some(water);
     }
     eased.carrying = track.carry.zip(hands).filter(|(_, share)| *share > 0.0);
+    eased.dragging = track.drag.zip(pulled).filter(|(_, share)| *share > 0.0);
     eased
 }
 

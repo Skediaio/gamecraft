@@ -2801,6 +2801,8 @@ fn character_pose_in(
     body: Body,
     fall: Option<collapse_pose::Fall>,
     seated: bool,
+    dragged: bool,
+    normal: Option<[f64; 3]>,
 ) -> Mat4 {
     let (scale, radius_m) = match body {
         Body::Capsule { radius_m } => (1.0, radius_m),
@@ -2818,6 +2820,13 @@ fn character_pose_in(
                 );
         }
         if e.is_down() {
+            // A body dragged by its shoulders lies on its back under its holder's hands,
+            // its head towards the holder, its pelvis and its heels on the ground
+            // (`crate::drag`): not on its side as one that fell, whose upper shoulder and
+            // heel hang in the air.
+            if dragged {
+                return lying_back(e.position, e.rotation_y_deg, scale, normal);
+            }
             return lying(e.position, e.rotation_y_deg, radius_m, scale);
         }
     }
@@ -3762,6 +3771,9 @@ pub struct WorldRenderer {
     /// What each character carried in its hands last and how far the carry pose is blended
     /// in, by entity ([`crate::carry`]): the last carry stays while the pose blends out.
     carrying: BTreeMap<EntityId, (gamecraft_sim::Carry, f32)>,
+    /// What each character dragged last and how far the drag pose is blended in, by entity
+    /// ([`crate::drag`]): the last drag stays while the pose blends out.
+    dragging: BTreeMap<EntityId, (gamecraft_sim::Dragging, f32)>,
     /// The reloads under way, by entity ([`Self::set_reloads`]).
     reloads: BTreeMap<EntityId, ReloadPose>,
     /// The reload each body plays by a clip of its own, or played last, by entity
@@ -4754,6 +4766,7 @@ impl WorldRenderer {
             lying_hidden: BTreeMap::new(),
             raised: BTreeMap::new(),
             carrying: BTreeMap::new(),
+            dragging: BTreeMap::new(),
             reloads: BTreeMap::new(),
             recent_reloads: BTreeMap::new(),
             reloaded: BTreeMap::new(),
@@ -8204,6 +8217,8 @@ impl WorldRenderer {
             group.body,
             motion.and_then(|b| b.fall),
             motion.is_some_and(|b| b.seat.is_seated()),
+            motion.is_some_and(|b| b.dragged),
+            motion.and_then(|b| b.dragged_normal),
         );
         Some(globals.iter().map(|g| own * *fit * *g).collect())
     }
@@ -8433,6 +8448,7 @@ impl WorldRenderer {
             rising,
             fallen_poses,
             carrying,
+            dragging,
             gear,
             socket_frames,
             ..
@@ -8518,6 +8534,7 @@ impl WorldRenderer {
                     }
                     keep(raised, *id, past.raised);
                     keep(carrying, *id, past.carrying);
+                    keep(dragging, *id, past.dragging);
                     keep(waters, *id, past.water.clone());
                     // The reload it had last, if the clip of it still fades out.
                     let last = track.reloads.back().and_then(|last| {
@@ -8803,6 +8820,59 @@ impl WorldRenderer {
                         rig.skeleton.carries(&mut drawn, &carry, weight, &motion);
                     }
                 }
+                // A body that is down in its hold by the shoulders ([`crate::drag`]): the
+                // holder bends over backwards and both wrists go onto them, over the legs'
+                // clip, blended in and out as the drag begins and ends. Not seated, not in
+                // the water, not down; and as the carry, once a get-up bears weight.
+                {
+                    let now = body
+                        .drag
+                        .filter(|_| corrects && !seated && !in_water && !down);
+                    match dragging.get_mut(id) {
+                        Some((last, weight)) => {
+                            if let Some(drag) = now {
+                                *last = drag;
+                            }
+                            *weight = crate::carry::fade(*weight, now.is_some(), dt);
+                        }
+                        None => {
+                            if let Some(drag) = now {
+                                let weight = if dt > 0.0 {
+                                    crate::carry::fade(0.0, true, dt)
+                                } else {
+                                    1.0
+                                };
+                                dragging.insert(*id, (drag, weight));
+                            }
+                        }
+                    }
+                    let blended_out =
+                        now.is_none() && dragging.get(id).is_some_and(|(_, weight)| *weight <= 0.0);
+                    if blended_out {
+                        dragging.remove(id);
+                    }
+                    if let Some((drag, weight)) = dragging.get(id).copied()
+                        && weight > 0.0
+                        && let Some(e) = world.and_then(|w| w.entity(*id))
+                        && !e.is_down()
+                    {
+                        // The ground under its feet, as `feet_on` had it above.
+                        let ground = feet_ground
+                            .get(id)
+                            .map(|g| g.in_axes_of(e.orientation().yaw_deg));
+                        rig.skeleton
+                            .drags(&mut drawn, &drag, weight, &motion, ground.as_ref());
+                    }
+                }
+                // A body dragged by its shoulders lies on its back, its chest lifted a
+                // little towards its holder (`crate::drag`).
+                if body.dragged
+                    && fall.is_none()
+                    && let Some(e) = world.and_then(|w| w.entity(*id))
+                    && e.is_down()
+                {
+                    rig.skeleton.dragged_body(&mut drawn);
+                }
                 // A reload its body plays by a clip of its own ([`crate::reload_clip`]), the
                 // one under way or the last while it fades out.
                 let recent = {
@@ -9043,7 +9113,9 @@ impl WorldRenderer {
                             lying.insert(
                                 *id,
                                 downpose::Lying {
-                                    instance: character_pose_in(e, group.body, None, true),
+                                    instance: character_pose_in(
+                                        e, group.body, None, true, false, None,
+                                    ),
                                     fit: drawn.fit,
                                     pose: drawn.pose.clone(),
                                 },
@@ -9682,8 +9754,9 @@ impl WorldRenderer {
         }
         built.characters = characters;
         raised.retain(|id, _| held_now.contains_key(id));
-        // A character gone from the picture takes its carry with it.
+        // A character gone from the picture takes its carry and its drag with it.
         carrying.retain(|id, _| bodies.contains_key(id));
+        dragging.retain(|id, _| bodies.contains_key(id));
         recent_reloads.retain(|id, last| last.is_some() && bodies.contains_key(id));
         *reloaded = held_now
             .iter()
@@ -15401,9 +15474,23 @@ fn drawn_as(e: &Entity, body: Body, motion: Option<&BodyMotion>, posed: bool) ->
         {
             return fall.instance();
         }
-        return character_pose_in(e, body, None, motion.is_some_and(|m| m.seat.is_seated()));
+        return character_pose_in(
+            e,
+            body,
+            None,
+            motion.is_some_and(|m| m.seat.is_seated()),
+            motion.is_some_and(|m| m.dragged),
+            motion.and_then(|m| m.dragged_normal),
+        );
     }
-    character_pose_in(e, body, fall, motion.is_some_and(|m| m.seat.is_seated()))
+    character_pose_in(
+        e,
+        body,
+        fall,
+        motion.is_some_and(|m| m.seat.is_seated()),
+        motion.is_some_and(|m| m.dragged),
+        motion.and_then(|m| m.dragged_normal),
+    )
 }
 
 /// A downed character's transform: the body, scaled by `scale`, lies on its side, its feet at
@@ -15413,6 +15500,30 @@ fn lying(position: [f64; 3], yaw_deg: f64, radius_m: f64, scale: f64) -> Mat4 {
         DVec3::splat(scale),
         DQuat::from_rotation_y(deg_to_rad(yaw_deg)) * DQuat::from_rotation_z(deg_to_rad(LYING_DEG)),
         DVec3::from_array(position) + DVec3::new(0.0, radius_m, 0.0),
+    )
+    .as_mat4()
+}
+
+/// A body on its back, dragged by its shoulders ([`crate::drag`]): its feet at `position`,
+/// its head along the way the simulation's lying yaw says (the left of that yaw, as for a
+/// body on its side), its face up, its axis [`crate::drag::DRAGGED_AXIS_M`] over the ground,
+/// turned about its feet onto the plane whose upward normal is `normal`
+/// ([`gamecraft_sim::Sim::lying_normal`]), so it lies on a slope; level without one.
+fn lying_back(position: [f64; 3], yaw_deg: f64, scale: f64, normal: Option<[f64; 3]>) -> Mat4 {
+    // The body's up (its feet to its head) is to lie along the left of the lying yaw: with
+    // the body turned onto its back about its own x, its up is its local +z, which a yaw of
+    // `yaw_deg - 90` sends there. The turn onto the slope's plane comes last: it takes the
+    // body's up (its face, the sky's way) onto the normal.
+    let onto = normal
+        .map(DVec3::from_array)
+        .filter(|n| n.is_finite() && n.length_squared() > 1e-12)
+        .map(|n| DQuat::from_rotation_arc(DVec3::Y, n.normalize()));
+    glam::DMat4::from_scale_rotation_translation(
+        DVec3::splat(scale),
+        onto.unwrap_or(DQuat::IDENTITY)
+            * DQuat::from_rotation_y(deg_to_rad(yaw_deg - 90.0))
+            * DQuat::from_rotation_x(deg_to_rad(LYING_DEG)),
+        DVec3::from_array(position) + DVec3::new(0.0, crate::drag::DRAGGED_AXIS_M, 0.0),
     )
     .as_mat4()
 }

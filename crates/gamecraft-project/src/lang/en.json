@@ -140,6 +140,7 @@
     "gm.journal.edit.redo": "done again",
     "gm.journal.sim.release": "entity {id} released",
     "action.hold_breath": "Hold the breath (held): the aim steadies for a while, then sways until it recovers",
+    "action.grab": "Take hold of a body that is down, or let go of it",
     "action.interact": "Interact",
     "action.inventory": "Open or close the inventory screen",
     "action.inventory_drop": "On the inventory screen: drop the item under the pointer onto the ground",

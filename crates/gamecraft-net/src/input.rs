@@ -18,7 +18,7 @@ use crate::wire::{Reader, Writer, unzigzag, zigzag};
 use crate::{MAX_INPUT_BYTES, NetError};
 
 /// The keys of `sim.input`, by their byte. Append only: a key's byte never changes.
-pub const KEYS: [&str; 42] = [
+pub const KEYS: [&str; 43] = [
     "forward",
     "right",
     "yaw_deg",
@@ -61,6 +61,7 @@ pub const KEYS: [&str; 42] = [
     "face",
     "face_entity",
     "treat",
+    "grab",
 ];
 
 /// The byte of a key written out.

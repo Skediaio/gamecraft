@@ -363,12 +363,14 @@ enum Busy {
     Vault,
     Air,
     Fire,
+    /// It drags a body that is down: its hands are on it ([`crate::drag`]).
+    Drag,
 }
 
 impl Busy {
     /// Whether the body is asked to go somewhere (it is not: firing stays put).
     fn goes(self) -> bool {
-        self != Busy::Fire
+        !matches!(self, Busy::Fire | Busy::Drag)
     }
 
     /// What a refusal names.
@@ -379,6 +381,7 @@ impl Busy {
             Busy::Vault => "vault",
             Busy::Air => "be in the air",
             Busy::Fire => "fire",
+            Busy::Drag => "drag a body",
         }
     }
 }
@@ -822,6 +825,12 @@ impl Sim {
         }
         // Standing still, hands free: on the input it has, or the one about to be stored.
         if let Some(busy) = self.busy(treater, input) {
+            if busy == Busy::Drag {
+                return Err(bad(format!(
+                    "`entity` names {treater}, which drags a body that is down with both \
+                     hands; let go first (body.release, or a press of grab)"
+                )));
+            }
             return Err(bad(format!(
                 "`entity` names {treater}, whose input asks it to {}: a character stands \
                  still, with its hands free, to treat; stop that first",
@@ -1053,7 +1062,7 @@ impl Sim {
     /// a body down in a seat was reached where it lay on its side, through the wall of the
     /// car). A treater that lies itself reaches from where its eye is
     /// ([`crate::Posture::body_eye`]).
-    fn reach_distance(&self, from: &Entity, to: &Entity) -> f64 {
+    pub(crate) fn reach_distance(&self, from: &Entity, to: &Entity) -> f64 {
         let Some(character) = to.character() else {
             return World::reach_distance_m(from, to);
         };
@@ -1129,6 +1138,9 @@ impl Sim {
     /// As [`Sim::busy_with`], for the input `input` given (`None`: it has none, and stands
     /// still).
     fn busy(&self, id: EntityId, input: Option<&Input>) -> Option<Busy> {
+        if self.dragging.contains_key(&id) {
+            return Some(Busy::Drag);
+        }
         let input: &Input = input?;
         if input.forward != 0.0 || input.right != 0.0 {
             Some(Busy::Move)

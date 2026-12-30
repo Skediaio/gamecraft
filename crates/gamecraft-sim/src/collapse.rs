@@ -239,6 +239,13 @@ impl Fallen {
         self.placed().feet()
     }
 
+    /// The middle of the box, its x and z: what a drag moves ([`Sim::drag_fallen`] turns the
+    /// box about it).
+    pub(crate) fn centre_xz(&self) -> [f64; 2] {
+        let c = self.placed().centre;
+        [c.x, c.z]
+    }
+
     /// The way the body faced when it went down, as a yaw in degrees: the yaw its entity keeps
     /// while it lies.
     pub fn yaw_deg(&self) -> f64 {
@@ -1519,6 +1526,98 @@ impl Sim {
         }
         record.pose.position = (DVec3::from_array(record.pose.position) + off).to_array();
         self.settle_again(record);
+    }
+
+    /// A body that is dragged, as a box ([`crate::drag`]): moved by `by` (x and z, metres)
+    /// and turned about the world's up by `turn` degrees, then put on the ground under it and
+    /// left to settle from there. The turn is refused where the turned box would meet what is
+    /// solid: then it slides as it lies. `false` when neither was possible (the box would be
+    /// in what is solid either way): it stays where it is. A body that floats or is on its
+    /// way down is not moved: the water and its swing have it.
+    pub(crate) fn drag_fallen(&mut self, id: EntityId, by: [f64; 2], turn: f64) -> bool {
+        let Some(record) = self.fallen.get(&id) else {
+            return false;
+        };
+        let Some(entity) = self.world.entity(id) else {
+            return false;
+        };
+        let placed = record.placed();
+        if record.walks() || record.stage == FallStage::Falling || !placed.is_finite() {
+            return false;
+        }
+        let groups = self.groups_of(entity);
+        if by == [0.0, 0.0] && turn == 0.0 {
+            return true;
+        }
+        let Some(moved) = self.dragged_to(placed, by, Some(turn), groups) else {
+            // The turn refused: slide as it lies, if that has room.
+            return if turn != 0.0 {
+                self.drag_fallen(id, by, 0.0)
+            } else {
+                false
+            };
+        };
+        let feet = moved.feet();
+        self.settle_at(id, moved, feet)
+    }
+
+    /// Puts the box of `id` where a drag left it ([`Sim::drag_fallen`]) and lets it settle
+    /// from there; the entity follows the box, as the write of every tick does.
+    fn settle_at(&mut self, id: EntityId, moved: Placed, feet: [f64; 3]) -> bool {
+        let Some(mut record) = self.fallen.remove(&id) else {
+            return false;
+        };
+        record.put(moved);
+        record.position = feet;
+        self.settle_again(&mut record);
+        let pose = record.pose;
+        self.fallen.insert(id, record);
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = feet;
+        }
+        // The box is a body of the fall's physics while it settles, and that body is where the
+        // last tick left it: it goes where the drag put the record, at rest, or the settling
+        // would read the old place back and the box would never move.
+        if self.fall_world.has(id) {
+            let _ = self.fall_world.teleport_still(id, pose);
+        }
+        true
+    }
+
+    /// The box `placed` moved by `by` and turned by `turn` degrees about the world's up, on
+    /// the ground under it; `None` where it would meet what is solid, or leave the world.
+    fn dragged_to(
+        &self,
+        placed: Placed,
+        by: [f64; 2],
+        turn: Option<f64>,
+        groups: Groups,
+    ) -> Option<Placed> {
+        let mut moved = placed;
+        moved.centre.x += by[0];
+        moved.centre.z += by[1];
+        if let Some(turn) = turn
+            && turn != 0.0
+            && turn.is_finite()
+        {
+            moved.turn = (turned(DVec3::Y, deg_to_rad(turn)) * moved.turn).normalize();
+        }
+        if !moved.is_finite() {
+            return None;
+        }
+        self.with_room(|room| {
+            let mut fall_world = FallWorld::default();
+            let near = fall_world.gather(&room.around, moved.pose().position);
+            if fall_world
+                .met(&near, inside(moved.size), moved.pose(), groups)
+                .is_some()
+            {
+                return None;
+            }
+            let centre = moved.centre;
+            moved.lift(&|x, z| (room.read_for(centre))(x, z, centre.y));
+            moved.is_finite().then_some(moved)
+        })
     }
 
     /// Back to a body of the physics, from where it is.

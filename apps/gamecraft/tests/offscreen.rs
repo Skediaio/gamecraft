@@ -1214,6 +1214,9 @@ impl Pictures for SharedPictures {
                             state.up_since_tick,
                         ),
                         carry: state.carry,
+                        drag: state.drag,
+                        dragged: state.dragged,
+                        dragged_normal: state.dragged_normal,
                         place: state.place,
                         fall: state.fall.as_ref().map(|fallen| {
                             gamecraft_render::collapse_pose::Fall::of(fallen, e.rotation_y_deg)

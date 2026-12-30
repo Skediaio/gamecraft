@@ -183,7 +183,7 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// thumb-to-little-finger line with its fingers, the right hand's the other way round. A rig
 /// without those joints is taken as [`crate::hold`] takes one: the palm towards the body's
 /// inside at rest, and the fingers along the forearm. `None` when neither reads.
-fn hand_at_rest(
+pub(crate) fn hand_at_rest(
     skeleton: &Skeleton,
     arm: [usize; 3],
     left: bool,
@@ -222,7 +222,7 @@ fn hand_at_rest(
 /// and its palm), it ends with its fingers pointing `fingers` and its palm facing `palm`
 /// (directions in the rig's space; the part of `palm` across the fingers is what counts).
 /// `None` when any of it has no length or is not finite.
-fn hand_turn(rest_frame: (Vec3, Vec3), palm: Vec3, fingers: Vec3) -> Option<Quat> {
+pub(crate) fn hand_turn(rest_frame: (Vec3, Vec3), palm: Vec3, fingers: Vec3) -> Option<Quat> {
     let (f0, n0) = rest_frame;
     let f = unit(fingers)?;
     let n = unit(palm - f * f.dot(palm))?;

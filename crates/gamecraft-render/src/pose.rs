@@ -380,6 +380,9 @@ pub struct StanceReport {
     /// The character carries a body in its hands ([`Skeleton::carries`]): what carrying did;
     /// `None` with empty hands.
     pub carry: Option<crate::carry::CarryReport>,
+    /// The character drags a body that is down by its shoulders ([`Skeleton::drags`]): what
+    /// the pose did; `None` while it drags nothing.
+    pub drag: Option<crate::drag::DragReport>,
 }
 
 /// The matrix at `i`, the identity beyond the list.

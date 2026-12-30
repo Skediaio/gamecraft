@@ -117,6 +117,11 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "case_model", 337),
     gpu("gamecraft-render", "clips", 60),
     gpu("gamecraft-render", "colliders", 105),
+    // An estimate until its first gate reports: two tests with a renderer each, five stills
+    // of 960x540 (40 s each on the build server's software adapter).
+    gpu("gamecraft-render", "drag_picture", 230),
+    // An estimate until its first gate reports: the example's world, two stills of 960x540.
+    gpu("gamecraft-render", "dumper_seat", 120),
     // An estimate until its first gate reports: the compaction scene's ten passes through the
     // engine, headless, two whole builds of a 128 m road and three pictures of 640x480 from
     // above.
@@ -486,6 +491,7 @@ const CPU: &[(&str, &str)] = &[
     ("gamecraft-render", "carry_pose"),
     ("gamecraft-render", "clip_loop"),
     ("gamecraft-render", "cube_winding"),
+    ("gamecraft-render", "drag_pose"),
     ("gamecraft-render", "graphs"),
     ("gamecraft-render", "locomotion"),
     ("gamecraft-render", "locomotion_equiv"),

@@ -119,6 +119,59 @@ fn session_with_parent(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a body that is down within Scout's reach and a `drag` block
+/// on Scout: the example world has one character (giving it another would change its hash),
+/// so they run on the example world with a `Casualty` added, dead from the start, a metre
+/// and a fifth in front of Scout, and Scout a `drag` block, added to the document before the
+/// session starts, which is no undo step. `body.release` needs the hold already.
+const NEEDS_DRAG: [&str; 2] = ["body.take", "body.release"];
+
+fn session_with_casualty(held: bool) -> Session {
+    let mut world = example().document().clone();
+    let at = world
+        .entity_mut(gamecraft_world::EntityId(3))
+        .unwrap()
+        .position;
+    // A medic beside Scout facing north, the body a metre and a fifth before it.
+    world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Medic".to_owned(),
+            position: [at[0] + 2.0, at[1], at[2]],
+            components: vec![gamecraft_world::Component::Character(
+                gamecraft_world::Character {
+                    drag: Some(gamecraft_world::Drag::default()),
+                    ..gamecraft_world::Character::default()
+                },
+            )],
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    let casualty = gamecraft_world::EntityDraft {
+        name: "Casualty".to_owned(),
+        position: [at[0] + 2.0, at[1], at[2] - 1.2],
+        components: vec![
+            gamecraft_world::Component::Character(gamecraft_world::Character::default()),
+            gamecraft_world::Component::Health(gamecraft_world::Health {
+                current: 0.0,
+                ..gamecraft_world::Health::default()
+            }),
+        ],
+        ..gamecraft_world::EntityDraft::default()
+    };
+    world.add_entity(casualty).unwrap();
+    let mut s = Session::new(world);
+    s.run("sim.start", &serde_json::json!({})).unwrap();
+    s.run("sim.step", &serde_json::json!({"ticks": 5})).unwrap();
+    if held {
+        s.run(
+            "body.take",
+            &serde_json::json!({"entity": "Casualty", "by": "Medic"}),
+        )
+        .unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a light body within Scout's reach and a `throw` block on it:
 /// the example world's crate has no body and stands 7 m away (giving it one would change the
 /// hash), so they run on the example world with the crate given a body of 5 kg, a metre in
@@ -832,6 +885,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_parent(scope == Scope::Play)
     } else if NEEDS_HANDS.contains(&name) {
         session_with_hands(name != "body.pick_up")
+    } else if NEEDS_DRAG.contains(&name) {
+        session_with_casualty(name == "body.release")
     } else if name.starts_with(NEEDS_BODY) || name == "query.contacts" {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_TASK) {

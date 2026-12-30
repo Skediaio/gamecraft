@@ -16,6 +16,7 @@ mod decals;
 mod decompose;
 mod document;
 mod doors;
+mod drag_keep;
 mod drivetrain;
 mod effect;
 mod flatten;

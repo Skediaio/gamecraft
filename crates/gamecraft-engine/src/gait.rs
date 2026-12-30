@@ -49,6 +49,8 @@ pub struct GaitTick {
     pub under_water: bool,
     /// It has a body in its hands.
     pub carrying: bool,
+    /// It drags a body that is down by its shoulders ([`gamecraft_sim::drag`]).
+    pub dragging: bool,
     /// It is down, alive or not.
     pub down: bool,
     /// It is down and dead: nothing of it plays on.
@@ -86,6 +88,9 @@ pub struct GaitTrack {
     /// The body it carried last, where the simulation held it: what its hands let go of while
     /// a picture blends them out.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// The body that is down it dragged last, where the simulation kept its shoulders: what
+    /// its hands let go of while a picture blends them out.
+    pub drag: Option<gamecraft_sim::Dragging>,
     /// Its last reloads, the oldest first, at most [`GAIT_RELOADS_MAX`].
     pub reloads: VecDeque<GaitReload>,
 }
@@ -179,8 +184,10 @@ impl Gaits {
             let input = sim.input(id);
             let down = e.is_down();
             let carry = sim.carry(id);
+            let drag = sim.drag(id);
             let track = self.tracks.entry(id).or_default();
             track.carry = carry.or(track.carry);
+            track.drag = drag.or(track.drag);
             if let Some(now) = reload_at(sim, id) {
                 track.note_reload(now);
             }
@@ -196,6 +203,7 @@ impl Gaits {
                 swimming: sim.swimming(id).unwrap_or_default(),
                 under_water: sim.diving(id).is_some_and(|d| d.under),
                 carrying: carry.is_some(),
+                dragging: drag.is_some(),
                 down,
                 dead: down && sim.downed(id).is_none_or(|d| d.is_dead()),
             });
@@ -247,6 +255,7 @@ mod tests {
             swimming: false,
             under_water: false,
             carrying: false,
+            dragging: false,
             down: false,
             dead: false,
         }

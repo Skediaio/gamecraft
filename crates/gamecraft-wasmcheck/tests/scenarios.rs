@@ -95,6 +95,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "steer-the-mesh",
             "steer-offmesh",
             "loot-and-load",
+            "drag-body",
             "item-tumble",
             "physics-600-ticks",
             "physics-pile",
@@ -5928,5 +5929,45 @@ fn the_pile_of_the_dead_falls_from_one_tick_and_rests() {
             .iter()
             .all(|l| l.ends_with("0 falling, 0 settling, 0 resting")),
         "{dead:?}"
+    );
+}
+
+/// The hashes of `drag-body` (`scenarios::drag_body`: a body taken out of a car by a press of
+/// `grab` and dragged three seconds, then a body on the ground taken and let go by the
+/// commands): its checkpoint at tick 0, the driver taken, every second to 3 s, the two
+/// answers, every second to 5 s, and where the two bodies lie at the end. Pinned natively on
+/// 2026-12-29, on 2026-12-30 after the drag was finished, and again on 2026-12-30 after a
+/// body taken out of a seat came to lie at the holder's hands (`Sim::lying_taken`), on the
+/// surface under it. Per pin: `tick 0`, the tick before the press, and the two answers
+/// (`casualty taken`, `casualty released`: the text of `body.take`'s and `body.release`'s
+/// answer) are what they were, to the bit. The other seven moved with the driver alone: it
+/// lies elsewhere from the tick after the press (on the exit ground under the holder before,
+/// its chest a metre and a half behind it; along the car's side at the hands now), it is in
+/// every hash after that, and the casualty lies at the same place to every digit (measured
+/// both ways: `[5.953, 0, -2.976]`). The 119 other scenarios did not move. Compared with
+/// wasm by `cargo xtask wasm-hash`.
+#[test]
+fn the_drag_body_scenario_hashes_as_pinned() {
+    let o = outcome("drag-body");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("tick 0", "169f72e6b14534e8"),
+            ("driver taken", "f1efd2465298cc80"),
+            ("tick 60", "472643f1281ad662"),
+            ("tick 120", "b42a628ab5b684d8"),
+            ("tick 180", "d58a879404388416"),
+            ("casualty taken", "0cd8628bc08df4e7"),
+            ("tick 240", "acf8015af5608458"),
+            ("casualty released", "fccde88d7bb8f9d8"),
+            ("tick 300", "92e2ef8b977be251"),
+            ("bodies at the end", "a11ec68a745a756d"),
+        ],
+        "{got:?}"
     );
 }

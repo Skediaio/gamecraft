@@ -37,7 +37,7 @@ use gamecraft_world::{Entity, EntityId, HeightField, World};
 use crate::felling::trunk_of;
 use crate::parts::{PATCH_CELLS, patch};
 use crate::physics::{Dynamic, Groups, Kind, Material, Physics, Pose, Probe, Shape, Velocity};
-use crate::{PlantSpecies, SpatialIndex, colliders};
+use crate::{PlantSpecies, SimError, SpatialIndex, colliders};
 
 /// How far around a body that is not at rest the solids are in its world, metres.
 pub(crate) const FALL_REACH_M: f64 = 4.0;
@@ -578,6 +578,15 @@ impl FallWorld {
         if let Some(physics) = self.physics.as_mut() {
             let _ = physics.set_velocity(id, velocity);
         }
+    }
+
+    /// Puts the box of `id` at `pose`, at rest: where a drag left its record
+    /// ([`crate::Sim::drag_fallen`]), so the settling goes on from there.
+    pub(crate) fn teleport_still(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
+        let Some(physics) = self.physics.as_mut() else {
+            return Ok(());
+        };
+        physics.teleport_still(id, pose, true)
     }
 
     /// Takes the box of `id` out.

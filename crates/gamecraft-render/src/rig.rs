@@ -79,6 +79,18 @@ pub struct BodyMotion {
     /// A body in its hands ([`crate::carry`]): which, in one hand or both, and where the
     /// simulation holds it. `None` with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// A body that is down in its hold by the shoulders ([`crate::drag`]): the two shoulders
+    /// and the middle between them in the character's own frame, where the simulation keeps
+    /// them ([`gamecraft_sim::Sim::drag`]). `None` while it drags nothing.
+    pub drag: Option<gamecraft_sim::Dragging>,
+    /// This body is the one dragged, held by the shoulders ([`gamecraft_sim::Sim::dragging_of`]):
+    /// it lies lower than a body on its side, its pelvis and heels on the ground, under the
+    /// hands of its holder (`crate::drag`).
+    pub dragged: bool,
+    /// The upward normal of the ground a body that is dragged and lies without the box of a
+    /// fall is on ([`gamecraft_sim::Sim::lying_normal`]): the picture turns it onto that
+    /// plane, so it lies on a slope. `None` and it lies level.
+    pub dragged_normal: Option<[f64; 3]>,
     /// The seat it is in, whose document may name a clip that poses it, and where its hands go
     /// there ([`gamecraft_sim::Sim::seat_place`]). `None` on foot.
     pub place: Option<gamecraft_sim::SeatPlace>,
@@ -109,6 +121,9 @@ impl Default for BodyMotion {
             under_water: false,
             life: crate::downpose::Life::Up,
             carry: None,
+            drag: None,
+            dragged: false,
+            dragged_normal: None,
             place: None,
             fall: None,
         }

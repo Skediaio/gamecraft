@@ -307,6 +307,7 @@ const MODULES: &[&[Registration]] = &[
     crate::nav_cmds::SPECS,
     crate::body_cmds::SPECS,
     crate::throw_cmds::SPECS,
+    crate::drag_cmds::SPECS,
     crate::joint_cmds::SPECS,
     crate::tool_cmds::SPECS,
     crate::actuator_cmds::SPECS,

@@ -515,6 +515,7 @@ fn going_down_the_picture_is_free_of_the_own_body_in_a_window_and_in_a_still() {
             swimming: false,
             under_water: false,
             carrying: false,
+            dragging: false,
             down: false,
             dead: false,
         },

@@ -127,6 +127,7 @@ pub mod decal;
 pub mod decompose;
 mod deformation;
 pub mod door;
+pub mod drag;
 pub mod drivetrain;
 mod effect;
 mod entity;
@@ -273,6 +274,7 @@ pub use door::{
     Disc, Door, DoorPose, DoorRefusal, DoorWant, Hinge, Panel, check_move, sweep_meets,
     sweep_meets_from, within_reach, within_reach_from,
 };
+pub use drag::Drag;
 pub use drivetrain::{
     Axle, Brakes, Clutch, Differential, DifferentialKind, Drivetrain, Engine, Gearbox, GearboxMode,
     TORQUE_CURVE_DEFAULT, TorquePoint,

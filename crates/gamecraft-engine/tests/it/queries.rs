@@ -1210,6 +1210,16 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             .unwrap();
             let id = s.current_world().find("Car").unwrap().0;
             example["seated"] = json!({"vehicle": id, "seat": "driver"});
+            // Its example has the character drag a body that is down: a character, which
+            // gets one first (a body is dragged by one character, and not by itself).
+            s.run(
+                "entity.add",
+                &json!({"name": "Casualty", "position": [0, 0, -1.2], "components": [
+                    {"type": "character"}, {"type": "health", "current": 0}]}),
+            )
+            .unwrap();
+            let id = s.current_world().find("Casualty").unwrap().0;
+            example["dragging"] = json!(id);
         }
         if example["type"] == "actuator_sound" {
             // The sound of an actuator stands beside a joint that has one, on a body.

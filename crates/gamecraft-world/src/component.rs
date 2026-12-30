@@ -870,6 +870,12 @@ pub struct Character {
     /// character did before the block existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub throw: Option<crate::throw::Throw>,
+    /// That it takes hold of a character that is down and drags it by its shoulders, at a
+    /// share of its walk (`crate::drag`, `docs/design/physics.md`, *Dragging a body*; since
+    /// 2026-12-29). Left out: it takes hold of nothing, as every character did before the
+    /// block existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag: Option<crate::drag::Drag>,
     /// How far its sight line wanders while it holds a launcher, by stance
     /// (`crate::sway`, `docs/design/ballistics.md`, *The sway of the sight line*). Left out:
     /// the engine's numbers (2, 1.2 and 0.5 mrad standing, crouched and prone).
@@ -903,6 +909,16 @@ pub struct Character {
     /// Left out: it sits nowhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seated: Option<SeatTaken>,
+    /// The body it drags, while a kept world holds the hold (since 2026-12-29;
+    /// `docs/design/physics.md`, *Dragging a body*): the character it has taken hold of, by
+    /// id. `sim.stop {keep: true}` writes it for every character the run left dragging, and a
+    /// start reads it: the hold begins where the run stopped. While the world plays the running
+    /// document has none of it: who drags whom is the run's state (`entity.get`'s
+    /// `dragging`). The body must be a character of the world, not the one that drags it, and
+    /// a body is dragged by one character ([`crate::World::validate`]). Left out: it drags
+    /// nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dragging: Option<crate::EntityId>,
 }
 
 impl Default for Character {
@@ -923,12 +939,14 @@ impl Default for Character {
             swim: None,
             jump: None,
             throw: None,
+            drag: None,
             sway: None,
             vault: None,
             collapse: None,
             lies: None,
             visible: true,
             seated: None,
+            dragging: None,
         }
     }
 }
@@ -1035,6 +1053,9 @@ impl Character {
         }
         if let Some(throw) = &self.throw {
             throw.validate(ctx)?;
+        }
+        if let Some(drag) = &self.drag {
+            drag.validate(ctx)?;
         }
         if let Some(load) = &self.load {
             load.validate(ctx)?;

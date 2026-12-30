@@ -439,6 +439,7 @@ fn a_reload_broken_off_blends_out_in_frames_and_in_stills_alike() {
         swimming: false,
         under_water: false,
         carrying: false,
+        dragging: false,
         down: false,
         dead: false,
     };

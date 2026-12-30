@@ -358,6 +358,52 @@ player sees.
   - *Cost* of one more carrying character: two partial rig solves (the arms), one
     `rest_space` of the rig (where the hands' palms face at rest), no extra palette, no extra
     draw (the body is the item it already was).
+- **Dragging a body that is down** (the drag pose; built 2026-12-29 and mended the same
+  day; `gamecraft-render/src/drag.rs`). A character the
+  simulation says drags a character that is down by its shoulders (`dragging` in
+  `sim.state`; `physics.md`, *Dragging a body*) is posed over its stance by
+  `Skeleton::drags`: a function of the stance pose, the simulation's report
+  (`gamecraft_sim::Dragging`, handed over in `BodyMotion::drag`: the body's left shoulder,
+  its right one and the middle between them in the character's own frame, metres, where the
+  simulation keeps them), a weight, and the ground under its feet (`foot_ik::FootGround`,
+  as `feet_on` had it). The knees bend and the pelvis drops towards the body: it sinks
+  `DRAG_CROUCH_M` (0.35) for a body whose chest is `DRAG_CROUCH_FOR_M` (0.34) over its feet
+  and less, never under `DRAG_CROUCH_MIN_M` (0.15), for one higher (a slope the holder
+  stands below), and comes `DRAG_LEAN_M` (0.15) towards the body over its toes; each ankle
+  goes onto the ground under it with its sole flat as at rest, not on its toes as the step
+  had it, and no ankle further forward than the body's head (`DRAGGED_HEAD_NEAR_M` before
+  its chest, the toes' reach besides). So the holder squats over the body, its feet behind
+  the body's head. The trunk folds forward about the waist by `DRAG_BEND_DEG` (65) towards
+  the body; the head comes back up by `DRAG_HEAD_LIFT_SHARE` (60 %) of the fold, to look at
+  the body and not at the ground. Each wrist goes onto the shoulder of its own side, a
+  palm's thickness above it, the palm down on it and the fingers forward over the body, the
+  elbows bent and turned out; a hand that cannot reach stops as far as its bones go and
+  `DragReport::hands_miss_m` says how far it is short. The pose comes after the carry and
+  before the weapon pose, and not at all for a body that sits, is down, swims or is drawn
+  unposed; blended in and out over `carry::FADE_S` as the drag begins and ends. On the
+  engine's mannequin, whose arms reach 0.56 m, each wrist is under 0.1 m from its shoulder
+  with its elbow over 100 degrees, on flat ground and on a slope of 20 degrees
+  (`tests/drag_picture.rs`). The simulation names the body's left shoulder first, seen from
+  the body itself, for the holder's left hand: right first, the hands crossed over the
+  chest and on a slope the near arm folded back up.
+- **A body that is dragged lies on its back** (`Skeleton::dragged_body` and the instance
+  `lying_back` in `renderer.rs`; 2026-12-29). A body the simulation says is dragged
+  (`dragged_by` in `sim.state`; `BodyMotion::dragged`) is drawn limp, by no clip of its
+  own: the rest pose under an instance that lays it on its back, its feet at the entity's
+  position and its head towards the holder, its axis `DRAGGED_AXIS_M` (0.095) over the
+  ground, turned about its feet onto the plane of the ground under it
+  (`BodyMotion::dragged_normal`, `Sim::lying_normal`: the plane through the ground under
+  its feet, its middle, its head and either side), so it lies on a slope. Its trunk is
+  lifted `DRAGGED_LIFT_DEG` (35) about the waist, so its shoulders are 0.34 m over the
+  ground where the holder's hands go, while its pelvis, thighs and heels stay on it; each
+  hand rests beside its hip as far as its arm reaches, the palm up; the feet point with
+  their toes `DRAGGED_TOES_OUT_DEG` (20) out; the head turns `DRAGGED_HEAD_TURN_DEG` (20)
+  to one side. The oracle (`tests/drag_picture.rs`): its pelvis and both heels within 0.1 m
+  of the ground under them, flat and on the slope; its shoulders 0.2 to 0.45 m over it; no
+  limb of it above its own chest; both shoulders at one height. A body drawn on its side by
+  its lying clip and rolled onto its back whole by the instance gets a leg in the air and a
+  shoulder through the ground, so it is drawn in the rest pose; the fit's shift for a clip
+  that lies is let go, as the feet are at the entity's position.
 - **Gear on the wearer** (built 2026-12-03, M6 (a)). See *Gear on the wearer* below.
 - **A rig checked at import** (since 2026-12-03, `skeleton.md`, *A rig checked at import*):
   a character wearing a model whose rig is refused is the small magenta box with the reason in

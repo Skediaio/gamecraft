@@ -995,6 +995,23 @@ pub const THROW_BUMP_MIN_MPS: f64 = 0.5;
 /// Fastest bump a block asks for (`character.throw.drop_on_bump_mps`), metres per second: well
 /// over a sprint, so a block can ask for a bump nobody gives.
 pub const THROW_BUMP_MAX_MPS: f64 = 30.0;
+/// The share of its walking speed a character keeps while it drags a body when its `drag`
+/// block gives none (`character.drag.speed_share`): walking backwards bent over a body is half
+/// a walk.
+pub const DRAG_SPEED_SHARE_DEFAULT: f64 = 0.5;
+/// Largest `character.drag.speed_share`: dragging is never a walk at full speed.
+pub const DRAG_SPEED_SHARE_MAX: f64 = 1.0;
+/// Smallest `character.drag.speed_share`: a creep, but a body always follows its holder.
+pub const DRAG_SPEED_SHARE_MIN: f64 = 0.1;
+/// How far the body's shoulders may be from the holder before the hold ends when its `drag`
+/// block gives none (`character.drag.slack_m`), metres: a body at the edge of its reach (2 m)
+/// lying with its head the other way has its shoulders that far off, so a hold begun within
+/// reach holds; a door that closes between them or a fall ends it within a few steps.
+pub const DRAG_SLACK_DEFAULT_M: f64 = 3.0;
+/// Largest `character.drag.slack_m`, metres.
+pub const DRAG_SLACK_MAX_M: f64 = 10.0;
+/// Smallest `character.drag.slack_m`, metres: well over what a body's shoulders lag in a tick.
+pub const DRAG_SLACK_MIN_M: f64 = 0.5;
 /// Heaviest body a character carries in one hand when its `carry` says nothing: a lantern, a
 /// canister, a tool. Kilograms.
 pub const CARRY_ONE_HAND_MAX_KG: f64 = 5.0;

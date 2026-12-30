@@ -389,6 +389,8 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     of the team knows an enemy any more)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
     {\"event\": \"picked_up\"|\"put_down\"|\"thrown\", \"who\"? (the character), \"target\"? (the rigid \
     body it took in its hands, put down or threw: design/physics.md, Pick up and throw)}, \
+    {\"event\": \"body_taken\"|\"body_released\", \"who\"? (the character), \"target\"? (the character \
+    that is down it took hold of or let go of: design/physics.md, Dragging a body)}, \
     {\"event\": \"action\", \"name\", \"on\"?, \"who\"?} (an action the pack declares turned on or \
     off for a character: `on` true or false picks the turn) and {\"event\": \"lamp\", \"target\"?, \
     \"who\"?, \"on\"?} (the `flashlight` action switched a light), \
@@ -413,7 +415,8 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down, heard, splash, vault, picked_up, put_down, thrown, door_opened, \
+    for hit, down, heard, splash, vault, picked_up, put_down, thrown, body_taken, \
+    body_released, door_opened, \
     door_closed, door_unlocked, door_locked_refused, task_started, task_done, lamp, plant_felled, \
     trunk_landed and entity_broken the \
     event's `target`; for item_moved, item_picked, \
@@ -613,7 +616,7 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
                 return Err(bad(format!(
                     "{at}: `{placeholder}` has no value: a `{}` event has no entity for it; \
                      `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard, splash, fall \
-                     and vault, picked_up, put_down and thrown",
+                     and vault, picked_up, put_down, thrown, body_taken and body_released",
                     when.event()
                 )));
             }

@@ -519,6 +519,29 @@ forward or aside, every bone's length kept, the head hanging, the legs to the bi
 fallen, nothing at a share of 0), and the GPU stills `slump-picture/slump-{up,dead,down-alive}
 -{door,above,three-quarter}.png` of the dumper's cab with every joint inside it.
 
+**One that drags a body that is down squats over it, and the body lies on its back
+(2026-12-29).** A character the simulation says drags a character that is down by its
+shoulders (`dragging` in `sim.state`; `physics.md`, *Dragging a body*) faces the body and
+walks backwards; over the stance pose the drag pose is made (`Skeleton::drags`, `drag.rs`):
+the knees bend and the pelvis sinks towards the body (0.35 m on flat ground, less for a grip
+higher than that, never under 0.15 m), each ankle onto the ground under it with its sole
+flat and behind the body's head, the trunk folding forward at the waist (65 degrees), the
+head coming back up (60 % of the fold) to look at the body, and each wrist onto the
+shoulder of its own side where the simulation keeps them (`BodyMotion::drag`: the left
+shoulder first), the palms down on them, the fingers forward; an arm that cannot reach
+stays stretched towards its grip. The body itself is drawn limp on its back (`Skeleton::
+dragged_body`, the instance `lying_back`): the rest pose under an instance that lays it
+there, turned onto the plane of the ground under it (`BodyMotion::dragged_normal`), its
+chest lifted 35 degrees so its shoulders are where the hands go, its hands beside its hips,
+its feet pointed. Not for a body that sits, is down, swims or is drawn unposed; blended in
+and out over `carry::FADE_S`. A host that takes pictures without frames between them eases
+it by the ticks (`GaitTick::dragging`). Checked: the `drag_picture` test on the engine's
+mannequin, by these oracles (each palm under 0.1 m from its grip with its elbow over
+100 degrees, both arms; the body's pelvis and heels within 0.1 m of the ground under them
+and its shoulders 0.2 to 0.45 m over it, no limb above its chest, flat and on a slope of 20
+degrees; the holder's soles flat and its feet behind the body's head), and the stills
+`drag/drag-{side,above,three-quarter,empty-arms,slope-side}.png`.
+
 **Checked.** The render crate's `seated` tests, on the CPU: on the box mannequin in closed form
 (the hips at the ankle's 0.08 m and 0.98 of the 0.39 m shin, the thigh level and its length
 forward, the foot on the base ahead of the hips by the thigh and the lean of the shin, the head

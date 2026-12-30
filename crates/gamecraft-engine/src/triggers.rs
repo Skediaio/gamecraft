@@ -497,6 +497,8 @@ impl Happening {
             | (Happening::Sim(EventKind::PickedUp { .. }), When::PickedUp { .. })
             | (Happening::Sim(EventKind::PutDown { .. }), When::PutDown { .. })
             | (Happening::Sim(EventKind::Thrown { .. }), When::Thrown { .. })
+            | (Happening::Sim(EventKind::BodyTaken { .. }), When::BodyTaken { .. })
+            | (Happening::Sim(EventKind::BodyReleased { .. }), When::BodyReleased { .. })
             | (Happening::Sim(EventKind::Wounded { .. }), When::Wounded { .. })
             | (Happening::Sim(EventKind::Bleeding { .. }), When::Bleeding { .. })
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
@@ -1224,6 +1226,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::PickedUp { who, target }
         | When::PutDown { who, target }
         | When::Thrown { who, target }
+        | When::BodyTaken { who, target }
+        | When::BodyReleased { who, target }
         | When::DoorOpened { who, target }
         | When::DoorClosed { who, target }
         | When::DoorUnlocked { who, target }

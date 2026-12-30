@@ -1338,6 +1338,144 @@ pub fn walking(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A body that is down is taken out of a car and dragged (`design/physics.md`, *Dragging a
+/// body*): a medic beside the driver's door presses `grab`, the dead driver leaves its seat by
+/// the exit search, the medic backs away for three seconds and the body turns with the pull
+/// (feet last); then a body on the ground is taken by `body.take` and let go by
+/// `body.release`. Hashes every second, the two answers, the events, and where the two bodies
+/// lie: the same natively and as wasm.
+pub fn drag_body(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("drag", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Car",
+            "position": [0, 0.65, 0],
+            "components": [
+                {"type": "shape", "kind": "box", "size": [1.8, 0.6, 4.0]},
+                {"type": "body", "mass_kg": 1200},
+                {"type": "vehicle", "wheels": [
+                    {"position": [-0.8, 0, -1.3], "steer": true},
+                    {"position": [0.8, 0, -1.3], "steer": true},
+                    {"position": [-0.8, 0, 1.3], "drive": true},
+                    {"position": [0.8, 0, 1.3], "drive": true}
+                ], "seats": [
+                    {"id": "driver", "position": [-0.4, 0, -0.5], "exit": [-1.6, 0, -0.5]}
+                ]}
+            ]
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Driver",
+            "position": [-0.4, 0.65, -0.5],
+            "components": [
+                {"type": "character", "seated": {"vehicle": 1, "seat": "driver"}},
+                {"type": "health", "current": 0}
+            ]
+        }),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Medic",
+            "position": [-1.6, 0, -0.5],
+            "rotation_y_deg": 270,
+            "components": [{"type": "character", "drag": {}}]
+        }),
+    )?;
+    // A body on the ground, east of the car, for the commands.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({
+            "name": "Casualty",
+            "position": [6, 0, -3],
+            "components": [{"type": "character"}, {"type": "health", "current": 0}]
+        }),
+    )?;
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    // The press: the driver is taken out of its seat.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "yaw_deg": 270, "grab": true}),
+    )?;
+    play.step(1)?;
+    play.mark("driver taken")?;
+    // Back away west for three seconds: the body follows at half the walk.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "forward": 1}),
+    )?;
+    play.step(3 * CHECKPOINT_TICKS)?;
+    let state = run(&mut play.session, "sim.state", &json!({}))?;
+    let dragging = who(&state, "Medic")?
+        .get("dragging")
+        .ok_or("the medic drags nothing")?;
+    let driver = dragging["body"].as_u64().ok_or("no body")?;
+    let got = run(&mut play.session, "entity.get", &json!({"id": driver}))?;
+    if got.get("seated").is_some() {
+        return Err("the driver is still in its seat".to_owned());
+    }
+    // Let go, and take the body on the ground by the command: the medic walks there.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "forward": 0, "grab": true}),
+    )?;
+    play.step(1)?;
+    run(
+        &mut play.session,
+        "entity.set",
+        &json!({"id": "Medic", "at": [5, -1.8], "rotation_y_deg": 0}),
+    )?;
+    // The record's look follows: it faced the car before, and now faces the body.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Medic", "forward": 0, "yaw_deg": 0}),
+    )?;
+    play.step(1)?;
+    let taken = run(
+        &mut play.session,
+        "body.take",
+        &json!({"by": "Medic", "entity": "Casualty"}),
+    )?;
+    play.note("casualty taken", &taken.to_string());
+    play.step(CHECKPOINT_TICKS)?;
+    let released = run(
+        &mut play.session,
+        "body.release",
+        &json!({"entity": "Casualty"}),
+    )?;
+    play.note("casualty released", &released.to_string());
+    play.step(CHECKPOINT_TICKS)?;
+    // Where the two bodies lie at the end.
+    let state = run(&mut play.session, "sim.state", &json!({}))?;
+    play.note(
+        "bodies at the end",
+        &format!(
+            "{:?} {:?}",
+            who(&state, "Driver").map(|c| c["position"].clone()),
+            who(&state, "Casualty").map(|c| c["position"].clone())
+        ),
+    );
+    Ok(())
+}
+
 /// The character named `name` in the answer of `sim.state`.
 fn who<'a>(state: &'a Value, name: &str) -> Result<&'a Value, String> {
     state["characters"]

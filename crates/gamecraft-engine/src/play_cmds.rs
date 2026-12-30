@@ -344,6 +344,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             if let Value::Object(fields) = &mut listed {
                 crate::throw_cmds::put_held(fields, sim, e.id);
             }
+            // Only while it drags a body that is down, or is dragged: which and by whom
+            // (`docs/design/physics.md`, *Dragging a body*).
+            if let Value::Object(fields) = &mut listed {
+                crate::drag_cmds::put_dragging(fields, sim, e.id);
+            }
             // Only while a wound's clock runs: it goes when the character is down.
             if let Some(pending) = sim.pending_down(id)
                 && let Value::Object(fields) = &mut listed
@@ -1692,6 +1697,18 @@ fn input_spec() -> CommandSpec {
                  (design/vault.md).",
             ),
             param(
+                "grab",
+                T::Boolean,
+                "True for one tick: the character takes hold of the nearest character that is \
+                 down within its reach and in front of it, to drag it by its shoulders, or \
+                 lets go of the one it drags (body.take, body.release). The tick that tries \
+                 it clears the field, taken or not: true again for another. A character \
+                 whose `character` has a `drag` block; while it drags it walks backwards \
+                 facing the body at the block's share of its walk, and `forward` is the way \
+                 the body travels; it does not run, jump, vault, fire or treat \
+                 (design/physics.md, Dragging a body).",
+            ),
+            param(
                 "fire_mode",
                 T::Boolean,
                 "True for one tick: the character's launcher steps to the next of the fire \
@@ -1850,6 +1867,14 @@ fn input_json(id: u64, i: &Input) -> Value {
         "hold_breath": i.hold_breath,
         "flashlight": i.flashlight,
     });
+    // Only while it is on, as the document, the wire and the state hash have it: an input
+    // without a press lists none, and the answer for a world that never presses is what it
+    // was, to the bit.
+    if i.grab
+        && let Value::Object(fields) = &mut map
+    {
+        fields.insert("grab".into(), json!(true));
+    }
     // Only while any is on: an input without them lists none.
     if !i.actions.is_empty()
         && let Value::Object(fields) = &mut map
@@ -2271,6 +2296,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.bool("vault")? {
         record.vault = v;
+    }
+    if let Some(v) = p.bool("grab")? {
+        record.grab = v;
     }
     if let Some(v) = p.bool("fire_mode")? {
         record.fire_mode = v;

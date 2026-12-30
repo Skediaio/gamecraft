@@ -21,6 +21,7 @@ use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape
 use serde::Serialize;
 
 use crate::ballistics::Medium;
+use crate::drag::ReleaseReason;
 use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
 use crate::treat::{DropReason, InterruptReason, TreatKind};
@@ -796,6 +797,25 @@ pub enum EventKind {
         /// How fast it left the hands, metres per second.
         speed_mps: f64,
     },
+    /// The character `who` took hold of the character `target`, which is down, to drag it
+    /// (`crate::drag` docs): by a press of `grab` or by `body.take`. A body taken out of a
+    /// seat left it first, said by its own `exited`.
+    BodyTaken {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The body (`$target`).
+        target: EntityId,
+    },
+    /// The character `who` let go of the character `target` it dragged (`crate::drag` docs):
+    /// by a press of `grab` or `body.release`, or because the hold could not go on.
+    BodyReleased {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The body (`$target`).
+        target: EntityId,
+        /// Why it ended.
+        reason: ReleaseReason,
+    },
     /// A projectile broke the bone of `target`'s `limb` in the zone `zone` of its body, where
     /// it met the bone (`point`): the limb's function is gone at once, and a broken leg puts
     /// the character on the ground ([`crate::zones`]). Listed before the round's final `hit`,
@@ -1301,6 +1321,8 @@ impl EventKind {
             EventKind::PickedUp { .. } => "picked_up",
             EventKind::PutDown { .. } => "put_down",
             EventKind::Thrown { .. } => "thrown",
+            EventKind::BodyTaken { .. } => "body_taken",
+            EventKind::BodyReleased { .. } => "body_released",
             EventKind::Fracture { .. } => "fracture",
             EventKind::LimbLost { .. } => "limb_lost",
             EventKind::Reperfused { .. } => "reperfused",
@@ -1355,6 +1377,8 @@ impl EventKind {
             | EventKind::PickedUp { who, .. }
             | EventKind::PutDown { who, .. }
             | EventKind::Thrown { who, .. }
+            | EventKind::BodyTaken { who, .. }
+            | EventKind::BodyReleased { who, .. }
             | EventKind::Action { who, .. }
             | EventKind::Lamp { who, .. }
             | EventKind::WeaponSwitched { who, .. }
@@ -1430,6 +1454,8 @@ impl EventKind {
             | EventKind::PickedUp { target, .. }
             | EventKind::PutDown { target, .. }
             | EventKind::Thrown { target, .. }
+            | EventKind::BodyTaken { target, .. }
+            | EventKind::BodyReleased { target, .. }
             | EventKind::Fragment { target, .. }
             | EventKind::Spall { target, .. }
             | EventKind::Fracture { target, .. }

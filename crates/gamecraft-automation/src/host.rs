@@ -593,6 +593,18 @@ pub struct BodyState {
     /// picture puts the hands on it (`docs/design/characters.md`, *Carrying a body*). `None`
     /// with empty hands.
     pub carry: Option<gamecraft_sim::Carry>,
+    /// A body that is down in its hold by the shoulders, as the simulation keeps it
+    /// ([`gamecraft_sim::Sim::drag`]): a picture puts the hands on them and bends the holder
+    /// over backwards (`docs/design/characters.md`, *Dragging a body*). `None` while it drags
+    /// nothing.
+    pub drag: Option<gamecraft_sim::Dragging>,
+    /// This body is dragged by a holder ([`gamecraft_sim::Sim::dragging_of`]): the picture
+    /// lays it on the ground under the holder's hands.
+    pub dragged: bool,
+    /// The upward normal of the ground a dragged body is on
+    /// ([`gamecraft_sim::Sim::lying_normal`]): the picture turns it onto that plane, so it
+    /// lies on a slope. `None` and it lies level.
+    pub dragged_normal: Option<[f64; 3]>,
     /// The seat it is in and where its hands go there, as the simulation has them
     /// ([`gamecraft_sim::Sim::seat_place`]): a picture puts the hands there and poses the body
     /// by the seat's `clip` (`docs/design/animation.md`, *Hands on the vehicle*). `None` on

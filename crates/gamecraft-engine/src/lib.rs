@@ -57,6 +57,7 @@ mod combat_cmds;
 pub mod controls;
 mod debug_cmds;
 mod door_cmds;
+mod drag_cmds;
 mod drivetrain_params;
 mod edit_cmds;
 mod effect_cmds;

@@ -2370,6 +2370,109 @@ loose, so the walk steps over it instead of meeting it. The passed-over loose it
 solids once around each pass over the characters in a tick and come back after it, never once a
 character: 200 characters that each dropped one cost 3.9 ms a tick while they fall.
 
+### Dragging a body (2026-12-29)
+
+A comrade is hit at the wheel and slumps there; another walks up, takes hold of the body,
+drags it out of the car and away over the ground, and lets go for a medic to treat it there.
+The same for a body that lies on the ground. Until this day nothing took a body: `throw` took
+dynamic rigid bodies only, and `vehicle.exit` was the only way out of a seat for one that is
+down. The mechanism is general (no thing of one game in it): `gamecraft_sim::drag`.
+
+**The block** is `{"type": "character", "drag": {}}` (`gamecraft_world::Drag`). Left out, the
+character takes hold of nothing, as every character did before, to the bit. Two numbers, both
+left out in `{}`: `speed_share` (the share of its walking speed it keeps while it drags, 0.1
+to 1, default 0.5) and `slack_m` (how far the body's shoulders may be from the holder before
+the hold ends, 0.5 to 10 m, default 3: a body at the edge of reach lying with its head the
+other way has them that far off).
+
+**Who takes what.** The holder is on its feet (not down, seated or swimming), has the block
+and empty hands (no rigid body in its hands, no body dragged). The body is a character that
+is down (dead, or down and alive), on foot or in a seat of a vehicle, dragged by nobody and
+not floating in deep water. Reach and facing are the existing readers', nothing new: the
+distance from the holder's eye to the nearest point of the body as `treat` measures it
+(`Sim::reach_distance`, through `BodyPlace`) within `character.reach_m`, and the horizontal
+way to the body's chest within 45 degrees of the way the holder looks. The nearest such body
+(the lowest id on a tie) is what a press takes. Out of a seat the body leaves by the search
+of `vehicle.exit` (`Sim::exit_place`: the exit point, else the nearest free ground within
+2.5 m), and comes to lie with its chest at a place and its feet a chest's length on in the
+first of a fixed order of directions with room for the whole body (`Sim::lying_taken`). The
+chest's places, each until one direction has room: the holder's hands, when the exit ground
+is not behind it (straight on from the holder through the chest; along the vehicle's side,
+the way the body's own feet pointed in the seat first, then the other; halfway between the
+first and either); as far from the holder as the hands reach, but along the vehicle's side
+(a holder close to the car stands between the body and the car, so straight on from the
+hands would lay the body under it); and the exit ground itself, the side ways first. Room is
+what the step asks: the lying capsule meets no solid with the posture's collider height, and
+the surface under its feet is at most a step above the exit ground and no further below it
+than a body may be let down (a car on a floor or a bridge: the body lies on the floor).
+Nowhere, and the hold is refused before the body leaves its seat, with a sentence. Known
+limit: a holder close to the car, with the body lying beside it, walks a circle around it,
+for every step turns it towards the body again. No free place at all, or a vehicle faster
+than the holder's walk, and the hold is refused and the body stays, with a sentence. One
+holder per body and one body per holder: the step
+reads the characters in id order, so of two who grab in one tick the lower id wins whatever
+order the records came in.
+
+**The press of its own.** `interact` beside a body that is down already means three things
+(a lootable body is an interactable, a vehicle beside it is `vehicle.enter`, a light rigid
+body is taken in the hands), so a drag that came before those would keep a medic from a body
+to search and a player from a seat, and after them it could never take the driver out of a
+car. So `Input.grab` is a press: with a body in hold it lets go, else it takes the nearest
+body it reaches (`body.take {by, entity}`, `body.release {entity}` are the commands). It is
+spent in its tick like `vault`, written only while true (never in the hash: the drag itself
+is), and travels in the record as every field does: a player, an agent, the network and a
+replay do the same. The protocol version is 5: a peer of another version is seated and its
+packets are not read (`design/networking.md`, *The handshake*).
+
+**The drag.** The holder faces the body and walks backwards, bent over, both hands at its
+shoulders; the record's `forward` is the way the body travels (1 backs the holder away from
+the body). Each tick, before anyone moves, the body's shoulders (`Posture::body_chest` through
+`BodyPlace`) are pulled towards the point `DRAG_HANDS_AHEAD_M` (0.35 m) beyond the front of the holder's
+capsule along its facing, at the holder's drag speed (its walk times `speed_share`) plus
+`DRAG_CATCH_UP_MPS` (1 m/s), so they come to the hands and stay there: a pull, never a
+teleport, at most that speed for a tick. In a steady drag the body goes at the holder's speed
+exactly (closed form: `a_straight_pull_carries_the_body_at_the_closed_form_speed_of_the_drag`).
+The body moves through its own step (`Surroundings::step` with the pull in place of an
+input: the slope limit, the solids, the step up, the ground), so it never goes through a
+wall or under the ground; on a slope steeper than the walk limit it stays (dead weight
+climbs no wall). **The body turns with the pull**, a tractrix: the shoulders go to the hands,
+the feet keep their place but for the length of the body, so the new long axis runs from the
+old feet to the new shoulders about the world's up; the turn follows from the way and needs
+no speed of its own, feet last. A body whose fall made it a box (`collapse`) is moved and
+turned as a box and settles where it is put (`Sim::drag_fallen`), so on a slope it lies on
+the slope (`deathfall`); one without lies as `lyingrest` has it. The turn is refused where
+the turned body would meet what is solid, and then it slides as it lies. Measured on the
+construction from across the way (the worst case): the axis is 19 degrees off the way after 2
+body lengths, 10 after 3.4, 3 after 4.1; the oracle is within 6 after 4.8 m. Standing still
+turns nothing.
+
+**The holder while it drags** walks at `speed_share` of its walk and never runs
+(`Sim::loaded_for_a_drag`); `jump`, `vault` and `run` in its record are ignored; its
+launcher fires nothing (both hands on the body; a one-handed shot while dragging is a card);
+it treats nobody and takes nothing in its hands.
+
+**The hold ends** by `body.release`, a second press of `grab`, the holder going down, sitting,
+swimming, holding a rigid body or leaving, the body getting up again, leaving or floating, or
+the body's shoulders further than `slack_m` from the holder (a door closed between them, a
+fall). Each end is a `body_released` event with its reason; a start is `body_taken`. A body
+taken out of a seat says its own `exited`.
+
+**State.** `Sim::dragging` (holder to body, in id order), read by `Sim::drag(who)`,
+`Sim::dragging_of(body)` and `Sim::drags()`; in the state hash under a mark of its own only
+while there is any; `sim.state` and `entity.get` show `dragging {body, shoulders, point}` on
+the holder and `dragged_by` on the body; `sim.stop {keep: true}` writes `character.dragging`
+(the body's id) and a start reads it, as `seated` and `lies` are kept and read; the document
+refuses one that names no character, itself, or a body two drag. A late joiner replays the
+records and steps the same drag.
+
+**Not here.** A behaviour does not use it: a medic AI would need, in its graph, a step to the
+body (it knows where the down are through `sees`), `grab` on for a tick within reach and in
+front, a course away from harm while it drags (its walk is `speed_share` of its own, and it
+backs along its facing, so a plan's corners must be walked backwards), and `grab` again to
+let go; and a rule to treat where it stopped. A scenario trigger on the two events. A client
+of a server does not learn who drags whom: the replica carries that a body lies and where it
+goes, not the hold, which the sessions of the peers and the local window read.
+
 ### Felling and breaking (2026-12-20)
 
 A tree that is cut falls as a body, and a crate that breaks is cubes that fly: two document

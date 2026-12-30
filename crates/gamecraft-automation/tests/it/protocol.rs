@@ -1252,10 +1252,13 @@ fn every_listed_example_runs() {
         }
         // The body commands' examples need a body on the example world's crate (the
         // example world has none: giving it one would change its hash), and the play
-        // ones a running simulation; so does `query.contacts`. Not the throwing three:
-        // their examples ran above with their own world and simulation.
+        // ones a running simulation; so does `query.contacts`. Not the throwing three nor
+        // the dragging two: their examples ran above with their own world and simulation.
         if (id.starts_with("body.")
-            && !matches!(id, "body.pick_up" | "body.put_down" | "body.throw"))
+            && !matches!(
+                id,
+                "body.pick_up" | "body.put_down" | "body.throw" | "body.take" | "body.release"
+            ))
             || id == "query.contacts"
         {
             let mut world = fresh.session().document().clone();
@@ -1271,6 +1274,57 @@ fn every_listed_example_runs() {
                 "body.set_velocity" | "body.impulse" | "body.teleport" | "query.contacts"
             ) {
                 ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
+        // The drag's examples need a body that is down in Scout's reach and a `drag` block on
+        // Scout: the example world has one character (giving it another would change its
+        // hash), so a `Casualty` is added, dead from the start, before the simulation starts;
+        // `body.release` needs the hold already.
+        if matches!(id, "body.take" | "body.release") {
+            let mut world = fresh.session().document().clone();
+            let at = world
+                .entity_mut(gamecraft_world::EntityId(3))
+                .unwrap()
+                .position;
+            // A medic at Scout's place facing north, the body a metre and a fifth before it.
+            world
+                .add_entity(gamecraft_world::EntityDraft {
+                    name: "Medic".to_owned(),
+                    position: [at[0] + 2.0, at[1], at[2]],
+                    components: vec![gamecraft_world::Component::Character(
+                        gamecraft_world::Character {
+                            drag: Some(gamecraft_world::Drag::default()),
+                            ..gamecraft_world::Character::default()
+                        },
+                    )],
+                    ..gamecraft_world::EntityDraft::default()
+                })
+                .unwrap();
+            world
+                .add_entity(gamecraft_world::EntityDraft {
+                    name: "Casualty".to_owned(),
+                    position: [at[0] + 2.0, at[1], at[2] - 1.2],
+                    components: vec![
+                        gamecraft_world::Component::Character(
+                            gamecraft_world::Character::default(),
+                        ),
+                        gamecraft_world::Component::Health(gamecraft_world::Health {
+                            current: 0.0,
+                            ..gamecraft_world::Health::default()
+                        }),
+                    ],
+                    ..gamecraft_world::EntityDraft::default()
+                })
+                .unwrap();
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+            ok(&mut fresh, "sim.step", json!({"ticks": 5}));
+            if id == "body.release" {
+                ok(
+                    &mut fresh,
+                    "body.take",
+                    json!({"entity": "Casualty", "by": "Medic"}),
+                );
             }
         }
         // The joint commands' examples need a joint on that body (hinged to the world),

@@ -64,6 +64,8 @@ pub enum Acts {
     Vehicle,
     /// A body in somebody's hands: one of the seat's characters must hold it.
     Held,
+    /// A body that is down in somebody's hold: one of the seat's characters must drag it.
+    Dragged,
 }
 
 /// The play commands a player sends for its own character, with the parameter that names what
@@ -81,6 +83,8 @@ const OWN: &[(&str, &str, Acts)] = &[
     ("body.pick_up", "by", Acts::Character),
     ("body.put_down", "entity", Acts::Held),
     ("body.throw", "entity", Acts::Held),
+    ("body.take", "by", Acts::Character),
+    ("body.release", "entity", Acts::Dragged),
 ];
 
 /// The commands that are the player's own: its screen, its menus, its music and its records,
@@ -191,6 +195,10 @@ mod tests {
         assert_eq!(own_target("body.pick_up"), Some(("by", Acts::Character)));
         assert_eq!(own_target("body.put_down"), Some(("entity", Acts::Held)));
         assert_eq!(own_target("body.throw"), Some(("entity", Acts::Held)));
+        // `body.take`'s `entity` is the body that is down: the character that takes hold is
+        // `by`; `body.release` acts for the one that drags it.
+        assert_eq!(own_target("body.take"), Some(("by", Acts::Character)));
+        assert_eq!(own_target("body.release"), Some(("entity", Acts::Dragged)));
         assert_eq!(Right::GameMaster.name(), "game_master");
     }
 

@@ -94,6 +94,7 @@ and a menu's list leaves it out. A pack no longer unbinds the three to keep its 
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
 | `free_look` | button | `sim.input` (`head_yaw_deg`, `head_pitch_deg`) | View | `AltLeft` hold, `AltLeft` double tap, `AltRight` hold, `AltRight` double tap |
 | `toggle_view` | button | window | View | `F1`, `PadSelect` |
+| `grab` | button | `sim.input` (`grab`) | Interface | `KeyO`, `PadDpadUp` (since 2026-12-29: takes hold of the nearest body that is down within reach and in front of the character, or lets go of the one it drags; `design/physics.md`, *Dragging a body*) |
 | `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `KeyF` (since 2026-12-08: gets in and out of a vehicle), `PadWest` |
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
 | `map` | button | window (the map screen: `design/map.md`) | Interface | `KeyM`, `PadEast` |

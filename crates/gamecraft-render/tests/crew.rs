@@ -426,6 +426,7 @@ fn a_runner_at_mid_stride_of_its_sprint() {
                 swimming: false,
                 under_water: false,
                 carrying: false,
+                dragging: false,
                 down: false,
                 dead: false,
             },

@@ -458,6 +458,31 @@ const CHARACTER_FIELDS: &[Field] = &[
          nowhere. While the world plays who sits where is the simulation's (the `seated` of \
          entity.get and sim.state), not the document's.",
     ),
+    field(
+        "drag",
+        "{speed_share?, slack_m?}|null",
+        None,
+        "That it takes hold of a body that is down and drags it (design/physics.md, Dragging a \
+         body): a press of `grab` takes hold of the nearest such body in its reach and in \
+         front of it, or lets go of the one it drags. It walks backwards, bent over the body, \
+         at `speed_share` of its walking speed (0.1 to 1; left out: the engine's default), and \
+         the hold ends when the body's shoulders are further from it than `slack_m` (left out: \
+         the default). Left out: it takes hold of nothing. Reported as `dragging` by \
+         entity.get and sim.state while it drags one.",
+    ),
+    field(
+        "dragging",
+        "id|null",
+        None,
+        "The body it drags, while a kept world holds the hold (since 2026-12-29; \
+         design/physics.md, Dragging a body): the character it has taken hold of, by id. \
+         sim.stop with `keep: true` writes it for every character the run left dragging, and \
+         sim.start takes hold again where the run stopped. The body must be a character of the \
+         world, not the one that drags it, and a body is dragged by one character, or the \
+         document is refused naming this field. Left out: it drags nothing. While the world \
+         plays who drags whom is the simulation's (the `dragging` of entity.get and sim.state), \
+         not the document's.",
+    ),
 ];
 
 const AUDIO_ZONE_FIELDS: &[Field] = &[
@@ -2553,7 +2578,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "collapse": {"style": "clip", "mass_kg": 85, "push": 2}, "lies": {"fall": "fall_left", "on": "side", "at": [0, 0.3, 0.9], "rotation": [0.5, 0.5, 0.5, 0.5], "size": [0.6, 1.8, 0.25]}, "visible": false}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "max_drop_m": 2.5, "can": ["drop", "ladder"], "reach_m": 2, "swim": {"enabled": true, "speed_mps": 1.2, "float_depth_m": 1.4, "breath_s": 40}, "jump": {"coyote_ticks": 8, "rise_gravity_mps2": 28, "fall_gravity_mps2": 20}, "throw": {"max_mass_kg": 20, "min_speed_mps": 5, "max_speed_mps": 18, "charge_s": 1, "up_bias_deg": 10}, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}], "seated": {"vehicle": 12, "seat": "driver"}, "drag": {}, "dragging": 5, "sway": {"stand_mrad": 2, "crouch_mrad": 1.2, "prone_mrad": 0.5, "after_run": 2.5, "fade_s": 10, "moving": 2}, "vault": {"max_height_m": 1.2, "reach_m": 0.7, "room_beyond_m": 1.5}, "collapse": {"style": "clip", "mass_kg": 85, "push": 2}, "lies": {"fall": "fall_left", "on": "side", "at": [0, 0.3, 0.9], "rotation": [0.5, 0.5, 0.5, 0.5], "size": [0.6, 1.8, 0.25]}, "visible": false}),
     },
     Kind {
         kind: "zone",

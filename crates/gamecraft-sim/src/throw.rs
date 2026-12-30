@@ -739,6 +739,12 @@ impl Sim {
                 )));
             }
         }
+        if let Some(kept) = self.dragging.get(&who) {
+            return Err(refused(format!(
+                "entity {who} drags entity {kept}, a body that is down, and its hands are on \
+                 it; let go first (body.release, or a press of grab)"
+            )));
+        }
         Ok(throw)
     }
 
@@ -1167,7 +1173,7 @@ impl Holding {
     }
 }
 
-fn sentence_number(value: f64) -> String {
+pub(crate) fn sentence_number(value: f64) -> String {
     if !value.is_finite() {
         return "an unknown number of".to_string();
     }

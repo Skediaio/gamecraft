@@ -97,6 +97,10 @@ fn own(
             sim.holder_of(named)
                 .is_some_and(|holder| owned.contains(&holder))
         }),
+        Acts::Dragged => session.live().is_some_and(|sim| {
+            sim.dragging_of(named)
+                .is_some_and(|holder| owned.contains(&holder))
+        }),
         Acts::Character => owned.contains(&named),
     };
     match (allowed, acts) {
@@ -110,6 +114,12 @@ fn own(
         (false, Acts::Held) => Err(format!(
             "{method}: refused for seat {seat}: entity {} is not in the hands of a character \
              this seat plays ({}); a player puts down or throws what its own characters hold",
+            named.0,
+            mine()
+        )),
+        (false, Acts::Dragged) => Err(format!(
+            "{method}: refused for seat {seat}: entity {} is not a body a character this seat \
+             plays drags ({}); a player lets go of what its own characters drag",
             named.0,
             mine()
         )),
