@@ -16731,8 +16731,9 @@ answered with an internal error.
   made (`Skeleton::palette_with`).
 - **A test keeps it so**: `door::nothing_reaches_the_renderer_but_through_the_door` reads the
   crate's sources and fails on a call to one of those entry points outside the door.
-- **No picture changes**: the stills of `collapse_picture`, `down_pose` and `get_up` are the
-  same files before and after.
+- **No picture changes to the eye**: 42 of the 43 stills of `collapse_picture`, `down_pose` and
+  `get_up` are the same files before and after. The one of a clip's rest differs in 44 of its
+  two million bytes, by at most 2 of 255: the rigid inverse rounds its last bit otherwise.
 
 Why: rule 1 (never crash) and rule 13 (VisionCraft behind one adapter). Not in this card: the
 other inverses of the crate (hold, pose, held, seated, carry, drag, plays), which the door

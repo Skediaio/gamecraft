@@ -18,8 +18,7 @@
 //! - An instance whose last row is within [`SLACK`] of 0, 0, 0, 1 is handed over with that
 //!   row written exactly so, x's w as it was ([`instance`]). A palette matrix the same, with
 //!   x's w 0 too ([`palette`]). Nothing of the matrix's own meaning changes: a last row that
-//!   far from affine is rounding, and the picture is the same to the pixel (the stills of
-//!   `tests/collapse_picture.rs` before and after).
+//!   far from affine is rounding.
 //! - A matrix that is not finite, or whose last row is further from affine than [`SLACK`],
 //!   never reaches the renderer: the instance keeps what it had, a list or a palette the one
 //!   it had, and the refusal is counted ([`ListCounts::refused`], said once by
