@@ -1877,6 +1877,10 @@ drawn unclothed. In this order:
 4. *(planned)* Clothes that follow every body, and the editor's screen.
 5. *(planned)* A face that moves: blinking, looks, speech.
 
+**Realism first** (the developer, 2026-12-30, on the first pictures: "more realistic"): the look
+of a head (skin, eyes, brows, lashes, hair) is worked out from now on beside step 1, not after
+it, and is judged on pictures drawn by the engine itself.
+
 *Done when* an agent makes twenty people of one build and skin colour with twenty faces in one
 command, they walk about in Chromium at the frame rate the mannequin has, and a person tells
 them apart.
