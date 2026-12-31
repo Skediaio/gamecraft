@@ -1906,6 +1906,16 @@ one set of face units (CC0, made for the topology we use), and data that says wh
   region that holds the expressions back, so a treated forehead hardly moves in anger.
   A mark that matters (a scar by which somebody is known) is locked like any other value.
 
+- (g) *(planned)* **The body as much as the face** (the developer, the same day: "on the body too,
+  and muscles, fat"). Skin with pigment, blood, marks and veins on neck, arms, hands and legs,
+  with nails, knuckles, elbows and knees; body hair as a painted shade with hairs near by.
+  Muscle and fat, today one value each, also get a **place**: fat on belly, hips, chin or
+  limbs, muscle by group (arms, shoulders, chest, back, legs). Muscle that shows (relief,
+  tendons, veins) follows from much muscle with little fat, never from muscle alone. Then
+  movement: a muscle swells as its joint bends, soft parts follow a step late and settle.
+  Age shows below the neck as well: thinner, looser skin, hands first. The shirt and trousers
+  follow every such shape; what they cover has no skin at all.
+
 Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
 simulation's.
 
