@@ -15,7 +15,7 @@ use crate::sound_catalog::{SoundCatalog, SoundPackSounds};
 use crate::terrain::{edits_path, edits_text};
 use crate::text::{pretty_ordered, pretty_typed};
 use crate::{AmmoCatalog, ProjectError};
-use gamecraft_world::{Entity, EntityId, TerrainEdit, World};
+use gamecraft_world::{Entity, EntityId, FromPacks, Material, TerrainEdit, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,6 +85,8 @@ pub struct PackInfo {
     pub marking_catalog: crate::marking::MarkingCatalog,
     /// The pack's effect presets (`effects.json`), in the order of its file.
     pub effect_presets: EffectCatalog,
+    /// The pack's materials (`materials.json`).
+    pub materials: crate::MaterialCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
     /// The text of each profile file, as it was read, in the order of `hud` (empty for a
@@ -464,10 +466,12 @@ pub fn pack_layer(
         fonts,
         ..PackCatalogs::of_packs(given)?
     };
+    let presets = crate::effects::of_packs(packs, &order)?;
+    crate::materials::check(&catalogs.materials, &presets)?;
     Ok(PacksLayered {
         assets,
         sounds: SoundCatalog::layer(&sounds, &paths)?,
-        presets: crate::effects::of_packs(packs, &order)?,
+        presets,
         locale,
         hud,
         menus,
@@ -624,12 +628,21 @@ impl Project {
         };
         let all: Vec<&Pack> = parsed.iter().collect();
         // The effect presets, layered by id: each over what its `preset` names as it stands
-        // in load order (`docs/design/effects.md`). They are the world's before its entities
-        // are checked, so an effect may name its own pack's preset.
-        let presets = presets_of(&all)?;
+        // in load order (`docs/design/effects.md`), and the materials. They are the world's
+        // before its entities are checked, so an effect may name its own pack's preset and a
+        // surface its own pack's material.
+        let (presets, materials) = named_by_worlds(&all)?;
         let mut resolved = resolve(&all, &chosen)?;
         let default_layer = resolved.default_layer();
-        let world = build_world(&mut resolved, &chosen, &default_layer, &presets)?;
+        let world = build_world(
+            &mut resolved,
+            &chosen,
+            &default_layer,
+            FromPacks {
+                presets: &presets,
+                materials: Some(&materials),
+            },
+        )?;
         let Some((_, deps)) = all.split_last() else {
             return Err(ProjectError::new("the project has no packs"));
         };
@@ -659,6 +672,7 @@ impl Project {
                     ammo_catalog: p.ammo.clone(),
                     marking_catalog: p.markings.clone(),
                     effect_presets: p.presets.clone(),
+                    materials: p.materials.clone(),
                     hud: p.hud.clone(),
                     hud_texts: p.hud_texts.clone(),
                     inventory_ui: p.inventory_ui.clone(),
@@ -789,6 +803,7 @@ impl Project {
                 ammo_catalog: AmmoCatalog::default(),
                 marking_catalog: crate::marking::MarkingCatalog::default(),
                 effect_presets: EffectCatalog::default(),
+                materials: crate::MaterialCatalog::default(),
                 hud: Vec::new(),
                 hud_texts: Vec::new(),
                 inventory_ui: None,
@@ -939,6 +954,7 @@ impl Project {
         PackCatalogs {
             ammo: self.ammo_catalog(),
             markings: self.marking_catalog(),
+            materials: crate::materials::layered(self.packs.iter().map(|p| &p.materials)),
             graphs: self.graphs(),
             inventory: self.inventory_layout(),
             maps: sheets
@@ -1842,6 +1858,23 @@ fn presets_of(packs: &[&Pack]) -> Result<Vec<gamecraft_world::EffectPreset>, Pro
     )
 }
 
+/// What a world document may name of `packs` that is not in it: their effect presets
+/// ([`presets_of`]) and their materials, layered and checked.
+fn named_by_worlds(
+    packs: &[&Pack],
+) -> Result<
+    (
+        Vec<gamecraft_world::EffectPreset>,
+        BTreeMap<String, Material>,
+    ),
+    ProjectError,
+> {
+    let presets = presets_of(packs)?;
+    let materials = crate::materials::layered(packs.iter().map(|p| &p.materials));
+    crate::materials::check(&materials, &presets)?;
+    Ok((presets, materials))
+}
+
 fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, ProjectError> {
     let mut resolved = resolve(deps, world)?;
     let mut base = Base {
@@ -1852,7 +1885,12 @@ fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, Pro
     if !resolved.has_world {
         return Ok(base);
     }
-    let built = build_world(&mut resolved, world, default_layer, &presets_of(deps)?)?;
+    let (presets, materials) = named_by_worlds(deps)?;
+    let given = FromPacks {
+        presets: &presets,
+        materials: Some(&materials),
+    };
+    let built = build_world(&mut resolved, world, default_layer, given)?;
     base.fields = world_fields(&built)?;
     base.edits = built
         .terrain

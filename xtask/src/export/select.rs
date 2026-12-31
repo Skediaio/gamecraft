@@ -25,12 +25,13 @@ const MAX_DEPTH: usize = 32;
 const CACHES: [[&str; 2]; 2] = [["terrain", "cache"], ["far-levels", "cache"]];
 
 /// The files every pack may have besides its manifest, prefabs, worlds and assets: the
-/// ammunition catalog, the kinds of road marking, the effect presets, the controls and the
-/// layout of the inventory screen (`docs/design/projects.md`).
-const PACK_FILES: [&str; 5] = [
+/// ammunition catalog, the kinds of road marking, the effect presets, the materials, the controls
+/// and the layout of the inventory screen (`docs/design/projects.md`).
+const PACK_FILES: [&str; 6] = [
     "ammo.json",
     "markings.json",
     "effects.json",
+    "materials.json",
     "controls.json",
     "ui/inventory.json",
 ];
@@ -598,6 +599,7 @@ mod tests {
             "ammo.json",
             "markings.json",
             "effects.json",
+            "materials.json",
             "loading/default.json",
         ] {
             assert!(wanted(world, &named, path), "{path} is not copied");

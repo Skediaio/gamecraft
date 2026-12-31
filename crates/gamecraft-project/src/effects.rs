@@ -402,12 +402,7 @@ pub(crate) fn text_of(presets: &[EffectPreset]) -> Result<String, ProjectError> 
         gamecraft_effects: u32,
         presets: Vec<Entry<'a>>,
     }
-    // An override gives an emitter an end, and nothing takes one away: the base has none.
-    let base = preset_names()
-        .into_iter()
-        .filter_map(|name| Some((name, preset(name)?)))
-        .find(|(_, emitter)| emitter.duration_s.is_none());
-    let Some((name, base)) = base else {
+    let Some((name, base)) = base_preset() else {
         return Err(ProjectError::new(
             "no preset of the engine lets out without an end",
         ));
@@ -423,6 +418,24 @@ pub(crate) fn text_of(presets: &[EffectPreset]) -> Result<String, ProjectError> 
     crate::text::pretty_typed(&File {
         gamecraft_effects: EFFECTS_VERSION,
         presets: presets.collect(),
+    })
+}
+
+/// The engine's preset every other emitter can be written over: an override gives an emitter an
+/// end, and nothing takes one away, so it has none.
+fn base_preset() -> Option<(&'static str, Emitter)> {
+    preset_names()
+        .into_iter()
+        .filter_map(|name| Some((name, preset(name)?)))
+        .find(|(_, emitter)| emitter.duration_s.is_none())
+}
+
+/// The effect that is `emitter`, written over one of the engine's presets.
+pub(crate) fn over_an_engine_preset(emitter: &Emitter) -> Option<Effect> {
+    let (name, base) = base_preset()?;
+    Some(Effect {
+        preset: name.to_owned(),
+        ..difference(&base, emitter)
     })
 }
 

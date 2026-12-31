@@ -26,7 +26,7 @@ use crate::model::{
     Nodes,
 };
 use crate::trimesh::TriMesh;
-use crate::{Ammo, MarkingKind, ModelBounds, ModelBox};
+use crate::{Ammo, MarkingKind, Material, ModelBounds, ModelBox};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Deref;
@@ -122,6 +122,7 @@ flat!(
     Ammo,
     MarkingKind,
     EffectPreset,
+    Material,
 );
 
 impl Weigh for String {
@@ -300,11 +301,13 @@ pub enum Measure {
     Markings,
     /// The effect presets of the packs (`World::set_effect_presets`).
     Presets,
+    /// The materials of the packs (`World::set_material_catalog`).
+    Materials,
 }
 
 impl Measure {
     /// Every kind, in the order of the declaration.
-    pub const ALL: [Measure; 13] = [
+    pub const ALL: [Measure; 14] = [
         Measure::Bounds,
         Measure::Parts,
         Measure::Hulls,
@@ -318,6 +321,7 @@ impl Measure {
         Measure::Ammo,
         Measure::Markings,
         Measure::Presets,
+        Measure::Materials,
     ];
 
     /// The kinds a model's collider is made from: what the solids of a world follow from
@@ -351,6 +355,7 @@ pub struct Measured {
     pub(crate) ammo: Kept<BTreeMap<String, Ammo>>,
     pub(crate) markings: Kept<BTreeMap<String, MarkingKind>>,
     pub(crate) presets: Kept<BTreeMap<String, EffectPreset>>,
+    pub(crate) materials: Kept<BTreeMap<String, Material>>,
 }
 
 impl Measured {
@@ -372,6 +377,7 @@ impl Measured {
             Measure::Ammo => self.ammo == other.ammo,
             Measure::Markings => self.markings == other.markings,
             Measure::Presets => self.presets == other.presets,
+            Measure::Materials => self.materials == other.materials,
         }
     }
 
@@ -394,6 +400,7 @@ impl Measured {
             Measure::Ammo => self.ammo = from.ammo.clone(),
             Measure::Markings => self.markings = from.markings.clone(),
             Measure::Presets => self.presets = from.presets.clone(),
+            Measure::Materials => self.materials = from.materials.clone(),
         }
     }
 
@@ -414,6 +421,7 @@ impl Measured {
             self.ammo.heap(),
             self.markings.heap(),
             self.presets.heap(),
+            self.materials.heap(),
         ]
         .iter()
         .fold(0usize, |sum, bytes| sum.saturating_add(*bytes))

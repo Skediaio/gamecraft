@@ -721,3 +721,71 @@ fn a_ramp_s_triangles_and_its_file_s_trimesh_collider_reach_the_list_and_the_ses
         Some(1)
     );
 }
+
+/// The world's `warnings` in an answer, as one text.
+fn warnings(answer: &Value) -> String {
+    answer
+        .get("warnings")
+        .map(Value::to_string)
+        .unwrap_or_default()
+}
+
+/// A round at the house's right wall: whether it goes through.
+fn holes(h: &mut Host) -> bool {
+    ok(h, "sim.start", json!({}));
+    ok(h, "sim.fire", json!({"entity": "Gun"}));
+    let answer = ok(h, "sim.step", json!({"ticks": 30}));
+    ok(h, "sim.stop", json!({}));
+    let events = answer["events"].as_array().unwrap();
+    events.iter().any(|e| e["event"] == "penetrate")
+}
+
+#[test]
+fn a_pack_s_materials_go_with_its_models_and_a_file_that_leaves_the_pack_keeps_them() {
+    let house_of = facade_made_of(&[0, 1, 2, 3, 4, 5], [Some("canvas"); 3]);
+    let (dir, mut h) = with_model("colliders-pack-materials", "house", &house_of);
+    house(&mut h);
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Gun", "position": [AT[0] + 2.5, 0, AT[2] + 6.0], "components": [
+            {"type": "launcher", "muzzle_velocity_mps": 900, "mass_kg": 0.004,
+             "ballistic_coefficient": 135, "dispersion_mrad": 0, "diameter_mm": 5.7,
+             "muzzle_height_m": 1.4}]}),
+    );
+    ok(&mut h, "project.save", json!({}));
+
+    // Nothing gives canvas: the project opens and says so, and the round stops.
+    let opened = ok(&mut h, "project.open", json!({"path": "demo"}));
+    let said = warnings(&opened);
+    assert!(
+        said.contains("House") && said.contains("canvas"),
+        "{opened}"
+    );
+    assert!(!holes(&mut h));
+
+    fs::write(
+        dir.join("demo/materials.json"),
+        r#"{"gamecraft_materials": 1, "materials": {"canvas": {"resistance_mpa": 5}}}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(!warnings(&opened).contains("canvas"), "{opened}");
+    assert!(holes(&mut h));
+    // Saved in its project the world holds the names only.
+    ok(&mut h, "project.save", json!({}));
+    let mut worlds = fs::read_dir(dir.join("demo/worlds")).unwrap();
+    assert!(worlds.all(|w| {
+        let text = fs::read_to_string(w.unwrap().path().join("world.json")).unwrap();
+        !text.contains("canvas")
+    }));
+
+    // A file on its own holds what the pack gave, and stops what it stopped without the pack's
+    // word on it.
+    ok(&mut h, "file.save", json!({"path": "demo/house.gamecraft"}));
+    fs::remove_file(dir.join("demo/materials.json")).unwrap();
+    let opened = ok(&mut h, "file.open", json!({"path": "demo/house.gamecraft"}));
+    assert_eq!(warnings(&opened), "", "{opened}");
+    assert!(h.session().document().materials.contains_key("canvas"));
+    assert!(holes(&mut h));
+}

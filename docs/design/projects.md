@@ -14,6 +14,7 @@ skirmish/                      a pack (a game is a pack too)
   ammo.json                    optional ammunition catalog and named loadouts
   markings.json                optional kinds of road marking
   effects.json                 optional named effect presets
+  materials.json               optional materials of its models
   worlds/
     village/
       world.json               terrain recipe, environment, view, sound settings, scenario (vars, objectives, triggers, timers), materials, sides
@@ -92,6 +93,13 @@ earlier pack away. The engine's four are never removed. At most 128 entries. Ope
 project merges the presets of its packs in load order and hands them to the session; a
 component's, a material's or a command's `preset` may name any of them (`effect.presets`
 lists them with their origin).
+
+### Materials
+
+An optional `materials.json` holds `{"gamecraft_materials": 1, "materials": {name: {...}}}`: what
+the pack's models are made of (2026-12-31, `design/ballistics.md`, *Materials of a pack*), each
+with the fields of a world's own `materials`, at most 256. A later pack's stands in for an earlier
+one's of the same name, and the world's own entry over both.
 
 ### A large world is stored in cells
 
@@ -260,7 +268,7 @@ command names (`entity.add {layer}`), or to the world's default layer.
   `{manifest, profiles, default, menus, written}` or null when the packs give neither.
   What else the packs give goes beside the file as well (2026-12-24), layered, each at the path
   a pack has it: the map sheets (in the manifest, a vector sheet's file at its path),
-  `ammo.json`, `markings.json`, `effects.json`, `controls.json`, `ui/inventory.json`,
+  `ammo.json`, `markings.json`, `effects.json`, `materials.json`, `controls.json`, `ui/inventory.json`,
   `graphs/<id>.json` and `loading/<id>.json`, with the images they name in `assets/`; the
   answer's `catalogs` is `{manifest, files, written}` or null when the packs give none of them.
   So the file beside its manifest is the project's packs as the one pack `export`, and

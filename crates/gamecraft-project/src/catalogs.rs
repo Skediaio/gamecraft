@@ -8,13 +8,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use gamecraft_world::{Ammo, EffectPreset, MarkingKind, World};
+use gamecraft_world::{Ammo, EffectPreset, MarkingKind, Material, World};
 
 use crate::fonts::Fonts;
 use crate::graphs::{GraphEntry, GraphOf};
 use crate::inventory_ui::Layout;
 use crate::map::MapSheet;
-use crate::pack::{graphs_of, inventory_of, markings_of, rounds_of};
+use crate::pack::{graphs_of, inventory_of, markings_of, materials_of, rounds_of};
 use crate::player::{PlayerDefaults, read_defaults};
 use crate::{AmmoCatalog, Manifest, MarkingCatalog, PackSource, ProjectError};
 
@@ -26,6 +26,8 @@ pub struct PackCatalogs {
     pub ammo: Vec<Ammo>,
     /// The kinds of road marking of the `markings.json` files, without the engine's own.
     pub markings: Vec<MarkingKind>,
+    /// The materials of the `materials.json` files, by name.
+    pub materials: BTreeMap<String, Material>,
     /// The state machines of the `graphs/` folders, by id, without the engine's own.
     pub graphs: Vec<GraphOf>,
     /// The layout of the inventory screen: the last pack's that has one.
@@ -41,24 +43,29 @@ pub struct PackCatalogs {
 }
 
 impl PackCatalogs {
-    /// Hands `world` what its components name by id: the rounds, the kinds of road marking and
-    /// `presets`, the packs' effect presets.
+    /// Hands `world` what its components name by id: the rounds, the kinds of road marking,
+    /// `presets`, the packs' effect presets, and the materials.
     pub fn give(&self, presets: &[EffectPreset], world: &mut World) {
         world.set_ammo_catalog(self.ammo.clone());
         world.set_marking_catalog(self.markings.clone());
         world.set_effect_presets(presets.to_vec());
+        world.set_material_catalog(self.materials.clone());
     }
 
     /// The catalogs of `packs`, in load order, each with its manifest, whose vector map
-    /// layers are read; without the fonts. A file that cannot be read is an error naming it.
+    /// layers are read; without the fonts. A file that cannot be read is an error naming it;
+    /// the materials are the caller's to check beside the effect presets
+    /// ([`crate::materials::check`]).
     pub(crate) fn of_packs<'a>(
         packs: impl Iterator<Item = (&'a Manifest, &'a PackSource)>,
     ) -> Result<PackCatalogs, ProjectError> {
         let (mut ammo, mut markings, mut graphs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut materials = Vec::new();
         let mut out = PackCatalogs::default();
         for (manifest, source) in packs {
             ammo.push(rounds_of(source)?);
             markings.push(markings_of(source)?);
+            materials.push(materials_of(source)?);
             graphs.push((manifest.id.as_str(), graphs_of(source)?));
             if let Some(layout) = inventory_of(source)? {
                 out.inventory = Some(layout);
@@ -70,6 +77,7 @@ impl PackCatalogs {
         }
         out.ammo = rounds(ammo.iter());
         out.markings = markings_layered(markings.iter());
+        out.materials = crate::materials::layered(materials.iter());
         out.graphs = graphs_layered(graphs.iter().map(|(id, given)| (*id, given)));
         Ok(out)
     }

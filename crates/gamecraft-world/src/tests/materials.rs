@@ -780,3 +780,117 @@ fn bad_spall_names_the_field() {
         .is_err()
     );
 }
+
+/// A model asset whose one collision part is said to be made of `material`.
+fn with_model(w: &mut World, asset: &str, material: &str) -> crate::EntityId {
+    let model = format!(r#"{{"type": "model", "asset": "{asset}", "collider": "mesh"}}"#);
+    let id = w
+        .add_entity(EntityDraft {
+            name: "Tent".into(),
+            components: vec![serde_json::from_str(&model).unwrap()],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let part = crate::ModelBox {
+        center: [0.0, 1.0, 0.0],
+        half: [1.0, 1.0, 0.1],
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
+    };
+    w.set_model_parts(
+        std::collections::BTreeMap::from([(asset.to_owned(), vec![part])]),
+        std::collections::BTreeMap::from([(asset.to_owned(), vec![Some(material.to_owned())])]),
+    );
+    id
+}
+
+fn of_packs(name: &str, material: Material) -> std::collections::BTreeMap<String, Material> {
+    std::collections::BTreeMap::from([(name.to_owned(), material)])
+}
+
+#[test]
+fn a_pack_s_material_is_known_and_the_world_s_own_stands_over_it() {
+    let mut w = wall_world();
+    let before = w.to_json().unwrap();
+    let mut given = of_packs("canvas", drywall());
+    given.insert("drywall".into(), steel());
+    given.insert("not a name".into(), steel());
+    w.set_material_catalog(given.clone());
+    assert_eq!(w.material("canvas"), Some(&drywall()));
+    assert_eq!(w.material("drywall"), Some(&drywall()), "the world's own");
+    assert_eq!(
+        w.material_names().collect::<Vec<_>>(),
+        ["canvas", "drywall", "sheet_steel"],
+        "one that is not valid is left out"
+    );
+    // Not of the document: the text is the same.
+    assert_eq!(w.to_json().unwrap(), before);
+    // Every surface may name it, and the file keeps the name only: without the pack it is
+    // refused, naming it, and with the pack it reads.
+    w.terrain = Some(Terrain {
+        material: Some("canvas".into()),
+        ..Terrain::default()
+    });
+    let text = w.to_json().unwrap();
+    let alone = World::from_json(&text).unwrap_err().to_string();
+    assert!(
+        alone.contains("terrain.material") && alone.contains("canvas"),
+        "{alone}"
+    );
+    let packs = crate::FromPacks {
+        materials: Some(&given),
+        ..crate::FromPacks::default()
+    };
+    let read = World::from_json_with(&text, packs).unwrap();
+    assert_eq!(read.material("canvas"), Some(&drywall()));
+    // Taken away, everything that names it is looked at again.
+    let mut without = w.clone();
+    without.set_material_catalog(Default::default());
+    assert!(without.changes_since(&w).is_none());
+    assert!(without.validate_change(&w).is_err());
+}
+
+#[test]
+fn a_part_made_of_what_nothing_gives_is_said_with_the_nearest_name() {
+    let mut w = wall_world();
+    let tent = with_model(&mut w, "models/tent.glb", "sheet_stel");
+    let said = w.unknown_materials(w.entities());
+    let [unknown] = &said[..] else {
+        panic!("{said:?}")
+    };
+    assert_eq!(
+        (unknown.entity, unknown.entities, unknown.nearest.as_deref()),
+        (tent, 1, Some("sheet_steel"))
+    );
+    let text = unknown.to_string();
+    for part in [
+        "Tent",
+        "models/tent.glb",
+        "\"sheet_stel\"",
+        "every round",
+        "\"sheet_steel\"",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    // A pack that gives the name leaves nothing to say.
+    w.set_material_catalog(of_packs("sheet_stel", steel()));
+    assert!(w.unknown_materials(w.entities()).is_empty());
+    // What something breaks into is said too; its world stays valid, as it was.
+    w.set_material_catalog(Default::default());
+    w.remove_entity(tent).unwrap();
+    let wall = w.entities().next().unwrap().id;
+    let breakable = crate::Breakable {
+        material: Some("chalk".into()),
+        ..crate::Breakable::default()
+    };
+    w.entity_mut(wall)
+        .unwrap()
+        .set_component(Component::Breakable(breakable));
+    w.validate().unwrap();
+    let text = w.unknown_materials(w.entities())[0].to_string();
+    assert!(
+        text.contains("chalk") && text.contains("breakable"),
+        "{text}"
+    );
+}

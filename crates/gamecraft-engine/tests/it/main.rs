@@ -90,6 +90,7 @@ mod nav_flatten;
 mod order_queue;
 mod orientation;
 mod pace_cmds;
+mod pack_materials;
 mod pane_zones;
 mod panic_hunt;
 mod park_brake;

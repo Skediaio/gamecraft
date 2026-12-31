@@ -3890,7 +3890,7 @@ impl Host {
         // file (the window, the command line, a server): one code path. A tile that is
         // missing or bad is said in the answer and the world opens without its ground.
         let heightmap = crate::heightmap::beside(&path, &mut world);
-        let result = json!({
+        let mut result = json!({
             "path": path.display().to_string(),
             "name": world.name,
             "entities": world.entity_count(),
@@ -3899,6 +3899,13 @@ impl Host {
             "pack": pack_json,
             "heightmap": heightmap,
         });
+        // A part of a model made of what nothing gives stops every round: said, not refused.
+        let unknown = crate::projects::unknown_materials(&world);
+        if !unknown.is_empty()
+            && let Some(object) = result.as_object_mut()
+        {
+            object.insert("warnings".into(), json!(unknown));
+        }
         self.set_catalogs(catalogs, effects);
         self.session.replace_document(world);
         self.path = Some(path);
@@ -4054,16 +4061,16 @@ impl Host {
                 target.display()
             ));
         }
-        let text = self
-            .session
-            .document()
+        // The file is read without the packs that are open now: it holds their materials.
+        let document = gamecraft_project::standalone(self.session.document());
+        let text = document
             .to_json()
             .map_err(|e| format!("the document cannot be written: {e}"))?;
         write_whole(&target, text.as_bytes())?;
         // The cooked cache of what was just written, so the next open is fast.
         let cache = crate::files::write_cache(
             &target,
-            self.session.document(),
+            &document,
             gamecraft_world::cooked::source_hash(text.as_bytes()),
         )
         .map_or_else(|e| json!({"error": e}), |n| json!(n));

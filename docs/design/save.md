@@ -74,7 +74,7 @@ shows what is kept now.
 The top-level object contains `gamecraft_save`, `world`, `tick`, `time_s`, `inputs`,
 `hash` and `journal`. The world is the document as it stands at the saved tick. The
 journal is the versioned command history through that tick, including the initial
-world and what the packs gave the run: the ammunition catalog, the effect presets, the kinds of
+world and what the packs gave the run: the ammunition catalog, the effect presets, the materials, the kinds of
 road marking and the state machines, and, since 2026-12-28, what the run's scripts read of the
 player's records (below). The simulation derives its random draws from the world
 seed and deterministic counters such as the tick, shot and projectile IDs.
@@ -96,8 +96,8 @@ version, is refused by the framework's sentence. A
 truncated journal or one extending beyond the ten-hour tick limit cannot be saved.
 Loading takes time proportional to the history and world work. A host must keep its
 pack data equivalent throughout the run. A changed ammunition catalog prevents saving, and so do
-changed state machines. A pack may change between a save and its load: the run plays on with the
-rounds, presets, markings and state machines it had, also after a further save, and a new run takes
+changed materials and changed state machines. A pack may change between a save and its load: the run plays on with the
+rounds, presets, materials, markings and state machines it had, also after a further save, and a new run takes
 the pack's present ones. The models are the exception: they are measured again at the load, so a
 model with another collision shape or other hit zones can make a save diverge.
 

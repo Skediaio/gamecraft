@@ -13,7 +13,7 @@ use crate::limits::{
     ACTUATOR_CHAIN_MAX, MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PHYSICS_JOINTS,
     MAX_PREFABS, MAX_RIGID_BODIES, MAX_SHEETS, MAX_TOOLS, MAX_VEHICLES, TILEMAPS_MAX,
 };
-use crate::material::{Material, MaterialUsers, unknown_material};
+use crate::material::{Material, MaterialUsers, UnknownMaterial, unknown_material};
 use crate::measured::{Copies, Kept, Measure, Measured};
 use crate::mixer::Audio;
 use crate::model::{
@@ -1212,15 +1212,116 @@ impl World {
             .or(terrain.material.as_deref())
     }
 
-    /// The material of the world's `materials` with this name.
+    /// The material with this name: the world's own (`materials`), else the packs'
+    /// ([`Self::set_material_catalog`]).
     pub fn material(&self, name: &str) -> Option<&Material> {
-        self.materials.get(name)
+        self.materials
+            .get(name)
+            .or_else(|| self.measured.materials.get(name))
+    }
+
+    /// The materials the packs gave, by name ([`Self::set_material_catalog`]).
+    pub fn pack_materials(&self) -> &BTreeMap<String, Material> {
+        &self.measured.materials
+    }
+
+    /// Every name [`Self::material`] answers to, each once, in order.
+    pub fn material_names(&self) -> impl Iterator<Item = &str> {
+        let names: BTreeSet<&str> = self
+            .materials
+            .keys()
+            .chain(self.measured.materials.keys())
+            .map(String::as_str)
+            .collect();
+        names.into_iter()
+    }
+
+    /// Hands over the materials the packs give (their `materials.json`, layered by name;
+    /// `docs/design/ballistics.md`, *Materials of a pack*), after the effect presets one of
+    /// them may name ([`Self::set_effect_presets`]). The world's own entry of a name stands
+    /// over them. Data of the packs, not of the document: it is not written to the file, does
+    /// not change the document's text and is not in the state hash. A material that is not
+    /// valid is left out; over [`MAX_MATERIALS`] the first of them stand.
+    pub fn set_material_catalog(&mut self, materials: BTreeMap<String, Material>) {
+        let kept = materials
+            .into_iter()
+            .filter(|(name, material)| self.check_material(name, material).is_ok())
+            .take(MAX_MATERIALS)
+            .collect();
+        self.measured.materials = Kept::new(kept);
+    }
+
+    /// What the parts of the models of `entities`, and the pieces they break into, are said to
+    /// be made of that [`Self::material`] does not know, by asset and name: they stop every
+    /// round. A model whose parts nobody measured yet says nothing. (Every other surface that
+    /// names a material is refused when the world is checked.)
+    pub fn unknown_materials<'a>(
+        &self,
+        entities: impl IntoIterator<Item = &'a Entity>,
+    ) -> Vec<UnknownMaterial> {
+        let mut found: BTreeMap<(Option<&str>, &str), (&Entity, usize)> = BTreeMap::new();
+        for entity in entities {
+            let parts = entity.model().into_iter().flat_map(|model| {
+                let named = self.part_materials(entity, model).into_iter();
+                named.map(move |name| (Some(model.asset.as_str()), name))
+            });
+            let pieces = entity.breakable().and_then(|b| b.material.as_deref());
+            let unknown: BTreeSet<(Option<&str>, &str)> = parts
+                .chain(pieces.map(|name| (None, name)))
+                .filter(|(_, name)| self.material(name).is_none())
+                .collect();
+            for named in unknown {
+                found.entry(named).or_insert((entity, 0)).1 += 1;
+            }
+        }
+        let known: Vec<&str> = self.material_names().collect();
+        found
+            .into_iter()
+            .map(|((asset, name), (entity, entities))| UnknownMaterial {
+                material: name.to_owned(),
+                asset: asset.map(str::to_owned),
+                entity: entity.id,
+                name: entity.name.clone(),
+                entities,
+                nearest: crate::statemachine::nearest(name, &known).map(str::to_owned),
+            })
+            .collect()
+    }
+
+    /// What the parts of `entity`'s own model that a round can meet say they are made of, as
+    /// the model collides ([`Self::model_parts_own`]).
+    fn part_materials<'m>(&'m self, entity: &Entity, model: &Model) -> Vec<&'m str> {
+        let named: Vec<&Option<String>> = match self.model_collider(entity) {
+            Some(ModelCollider::Mesh) => {
+                let parts = self.measured.parts.get(&model.asset).map_or(0, Vec::len);
+                let materials = self.measured.part_materials.get(&model.asset);
+                materials.into_iter().flatten().take(parts).collect()
+            }
+            Some(ModelCollider::Convex { from }) => self
+                .model_hulls_of(&model.asset, from.as_deref())
+                .into_iter()
+                .map(|hull| &hull.material)
+                .collect(),
+            Some(ModelCollider::Decomposed(settings)) => self
+                .model_decomposition(&model.asset, *settings)
+                .into_iter()
+                .flat_map(|made| &made.parts.hulls)
+                .map(|hull| &hull.material)
+                .collect(),
+            Some(ModelCollider::Trimesh) => self
+                .model_meshes_of(&model.asset)
+                .iter()
+                .map(|mesh| &mesh.material)
+                .collect(),
+            _ => Vec::new(),
+        };
+        named.into_iter().filter_map(|m| m.as_deref()).collect()
     }
 
     /// What still names the material `name` ([`MaterialUsers`]): the ground, every terrain
     /// layer whose `made_of` is it, every entity with
     /// a `material` component of it, every character that wears a plate of it, and every entity
-    /// whose model collides as its own geometry with a part the asset says is made of it. One
+    /// whose model collides with a part the asset says is made of it. One
     /// walk over the entities, in id order. A name the world's `materials` does not have is
     /// looked for as it is: this says who would be left naming it.
     pub fn material_users(&self, name: &str) -> MaterialUsers {
@@ -1251,41 +1352,12 @@ impl World {
                 }
             }
             if let Some(model) = entity.model()
-                && ((model.collider == ModelCollider::Mesh
-                    && self.part_is_made_of(&model.asset, name))
-                    || (self.model_collider(entity) == Some(&ModelCollider::Trimesh)
-                        && self.mesh_is_made_of(&model.asset, name)))
+                && self.part_materials(entity, model).contains(&name)
             {
                 users.model_parts.push((entity.id, model.asset.clone()));
             }
         }
         users
-    }
-
-    /// Whether a collision part of the asset `asset` that the world has says it is made of
-    /// `name`: the parts the host handed over, each with what its node named, as a round meets
-    /// them ([`World::model_boxes_with_materials`]).
-    fn part_is_made_of(&self, asset: &str, name: &str) -> bool {
-        let Some(parts) = self.measured.parts.get(asset) else {
-            return false;
-        };
-        self.measured
-            .part_materials
-            .get(asset)
-            .is_some_and(|materials| {
-                materials
-                    .iter()
-                    .zip(parts)
-                    .any(|(material, _)| material.as_deref() == Some(name))
-            })
-    }
-
-    /// Whether a collision mesh of the asset `asset` that the world has says it is made of
-    /// `name`, as the `trimesh` collider takes it ([`World::set_model_meshes`]).
-    fn mesh_is_made_of(&self, asset: &str, name: &str) -> bool {
-        self.model_meshes_of(asset)
-            .iter()
-            .any(|mesh| mesh.material.as_deref() == Some(name))
     }
 
     /// The sheet `name` of the world's `sheets` ([`crate::sprite`]); `None` when there is none.
@@ -2699,7 +2771,12 @@ impl World {
             || before
                 .materials
                 .keys()
-                .any(|name| !self.materials.contains_key(name))
+                .any(|name| self.material(name).is_none())
+            || (self.measured.materials != before.measured.materials
+                && before
+                    .pack_materials()
+                    .keys()
+                    .any(|name| self.material(name).is_none()))
             || self.sheet_frames_shrank(before)
             || self.physics != before.physics
             || self.next_entity_id < before.next_entity_id
@@ -3013,10 +3090,36 @@ impl World {
         Ok(checked)
     }
 
-    /// The materials table: at most [`MAX_MATERIALS`], every name a plain name, every
-    /// material's fields in range, and the ground's material one of them. (What an entity's
-    /// `material` component names is checked with the entity.)
-    fn check_materials(&self) -> Result<(), WorldError> {
+    /// A material under its name: a plain name, the fields in range, its effect one there is.
+    fn check_material(&self, name: &str, material: &Material) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
+        if !crate::material::is_material_name(name) {
+            return Err(ctx.invalid(
+                "materials",
+                name,
+                format!(
+                    "a material's name is 1 to {} ASCII letters, digits, `-` and `_`, such \
+                     as \"concrete_block\"",
+                    crate::limits::MAX_MATERIAL_NAME_CHARS
+                ),
+            ));
+        }
+        material.validate(ctx, &format!("materials.{name}"))?;
+        match &material.effect {
+            Some(effect) => self.check_effect_as(
+                ctx,
+                &format!("materials.{name}.effect"),
+                crate::effect::Place::Material,
+                effect,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// The materials table: at most [`MAX_MATERIALS`], each valid, and the ground's material
+    /// one the world knows ([`Self::material`]). (What an entity's `material` component names
+    /// is checked with the entity.)
+    pub(crate) fn check_materials(&self) -> Result<(), WorldError> {
         let ctx = Ctx::WORLD;
         if self.materials.len() > MAX_MATERIALS {
             return Err(ctx.invalid(
@@ -3026,35 +3129,16 @@ impl World {
             ));
         }
         for (name, material) in &self.materials {
-            if !crate::material::is_material_name(name) {
-                return Err(ctx.invalid(
-                    "materials",
-                    name,
-                    format!(
-                        "a material's name is 1 to {} ASCII letters, digits, `-` and `_`, such \
-                         as \"concrete_block\"",
-                        crate::limits::MAX_MATERIAL_NAME_CHARS
-                    ),
-                ));
-            }
-            material.validate(ctx, &format!("materials.{name}"))?;
-            if let Some(effect) = &material.effect {
-                self.check_effect_as(
-                    ctx,
-                    &format!("materials.{name}.effect"),
-                    crate::effect::Place::Material,
-                    effect,
-                )?;
-            }
+            self.check_material(name, material)?;
         }
         if let Some(name) = self.terrain.as_ref().and_then(|t| t.material.as_deref())
-            && !self.materials.contains_key(name)
+            && self.material(name).is_none()
         {
             return Err(unknown_material(
                 ctx,
                 "terrain.material",
                 name,
-                self.materials.keys().cloned(),
+                self.material_names(),
             ));
         }
         for (i, layer) in self
@@ -3064,13 +3148,13 @@ impl World {
             .enumerate()
         {
             if let Some(name) = layer.made_of.as_deref()
-                && !self.materials.contains_key(name)
+                && self.material(name).is_none()
             {
                 return Err(unknown_material(
                     ctx,
                     &format!("terrain.layers[{i}].made_of"),
                     name,
-                    self.materials.keys().cloned(),
+                    self.material_names(),
                 ));
             }
         }
@@ -3193,23 +3277,23 @@ impl World {
         entity.validate()?;
         self.check_prism_base(key, entity)?;
         if let Some(made_of) = entity.made_of()
-            && !self.materials.contains_key(&made_of.material)
+            && self.material(&made_of.material).is_none()
         {
             return Err(unknown_material(
                 ectx,
                 "components.material",
                 &made_of.material,
-                self.materials.keys().cloned(),
+                self.material_names(),
             ));
         }
         if let Some(plates) = entity.plates() {
             for (i, plate) in plates.plates.iter().enumerate() {
-                if !self.materials.contains_key(&plate.material) {
+                if self.material(&plate.material).is_none() {
                     return Err(unknown_material(
                         ectx,
                         &format!("components.plates[{i}].material"),
                         &plate.material,
-                        self.materials.keys().cloned(),
+                        self.material_names(),
                     ));
                 }
             }
@@ -4145,18 +4229,15 @@ impl World {
     /// Optional fields take their defaults; without `next_entity_id` the next id is one more
     /// than the highest entity id.
     pub fn from_json(text: &str) -> Result<World, WorldError> {
-        World::from_json_with(text, &[])
+        World::from_json_with(text, FromPacks::default())
     }
 
-    /// [`World::from_json`] with the effect presets of the project's packs handed over first:
+    /// [`World::from_json`] with what the project's packs give handed over first:
     /// [`World::from_document_with`].
-    pub fn from_json_with(
-        text: &str,
-        presets: &[crate::effect::EffectPreset],
-    ) -> Result<World, WorldError> {
+    pub fn from_json_with(text: &str, packs: FromPacks<'_>) -> Result<World, WorldError> {
         let probe: VersionProbe = serde_json::from_str(text)?;
         let Read::Older(from) = DOCUMENT_FORMAT.check(probe.gamecraft.as_ref())? else {
-            return World::from_document_with(serde_json::from_str(text)?, presets);
+            return World::from_document_with(serde_json::from_str(text)?, packs);
         };
         let serde_json::Value::Object(mut doc) = serde_json::from_str(text)? else {
             return Err(not_an_object());
@@ -4164,7 +4245,7 @@ impl World {
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
         World::from_document_with(
             serde_json::from_value(serde_json::Value::Object(doc))?,
-            presets,
+            packs,
         )
     }
 
@@ -4175,17 +4256,17 @@ impl World {
     /// [`World::from_document`] costs no JSON value per entity either: the other fields are
     /// read with this, and the entities put in.
     pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
-        World::from_value_with(value, &[])
+        World::from_value_with(value, FromPacks::default())
     }
 
-    /// [`World::from_value`] with the effect presets of the project's packs handed over
-    /// first: [`World::from_document_with`].
+    /// [`World::from_value`] with what the project's packs give handed over first:
+    /// [`World::from_document_with`].
     pub fn from_value_with(
         value: serde_json::Value,
-        presets: &[crate::effect::EffectPreset],
+        packs: FromPacks<'_>,
     ) -> Result<World, WorldError> {
         let Read::Older(from) = DOCUMENT_FORMAT.check(value.get("gamecraft"))? else {
-            return World::from_document_with(serde_json::from_value(value)?, presets);
+            return World::from_document_with(serde_json::from_value(value)?, packs);
         };
         let serde_json::Value::Object(mut doc) = value else {
             return Err(not_an_object());
@@ -4193,7 +4274,7 @@ impl World {
         DOCUMENT_FORMAT.migrate(&mut doc, from)?;
         World::from_document_with(
             serde_json::from_value(serde_json::Value::Object(doc))?,
-            presets,
+            packs,
         )
     }
 
@@ -4204,16 +4285,16 @@ impl World {
     /// read once from the small JSON they come from ([`World::from_value`] of a document
     /// without its entities, then the entities put in).
     pub fn from_document(document: Document) -> Result<World, WorldError> {
-        Self::from_document_with(document, &[])
+        Self::from_document_with(document, FromPacks::default())
     }
 
-    /// [`Self::from_document`] with the effect presets of the project's packs handed over
-    /// first ([`Self::set_effect_presets`]): an effect that names a pack's preset is valid
-    /// here, as it is in a session that was handed them, and one that no pack gives is refused
-    /// as it is without them.
+    /// [`Self::from_document`] with what the project's packs give handed over first: an effect
+    /// that names a pack's preset and a surface that names a pack's material are valid here,
+    /// as they are in a session that was handed them, and a name that no pack gives is
+    /// refused as it is without them.
     pub fn from_document_with(
         document: Document,
-        presets: &[crate::effect::EffectPreset],
+        packs: FromPacks<'_>,
     ) -> Result<World, WorldError> {
         // A document handed over typed is of the version this engine reads: the steps that
         // bring an older one up run on the text ([`World::from_json`]), and a newer one is
@@ -4311,10 +4392,21 @@ impl World {
             copies: Copies,
         };
         let mut world = world;
-        world.set_effect_presets(presets.to_vec());
+        world.set_effect_presets(packs.presets.to_vec());
+        world.set_material_catalog(packs.materials.cloned().unwrap_or_default());
         world.validate()?;
         Ok(world)
     }
+}
+
+/// What the packs of a project give that a document may name and that is not in it: handed to
+/// the world before it is checked ([`World::from_document_with`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FromPacks<'a> {
+    /// The effect presets ([`World::set_effect_presets`]).
+    pub presets: &'a [crate::effect::EffectPreset],
+    /// The materials ([`World::set_material_catalog`]).
+    pub materials: Option<&'a BTreeMap<String, Material>>,
 }
 
 /// An entity as a candidate in an error: `id "name"`.

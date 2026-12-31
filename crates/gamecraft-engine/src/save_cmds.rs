@@ -95,6 +95,11 @@ fn save(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
             "the host changed the ammunition catalog after play started",
         ));
     }
+    if *sim.world().pack_materials() != journal.materials {
+        return Err(failed(
+            "the host changed the packs' materials after play started",
+        ));
+    }
     if session.play().graphs != journal.graphs {
         return Err(failed(
             "the host changed the packs' graphs after play started, so this run cannot be played \

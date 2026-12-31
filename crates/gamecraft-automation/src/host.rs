@@ -1998,6 +1998,8 @@ impl Host {
         self.session.set_marking_catalog(catalogs.markings.clone());
         self.session.set_effect_presets(presets);
         self.session
+            .set_material_catalog(catalogs.materials.clone());
+        self.session
             .set_inventory_layout(catalogs.inventory.clone());
         self.session.set_setting_defaults(catalogs.settings.clone());
         self.catalogs = catalogs;

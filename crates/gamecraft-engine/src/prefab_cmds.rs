@@ -373,8 +373,8 @@ fn spawn_spec() -> CommandSpec {
             .default(json!(false)),
             crate::arrivals::who_param(),
         ],
-        "{id, children: [ids], position, span?}: with `span`, what it placed, as entity.add \
-         says",
+        "{id, children: [ids], position, span?, warnings?}: with `span`, what it placed, as \
+         entity.add says; `warnings` when a part names a material nothing gives",
         json!({"prefab": "marker", "at": [4, 4], "name": "Marker 1", "overrides": [{"type": "tags", "tags": ["marker", "first"]}]}),
     )
 }
@@ -464,6 +464,7 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(report) = span {
         out.insert("span".into(), report);
     }
+    crate::material_cmds::warn_of_unknown(&edit.world, spawned.id, &mut out);
     Ok(Value::Object(out))
 }
 

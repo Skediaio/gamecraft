@@ -840,8 +840,9 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   mesh, for a model without collider nodes), the name of a material. The host reads it with the
   collision parts and hands both to the world (`Session::set_model_parts`); `asset.list` lists
   them (`collider.materials`, in the order of the boxes). A declaration that is not a name is a
-  warning that names the node, and that part has none. A name the world's table does not have
-  stops the round, as no material would, and the `hit` event says the name.
+  warning that names the node, and that part has none. A name that neither the world's
+  table nor a pack has stops the round, as no material would, and the `hit` event says the name
+  (*Materials of a pack* says who warns).
 - **On the terrain**: `material`, the name of what the ground is made of (`terrain.set` takes it
   too; null clears it). The ground has no far side: a round stops in it, and bounces off it at a
   grazing angle when the material says so.
@@ -919,12 +920,51 @@ something, leaves the terrain or reaches `max_flight_s`, as ever.
 
 ### What a pack declares
 
-- Its material table in the world's layers: the names above, or its own, with its own numbers.
+- Its materials in `materials.json` (*Materials of a pack*): the names above, or its own, with
+  its own numbers. A world may have its own table over them.
 - A `material` component on every wall, house, vehicle and prop that a round can meet, and on the
   ground (`terrain.material`). A collider node of a model says what its part is: the wall of a
   house `mud_brick`, its door `wood`, a car's body `sheet_steel`.
 - On each launcher: `diameter_mm` and `penetrator` of its round, beside `mass_kg` and
   `ballistic_coefficient`. A launcher without them fires rounds that stop at everything.
+
+### Materials of a pack
+
+Since 2026-12-31 a pack gives materials with its models: a `materials.json` beside `pack.json`,
+
+```json
+{"gamecraft_materials": 1, "materials": {
+  "canvas": {"resistance_mpa": 5, "density_kg_m3": 500}}}
+```
+
+a table by name with the fields of the world's own (*The data*), at most 256. So a piece of a
+pack stops the same rounds in every world it is placed in, also in one that never heard of its
+materials.
+
+- **Layered by name.** A later pack's material stands in for an earlier one's of that name; none
+  is taken away. The world's own entry of a name stands over them all: `material.set` on a
+  pack's name gives the world an entry of its own, starting from the pack's numbers, and
+  `material.remove` takes that entry off again, back to the pack's. `material.list` lists the
+  packs' own in `from_packs`. An `effect` may name a preset of the packs.
+- **A name is all a world keeps.** A world saved in its project (`project.save`) holds the names
+  only and follows its packs: another figure in the pack is another figure in the world. The pack
+  must be there, as for its models: a project whose pack is missing does not open, and a surface
+  (a `material` component, a plate, the ground) with a name that neither the world nor a pack
+  has is refused, naming the ones there are.
+- **A file that leaves its packs behind takes them along.** `file.save`, `project.export` and
+  `project.new` write the packs' materials that the world has no entry of its own for into its
+  `materials`: the file opens without the packs and stops what it stopped. From then on they are
+  the world's own, and a later change in the pack does not reach that file. A material's `effect`
+  that names a pack's preset is written as the same effect over one of the engine's.
+- **A run keeps what it began with.** The journal and a save hold the packs' materials
+  (`materials`, only when there are any, so older files read as they did). They are data of the
+  packs, as the rounds are, and not in the state hash: peers of one session need the same packs.
+- **An unknown name is said.** What a part of a model says it is made of
+  (`extras.gamecraft.material`) and what a `breakable` breaks into are not checked with the
+  document, and a name that neither the world nor a pack gives stops every round. It is a warning
+  now that names the entity, the asset, the material and the nearest name there is: in the
+  `warnings` of `project.open`, `file.open`, `entity.add` and `prefab.spawn`, and in `unknown` of
+  `material.list` for the whole world at any time.
 
 ## Bodies
 

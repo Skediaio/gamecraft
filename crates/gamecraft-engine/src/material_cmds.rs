@@ -16,10 +16,10 @@ use crate::spec::{CommandSpec, ParamType as T, excerpt, nearest, param, spec};
 use crate::world_cmds::probe;
 use gamecraft_world::limits::{MAX_MATERIAL_NAME_CHARS, MAX_MATERIALS};
 use gamecraft_world::{
-    Effect, EntityId, Material, MaterialUsers, SoftGround, Spall, Surface, Wear, World, WorldError,
-    is_material_name,
+    Effect, EffectPreset, EntityId, Material, MaterialUsers, SoftGround, Spall, Surface, Wear,
+    World, WorldError, is_material_name,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// The commands of this module.
 pub(crate) const SPECS: &[Registration] = &[
@@ -113,9 +113,14 @@ fn effect_of(p: &Params<'_>) -> Result<Option<Effect>, CommandError> {
 }
 
 /// The material's own checks, as the world makes them of its table, naming the parameters:
-/// `materials.<name>.<field>` is `<field>` to the command.
-fn checked(name: &str, material: &Material) -> Result<(), CommandError> {
+/// `materials.<name>.<field>` is `<field>` to the command. Its effect may be one of `presets`.
+fn checked(
+    name: &str,
+    material: &Material,
+    presets: Vec<EffectPreset>,
+) -> Result<(), CommandError> {
     let mut probe = World::new("", 0);
+    probe.set_effect_presets(presets);
     probe.materials.insert(name.to_owned(), material.clone());
     probe.validate().map_err(|e| {
         let at = format!("materials.{name}.");
@@ -160,6 +165,7 @@ pub(crate) fn material_json(m: &Material) -> Value {
 
 fn material_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let name = material_name(&p)?;
+    // The world's own entry, or the pack's: then the world gets an entry of its own over it.
     let old = edit.world.material(&name).cloned();
     let was = old.as_ref();
     // A new material needs its resistance; one that is there keeps whatever is left out.
@@ -211,8 +217,9 @@ fn material_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErro
         spall,
         effect,
     };
-    checked(&name, &material)?;
-    if was.is_none() && edit.world.materials.len() >= MAX_MATERIALS {
+    checked(&name, &material, edit.world.pack_effect_presets())?;
+    let created = !edit.world.materials.contains_key(&name);
+    if created && edit.world.materials.len() >= MAX_MATERIALS {
         return Err(failed(format!(
             "the world defines at most {MAX_MATERIALS} materials and has {}; remove one \
              (material.remove) before adding \"{name}\"",
@@ -223,18 +230,26 @@ fn material_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandErro
     let mut answer = material_json(&material);
     if let Value::Object(fields) = &mut answer {
         fields.insert("name".to_owned(), json!(name));
-        fields.insert("created".to_owned(), json!(was.is_none()));
+        fields.insert("created".to_owned(), json!(created));
     }
     Ok(answer)
 }
 
 fn material_remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let name = material_name(&p)?;
-    if edit.world.material(&name).is_none() {
+    let of_a_pack = edit.world.pack_materials().contains_key(&name);
+    if !edit.world.materials.contains_key(&name) {
+        if of_a_pack {
+            return Err(failed(format!(
+                "`name` is \"{name}\": the material is a pack's (its materials.json), not the \
+                 world's own; material.set gives the world an entry of its own over it"
+            )));
+        }
         return Err(no_material(&name, edit.world.materials.keys().cloned()));
     }
+    // What names it finds the pack's again when a pack has one.
     let users = edit.world.material_users(&name);
-    if !users.is_empty() {
+    if !users.is_empty() && !of_a_pack {
         return Err(failed(still_used(&name, &users, edit.before)));
     }
     edit.world.materials.remove(&name);
@@ -341,7 +356,8 @@ fn set_spec() -> CommandSpec {
     spec(
         "material.set",
         "Set Material",
-        "Adds a material to the world's `materials` by name, or changes the one that has it: \
+        "Adds a material to the world's `materials` by name, or changes the one that has it \
+         (one a pack gives in its materials.json becomes an entry of the world's own over it): \
          only the fields given change, and a null `density_kg_m3`, `wear`, `spall` or `effect` \
          takes the field off. Works on a running world too (AGENTS.md rule 6): from the next tick a \
          round meets the new numbers, so a game master turns a board that let every round \
@@ -427,7 +443,8 @@ fn remove_spec() -> CommandSpec {
     spec(
         "material.remove",
         "Remove Material",
-        "Takes a material out of the world's `materials`. Refused, naming them, while a \
+        "Takes a material out of the world's `materials`; a name a pack gives in its \
+         materials.json finds the pack's from then on. Refused otherwise, naming them, while a \
          surface still names it: the ground (the terrain's own material or a terrain layer's \
          `made_of`), an entity's `material` component, a plate a character wears, or a collider \
          part of a model's asset (a round that meets a name the world does not have stops \
@@ -447,11 +464,15 @@ fn material_list_spec() -> CommandSpec {
         "The world's `materials` (what a round meets, what things are made of) and its \
          `surfaces` (what a tyre finds on a material: the world's own entries; the engine's \
          named ones are not listed: asphalt, concrete, gravel, grass, mud, deep_mud, sand, \
-         ploughed_field, snow, ice). The document does not change.",
+         ploughed_field, snow, ice). `from_packs` has the materials the packs give (their \
+         materials.json) that the world has no entry of its own for: a name finds them too. \
+         `unknown` has the names that parts of models and pieces of breakables give and that \
+         neither has: those stop every round. The document does not change.",
         vec![],
         "{materials: {name: {resistance_mpa, hard?, ricochet_deg?, deflect_mrad_per_m?, \
-         density_kg_m3?, wear?, spall?, effect?}}, surfaces: {name: {friction, \
-         rolling_resistance?, soft?}}}",
+         density_kg_m3?, wear?, spall?, effect?}}, from_packs?: {name: as in materials}, \
+         unknown?: [{material, asset?, entity, name, entities, nearest?}], surfaces: {name: \
+         {friction, rolling_resistance?, soft?}}}",
         json!({}),
     )
     .query()
@@ -459,19 +480,43 @@ fn material_list_spec() -> CommandSpec {
 
 fn material_list(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     let world = session.current_world();
-    let mut materials = serde_json::Map::new();
+    let mut materials = Map::new();
     for (name, material) in &world.materials {
         materials.insert(name.clone(), material_json(material));
     }
-    let mut surfaces = serde_json::Map::new();
+    let from_packs: Map<String, Value> = world
+        .pack_materials()
+        .iter()
+        .filter(|(name, _)| !world.materials.contains_key(*name))
+        .map(|(name, material)| (name.clone(), material_json(material)))
+        .collect();
+    let mut surfaces = Map::new();
     for (name, surface) in &world.surfaces {
         let shown = serde_json::to_value(surface).map_err(failed)?;
         surfaces.insert(name.clone(), shown);
     }
-    Ok(json!({
-        "materials": Value::Object(materials),
-        "surfaces": Value::Object(surfaces),
-    }))
+    let mut out = Map::new();
+    out.insert("materials".to_owned(), Value::Object(materials));
+    if !from_packs.is_empty() {
+        out.insert("from_packs".to_owned(), Value::Object(from_packs));
+    }
+    let unknown = world.unknown_materials(world.entities());
+    if !unknown.is_empty() {
+        out.insert("unknown".to_owned(), json!(unknown));
+    }
+    out.insert("surfaces".to_owned(), Value::Object(surfaces));
+    Ok(Value::Object(out))
+}
+
+/// Adds `warnings` to the answer of a command that placed the entities `first` and up in
+/// `world`: what their parts are said to be made of that nothing gives. Nothing without any.
+pub(crate) fn warn_of_unknown(world: &World, first: EntityId, answer: &mut Map<String, Value>) {
+    let placed = (first.0..world.next_entity_id().0).filter_map(|id| world.entity(EntityId(id)));
+    let unknown = world.unknown_materials(placed);
+    if !unknown.is_empty() {
+        let said: Vec<String> = unknown.iter().map(ToString::to_string).collect();
+        answer.insert("warnings".to_owned(), json!(said));
+    }
 }
 
 fn surface_set_spec() -> CommandSpec {

@@ -499,6 +499,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if !notes.is_empty() {
         out.insert("notes".into(), json!(notes));
     }
+    crate::material_cmds::warn_of_unknown(&edit.world, id, &mut out);
     Ok(Value::Object(out))
 }
 

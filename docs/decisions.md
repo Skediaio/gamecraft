@@ -8,6 +8,16 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-31: what enters a running world is an event of the next tick, and a pack gives the materials of its models
+
+- **`spawned` is raised by the commands that place something** (`entity.add`, `prefab.spawn`, `inventory.spawn`), once for a prefab instance, never for what the world holds at the start. It waits in the simulation's queue and is answered after the next tick: whatever copies, rolls back, replays or saves the simulation carries it, and nothing else has to know.
+- **A rule that answers itself ends** at the depth of every chain of rules (32, one tick a link), and rules nested in rules place at most 1024 things a tick.
+- **A slot's container may be `$who` or `$target`**: the one place below the top level of a step's parameters.
+- **A pack's materials stand under the world's own**, by name. A world in a project keeps names; a file that leaves its packs takes their materials along, since a file is checked before a pack is found; a run keeps those it began with. They are not hashed, as the rounds of `ammo.json` are not.
+- **An unknown name of a model part or of a breakable's pieces is a warning, not a refusal**: such worlds exist and opened until now. A name in the document itself is refused, as it was.
+
+Why: rule 3 (one path for every host), rule 4 (nothing is hidden: the round that stopped silently), rule 16 (the mechanism here, the names and numbers in the pack).
+
 ### 2026-12-30: A circle resting on a body is not in it
 
 A character that walked straight into the nose of a still car was carried 0.8 m sideways to

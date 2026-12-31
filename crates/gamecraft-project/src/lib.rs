@@ -73,6 +73,7 @@ pub mod lod;
 mod manifest;
 pub mod map;
 pub mod marking;
+pub mod materials;
 pub mod menu;
 pub mod menu_style;
 pub mod model;
@@ -158,6 +159,9 @@ pub use map::{
 pub use marking::{
     MARKING_KINDS_MAX, MARKINGS_FILE, MARKINGS_FORMAT, MARKINGS_KEY, MARKINGS_VERSION,
     MarkingCatalog,
+};
+pub use materials::{
+    MATERIALS_FILE, MATERIALS_FORMAT, MATERIALS_KEY, MATERIALS_VERSION, MaterialCatalog, standalone,
 };
 pub use menu::SettingsView;
 pub use model::{

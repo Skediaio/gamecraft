@@ -3076,6 +3076,17 @@ impl Session {
         self.perception_stale();
     }
 
+    /// Hands over the materials the packs give (a project's `materials.json` files, layered by
+    /// name; [`gamecraft_world::World::set_material_catalog`]), after the effect presets they
+    /// may name: they replace the document's, those of every world in the history and of the
+    /// running world, and stand under the world's own entries. Data of the packs, not of the
+    /// document: neither revision changes and nothing is undone by it.
+    pub fn set_material_catalog(&mut self, materials: BTreeMap<String, gamecraft_world::Material>) {
+        self.document.set_material_catalog(materials);
+        self.share_measured(Measure::Materials);
+        self.perception_stale();
+    }
+
     /// Changes the document through `change`, as a command of the Play scope does when what
     /// it sets is declared in the document rather than in a running simulation: the change is
     /// validated as a change of the document, becomes one undo step and makes the next view

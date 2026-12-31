@@ -149,6 +149,11 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         out.insert("materials".into(), Value::Object(materials));
     }
+    // Those the packs give, by name only: material.list has their numbers.
+    if !world.pack_materials().is_empty() {
+        let names: Vec<&String> = world.pack_materials().keys().collect();
+        out.insert("pack_materials".into(), json!(names));
+    }
     // The world's own surfaces, every field; the engine's named ones are not listed.
     if !world.surfaces.is_empty() {
         let surfaces: Map<String, Value> = world

@@ -1051,6 +1051,10 @@ mod tests {
                 serde_json::json!({"presets": [{"id": "embers", "preset": "smoke"}]}),
             ),
             text(
+                "materials.json",
+                serde_json::json!({"materials": {"canvas": {"resistance_mpa": 5}}}),
+            ),
+            text(
                 "loading/default.json",
                 serde_json::json!({"gamecraft_loading": 1, "id": "default",
                     "background": {"image": "ui/loading.png"},

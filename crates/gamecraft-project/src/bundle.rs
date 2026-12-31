@@ -26,7 +26,7 @@ pub struct Bundle {
     /// Its manifest: every pack's sounds, HUD profiles, map sheets and defaults of the
     /// player's settings, layered, and the fonts of its interface.
     pub manifest: Manifest,
-    /// Its catalogs, by path: `ammo.json`, `markings.json`, `effects.json`,
+    /// Its catalogs, by path: `ammo.json`, `markings.json`, `effects.json`, `materials.json`,
     /// `ui/inventory.json`, `graphs/<id>.json`, `loading/<id>.json` and the vector layers of
     /// its map sheets. A file no pack has anything for is not there.
     pub files: BTreeMap<String, String>,
@@ -80,6 +80,7 @@ impl Bundled {
         let id = manifest.id.clone();
         let packs = BTreeMap::from([(id.clone(), source)]);
         let presets = crate::effects::of_packs(&packs, &[id])?;
+        crate::materials::check(&catalogs.materials, &presets)?;
         Ok(Bundled {
             manifest,
             catalogs,
@@ -191,6 +192,10 @@ impl Project {
         if !self.effect_presets().is_empty() {
             let text = crate::effects::text_of(self.effect_presets())?;
             files.insert(EFFECTS_FILE.to_string(), text);
+        }
+        if !catalogs.materials.is_empty() {
+            let text = crate::MaterialCatalog::to_text(&catalogs.materials)?;
+            files.insert(crate::MATERIALS_FILE.to_string(), text);
         }
         if let Some(text) = packs.iter().rev().find_map(|p| p.inventory_text.clone()) {
             files.insert(LAYOUT_FILE.to_string(), text);

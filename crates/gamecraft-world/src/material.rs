@@ -14,6 +14,12 @@
 //!
 //! A surface that names no material stops every round there, as every surface did before
 //! materials existed.
+//!
+//! The packs of a game give materials too (their `materials.json`,
+//! [`World::set_material_catalog`]), so that a piece of a pack stops the same in every world it
+//! is placed in: a name is the world's own entry, else the packs' ([`World::material`]). A
+//! part of a model that names neither stops every round, and [`World::unknown_materials`] says
+//! so.
 
 use crate::EntityId;
 use crate::WorldError;
@@ -27,6 +33,7 @@ use crate::limits::{
     WEAR_RADIUS_MAX_M,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -287,6 +294,63 @@ impl Material {
     }
 }
 
+/// Whether the materials a pack gives are valid beside the effect presets the packs give: at
+/// most [`crate::limits::MAX_MATERIALS`], each name a material's name, every field in its
+/// range and every effect one there is. The error names the field as
+/// `materials.<name>.<field>`.
+pub fn validate_material_catalog(
+    materials: &BTreeMap<String, Material>,
+    presets: &[crate::EffectPreset],
+) -> Result<(), WorldError> {
+    let mut probe = crate::World::new("", 0);
+    probe.set_effect_presets(presets.to_vec());
+    probe.materials.clone_from(materials);
+    probe.check_materials()
+}
+
+/// A material that the parts of a model, or the pieces something breaks into, are said to be
+/// made of and that nothing gives ([`crate::World::unknown_materials`]): they stop every round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnknownMaterial {
+    /// The name given.
+    pub material: String,
+    /// The model asset whose parts give it; `None` for the pieces of a `breakable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
+    /// The first entity it is about, by id.
+    pub entity: EntityId,
+    /// Its name.
+    pub name: String,
+    /// How many entities it is about.
+    pub entities: usize,
+    /// The nearest name there is; `None` when there are no materials at all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<String>,
+}
+
+impl std::fmt::Display for UnknownMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "entity {} \"{}\"", self.entity, self.name)?;
+        if self.entities > 1 {
+            write!(f, " and {} more", self.entities - 1)?;
+        }
+        match &self.asset {
+            Some(asset) => write!(f, ": a part of {asset} is")?,
+            None => write!(f, ": a piece it breaks into (`breakable`) is")?,
+        }
+        write!(
+            f,
+            " made of \"{}\", which neither the world's `materials` nor a pack's \
+             `materials.json` has, so it stops every round",
+            self.material
+        )?;
+        match &self.nearest {
+            Some(nearest) => write!(f, "; the nearest is \"{nearest}\""),
+            None => write!(f, "; there are no materials (material.set adds one)"),
+        }
+    }
+}
+
 /// What still names a material of the world's `materials` ([`World::material_users`]): the
 /// surfaces a removal of the material leaves saying a name the world does not have.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -298,7 +362,7 @@ pub struct MaterialUsers {
     /// The entities that wear a plate of it, in id order, each with the zones of those plates
     /// as its `plates` component lists them.
     pub plates: Vec<(EntityId, Vec<String>)>,
-    /// The entities whose model collides as its own geometry with a part made of it, in id
+    /// The entities whose model collides with a part of its own made of it, in id
     /// order, each with the asset's path (the part's node names it in
     /// `extras.gamecraft.material`).
     pub model_parts: Vec<(EntityId, String)>,
@@ -330,14 +394,14 @@ impl MaterialUsers {
 }
 
 /// The `material` component: what the surfaces of an entity are made of where a projectile
-/// meets them. It names an entry of the world's `materials` ([`World::materials`]), which must
-/// exist. It covers the entity's shape and its model's collider: the bounding box, and each
-/// part of the asset's own geometry that names none in `extras.gamecraft.material`. On an
-/// entity without a shape or a model it does nothing.
+/// meets them. It names an entry of the world's `materials` ([`World::materials`]) or of a
+/// pack's, which must exist. It covers the entity's shape and its model's collider: the bounding
+/// box, and each part of the asset's own geometry that names none in
+/// `extras.gamecraft.material`. On an entity without a shape or a model it does nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MadeOf {
-    /// The name of a material of the world's `materials` ([`is_material_name`]).
+    /// The name of a material the world knows ([`is_material_name`], [`World::material`]).
     pub material: String,
 }
 
@@ -359,15 +423,15 @@ impl MadeOf {
     }
 }
 
-/// The sentence of a surface that names a material the world does not have: it lists the first
-/// ten names the world does have.
-pub(crate) fn unknown_material(
+/// The sentence of a surface that names a material the world does not know: it lists the first
+/// ten names it does.
+pub(crate) fn unknown_material<'a>(
     ctx: Ctx,
     field: &str,
     name: &str,
-    known: impl IntoIterator<Item = String>,
+    known: impl IntoIterator<Item = &'a str>,
 ) -> WorldError {
-    let names: Vec<String> = known.into_iter().take(10).collect();
+    let names: Vec<&str> = known.into_iter().take(10).collect();
     let expected = if names.is_empty() {
         "no material has that name; the world's `materials` is empty".to_string()
     } else {

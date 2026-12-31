@@ -536,7 +536,7 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 }
 
 /// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`, `ammo.json`,
-/// `markings.json`, `effects.json`,
+/// `markings.json`, `effects.json`, `materials.json`,
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
 /// `worlds/*/terrain/edits.json`, `ui/inventory.json`, `lang/*.json`, the HUD profiles the
 /// manifest lists and (for the licence gate) the asset records, the `.gltf` documents and
@@ -626,8 +626,8 @@ fn read_pack(
 }
 
 /// The small files a pack has at a fixed place, each when it is there: its rounds, its kinds
-/// of road marking, its effect presets, its controls, the layout of the inventory screen and
-/// its state machines (`graphs/<id>.json`). They are checked when the packs are layered.
+/// of road marking, its effect presets, its materials, its controls, the layout of the inventory
+/// screen and its state machines (`graphs/<id>.json`). They are checked when the packs are layered.
 fn read_catalogs(
     dir: &Path,
     source: &mut PackSource,
@@ -642,6 +642,7 @@ fn read_catalogs(
         (gamecraft_project::AMMO_FILE, cap),
         (gamecraft_project::MARKINGS_FILE, cap),
         (gamecraft_project::EFFECTS_FILE, cap),
+        (gamecraft_project::MATERIALS_FILE, cap),
         (CONTROLS_FILE, small(MAX_CONTROLS_BYTES)),
         (LAYOUT_FILE, small(MAX_LAYOUT_BYTES)),
     ] {
@@ -1814,6 +1815,13 @@ fn timings_after(timings: &serde_json::Map<String, Value>, total: Value) -> Valu
     Value::Object(out)
 }
 
+/// A sentence for every material that `world`'s models and breakables name and that neither it
+/// nor a pack gives ([`gamecraft_world::World::unknown_materials`]).
+pub(crate) fn unknown_materials(world: &gamecraft_world::World) -> Vec<Value> {
+    let unknown = world.unknown_materials(world.entities());
+    unknown.iter().map(|u| json!(u.to_string())).collect()
+}
+
 impl Host {
     /// Opens an index for the project in `dir` (on disk when the folder is writable, where
     /// it keeps its rows from an earlier open); `null` without an indexer. What it holds is
@@ -2143,8 +2151,11 @@ impl Host {
             ));
         }
         let cell_size = cell_size_param(p)?.flatten();
+        // The new project has none of the packs that are open now: what the world names of
+        // their materials goes with it.
+        let document = gamecraft_project::standalone(self.session.document());
         let (mut project, saving) =
-            Project::create_cells(id, name, world_name, self.session.document(), cell_size)
+            Project::create_cells(id, name, world_name, &document, cell_size)
                 .map_err(|e| e.to_string())?;
         fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create the folder `{}`: {e}", dir.display()))?;
@@ -2419,6 +2430,12 @@ impl Host {
             cap,
         });
         if let Some(map) = result.as_object_mut() {
+            // Known once the pack's models are measured. A part made of what nothing gives stops
+            // every round: said, not refused.
+            let unknown = unknown_materials(self.session.document());
+            if let Some(Value::Array(warnings)) = map.get_mut("warnings") {
+                warnings.extend(unknown);
+            }
             map.insert("index".into(), index);
             map.insert("terrain".into(), terrain);
             map.insert("timings_ms".into(), timings_after(&timings, whole.ms()));
@@ -2589,9 +2606,7 @@ impl Host {
                 target.display()
             ));
         }
-        let text = self
-            .session
-            .document()
+        let text = gamecraft_project::standalone(self.session.document())
             .to_json()
             .map_err(|e| format!("the document cannot be written: {e}"))?;
         // What the exported world needs to draw its models: the files, inside a pack's

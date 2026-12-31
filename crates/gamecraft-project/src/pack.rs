@@ -10,8 +10,8 @@ use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
 use crate::{
-    AMMO_FILE, AmmoCatalog, EFFECTS_FILE, MARKINGS_FILE, MarkingCatalog, ProjectError,
-    effects::EffectCatalog,
+    AMMO_FILE, AmmoCatalog, EFFECTS_FILE, MARKINGS_FILE, MATERIALS_FILE, MarkingCatalog,
+    MaterialCatalog, ProjectError, effects::EffectCatalog,
 };
 use gamecraft_world::format::Format;
 use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
@@ -44,7 +44,8 @@ pub const MAX_LAYERS: usize = 1024;
 pub struct PackSource {
     /// Where the pack is, for people (a folder path); errors name files as `location/path`.
     pub location: String,
-    /// Path to text: `pack.json`, `ammo.json`, `markings.json`, `effects.json`, `prefabs/<id>.json`,
+    /// Path to text: `pack.json`, `ammo.json`, `markings.json`, `effects.json`,
+    /// `materials.json`, `prefabs/<id>.json`,
     /// `worlds/<world>/world.json`,
     /// `worlds/<world>/layers/<layer>.json`, `worlds/<world>/terrain/edits.json`. Other paths
     /// are used when they are vector sheets declared in `pack.json`. Also the licence records (`assets/**.license.json`) and the glTF documents
@@ -105,6 +106,8 @@ pub(crate) struct Pack {
     pub markings: crate::marking::MarkingCatalog,
     /// The pack's effect presets (`effects.json`), parsed, in the order of its file.
     pub presets: EffectCatalog,
+    /// The pack's materials (`materials.json`), parsed.
+    pub materials: MaterialCatalog,
     /// The profile files the manifest names, parsed, in its order.
     pub hud: Vec<std::sync::Arc<Profile>>,
     /// The text of each profile file, as it was read, in the order of `hud`: what an export
@@ -154,6 +157,16 @@ pub(crate) fn markings_of(source: &PackSource) -> Result<MarkingCatalog, Project
     match source.files.get(MARKINGS_FILE) {
         Some(text) => MarkingCatalog::parse(text, &format!("{}/{MARKINGS_FILE}", source.location)),
         None => Ok(MarkingCatalog::default()),
+    }
+}
+
+/// The pack's materials (`materials.json`), none without the file.
+pub(crate) fn materials_of(source: &PackSource) -> Result<MaterialCatalog, ProjectError> {
+    match source.files.get(MATERIALS_FILE) {
+        Some(text) => {
+            MaterialCatalog::parse(text, &format!("{}/{MATERIALS_FILE}", source.location))
+        }
+        None => Ok(MaterialCatalog::default()),
     }
 }
 
@@ -325,6 +338,7 @@ pub(crate) fn parse_pack(
             }
             None => EffectCatalog::default(),
         },
+        materials: materials_of(source)?,
         hud: Vec::new(),
         hud_texts: Vec::new(),
         inventory_ui: inventory_of(source)?,

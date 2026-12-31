@@ -28,9 +28,10 @@
 //! give are kept the same way (`presets`, since 2026-12-07), so an `effect.emit` or
 //! `effect.burst` that names one replays too; and so are the state machines a behaviour may
 //! decide with (`graphs`) and the kinds of road marking a road may name (`markings`), since
-//! 2026-12-26. A run plays on what the packs said when it began, whatever they say when it is
-//! replayed or its save is loaded. The measured models and
-//! sockets are still the host's to hand again ([`Journal::replay_in`]).
+//! 2026-12-26, and the materials the packs give (`materials`), since 2026-12-31. A run plays on
+//! what the packs said when it began, whatever they say when it is replayed or its save is
+//! loaded. The measured models and sockets are still the host's to hand again
+//! ([`Journal::replay_in`]).
 //!
 //! What a run's scripts read of the player's records is part of the run too (2026-12-28,
 //! `design/records.md`, *A save*): every read a trigger or a script makes (`record`,
@@ -43,7 +44,7 @@ use crate::session::Session;
 use gamecraft_project::graphs::GraphOf;
 use gamecraft_world::format::{Format, Read};
 use gamecraft_world::statemachine::Machine;
-use gamecraft_world::{Ammo, MarkingKind, World};
+use gamecraft_world::{Ammo, FromPacks, MarkingKind, Material, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -385,6 +386,9 @@ pub struct Journal {
     /// `effect.emit` and `effect.burst` of the entries may name. Empty when the host handed
     /// none.
     pub presets: Vec<gamecraft_world::EffectPreset>,
+    /// The materials the host handed over ([`World::set_material_catalog`]): those the world's
+    /// surfaces and what the entries place may be made of. Empty when the host handed none.
+    pub materials: BTreeMap<String, Material>,
     /// The kinds of road marking the host handed over ([`World::set_marking_catalog`]): those a
     /// `road.add` of the entries may name. Empty when the host handed none.
     pub markings: Vec<MarkingKind>,
@@ -459,6 +463,10 @@ struct JournalFile {
     /// The effect presets the host handed over; absent when the host handed none.
     #[serde(default)]
     presets: Vec<gamecraft_world::EffectPreset>,
+    /// The packs' materials the host handed over; absent when the host handed none, as in a
+    /// journal written before packs gave any.
+    #[serde(default)]
+    materials: BTreeMap<String, Material>,
     /// The ammunition catalog the host handed the simulation; absent in a journal written
     /// before it was embedded, and in one of a host that handed no catalog.
     #[serde(default)]
@@ -555,11 +563,13 @@ impl Journal {
         let ammo = world.ammo_catalog().values().cloned().collect();
         let presets = world.pack_effect_presets();
         let markings = pack_markings(&world);
+        let materials = world.pack_materials().clone();
         Journal {
             started_from: None,
             world,
             ammo,
             presets,
+            materials,
             markings,
             graphs: Arc::default(),
             start_reads: Vec::new(),
@@ -612,6 +622,7 @@ impl Journal {
             world: self.world.clone(),
             ammo: self.ammo.clone(),
             presets: self.presets.clone(),
+            materials: self.materials.clone(),
             markings: self.markings.clone(),
             graphs: Arc::clone(&self.graphs),
             start_reads: Vec::new(),
@@ -712,7 +723,8 @@ impl Journal {
     }
 
     /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, ammo?: [...], presets?: [...],
-    /// markings?: [...], graphs?: [...], entries: [...], final: {tick, hash}, truncated?}`, with
+    /// materials?: {...}, markings?: [...], graphs?: [...], entries: [...],
+    /// final: {tick, hash}, truncated?}`, with
     /// the world, the catalogs and every entry on a line of their own; a catalog only when the
     /// host handed one.
     pub fn to_json(&self) -> Result<String, String> {
@@ -743,6 +755,11 @@ impl Journal {
             let presets = serde_json::to_string(&self.presets)
                 .map_err(|e| format!("the journal's effect presets cannot be written: {e}"))?;
             out.push_str(&format!("\"presets\": {presets},\n"));
+        }
+        if !self.materials.is_empty() {
+            let materials = serde_json::to_string(&self.materials)
+                .map_err(|e| format!("the journal's materials cannot be written: {e}"))?;
+            out.push_str(&format!("\"materials\": {materials},\n"));
         }
         if !self.markings.is_empty() {
             let markings = serde_json::to_string(&self.markings)
@@ -835,8 +852,13 @@ impl Journal {
         }
         let world_text = serde_json::to_string(&file.world)
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
-        // The presets are the world's before it is checked: an effect in it names them.
-        let world = World::from_json_with(&world_text, &file.presets)
+        // The presets and the materials are the world's before it is checked: its effects and
+        // its surfaces name them.
+        let packs = FromPacks {
+            presets: &file.presets,
+            materials: Some(&file.materials),
+        };
+        let world = World::from_json_with(&world_text, packs)
             .map_err(|e| format!("the journal's world is not valid: {e}"))?;
         if file
             .started_from
@@ -859,6 +881,7 @@ impl Journal {
             world,
             ammo: file.ammo,
             presets: file.presets,
+            materials: file.materials,
             markings: file.markings,
             graphs: Arc::new(graphs),
             start_reads: file.start_reads,
@@ -943,7 +966,9 @@ impl Journal {
     }
 
     /// A new session on `world`, handed what the journal keeps of the packs: the ammunition
-    /// catalog, the effect presets, the kinds of road marking and the state machines.
+    /// catalog, the effect presets, the kinds of road marking and the state machines. The
+    /// materials `world` has already, as the journal's own ([`Journal::world`]) does: it could
+    /// not be checked without them.
     pub(crate) fn session_of(&self, world: World) -> Session {
         let mut session = Session::new(world);
         session.set_ammo_catalog(self.ammo.clone());

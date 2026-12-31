@@ -541,7 +541,7 @@ pub struct Raised {
 impl Raised {
     /// Of the material named `material` in `world` (`None`: the ground, or no table).
     pub fn of(world: &World, material: Option<&str>) -> Raised {
-        let entry = material.and_then(|m| world.materials.get(m));
+        let entry = material.and_then(|m| world.material(m));
         let hard = entry.is_some_and(|m| m.hard);
         let Some(effect) = entry.and_then(|m| m.effect.as_ref()) else {
             return if hard {
@@ -581,7 +581,7 @@ impl Raised {
     /// `effect` says so (`none`: nothing) or it is hard, else the small dark puff of a body
     /// ([`impact_body`]).
     pub fn of_body(world: &World, material: Option<&str>) -> Option<Emitter> {
-        match material.and_then(|m| world.materials.get(m)) {
+        match material.and_then(|m| world.material(m)) {
             Some(entry) if entry.hard || entry.effect.is_some() => Self::of(world, material).hit,
             _ => Some(impact_body(world)),
         }
@@ -598,7 +598,7 @@ impl Raised {
             .and_then(|e| e.made_of())
             .map(|made_of| made_of.material.as_str());
         let own = material
-            .and_then(|m| world.materials.get(m))
+            .and_then(|m| world.material(m))
             .and_then(|m| m.effect.as_ref());
         match own {
             Some(effect) => world

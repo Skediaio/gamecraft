@@ -336,7 +336,10 @@ pub use marking::{
     MarkingPattern, MarkingWear, RoadMarking, default_marking_kinds, lateral_place,
     validate_marking_kinds,
 };
-pub use material::{MadeOf, Material, MaterialUsers, Spall, Wear, is_material_name};
+pub use material::{
+    MadeOf, Material, MaterialUsers, Spall, UnknownMaterial, Wear, is_material_name,
+    validate_material_catalog,
+};
 pub use measured::{
     Measure, Measured, measured_bytes_compared, measured_bytes_written, world_copies,
 };
@@ -428,5 +431,5 @@ pub use water::{
     WaterArea, WaterStretch, WaterSurface, depth_at, flow_at, inside_outline, sight_share,
     surface_at, under_water, under_water_through, water_area, water_areas,
 };
-pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};
+pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, FromPacks, World};
 pub use world_camera::{CameraLook, CameraMode, CameraProjection, CameraTarget, WorldCamera};

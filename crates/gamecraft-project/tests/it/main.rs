@@ -24,6 +24,7 @@ mod lod_twins;
 mod manifest;
 mod map;
 mod marking;
+mod materials;
 mod menus;
 mod nodes;
 mod project;
