@@ -97,7 +97,7 @@ pub struct Contact {
 /// down, but in a seat the seated capsule, up or down ([`crate::seats::place_of`], 2026-12-28);
 /// `None` for an entity that is not a character the simulation has a body for, or at a place
 /// that is not finite.
-fn capsule_of(sim: &Sim, id: EntityId) -> Option<CharacterCapsule> {
+pub(crate) fn capsule_of(sim: &Sim, id: EntityId) -> Option<CharacterCapsule> {
     let entity = sim.world().entity(id)?;
     CharacterCapsule::met(
         entity,
@@ -226,7 +226,7 @@ impl Sim {
     }
 
     /// The characters of the running world, in id order.
-    fn characters(&self) -> Vec<EntityId> {
+    pub(crate) fn characters(&self) -> Vec<EntityId> {
         self.bodies.keys().copied().collect()
     }
 

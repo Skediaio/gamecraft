@@ -1,5 +1,5 @@
 //! Placing and arranging with the mouse: whether the prefab under the cursor can stand where
-//! it is ([`standing`]), the ghost that shows it (green where it can, red and crossed where it
+//! it is ([`Blocked`]), the ghost that shows it (green where it can, red and crossed where it
 //! cannot), the drag that moves the selection, the keys that turn, duplicate and take back.
 //!
 //! Every edit is the command an agent would send (`prefab.spawn`, `entity.set`, `entity.add`,
@@ -9,26 +9,20 @@
 //! is set back where it stood, a removed one is placed again from what it was (under a new
 //! id). While nothing plays, the keys are the engine's own `edit.undo` and `edit.redo`.
 
-use crate::pick::{self, Volume};
+use crate::pick;
 use crate::spawn::Prefab;
 use crate::{CLICK_SLOP_PX, Ctx, Gm, Placing, apart};
+use gamecraft_engine::{Refusal, Session};
 use gamecraft_math::{DVec3, Portable, wrap_deg, yaw_forward};
 use gamecraft_project::locale::Translate;
 use gamecraft_render::{Tracer, TracerLook};
-use gamecraft_world::{Entity, EntityId, HeightField, World};
+use gamecraft_world::{Entity, EntityId, World};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// What Shift and the turn key, or a notch of the wheel, turn a ghost or the selection,
 /// degrees.
 pub const TURN_FINE_DEG: f64 = 15.0;
-/// The steepest ground a prefab is placed on: metres of rise per metre of its reach.
-pub const MAX_RISE_PER_M: f64 = 0.7;
-/// The least reach the rise is measured over, metres (a post is not refused for a pebble).
-pub const MIN_SLOPE_REACH_M: f64 = 0.5;
-/// The share of a prefab's reach (the circle round all of it) that must be free of other
-/// entities: less than all, so walls stand end to end.
-pub const FOOTPRINT_SHARE: f64 = 0.8;
 /// The gap a duplicate leaves beside what it copies, metres.
 pub const DUPLICATE_GAP_M: f64 = 0.5;
 /// How many of its own edits the mode can take back.
@@ -37,8 +31,6 @@ pub const MAX_HISTORY: usize = 64;
 pub const MAX_ARRANGED: usize = 64;
 /// A drag shorter than this on the ground moves nothing, metres.
 pub const MOVE_MIN_M: f64 = 0.05;
-/// Points round a footprint the ground's rise is measured at.
-const SLOPE_SAMPLES: u32 = 8;
 /// Segments of a footprint's ring.
 const RING_SEGMENTS: u32 = 24;
 /// The segments round the heading that are the bold front: a third of the ring.
@@ -66,15 +58,28 @@ pub fn blocker_look() -> TracerLook {
     )
 }
 
-/// Why a prefab cannot stand at a place.
+/// Why a prefab cannot stand at a place: what the engine's one rule refused it for
+/// ([`gamecraft_engine::Refusal`], the `query.placement` command), with the words to say it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Blocked {
-    /// The ground rises or falls `rise_m` within the prefab's reach: too steep.
-    Steep {
-        /// The largest difference in height round the footprint, metres.
-        rise_m: f64,
+    /// There is no ground under a part of it.
+    Outside,
+    /// The water under it is too deep.
+    Water {
+        /// How deep, metres.
+        depth_m: f64,
     },
-    /// Another entity stands in the footprint.
+    /// Its base is not on the ground.
+    OffGround {
+        /// How far over the ground it hangs, metres; below 0 it lies under it.
+        gap_m: f64,
+    },
+    /// The ground under its footprint is too steep.
+    Steep {
+        /// The steepest slope under it, degrees.
+        slope_deg: f64,
+    },
+    /// Another entity stands in its way.
     Occupied {
         /// The entity (the top of its hierarchy).
         by: EntityId,
@@ -84,12 +89,35 @@ pub enum Blocked {
 }
 
 impl Blocked {
+    /// What the engine refused, with the name of what stands in the way in `world`.
+    pub fn of(refusal: &Refusal, world: &World) -> Blocked {
+        match *refusal {
+            Refusal::Outside { .. } => Blocked::Outside,
+            Refusal::Water { depth_m, .. } => Blocked::Water { depth_m },
+            Refusal::OffGround { gap_m, .. } => Blocked::OffGround { gap_m },
+            Refusal::Steep { slope_deg, .. } => Blocked::Steep { slope_deg },
+            Refusal::Occupied { by, .. } => Blocked::Occupied {
+                by,
+                name: world.entity(by).map_or(String::new(), |e| e.name.clone()),
+            },
+        }
+    }
+
     /// The sentence the cursor card tells, in the language in use (`gm.blocked.*`).
     pub fn said_in(&self, texts: &dyn Translate) -> String {
         match self {
-            Blocked::Steep { rise_m } => texts.text(
+            Blocked::Outside => texts.text("gm.blocked.outside", &[]),
+            Blocked::Water { depth_m } => texts.text(
+                "gm.blocked.water",
+                &[("depth", json!(format!("{depth_m:.1}")))],
+            ),
+            Blocked::OffGround { gap_m } => texts.text(
+                "gm.blocked.off_ground",
+                &[("gap", json!(format!("{:.1}", gap_m.abs())))],
+            ),
+            Blocked::Steep { slope_deg } => texts.text(
                 "gm.blocked.steep",
-                &[("rise", json!(format!("{rise_m:.1}")))],
+                &[("slope", json!(format!("{slope_deg:.0}")))],
             ),
             Blocked::Occupied { by, name } if name.trim().is_empty() => {
                 texts.text("gm.blocked.unnamed", &[("id", json!(by.0))])
@@ -103,81 +131,25 @@ impl Blocked {
     /// The sentence the panel tells.
     pub fn said(&self) -> String {
         match self {
-            Blocked::Steep { rise_m } => format!(
-                "the ground is too steep here (it rises {rise_m:.1} m within the footprint)"
-            ),
+            Blocked::Outside => "there is no ground under all of it here".into(),
+            Blocked::Water { depth_m } => {
+                format!("the water is too deep here ({depth_m:.1} m)")
+            }
+            Blocked::OffGround { gap_m } => {
+                format!(
+                    "it would not stand on the ground ({:.1} m off)",
+                    gap_m.abs()
+                )
+            }
+            Blocked::Steep { slope_deg } => {
+                format!("the ground is too steep here ({slope_deg:.0}°)")
+            }
             Blocked::Occupied { by, name } if name.trim().is_empty() => {
                 format!("entity {} stands in the way", by.0)
             }
             Blocked::Occupied { name, .. } => format!("`{name}` stands in the way"),
         }
     }
-}
-
-/// Whether something with a reach of `radius_m` can stand on the ground point `at`: the
-/// ground under its footprint is no steeper than [`MAX_RISE_PER_M`], and no entity that a
-/// click could meet (plants aside: one places among them) reaches into
-/// [`FOOTPRINT_SHARE`] of the footprint. `ignore` names entities that do not count (those
-/// being moved). One walk of the world.
-pub fn standing(
-    world: &World,
-    heights: Option<&HeightField>,
-    at: DVec3,
-    radius_m: f64,
-    ignore: &[EntityId],
-) -> Result<(), Blocked> {
-    if !at.is_finite() {
-        return Ok(());
-    }
-    let radius = if radius_m.is_finite() && radius_m > 0.0 {
-        radius_m
-    } else {
-        MIN_SLOPE_REACH_M
-    };
-    if let Some(heights) = heights {
-        let reach = radius.max(MIN_SLOPE_REACH_M);
-        let mut rise = 0.0f64;
-        for k in 0..SLOPE_SAMPLES {
-            let angle = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(SLOPE_SAMPLES);
-            let (x, z) = (at.x + angle.pcos() * reach, at.z + angle.psin() * reach);
-            if let Some(h) = heights.height_at(x, z).filter(|h| h.is_finite()) {
-                rise = rise.max((h - at.y).abs());
-            }
-        }
-        if rise > MAX_RISE_PER_M * reach {
-            return Err(Blocked::Steep { rise_m: rise });
-        }
-    }
-    let free = radius * FOOTPRINT_SHARE;
-    let mut plants = BTreeMap::new();
-    for entity in world.entities() {
-        if entity.plant().is_some() {
-            continue;
-        }
-        let root = pick::root_of(world, entity.id);
-        if ignore.contains(&root) || ignore.contains(&entity.id) {
-            continue;
-        }
-        let Some(volume) = pick::volume(world, entity, &mut plants) else {
-            continue;
-        };
-        let apart_m = match volume {
-            Volume::Cylinder { base, radius, .. } => {
-                let (dx, dz) = (base.x - at.x, base.z - at.z);
-                (dx * dx + dz * dz).sqrt() - radius
-            }
-            Volume::Box { centre, half } => {
-                let dx = ((at.x - centre.x).abs() - half.x).max(0.0);
-                let dz = ((at.z - centre.z).abs() - half.z).max(0.0);
-                (dx * dx + dz * dz).sqrt()
-            }
-        };
-        if apart_m.is_finite() && apart_m < free {
-            let name = world.entity(root).map_or(String::new(), |e| e.name.clone());
-            return Err(Blocked::Occupied { by: root, name });
-        }
-    }
-    Ok(())
 }
 
 /// One overlay line.
@@ -540,6 +512,16 @@ fn placed_id(answer: &Value) -> Option<EntityId> {
     answer.get("id").and_then(Value::as_u64).map(EntityId)
 }
 
+/// Why a click would not place `prefab` at `at`, turned `yaw_deg`, in the current world.
+fn blocked_at(session: &Session, prefab: &str, at: DVec3, yaw_deg: f64) -> Option<Blocked> {
+    let round = crate::spawn::round_cm;
+    match session.placement_at(prefab, [round(at.x), round(at.z)], round(yaw_deg)) {
+        Ok(Some(found)) => Some(Blocked::of(&found.refusal?, session.current_world())),
+        Ok(None) => Some(Blocked::Outside),
+        Err(_) => None,
+    }
+}
+
 impl Gm {
     /// What the mode keeps of arranging, for a test or a tool.
     pub fn arrange(&self) -> &Arrange {
@@ -569,21 +551,18 @@ impl Gm {
         out
     }
 
-    /// Whether the ghost can stand at `at`, measured now.
+    /// Whether `prefab` can stand at `at`, turned `yaw_deg`, asked of the engine now
+    /// ([`gamecraft_engine::Session::placement_at`]): with the numbers a click would send
+    /// ([`crate::spawn::spawn_params`]), so the ghost says what the click will do. What the
+    /// engine cannot measure is not refused here: the command says why.
     pub(crate) fn ghost_standing(
         &self,
         ctx: &Ctx<'_>,
+        prefab: &str,
         at: DVec3,
-        radius_m: f64,
+        yaw_deg: f64,
     ) -> Option<Blocked> {
-        standing(
-            ctx.session.current_world(),
-            ctx.session.current_heights(),
-            at,
-            radius_m,
-            &[],
-        )
-        .err()
+        blocked_at(ctx.session, prefab, at, yaw_deg)
     }
 
     /// A click with a ghost: the prefab is placed where the ground is under the cursor now
@@ -602,8 +581,8 @@ impl Gm {
         let Some(at) = self.ground_under_cursor(ctx) else {
             return;
         };
-        let (id, yaw_deg, radius_m) = (prefab.id.clone(), ghost.yaw_deg, prefab.radius_m);
-        if let Some(blocked) = self.ghost_standing(ctx, at, radius_m) {
+        let (id, yaw_deg) = (prefab.id.clone(), ghost.yaw_deg);
+        if let Some(blocked) = self.ghost_standing(ctx, &id, at, yaw_deg) {
             self.tell(format!(
                 "Game master: `{id}` cannot be placed at ({:.0}, {:.0}): {}.",
                 at.x,
@@ -630,7 +609,7 @@ impl Gm {
         } else {
             // What was just placed stands in the footprint now, though the cursor did not
             // move: the ghost is measured again where the click was.
-            let blocked = self.ghost_standing(ctx, at, radius_m);
+            let blocked = self.ghost_standing(ctx, &id, at, yaw_deg);
             if let Some(Placing::Ghost(ghost)) = &mut self.placing {
                 ghost.blocked = blocked;
             }
@@ -1059,6 +1038,18 @@ mod tests {
                 width: SIZE[0],
                 height: SIZE[1],
             },
+        );
+        // The frame drawn next asks whether the ghost can stand there.
+        send(
+            gm,
+            session,
+            Event::Frame(crate::Flight {
+                dt_s: 0.0,
+                forward: 0.0,
+                right: 0.0,
+                up: 0.0,
+                fast: false,
+            }),
         );
     }
 
@@ -1537,46 +1528,176 @@ mod tests {
 
     #[test]
     fn steep_ground_and_what_stands_there_block_a_footprint() {
-        let (_, session) = directing();
-        let world = session.current_world();
-        let heights = session.current_heights();
+        let (_, mut session) = directing();
         let free = DVec3::new(10.0, 0.0, 10.0);
-        assert_eq!(standing(world, heights, free, 1.0, &[]), Ok(()));
+        assert_eq!(blocked_at(&session, "crate", free, 0.0), None);
+        let world = session.current_world();
         let scout = world.entities().find(|e| e.name == "Scout").unwrap().id;
-        let on = DVec3::new(0.2, 0.0, 0.0);
         assert_eq!(
-            standing(world, heights, on, 1.0, &[]),
-            Err(Blocked::Occupied {
+            blocked_at(&session, "crate", DVec3::new(0.2, 0.0, 0.0), 0.0),
+            Some(Blocked::Occupied {
                 by: scout,
                 name: "Scout".into()
             })
         );
-        assert_eq!(
-            standing(world, heights, on, 1.0, &[scout]),
-            Ok(()),
-            "what is being moved is not in its own way"
-        );
-        // A point 3 m over (or under) the ground it claims to be on: the footprint's rim is
-        // 3 m off, steeper than 0.7 m per metre of a 1 m reach.
-        let floating = DVec3::new(10.0, 3.0, 10.0);
+        session
+            .run(
+                "terrain.sculpt",
+                &json!({"op": "raise", "center": [10, 14], "radius_m": 5, "strength_m": 8}),
+            )
+            .unwrap();
         assert!(matches!(
-            standing(world, heights, floating, 1.0, &[]),
-            Err(Blocked::Steep { rise_m }) if (rise_m - 3.0).abs() < 1e-9
+            blocked_at(&session, "crate", DVec3::new(10.0, 0.0, 10.8), 0.0),
+            Some(Blocked::Steep { slope_deg }) if slope_deg > 35.0
         ));
-        assert_eq!(standing(world, heights, floating, 10.0, &[]), Ok(()));
-        // Hostile numbers block nothing and panic nowhere.
-        for (at, r) in [
-            (DVec3::new(f64::NAN, 0.0, 0.0), 1.0),
-            (free, f64::NAN),
-            (free, -1.0),
+        assert_eq!(
+            blocked_at(&session, "crate", DVec3::new(900.0, 0.0, 0.0), 0.0),
+            Some(Blocked::Outside)
+        );
+        // Hostile numbers panic nowhere.
+        for (at, yaw) in [
+            (DVec3::new(f64::NAN, 0.0, 0.0), 0.0),
+            (DVec3::new(0.0, 0.0, f64::INFINITY), f64::NAN),
             (free, f64::INFINITY),
         ] {
-            let _ = standing(world, heights, at, r, &[]);
+            let _ = blocked_at(&session, "crate", at, yaw);
         }
         let mut out = Vec::new();
         footprint(DVec3::NAN, 1.0, 0.0, true, &mut out);
         footprint(free, f64::NAN, 0.0, true, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_ghost_turned_where_it_stands_is_asked_again_in_the_next_frame() {
+        let (mut gm, mut session) = directing();
+        let post = json!({"id": "beam", "name": "Beam", "components": [
+            {"type": "shape", "kind": "box", "size": [6.0, 1.0, 0.5]}]});
+        session.run("prefab.add", &post).unwrap();
+        put(
+            &mut session,
+            "Wall",
+            [8.0, 0.0, -6.0],
+            [8.0, 2.0, 0.5],
+            true,
+        );
+        key(&mut gm, &mut session, Command::Place);
+        let panel = gm.catalog_panel(SIZE, None, &session.texts()).unwrap();
+        let row = panel.row("prefab:beam").unwrap().area.centre();
+        click(
+            &mut gm,
+            &mut session,
+            [f64::from(row[0]), f64::from(row[1])],
+        );
+        let at = over(&gm, DVec3::new(8.0, 0.0, -4.0));
+        cursor(&mut gm, &mut session, at);
+        assert_eq!(gm.ghost_blocked(), None);
+        for _ in 0..6 {
+            send(&mut gm, &mut session, Event::Wheel(true));
+        }
+        cursor(&mut gm, &mut session, at);
+        assert!(
+            matches!(gm.ghost_blocked(), Some(Blocked::Occupied { name, .. }) if name == "Wall"),
+            "{:?}",
+            gm.ghost_blocked()
+        );
+    }
+
+    /// Why the ghost of `prefab` would be refused at `at`, turned `yaw_deg`.
+    fn verdict(session: &Session, prefab: &str, at: [f64; 2], yaw_deg: f64) -> Option<Blocked> {
+        blocked_at(session, prefab, DVec3::new(at[0], 0.0, at[1]), yaw_deg)
+    }
+
+    /// A shape of `size` standing at `at`, that collides when `solid`.
+    fn put(session: &mut Session, name: &str, at: [f64; 3], size: [f64; 3], solid: bool) {
+        session
+            .run(
+                "entity.add",
+                &json!({"name": name, "position": at,
+                        "components": [{"type": "shape", "kind": "box", "size": size, "solid": solid}]}),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn what_hangs_over_or_lies_flat_claims_no_ground() {
+        let (_, mut session) = directing();
+        put(
+            &mut session,
+            "Wire",
+            [10.0, 6.0, 10.0],
+            [20.0, 0.1, 0.1],
+            true,
+        );
+        put(
+            &mut session,
+            "Stain",
+            [-10.0, 0.0, -10.0],
+            [8.0, 0.02, 8.0],
+            false,
+        );
+        let refused: Vec<_> = [
+            ("under the wire", [10.0, 10.0]),
+            ("beside the wire", [10.0, 10.8]),
+            ("on the stain", [-10.0, -10.0]),
+        ]
+        .into_iter()
+        .filter_map(|(what, at)| Some((what, verdict(&session, "crate", at, 0.0)?)))
+        .collect();
+        assert_eq!(refused, []);
+    }
+
+    #[test]
+    fn what_a_man_carries_claims_no_ground() {
+        let (_, mut session) = directing();
+        session
+            .run(
+                "entity.add",
+                &json!({"name": "Porter", "position": [-12.0, 0.0, 12.0], "components": [
+                    {"type": "character"},
+                    {"type": "container", "slots": [{"name": "back"}]}]}),
+            )
+            .unwrap();
+        // The pack lies where it was picked up as far as its entity says.
+        session
+            .run(
+                "entity.add",
+                &json!({"name": "Pack", "position": [-12.0, 0.0, 13.5], "components": [
+                    {"type": "item", "mass_kg": 9.0, "volume_l": 40.0},
+                    {"type": "shape", "kind": "box", "size": [0.5, 0.6, 0.3]}]}),
+            )
+            .unwrap();
+        session
+            .run(
+                "inventory.move",
+                &json!({"item": "Pack", "to": {"container": "Porter", "slot": "back"}}),
+            )
+            .unwrap();
+        assert_eq!(verdict(&session, "crate", [-12.0, 13.5], 0.0), None);
+        assert!(matches!(
+            verdict(&session, "crate", [-12.0, 12.0], 0.0),
+            Some(Blocked::Occupied { name, .. }) if name == "Porter"
+        ));
+    }
+
+    #[test]
+    fn a_long_fence_fits_along_a_street_and_not_across_it() {
+        let (_, mut session) = directing();
+        session
+            .run(
+                "prefab.add",
+                &json!({"id": "fence", "name": "Fence",
+                        "components": [{"type": "shape", "kind": "box", "size": [10.0, 2.0, 1.0]}]}),
+            )
+            .unwrap();
+        for (name, z) in [("North", -17.0), ("South", -13.0)] {
+            put(&mut session, name, [-15.0, 0.0, z], [20.0, 4.0, 1.0], true);
+        }
+        assert_eq!(verdict(&session, "fence", [-15.0, -15.0], 0.0), None);
+        assert!(matches!(
+            verdict(&session, "fence", [-15.0, -15.0], 90.0),
+            Some(Blocked::Occupied { .. })
+        ));
     }
 
     /// A prefab as the catalog lists it, with what its ghost is.

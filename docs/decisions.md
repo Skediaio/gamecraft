@@ -3718,11 +3718,11 @@ orchestrator's agent for `feat/gm-place`:
 - **The catalog groups by what the components say.** A prefab's kind is the first of
   vehicle, character, item, object, light and zone that its own components, its children's
   or a nested prefab's make it; the search also reads its `tags`. No new field in a prefab.
-- **Whether a prefab can stand is measured by the window** (`gamecraft_gm::standing`): the
-  rise of the ground round its reach (at most 0.7 m per metre) and the entities a click could
-  meet within 0.8 of its reach, plants aside. The command stays `prefab.spawn`, which an
-  agent may still send anywhere. Open: the same check as a query (`query.overlap` and
-  `query.ground` answer its two halves today).
+- **Whether a prefab can stand is answered by the engine** (`query.placement`, since
+  2026-12-31; before, the window measured it by itself): against colliders, part by part, at
+  their height, with the ground sampled under each part. The ghost, `prefab.spawn` with
+  `if_fits` and an agent ask the one function. Without `if_fits` the command still places
+  anywhere.
 - **A plain click places once; Shift and a click keeps the ghost.** Before, every click
   placed and the ghost stayed until Tab or Esc.
 - **Undo on a running world is the mode's own.** `edit.undo` is the document's and is

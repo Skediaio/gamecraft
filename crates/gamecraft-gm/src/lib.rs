@@ -64,7 +64,7 @@ pub use order_bar::{
 };
 pub use orders::Formation;
 pub use pick::{Picked, Ray, Volume, ground, in_box, pick, pixel, ray};
-pub use place::{Arrange, Blocked, Edit, Pose, TURN_FINE_DEG, standing};
+pub use place::{Arrange, Blocked, Edit, Pose, TURN_FINE_DEG};
 pub use screen::{JOURNAL_S, JournalLine, KEEP_CLEAR, MIN_CAPS_PX, journal_sentence, keep_clear};
 pub use select::{MAX_SELECTED, Selection};
 pub use spawn::Prefab;
@@ -235,8 +235,11 @@ struct Ghost {
     /// cursor is over the sky. The click places the prefab where the ground is under the
     /// cursor then, not here.
     at: Option<DVec3>,
-    /// Why it cannot stand at `at`, measured when `at` last changed; `None` where it can.
+    /// Why it cannot stand where it was `asked`; `None` where it can.
     blocked: Option<Blocked>,
+    /// Where it was and how it was turned, degrees, when the engine was last asked whether it
+    /// can stand there ([`Gm::ghost_asks`]).
+    asked: Option<(DVec3, f64)>,
     /// The list it was chosen from: the catalog stays open beside the ghost, and a click on
     /// another row takes that prefab instead.
     listing: Listing,
@@ -664,6 +667,7 @@ impl Gm {
         }
         // The ghost follows the cursor as the camera flies under it.
         self.ghost_follows_cursor(ctx);
+        self.ghost_asks(ctx);
         let changed = self.selection.retain_existing(ctx.session.current_world());
         let due = self
             .panel_at_s
@@ -1233,6 +1237,7 @@ impl Gm {
             yaw_deg,
             at: None,
             blocked: None,
+            asked: None,
             listing,
         }));
         self.ghost_follows_cursor(ctx);
@@ -1740,24 +1745,33 @@ impl Gm {
         let under = self
             .ground_under_cursor(ctx)
             .filter(|_| !self.pointer_on_panel(ctx));
-        let (was, radius_m) = match &self.placing {
-            Some(Placing::Ghost(ghost)) => (
-                ghost.at,
-                self.prefabs.get(ghost.prefab).map_or(0.0, |p| p.radius_m),
-            ),
-            _ => return,
-        };
-        // Measured again only when the ghost moved: one walk of the world.
-        let blocked = match under {
-            Some(at) if was != under => Some(self.ghost_standing(ctx, at, radius_m)),
-            Some(_) => None,
-            None => Some(None),
-        };
         if let Some(Placing::Ghost(ghost)) = &mut self.placing {
             ghost.at = under;
-            if let Some(blocked) = blocked {
-                ghost.blocked = blocked;
+            if under.is_none() {
+                ghost.blocked = None;
+                ghost.asked = None;
             }
+        }
+    }
+
+    /// Asks the engine whether the ghost can stand where it is, when it moved or was turned
+    /// since it was last asked. Once a frame ([`Gm::frame`]) and no more: a mouse reports many
+    /// moves in one.
+    fn ghost_asks(&mut self, ctx: &Ctx<'_>) {
+        let Some(Placing::Ghost(ghost)) = &self.placing else {
+            return;
+        };
+        let now = ghost.at.map(|at| (at, ghost.yaw_deg));
+        let (Some((at, yaw_deg)), Some(prefab)) = (now, self.prefabs.get(ghost.prefab)) else {
+            return;
+        };
+        if ghost.asked == now {
+            return;
+        }
+        let blocked = self.ghost_standing(ctx, &prefab.id, at, yaw_deg);
+        if let Some(Placing::Ghost(ghost)) = &mut self.placing {
+            ghost.blocked = blocked;
+            ghost.asked = now;
         }
     }
 

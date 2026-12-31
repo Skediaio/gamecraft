@@ -423,6 +423,7 @@ fn the_catalog_a_ghost_free_and_blocked_and_a_row_of_placed_prefabs() {
     );
     let free = pixel(&game, a + DVec3::new(5.0, 0.0, 3.0));
     game.cursor(free[0], free[1], SIZE[0], SIZE[1]);
+    frames(&mut game, 1);
     assert_eq!(game.game_master().unwrap().ghost_blocked(), None);
     let plate = count_near(&catalog, free, 70, green);
     let picture = draw(&mut game, &mut view);
@@ -434,6 +435,7 @@ fn the_catalog_a_ghost_free_and_blocked_and_a_row_of_placed_prefabs() {
     // On the character it cannot stand: red.
     let on = pixel(&game, a);
     game.cursor(on[0], on[1], SIZE[0], SIZE[1]);
+    frames(&mut game, 1);
     assert!(
         game.game_master().unwrap().ghost_blocked().is_some(),
         "the Scout stands there"

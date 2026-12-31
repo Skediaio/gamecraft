@@ -19,7 +19,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::span::Measured;
 use crate::spec::{CommandSpec, ParamType as T, kind_of, nearest, param, spec};
 use gamecraft_math::Orientation;
-use gamecraft_world::{Component, Prefab, PrefabChild, Scale, Spawn};
+use gamecraft_world::{Component, Prefab, PrefabChild, Scale, Spawn, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -174,7 +174,7 @@ fn children(p: Params<'_>) -> Result<Option<Vec<PrefabChild>>, CommandError> {
 }
 
 /// The required `id` of a prefab.
-fn prefab_id<'a>(p: Params<'a>, key: &str) -> Result<&'a str, CommandError> {
+pub(crate) fn prefab_id<'a>(p: Params<'a>, key: &str) -> Result<&'a str, CommandError> {
     p.str(key)?.ok_or_else(|| bad(format!("missing `{key}`")))
 }
 
@@ -261,7 +261,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .world
         .prefab(id)
         .cloned()
-        .ok_or_else(|| unknown(edit, id))?;
+        .ok_or_else(|| unknown(&edit.world, id))?;
     if let Some(name) = p.str("name")? {
         prefab.name = name.to_string();
     }
@@ -284,8 +284,8 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// The error for a prefab id that names none.
-fn unknown(edit: &Edit<'_>, id: &str) -> CommandError {
-    let ids: Vec<&str> = edit.world.prefabs.iter().map(|p| p.id.as_str()).collect();
+pub(crate) fn unknown(world: &World, id: &str) -> CommandError {
+    let ids: Vec<&str> = world.prefabs.iter().map(|p| p.id.as_str()).collect();
     let hint = nearest(id, ids.iter().copied())
         .map(|n| format!("; did you mean \"{n}\"?"))
         .unwrap_or_default();
@@ -317,7 +317,7 @@ fn remove_spec() -> CommandSpec {
 fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = prefab_id(p, "id")?;
     if edit.world.prefab(id).is_none() {
-        return Err(unknown(edit, id));
+        return Err(unknown(&edit.world, id));
     }
     edit.world.remove_prefab(id).map_err(failed)?;
     Ok(Value::Null)
@@ -362,6 +362,15 @@ fn spawn_spec() -> CommandSpec {
                  at most one of each type, as in the file format.",
             )
             .default(json!([])),
+            param(
+                "if_fits",
+                T::Boolean,
+                "Place it only where query.placement says it may stand, as it is placed here \
+                 (turned, scaled, with its overrides), its base on top of a kerb it \
+                 stands on (`position` of the answer); else an error that says why, and nothing \
+                 changes. Not with `span`.",
+            )
+            .default(json!(false)),
         ],
         "{id, children: [ids], position, span?}: with `span`, what it placed, as entity.add \
          says",
@@ -374,9 +383,9 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let prefab = edit
         .world
         .prefab(id)
-        .ok_or_else(|| unknown(edit, id))?
+        .ok_or_else(|| unknown(&edit.world, id))?
         .clone();
-    let (position, orientation, scale, span) = if p.has("span") {
+    let (mut position, orientation, scale, span) = if p.has("span") {
         span_alone(&p, "instance")?;
         let measured = edit.world.prefab_box(&prefab).map(Measured::of_box);
         let crate::span::Span {
@@ -407,7 +416,7 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             None,
         )
     };
-    let spawn = Spawn {
+    let mut spawn = Spawn {
         name: p.str("name")?.map(str::to_string),
         position,
         rotation_y_deg: orientation.yaw_deg,
@@ -417,6 +426,27 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         overrides: components(p, "overrides")?.unwrap_or_default(),
         layer: crate::entity_cmds::layer_of(p)?.flatten(),
     };
+    if p.bool("if_fits")?.unwrap_or(false) {
+        if span.is_some() {
+            return Err(bad(
+                "`if_fits` does not go with `span`: a deck between two points of the ground is \
+                 not placed on the ground under it; leave one of them out",
+            ));
+        }
+        let found = edit.session.placement(id, spawn.clone())?;
+        if let Some(refusal) = found.refusal {
+            return Err(failed(format!(
+                "`{id}` cannot stand at [{:.2}, {:.2}, {:.2}]: {}",
+                position[0],
+                position[1],
+                position[2],
+                crate::placement_cmds::said(edit.before, &refusal)
+            )));
+        }
+        // On top of a kerb it stands on.
+        position = found.position;
+        spawn.position = position;
+    }
     let spawned = edit
         .world
         .spawn_prefab(id, spawn)
@@ -448,10 +478,7 @@ fn list_spec() -> CommandSpec {
 }
 
 /// A prefab as JSON, with its instances in `world`.
-pub(crate) fn prefab_json(
-    world: &gamecraft_world::World,
-    prefab: &Prefab,
-) -> Result<Value, CommandError> {
+pub(crate) fn prefab_json(world: &World, prefab: &Prefab) -> Result<Value, CommandError> {
     let instances: Vec<u64> = world
         .prefab_instances(&prefab.id)
         .iter()

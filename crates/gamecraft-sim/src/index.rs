@@ -1139,6 +1139,32 @@ impl SpatialIndex {
         out.dedup();
         (out, looked.saturating_add(self.everywhere.len()))
     }
+
+    /// The entities that may meet the upright box from the corner `lo` to the corner `hi`, in
+    /// id order, each once, and how many entries were looked at: those of the cells it lies over
+    /// whose own box it meets ([`Reach`]), its height counted, and those found everywhere.
+    pub(crate) fn within(&self, lo: [f64; 3], hi: [f64; 3]) -> (Vec<EntityId>, usize) {
+        let mut out = Vec::new();
+        let mut looked = 0usize;
+        let mut take = |m: &Member| {
+            looked = looked.saturating_add(1);
+            if m.reach.meets(lo, hi) {
+                out.push(m.id);
+            }
+        };
+        let walked = self.walk_box([lo[0], lo[2]], [hi[0], hi[2]], |slots| {
+            self.members_of(slots).for_each(&mut take);
+            true
+        });
+        if walked.is_none() {
+            // More cells than members: every member, looked at once each.
+            self.members.iter().flatten().for_each(&mut take);
+        }
+        out.extend(self.everywhere());
+        out.sort_unstable();
+        out.dedup();
+        (out, looked.saturating_add(self.everywhere.len()))
+    }
 }
 
 impl Standing<'_> {

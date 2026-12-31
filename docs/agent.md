@@ -387,6 +387,10 @@ children with it, `entity.remove` removes them too.
   entities.
 - `prefab.spawn` works on a running world: the game master's "drop a squad here". What is
   spawned takes part from the next tick.
+- Whether it fits: `query.placement {prefab, at | position, yaw_deg?}` answers `{ok: true}`, or
+  `{ok: false, reason, message}` with what it met (no ground, deep water, a slope, or what
+  stands there, by id and name). `prefab.spawn {..., if_fits: true}` asks the same and places
+  nothing where the answer is no.
 
 ## Roads
 

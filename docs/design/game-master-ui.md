@@ -552,8 +552,11 @@ While the wheel or `R` turns it, the cursor card says `90°`.
 
 ### Why a place is refused, at the cursor
 
-Whether the prefab can stand is measured as now (`standing`, `place.rs:85-158`): the ground too
-steep, or an entity within the footprint. From the moment the ghost is red, before any click:
+Whether the prefab can stand is asked of the engine (`query.placement`, since 2026-12-31;
+`Session::placement_at`), in the frame after the ghost moved or was turned: no ground under a part of
+it, water too deep, the ground too steep, or something solid where a part of it would stand. The
+click sends `prefab.spawn` with `if_fits`, which asks the same. From the moment the ghost is red,
+before any click:
 
 - the **cursor card** at the pointer says it in the `warning` role: `Cannot stand here: Crate
   stands in the way`, the sentence of `Blocked::said` (`place.rs:67-82`), which today only the

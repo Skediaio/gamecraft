@@ -259,17 +259,19 @@ pub fn typed(query: &str, text: &str) -> String {
 }
 
 /// The parameters of `prefab.spawn` placing `prefab` with its base on the ground point `at`,
-/// turned `yaw_deg`.
+/// turned `yaw_deg`, where it fits: the world that takes the command may be another than the one
+/// the ghost was measured in.
 pub fn spawn_params(prefab: &str, at: DVec3, yaw_deg: f64) -> Value {
     json!({
         "prefab": prefab,
         "at": [round_cm(at.x), round_cm(at.z)],
         "rotation_y_deg": round_cm(yaw_deg),
+        "if_fits": true,
     })
 }
 
 /// A number rounded to centimetres; not a number is 0.
-fn round_cm(value: f64) -> f64 {
+pub(crate) fn round_cm(value: f64) -> f64 {
     if value.is_finite() {
         (value * 100.0).round() / 100.0
     } else {
@@ -499,11 +501,11 @@ mod tests {
     fn a_click_spawns_the_prefab_on_the_ground_point_turned_as_the_ghost_was() {
         assert_eq!(
             spawn_params("crate", DVec3::new(1.2345, 3.0, -4.0), 90.0),
-            json!({"prefab": "crate", "at": [1.23, -4.0], "rotation_y_deg": 90.0})
+            json!({"prefab": "crate", "at": [1.23, -4.0], "rotation_y_deg": 90.0, "if_fits": true})
         );
         assert_eq!(
             spawn_params("crate", DVec3::new(f64::NAN, 0.0, f64::INFINITY), f64::NAN),
-            json!({"prefab": "crate", "at": [0.0, 0.0], "rotation_y_deg": 0.0})
+            json!({"prefab": "crate", "at": [0.0, 0.0], "rotation_y_deg": 0.0, "if_fits": true})
         );
     }
 }

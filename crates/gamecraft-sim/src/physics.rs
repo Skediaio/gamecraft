@@ -1,7 +1,7 @@
 //! The physics adapter: the rigid-body library behind one type (AGENTS.md rule 19,
 //! `docs/design/physics.md`).
 //!
-//! This is the only file of the workspace that names the library, `rapier3d_f64`, as only
+//! This file, with its submodule `blocks`, is the only one that names the library, `rapier3d_f64`, as only
 //! `gamecraft-render` names VisionCraft's renderer. Everything it offers is in the engine's
 //! terms: a body belongs to an [`EntityId`], a pose is metres and a unit quaternion, a step is
 //! a tick ([`DT`] in [`SUBSTEPS`] substeps), and a refusal is a [`SimError`] sentence. Nothing
@@ -138,6 +138,8 @@ use rapier::pipeline::{PhysicsWorld, QueryFilter};
 use rapier3d_f64 as rapier;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+pub(crate) mod blocks;
 
 use crate::chain::{self, Felt, Freedom};
 use crate::drivetrain::DrivetrainTick;

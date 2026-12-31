@@ -317,6 +317,7 @@ pub mod penetrate;
 pub mod perception;
 pub mod physics;
 pub mod placed;
+pub mod placement;
 pub mod profile;
 mod queries;
 pub mod ray;

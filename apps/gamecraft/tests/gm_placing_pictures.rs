@@ -36,6 +36,7 @@ use gamecraft_render::inventory::Area;
 use gamecraft_render::panel::PanelRowKind;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
+use gamecraft_world::Component;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -260,6 +261,15 @@ fn the_catalog_as_tiles_the_ghost_turned_and_a_refusal_at_the_cursor() {
     // The example valley with the game master on, the free camera up over Scout.
     let mut world = example_world();
     world.view.game_master = true;
+    // The marker made solid: as the example has it, it has no collider and may stand anywhere,
+    // on Scout too.
+    let mut marker = world.prefab("marker").unwrap().clone();
+    for component in &mut marker.components {
+        if let Component::Shape(shape) = component {
+            shape.solid = true;
+        }
+    }
+    world.put_prefab(marker).unwrap();
     let mut game = Game::new(world);
     let scout = game.player().unwrap();
     frames(&mut game, 3);

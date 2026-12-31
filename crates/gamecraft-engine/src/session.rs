@@ -99,6 +99,9 @@ pub struct Edit<'a> {
     /// The simulation, read only, while the world is a running one: what a handler asks of
     /// the running state before it changes anything.
     live: Option<&'a Sim>,
+    /// The session as it is before the command, for a rule a query answers too
+    /// ([`Session::placement`]).
+    pub(crate) session: &'a Session,
     /// The plant species of the session ([`Session::plant_species`]): what a handler that
     /// fells a plant must know of it.
     plants: Arc<BTreeMap<String, PlantSpecies>>,
@@ -289,6 +292,7 @@ const MODULES: &[&[Registration]] = &[
     crate::locale_cmds::SPECS,
     crate::gm_cmds::SPECS,
     crate::gm_characters_cmds::SPECS,
+    crate::placement_cmds::SPECS,
     crate::plan_cmds::SPECS,
     crate::order_queue::SPECS,
     crate::gm_group_cmds::SPECS,
@@ -417,6 +421,9 @@ struct DocumentQueries {
     index: SpatialIndex,
     /// Whether `index` was made.
     indexed: bool,
+    /// The water areas and the characters of the document, gathered for the first question that
+    /// asks for them ([`Session::with_document_gathered`]) and let go when the document changes.
+    gathered: Option<Gathered>,
     /// The revision of the session's document this was made for or last brought to
     /// ([`Session::revision`]) and how often the session had let go what it kept of the
     /// document by then ([`Session::stale_marks`]): while both are the session's, this is that
@@ -424,6 +431,30 @@ struct DocumentQueries {
     /// frame).
     revision: u64,
     marks: u64,
+}
+
+/// What a question of the document asks of every entity and no index holds
+/// ([`Session::with_document_gathered`]).
+#[derive(Clone, Default)]
+pub(crate) struct Gathered {
+    /// The water areas, in id order of their entities.
+    pub(crate) waters: Vec<gamecraft_world::WaterArea>,
+    /// The characters, in id order.
+    pub(crate) characters: Vec<EntityId>,
+}
+
+impl Gathered {
+    /// Those of `world`: one walk of it.
+    fn of(world: &World) -> Gathered {
+        Gathered {
+            waters: gamecraft_world::water_areas(world),
+            characters: world
+                .entities()
+                .filter(|e| e.character().is_some())
+                .map(|e| e.id)
+                .collect(),
+        }
+    }
 }
 
 impl DocumentQueries {
@@ -438,6 +469,7 @@ impl DocumentQueries {
             open,
             index: SpatialIndex::new(),
             indexed: false,
+            gathered: None,
             revision,
             marks,
         }
@@ -501,6 +533,7 @@ impl DocumentQueries {
             );
             self.open.sort_unstable();
         }
+        self.gathered = None;
         let before = self.standing.take();
         self.standing = gamecraft_sim::world_with_doors_standing(document, &self.open);
         if self.indexed {
@@ -924,6 +957,35 @@ impl Session {
             kept.build_index(&self.document, plants);
         }
         f(kept.read(&self.document), &kept.index)
+    }
+
+    /// [`Session::with_document_queries`] with what no index holds of the document
+    /// ([`Gathered`]), gathered once for every question asked of the document as it is.
+    pub(crate) fn with_document_gathered<R>(
+        &self,
+        f: impl FnOnce(&World, &SpatialIndex, &Gathered) -> R,
+    ) -> R {
+        self.with_document_queries(|_, _| ());
+        let mut kept = self.document_queries.borrow_mut();
+        let Some(kept) = kept.as_mut() else {
+            // Never: it was made just now. Answered all the same.
+            let gathered = Gathered::of(&self.document);
+            return f(
+                &self.document,
+                &SpatialIndex::build(&self.document),
+                &gathered,
+            );
+        };
+        if kept.gathered.is_none() {
+            let made = Gathered::of(kept.read(&self.document));
+            Arc::make_mut(kept).gathered = Some(made);
+        }
+        let none = Gathered::default();
+        f(
+            kept.read(&self.document),
+            &kept.index,
+            kept.gathered.as_ref().unwrap_or(&none),
+        )
     }
 
     /// The world a picture shows, for a host that draws one (`gamecraft_automation`'s
@@ -1610,6 +1672,7 @@ impl Session {
                 tick: self.live.as_ref().map(Sim::tick),
                 after: None,
                 live: self.live.as_ref(),
+                session: self,
                 plants: Arc::clone(&self.plants),
                 raise: Vec::new(),
             };
@@ -1624,6 +1687,7 @@ impl Session {
                 playing: _,
                 tick: _,
                 live: _,
+                session: _,
                 plants: _,
                 raise: _,
             } = edit;

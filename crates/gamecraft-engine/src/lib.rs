@@ -30,6 +30,7 @@
 //!
 //! Commands live in one module per area, each with its own `SPECS` list of
 //! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`, `plan_cmds.rs`,
+//! `placement_cmds.rs`,
 //! `inspect_cmds.rs`, `scenario_cmds.rs`, `timer_cmds.rs`, `aim_cmds.rs`, `gm_cmds.rs`, `side_cmds.rs`,
 //! `terrain_cmds.rs`, `soil_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `marking_cmds.rs`, `water_cmds.rs`,
 //! `attachment_cmds.rs`, `nav_cmds.rs`, `body_cmds.rs`, `expr_cmds.rs`, `edit_cmds.rs`, ....
@@ -101,6 +102,7 @@ mod params;
 mod park_cmds;
 mod parts_cmds;
 mod physics_cmds;
+mod placement_cmds;
 mod plan_cmds;
 pub mod plants;
 mod plate_cmds;
@@ -161,6 +163,8 @@ pub use engine_sound::VehicleListener;
 pub use error::CommandError;
 pub use example::{EXAMPLE_SPECIES, example_world};
 pub use gait::{GAIT_RELOADS_MAX, GAIT_RUNS_MAX, GaitReload, GaitRun, GaitTick, GaitTrack};
+/// Whether a prefab may stand at a place, and why not ([`Session::placement`]).
+pub use gamecraft_sim::placement::{Placement, Refusal};
 /// How often a host asked the simulation whether one character sees another, for a test
 /// that counts what an answer cost ([`gamecraft_sim::sees_asked`]).
 pub use gamecraft_sim::sees_asked;
