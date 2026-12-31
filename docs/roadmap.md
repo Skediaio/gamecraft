@@ -711,8 +711,11 @@ the ground with `river.bed`: done 2026-12-10).
 ### Light that is real: flares, lamps, flashes (2026-12-31)
 
 The developer: light effects as real as in the best outdoor sandboxes, "look at a flare". A flare
-over a dark valley shows all of it at once, so it is the test scene. Lamps already carry real
-units (candela, lumens) and fall off with distance; what is missing is what the eye believes:
+over a dark forest, seen from among the trees, shows all of it at once, so it is the test scene
+(the developer, the same day): hundreds of trunk and branch shadows that sweep together over the
+ground as it drifts and sinks, patches of light that move under the crowns, leaves that glow
+against it, shafts in the mist, and real black outside the light. Lamps already carry real units
+(candela, lumens) and fall off with distance; what is missing is what the eye believes:
 
 - (a) *(planned)* **Lamps that throw shadows.** The strongest few lamps of a picture (a flare, head
   lamps, a torch, a flash) throw shadows of terrain, plants, buildings and people; from a flare
