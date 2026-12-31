@@ -752,6 +752,44 @@ against it, shafts in the mist, and real black outside the light. Lamps already 
 Judged on pictures and on a film of a flare from ignition to dark; measured against closed forms
 (illuminance under a source at a height, the fall, the drift).
 
+### Ground that gives: snow, mud, slides and debris (2026-12-31)
+
+The developer: mud that flows and debris that moves with it, avalanches, and above all walking
+through snow as the best open worlds do it. What is there to build on: soil that can be dug, dumped
+and heaped and that settles at its angle of repose (`design/soil.md`), wheels that sink, leave ruts
+and pack the ground, water that runs over the terrain, and rigid bodies. All of it is coarse, a cell
+of the terrain or of a rut, and only a wheel or a tool presses the ground. Missing:
+
+- (a) *(planned)* **Snow as a layer of its own** on the ground: its depth, how hard it is packed and
+  how wet, over what lies under it. It falls with the weather, drifts to the lee side, melts and
+  freezes; it is the document's or the run's, never paint only.
+- (b) *(planned)* **Whoever walks through it leaves a trail.** Feet, knees, a crawling or a fallen
+  body, an animal, a wheel and a thing dragged press the layer: a hole with a raised rim and
+  crumbs, not a dark patch, fine near the eye and coarse farther off, filled again by new snow. The
+  same mechanism takes mud, sand, ash, dry leaves and high grass, each with its own numbers.
+- (c) *(planned)* **It works back on who walks.** Deep snow and mud slow down, tire, wet the feet
+  and change the gait: high knees, a foot pulled out, a hand for balance. Snow sticks to legs and
+  clothes and melts there (with wet characters); each step sounds as what it treads.
+- (d) *(planned)* **Others read the trail.** How old, how deep and which way it goes can be asked
+  for, so a character that searches can follow it, and a trail shared by many players is the same
+  for all of them.
+- (e) *(planned)* **Mud that flows**: wet ground that creeps, piles against a wall, fills a hole and
+  runs through a doorway; thick or thin by how much water it holds. Rain turns soil into it.
+- (f) *(planned)* **Slides**: a slope of snow, mud or rubble that is loaded, wetted, shaken by a
+  burst or cut at its foot breaks loose, runs down, spreads and comes to rest as ground one can walk
+  on. An avalanche has its cloud of powder and its roar. It carries, buries and pushes over; a game
+  master can set one off, and whoever is buried can be dug out.
+- (g) *(planned)* **Debris that takes part**: branches, planks, stones and wrecks float in the flow,
+  jam at a bridge, dam it up and are left behind on the bank; what breaks leaves pieces that lie
+  there, can be stood on and are cleared away.
+
+In this order: (a) with (b), which is the most seen for the least work, then (c) and (d), then (e),
+(f) and (g) on one shared model of a flow over the height field. What decides where a body can walk
+or what it is buried by is simulation, deterministic and counted; crumbs, powder and spray are the
+picture's. The test scene is one valley in winter: a walk through knee-deep snow in low sun, then the
+slope above it comes down. Judged on films; measured by volume kept to the bit, the angle at rest,
+the run-out against a closed form for a flow on a slope, and a budget per tick.
+
 ### Open: found by building one showcase block (2026-11-24)
 
 One 100 × 100 m courtyard-house block was built with the current engine and no engine work.
