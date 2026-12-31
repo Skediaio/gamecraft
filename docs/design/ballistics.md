@@ -2320,7 +2320,9 @@ is the source of what a helmet and a plate cover.
   centimetre, so rounding at a cell line never leaves a character out). A substep's segment
   visits only the cells its ground projection crosses (a grid walk) and tests the capsules in
   them; a cell also knows the heights its characters reach, so a shot over their heads tests
-  none. The hit is the one a walk over every character gave: the candidates come in id order,
+  none, and each capsule its box, so a round that flies past a squad tests only those whose
+  box the box of its substep touches (since 2026-12-31: until then everybody in the cell,
+  which with 500 fragments among 100 characters was a quarter of the tick). The hit is the one a walk over every character gave: the candidates come in id order,
   through the same capsule test and the same choice (the nearest, ties to the lowest id).
   Since 2026-12-09 the list also holds the capsule of where a round drops a body in that tick,
   and the substep tests the posture of the moment (*As built: the cells cover the whole tick*).

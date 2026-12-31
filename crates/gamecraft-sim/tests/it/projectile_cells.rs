@@ -522,7 +522,7 @@ fn what_the_crowd_wears_is_hit_the_same_and_only_asked_when_it_is_near() {
 
 /// A character's round leaves from its eyes, inside its own capsule: for the first
 /// `SELF_HIT_GRACE_S` the shooter is left out, either way (the walk skipped it; the cells
-/// offer it, and the hit leaves it out). A bystander beside the line of fire is looked at.
+/// offer it, and the hit leaves it out). A bystander the round passes by a hand is looked at.
 #[test]
 fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
     for lookup in [CharacterLookup::Cells, CharacterLookup::Walk] {
@@ -530,7 +530,9 @@ fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
         world
             .add_entity(EntityDraft {
                 name: "bystander".into(),
-                position: [3.0, 0.0, -5.0],
+                // The round leaves 1.65 m up, where the head, 0.3 m wide in all directions
+                // from 1.5 m up, is 0.26 m to a side: it passes 2 cm beside it.
+                position: [0.28, 0.0, -5.0],
                 components: vec![Component::Character(crate::common::at_rest(
                     Character::default(),
                 ))],

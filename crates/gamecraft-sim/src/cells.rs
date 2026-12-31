@@ -21,7 +21,8 @@
 //! - **A segment visits only the cells its ground projection crosses**
 //!   ([`CharacterCells::near`]): a grid walk, first to last. A point of a capsule lies within
 //!   its footprint, so a hit lies in a cell the segment crosses. Each capsule also knows the
-//!   heights it reaches, so a segment that passes over a body, or under it, tests none of it.
+//!   box it fills, so a segment that passes over a body, under it or beside it tests none of
+//!   it: a substep is under a metre long for most rounds, and a cell holds a squad.
 //! - **The same hit as the walk gave.** The characters come out in id order, each once, and
 //!   the substep tests each with the capsule of the posture its body has at that moment
 //!   ([`crate::combat`]), through the same [`crate::ray::ray_capsule`] with the same choice:
@@ -86,12 +87,15 @@ impl Capsule {
         Capsule { id, a, b, radius }
     }
 
-    /// The lowest and the highest point the capsule reaches, metres, with [`MARGIN_M`].
-    fn bottom_and_top(&self) -> (f64, f64) {
-        (
-            self.a[1].min(self.b[1]) - self.radius - MARGIN_M,
-            self.a[1].max(self.b[1]) + self.radius + MARGIN_M,
-        )
+    /// The least and the most the capsule reaches along each axis, metres, with [`MARGIN_M`].
+    fn spans(&self) -> [(f64, f64); 3] {
+        let ([ax, ay, az], [bx, by, bz]) = (self.a, self.b);
+        [(ax, bx), (ay, by), (az, bz)].map(|(a, b)| {
+            (
+                a.min(b) - self.radius - MARGIN_M,
+                a.max(b) + self.radius + MARGIN_M,
+            )
+        })
     }
 
     /// The cells of the grid the capsule's ground footprint touches, grown by [`MARGIN_M`]:
@@ -152,6 +156,8 @@ struct Run {
 pub(crate) struct CharacterCells {
     /// The characters of the tick, in id order: how many there are.
     characters: usize,
+    /// The box of each of `shapes`, in their order ([`Capsule::spans`]).
+    boxes: Vec<[(f64, f64); 3]>,
     /// Every capsule a substep of the tick may test: for each character, in id order, the one
     /// of its posture where it stands, then (when that is another capsule) the one of where a
     /// broken leg drops it.
@@ -179,6 +185,7 @@ impl CharacterCells {
     ) {
         self.characters = 0;
         self.shapes.clear();
+        self.boxes.clear();
         self.entries.clear();
         self.runs.clear();
         self.everywhere.clear();
@@ -217,6 +224,8 @@ impl CharacterCells {
                 }
             }
             self.shapes.extend(std::iter::once(standing).chain(fallen));
+            self.boxes
+                .extend(std::iter::once(standing).chain(fallen).map(|c| c.spans()));
         }
         self.entries.sort_unstable();
         let mut runs = std::mem::take(&mut self.runs);
@@ -246,9 +255,9 @@ impl CharacterCells {
     /// The heights the capsule `index` reaches: those of the capsule, or every height without
     /// one (which cannot happen: every index is a capsule of the list).
     fn heights_of(&self, index: u32) -> (f64, f64) {
-        self.shapes
+        self.boxes
             .get(index as usize)
-            .map_or((f64::NEG_INFINITY, f64::INFINITY), Capsule::bottom_and_top)
+            .map_or((f64::NEG_INFINITY, f64::INFINITY), |[_, y, _]| *y)
     }
 
     /// The characters the segment from `from` along the unit `dir`, `len` metres long, could
@@ -256,8 +265,8 @@ impl CharacterCells {
     /// this tick the segment meets is among them; the others are those near its path.
     pub(crate) fn near(&self, from: [f64; 3], dir: [f64; 3], len: f64, out: &mut Vec<EntityId>) {
         out.clear();
-        let (y_lo, y_hi) = heights(from, dir, len);
-        let mut take = |cell: [i64; 2]| self.take(cell, y_lo, y_hi, out);
+        let segment = spans_of(from, dir, len);
+        let mut take = |cell: [i64; 2]| self.take(cell, &segment, out);
         if !self.walk(from, dir, len, &mut take) {
             // More cells than characters to test: every character, as the walk over the list
             // looked at every one.
@@ -274,9 +283,10 @@ impl CharacterCells {
         out.dedup();
     }
 
-    /// Adds to `out` the characters of `cell` that reach between the heights `y_lo` and
-    /// `y_hi` of a segment.
-    fn take(&self, cell: [i64; 2], y_lo: f64, y_hi: f64, out: &mut Vec<EntityId>) {
+    /// Adds to `out` the characters of `cell` whose box has a point in common with the box
+    /// `segment` of a segment ([`spans_of`]).
+    fn take(&self, cell: [i64; 2], segment: &[(f64, f64); 3], out: &mut Vec<EntityId>) {
+        let [_, (y_lo, y_hi), _] = *segment;
         // The runs are in the order of the entries: by cell.
         let at = self.runs.partition_point(|run| run.at < cell);
         let Some(run) = self.runs.get(at).filter(|run| run.at == cell) else {
@@ -292,13 +302,21 @@ impl CharacterCells {
             return;
         };
         for &(_, index) in entries {
-            let Some(capsule) = self.shapes.get(index as usize) else {
+            let (Some(capsule), Some(spans)) = (
+                self.shapes.get(index as usize),
+                self.boxes.get(index as usize),
+            ) else {
                 continue;
             };
-            // The cell's heights are the widest of its capsules; each capsule has its own: a
-            // round at the height of a standing body does not test the one that lies there.
-            let (lo, hi) = capsule.bottom_and_top();
-            if y_hi < lo || y_lo > hi {
+            // The cell's heights are the widest of its capsules; each capsule has its own
+            // box: a round at the height of a standing body does not test the one that lies
+            // there, and one that flies past a squad tests those it flies close by. (Not a
+            // number leaves nobody out, as above.)
+            if spans
+                .iter()
+                .zip(segment)
+                .any(|((lo, hi), (from, to))| to < lo || from > hi)
+            {
                 continue;
             }
             out.push(capsule.id);
@@ -393,11 +411,19 @@ impl CharacterCells {
     }
 }
 
-/// The lowest and the highest point the segment from `from` along the unit `dir`, `len`
-/// metres long, reaches.
-fn heights(from: [f64; 3], dir: [f64; 3], len: f64) -> (f64, f64) {
-    let (a, b) = (from[1], from[1] + dir[1] * len);
-    (a.min(b), a.max(b))
+/// The least and the most the segment from `from` along the unit `dir`, `len` metres long,
+/// reaches along each axis.
+fn spans_of(from: [f64; 3], dir: [f64; 3], len: f64) -> [(f64, f64); 3] {
+    let ([x, y, z], [dx, dy, dz]) = (from, dir);
+    [(x, dx), (y, dy), (z, dz)].map(|(a, d)| {
+        let b = a + d * len;
+        if b.is_nan() {
+            // No end to compare with (`min` and `max` would leave it out): anywhere.
+            (f64::NEG_INFINITY, f64::INFINITY)
+        } else {
+            (a.min(b), a.max(b))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -613,6 +639,123 @@ mod tests {
         assert!(fallen_hits > 100, "of bodies lying: {fallen_hits}");
     }
 
+    /// The boxes leave out nobody a segment hits: over segments that graze a capsule by a
+    /// hair on either side, end at its surface, lie on cell lines, have no length, or hold
+    /// numbers that are none, every hit of the walk over every capsule is on a character that
+    /// is offered, and the nearest of the offered is the nearest of all.
+    #[test]
+    fn the_boxes_never_cost_a_hit() {
+        let mut rng = Rng::new(29);
+        let mut places: Vec<[f64; 3]> = (0..60)
+            .map(|_| [rng.range(-12.0, 12.0), 0.0, rng.range(-12.0, 12.0)])
+            .collect();
+        places.extend([[8.0, 0.0, 8.0], [0.0, 0.0, 0.0], [-8.0, 0.0, 4.0]]);
+        let (world, characters) = world_of(&places, |_| Character::default());
+        let bodies: BTreeMap<EntityId, Body> = characters
+            .iter()
+            .map(|&id| {
+                let posture = Posture {
+                    upright: rng.range(0.1, 1.0),
+                    lean: rng.range(-1.0, 1.0),
+                    ..Posture::default()
+                };
+                (
+                    id,
+                    Body {
+                        posture,
+                        ..Body::default()
+                    },
+                )
+            })
+            .collect();
+        let mut cells = CharacterCells::default();
+        cells.rebuild(&world, &characters, &bodies);
+        let shapes = shapes_of(&world, &bodies);
+        let odd = [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            0.0,
+            -0.0,
+            8.0,
+            -8.0,
+        ];
+        let mut offered = Vec::new();
+        let (mut hits, mut grazes, mut left_out) = (0usize, 0usize, 0usize);
+        for i in 0..60_000 {
+            let (capsule, _) = &shapes[rng.below(shapes.len() as u64) as usize];
+            let t = rng.range(0.0, 1.0);
+            let axis = |k: usize| capsule.a[k] + (capsule.b[k] - capsule.a[k]) * t;
+            let dir = direction(rng.range(0.0, 360.0), rng.range(-90.0, 90.0));
+            let mut len = rng.range(0.0, 3.0);
+            // Beside the axis by the radius, a hair more or less, along the segment's normal.
+            let beside = crate::ray::normalize([dir[2], 0.0, -dir[0]]).unwrap_or([1.0, 0.0, 0.0]);
+            let off = capsule.radius + [0.0, 1e-12, -1e-12, 1e-6, -1e-6, -0.05][i % 6];
+            let back = rng.range(0.0, 3.0);
+            let mut from: [f64; 3] =
+                std::array::from_fn(|k| axis(k) + beside[k] * off - dir[k] * back);
+            let mut dir = dir;
+            match i % 8 {
+                // Straight at the axis, ending at the surface or a hair from it.
+                0 | 1 => {
+                    from = std::array::from_fn(|k| axis(k) - dir[k] * 2.0);
+                    let hit =
+                        crate::ray::ray_capsule(from, dir, capsule.a, capsule.b, capsule.radius);
+                    len = hit.map_or(2.0, |hit| hit.distance_m) + [0.0, 1e-9][i % 2];
+                }
+                2 => len = 0.0,
+                // Numbers that are none, in one place.
+                3 => {
+                    let bad = odd[rng.below(odd.len() as u64) as usize];
+                    let k = rng.below(3) as usize;
+                    match rng.below(3) {
+                        0 => from[k] = bad,
+                        1 => dir[k] = odd[rng.below(3) as usize],
+                        _ => len = bad,
+                    }
+                }
+                _ => {}
+            }
+            cells.near(from, dir, len, &mut offered);
+            // As the substep asks: the nearest, and on a tie the lowest id.
+            let mut all: Option<(f64, EntityId)> = None;
+            let mut some: Option<(f64, EntityId)> = None;
+            for (capsule, _) in &shapes {
+                let Some(hit) =
+                    crate::ray::ray_capsule(from, dir, capsule.a, capsule.b, capsule.radius)
+                        .filter(|hit| hit.distance_m <= len)
+                else {
+                    continue;
+                };
+                hits += 1;
+                grazes += usize::from(i % 8 > 3);
+                let is_offered = offered.contains(&capsule.id);
+                assert!(
+                    is_offered,
+                    "character {} hit from {from:?} along {dir:?} for {len} m was not offered",
+                    capsule.id.0
+                );
+                let nearer =
+                    |best: &Option<(f64, EntityId)>| best.is_none_or(|(at, _)| hit.distance_m < at);
+                if nearer(&all) {
+                    all = Some((hit.distance_m, capsule.id));
+                }
+                if is_offered && nearer(&some) {
+                    some = Some((hit.distance_m, capsule.id));
+                }
+            }
+            assert_eq!(all, some, "{from:?} {dir:?} {len}");
+            left_out += characters.len() - offered.len();
+        }
+        assert!(
+            hits > 10_000 && grazes > 1_000,
+            "{hits} hits, {grazes} grazing"
+        );
+        assert!(left_out > 1_000_000, "the boxes left out {left_out}");
+    }
+
     #[test]
     fn a_body_a_round_drops_is_found_where_it_lies() {
         // Facing south (+Z), a metre short of the line z = 8: standing, it is in the cell
@@ -775,19 +918,44 @@ mod tests {
         }
         let cells = cells_of(&world, standing);
         let mut offered = Vec::new();
+        // Along the line through the first two, at `y`.
+        let along = crate::ray::normalize([8.0, 0.0, 1.0]).unwrap();
+        let from = |y: f64| [-7.0, y, 0.0];
         // Over the heads: nobody, though the segment crosses the cells of the first two.
-        cells.near([-10.0, 5.0, 0.5], [1.0, 0.0, 0.0], 40.0, &mut offered);
+        cells.near(from(5.0), along, 40.0, &mut offered);
         assert!(offered.is_empty(), "{:?}", ids(&offered));
         // Under the ground, where no capsule reaches: nobody.
-        cells.near([-10.0, -5.0, 0.5], [1.0, 0.0, 0.0], 40.0, &mut offered);
+        cells.near(from(-5.0), along, 40.0, &mut offered);
         assert!(offered.is_empty(), "{:?}", ids(&offered));
         // Through them at chest height: the two in its cells (the third is three cells
         // away sideways).
-        cells.near([-10.0, 1.0, 0.5], [1.0, 0.0, 0.0], 40.0, &mut offered);
+        cells.near(from(1.0), along, 40.0, &mut offered);
         assert_eq!(ids(&offered), vec![1, 2], "{offered:?}");
         // Climbing from under the ground to over the heads of the first: it reaches them.
         cells.near([1.0, -1.0, 1.0], [0.0, 1.0, 0.0], 4.0, &mut offered);
         assert_eq!(ids(&offered), vec![1], "{offered:?}");
+    }
+
+    /// A round that flies through a squad tests those it flies close by and not every body of
+    /// the cell.
+    #[test]
+    fn a_short_segment_in_a_squad_is_offered_those_beside_it() {
+        let places: Vec<[f64; 3]> = (0..9)
+            .map(|i| {
+                let (column, row) = (f64::from(i % 3), f64::from(i / 3));
+                [column * 2.0 + 1.5, 0.0, row * 2.0 + 1.5]
+            })
+            .collect();
+        let (world, _) = world_of(&places, |_| Character::default());
+        let cells = cells_of(&world, standing);
+        let mut offered = Vec::new();
+        // At chest height (a body dropped where it stands lies lower), 0.6 m between four
+        // bodies: nobody.
+        cells.near([2.2, 1.2, 2.5], [1.0, 0.0, 0.0], 0.6, &mut offered);
+        assert!(offered.is_empty(), "{:?}", ids(&offered));
+        // Past the middle one: that one alone.
+        cells.near([3.2, 1.2, 3.4], [1.0, 0.0, 0.0], 0.6, &mut offered);
+        assert_eq!(ids(&offered), vec![5]);
     }
 
     #[test]
@@ -870,7 +1038,7 @@ mod tests {
         // A segment of no length, or a direction of nothing, in a cell: that cell's.
         cells.near([1.0, 1.0, 1.0], [1.0, 0.0, 0.0], 0.0, &mut offered);
         assert_eq!(ids(&offered), vec![1]);
-        cells.near([9.5, 1.0, 9.5], [0.0; 3], 2.0, &mut offered);
+        cells.near([9.2, 1.0, 9.2], [0.0; 3], 2.0, &mut offered);
         assert_eq!(ids(&offered), vec![2]);
     }
 
@@ -881,8 +1049,8 @@ mod tests {
         let (world, _) = world_of(&places, |_| Character::default());
         let cells = cells_of(&world, standing);
         let mut offered = Vec::new();
-        // A segment in the cell to the left, at the capsule's west side.
-        cells.near([7.5, 1.0, 4.0], [1.0, 0.0, 0.0], 0.15, &mut offered);
+        // A segment in the cell to the left, into the capsule's west side at x = 7.7.
+        cells.near([7.5, 1.0, 4.0], [1.0, 0.0, 0.0], 0.25, &mut offered);
         assert_eq!(ids(&offered), vec![1], "{offered:?}");
         // And one to the right, in the next cell.
         cells.near([8.4, 1.0, 4.0], [-1.0, 0.0, 0.0], 0.15, &mut offered);
