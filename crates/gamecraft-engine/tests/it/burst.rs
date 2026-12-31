@@ -45,14 +45,37 @@ fn point(v: &Value) -> [f64; 3] {
     [0, 1, 2].map(|i| v[i].as_f64().unwrap())
 }
 
+/// Steps one tick at a time until an event called `name`: it, and the ticks it took.
+fn until(s: &mut Session, name: &str, most: u64) -> Value {
+    for _ in 0..most {
+        if let Some(found) = named(&step(s, 1), name).first() {
+            return (*found).clone();
+        }
+    }
+    panic!("no `{name}` in {most} ticks")
+}
+
 /// Flat ground, `Ann` at the origin facing north with a pouch, `Bob` 6 m north of her with
-/// health.
-fn world() -> Session {
+/// health, and a prefab `charge`: an item with a fuze of `after_s` seconds.
+fn world(after_s: Value, on_drop: bool) -> Session {
     let mut s = Session::new(World::new("Bursts", 3));
     run(
         &mut s,
         "terrain.set",
         json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    );
+    run(
+        &mut s,
+        "prefab.add",
+        json!({"id": "charge", "name": "Charge", "components": [
+        {"type": "item", "mass_kg": 0.4, "volume_l": 0.4, "fuze": {
+            "after_s": after_s, "on_drop": on_drop, "burst": {
+                "pressure": {"charge_kg": 0.2, "end_m": 8},
+                "fragments": {"count": 30, "mass_kg": 0.0005, "speed_mps": 900,
+                              "ballistic_coefficient": 12},
+                "effect": "dust",
+                "sound": {"level_db": 160}
+            }}}]}),
     );
     run(
         &mut s,
@@ -72,9 +95,27 @@ fn world() -> Session {
     s
 }
 
+fn charge(s: &mut Session) -> Value {
+    run(
+        s,
+        "inventory.spawn",
+        json!({"prefab": "charge", "into": {"container": "Ann", "slot": "pouch"}}),
+    )["id"]
+        .clone()
+}
+
+fn throw(s: &mut Session, item: &Value) {
+    run(
+        s,
+        "inventory.throw",
+        json!({"who": "Ann", "item": item, "speed_mps": 12,
+               "toward": [0, 9, -10]}),
+    );
+}
+
 #[test]
 fn a_command_sets_one_off_at_a_point_and_at_an_entity() {
-    let mut s = world();
+    let mut s = world(json!([1, 1]), false);
     run(&mut s, "sim.start", json!({}));
     assert!(state(&mut s).get("bursts").is_none());
     let bob = run(&mut s, "entity.get", json!({"id": "Bob"}))["id"].clone();
@@ -101,7 +142,7 @@ fn a_command_sets_one_off_at_a_point_and_at_an_entity() {
     let now = state(&mut s);
     assert_eq!(
         now["bursts"],
-        json!({"waiting": 0, "dropped": 0, "live_fragments": 60})
+        json!({"fuzes": [], "waiting": 0, "dropped": 0, "live_fragments": 60})
     );
     // Its fragments fly as rounds, and their hits name it.
     let events = step(&mut s, 60);
@@ -127,7 +168,7 @@ fn a_command_sets_one_off_at_a_point_and_at_an_entity() {
 
 #[test]
 fn what_burst_set_off_refuses_names_the_parameter() {
-    let mut s = world();
+    let mut s = world(json!([1, 1]), false);
     let of = json!({"pressure": {"charge_kg": 1, "end_m": 5}});
     let e = refuse(
         &mut s,
@@ -186,6 +227,208 @@ fn what_burst_set_off_refuses_names_the_parameter() {
     assert!(e.contains("256"), "{e}");
 }
 
+#[test]
+fn a_fuze_ends_in_its_tick_from_the_throw() {
+    // One second from the release, in the air (a throw of 12 m/s at 35 degrees flies 1.5 s).
+    let mut s = world(json!([1, 1]), false);
+    let item = charge(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    throw(&mut s, &item);
+    let gone = until(&mut s, "item_thrown", 60);
+    let released = gone["tick"].as_u64().unwrap();
+    let lit = state(&mut s)["bursts"]["fuzes"][0].clone();
+    assert_eq!(lit["item"], item);
+    assert!(
+        (lit["left_s"].as_f64().unwrap() - 1.0).abs() < 1e-9,
+        "{lit}"
+    );
+    assert!(named(&step(&mut s, 58), "burst").is_empty());
+    let before = point(&run(&mut s, "entity.get", json!({"id": item}))["position"]);
+    assert!(before[1] > 1.0, "still in the air: {before:?}");
+    let one = until(&mut s, "burst", 3);
+    assert_eq!(one["tick"], released + 60);
+    assert_eq!(one["by"], "fuze");
+    assert_eq!(one["item"], item);
+    assert_eq!(one["item_name"], "Charge");
+    assert_eq!(one["item_prefab"], "charge");
+    assert_eq!(one["who"], gone["who"]);
+    let at = point(&one["point"]);
+    let far = (0..3)
+        .map(|i| (at[i] - before[i]) * (at[i] - before[i]))
+        .sum::<f64>();
+    assert!(far < 0.4 * 0.4, "{at:?} {before:?}");
+    // The item is gone from the world, and nothing is said of its landing.
+    refuse(&mut s, "entity.get", json!({"id": item}));
+    assert!(named(&step(&mut s, 120), "item_landed").is_empty());
+    assert_eq!(state(&mut s)["bursts"]["fuzes"], json!([]));
+    assert_eq!(state(&mut s)["problems"], json!([]));
+}
+
+#[test]
+fn a_fuze_runs_on_the_ground_and_in_a_pouch_and_a_drop_lights_only_what_says_so() {
+    // Dropped: nothing runs.
+    let mut s = world(json!([4, 4]), false);
+    let item = charge(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "inventory.drop",
+        json!({"who": "Ann", "item": item}),
+    );
+    until(&mut s, "item_dropped", 60);
+    assert!(named(&step(&mut s, 300), "burst").is_empty());
+    assert!(state(&mut s).get("bursts").is_none());
+
+    // The same with a fuze that a drop lights: it lies, Ann picks it up, and it goes off in her
+    // pouch, a hand before her.
+    let mut s = world(json!([4, 4]), true);
+    let item = charge(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "inventory.drop",
+        json!({"who": "Ann", "item": item}),
+    );
+    let released = until(&mut s, "item_dropped", 60)["tick"].as_u64().unwrap();
+    until(&mut s, "item_landed", 180);
+    run(
+        &mut s,
+        "inventory.pickup",
+        json!({"who": "Ann", "item": item}),
+    );
+    step(&mut s, 30);
+    let held = run(&mut s, "entity.get", json!({"id": item}));
+    assert_ne!(held["inside"], Value::Null, "{held}");
+    let one = until(&mut s, "burst", 200);
+    assert_eq!(one["tick"], released + 240);
+    let at = point(&one["point"]);
+    assert!(at[1] > 0.6 && at[2] < 0.0 && at[2] > -1.0, "{at:?}");
+    refuse(&mut s, "entity.get", json!({"id": item}));
+    assert_eq!(state(&mut s)["problems"], json!([]));
+}
+
+#[test]
+fn a_fuze_is_drawn_between_its_ends_for_each_item() {
+    let mut s = world(json!([1, 3]), false);
+    let items: Vec<Value> = (0..6).map(|_| charge(&mut s)).collect();
+    run(&mut s, "sim.start", json!({}));
+    let mut left = Vec::new();
+    for item in &items {
+        throw(&mut s, item);
+        let released = until(&mut s, "item_thrown", 60)["tick"].as_u64().unwrap();
+        let fuzes = state(&mut s)["bursts"]["fuzes"].clone();
+        let lit = fuzes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["item"] == *item)
+            .unwrap()
+            .clone();
+        let now = state(&mut s)["tick"].as_u64().unwrap();
+        left.push(lit["left_s"].as_f64().unwrap() + (now - released) as f64 / 60.0);
+    }
+    assert!(left.iter().all(|s| (1.0..=3.0).contains(s)), "{left:?}");
+    let least = left.iter().copied().fold(f64::MAX, f64::min);
+    let most = left.iter().copied().fold(0.0, f64::max);
+    assert!(most - least > 0.3, "{left:?}");
+}
+
+#[test]
+fn an_item_with_a_fuze_goes_off_as_itself_by_command() {
+    let mut s = world(json!([5, 5]), false);
+    let item = charge(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    // In a pouch, never thrown.
+    let r = run(
+        &mut s,
+        "burst.set_off",
+        json!({"entity": item, "who": "Bob"}),
+    );
+    assert_eq!(r["waiting"], 1);
+    assert_eq!(r["entity"], item);
+    let events = step(&mut s, 1);
+    let one = named(&events, "burst")[0];
+    assert_eq!(one["by"], "fuze");
+    assert_eq!(one["item"], item);
+    assert_eq!(one["who"], r["who"]);
+}
+
+#[test]
+fn a_trigger_waits_for_a_burst_and_one_sets_one_off() {
+    let mut s = world(json!([0.5, 0.5]), false);
+    let item = charge(&mut s);
+    for (id, when) in [
+        ("any", json!({"event": "burst"})),
+        ("ann", json!({"event": "burst", "who": "Ann"})),
+        ("bob", json!({"event": "burst", "who": "Bob"})),
+        ("charge", json!({"event": "burst", "item": "prefab:charge"})),
+        ("other", json!({"event": "burst", "item": "prefab:crate"})),
+    ] {
+        run(
+            &mut s,
+            "trigger.add",
+            json!({"id": id, "when": when, "do": [
+                {"command": "var.set", "params": {"name": id, "value": true}}]}),
+        );
+    }
+    // A chain a game made: the first burst sets off one more, at Bob.
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "chain", "when": {"event": "burst", "item": "prefab:charge"}, "do": [
+            {"command": "burst.set_off", "params": {"entity": "Bob", "burst": {}}}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    throw(&mut s, &item);
+    let mut events = Vec::new();
+    for _ in 0..120 {
+        events.extend(step(&mut s, 1));
+    }
+    let by: Vec<&Value> = named(&events, "burst").iter().map(|e| &e["by"]).collect();
+    assert_eq!(by, ["fuze", "command"]);
+    let vars: Vec<&str> = s.current_world().vars.keys().map(String::as_str).collect();
+    assert_eq!(vars, ["ann", "any", "charge"]);
+}
+
+#[test]
+fn a_save_between_the_throw_and_the_burst_goes_on_alike() {
+    // A drawn fuze: what the save must bring back is the draw.
+    let mut s = world(json!([1, 2]), false);
+    let item = charge(&mut s);
+    run(&mut s, "sim.start", json!({}));
+    throw(&mut s, &item);
+    until(&mut s, "item_thrown", 60);
+    step(&mut s, 20);
+    let lit = state(&mut s)["bursts"].clone();
+    assert_eq!(lit["fuzes"].as_array().unwrap().len(), 1);
+    let save = run(&mut s, "sim.save", json!({}));
+    let text = serde_json::to_string(&save).unwrap();
+    let mut other = Session::new(World::new("another", 0));
+    run(
+        &mut other,
+        "sim.load",
+        json!({"save": serde_json::from_str::<Value>(&text).unwrap()}),
+    );
+    assert_eq!(state(&mut other)["bursts"], lit);
+    let mut went_off = 0;
+    for _ in 0..150 {
+        let (a, b) = (step(&mut s, 1), step(&mut other, 1));
+        assert_eq!(a, b);
+        went_off += named(&a, "burst").len();
+        assert_eq!(state(&mut s)["hash"], state(&mut other)["hash"]);
+    }
+    assert_eq!(went_off, 1);
+    // The journal of the whole play ends on the same state, a burst by command in it.
+    run(
+        &mut s,
+        "burst.set_off",
+        json!({"at": [0, 1, -4], "burst": {"pressure": {"charge_kg": 0.1, "end_m": 5}}}),
+    );
+    step(&mut s, 30);
+    let replay = s.journal().unwrap().clone().replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+}
+
 /// What raised the effect runs of the running world, in order.
 fn sources(s: &mut Session) -> Vec<String> {
     run(s, "query.particles", json!({}))["runs"]
@@ -198,7 +441,7 @@ fn sources(s: &mut Session) -> Vec<String> {
 
 #[test]
 fn what_is_shown_of_a_burst_is_its_effect_and_no_marks_but_on_bodies() {
-    let mut s = world();
+    let mut s = world(json!([1, 1]), false);
     run(&mut s, "sim.start", json!({}));
     let of = json!({"fragments": {"count": 200, "mass_kg": 0.0005, "speed_mps": 900,
                     "ballistic_coefficient": 12, "damage_per_joule": 0}, "effect": "dust"});

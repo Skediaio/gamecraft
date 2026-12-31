@@ -9,6 +9,7 @@
 //! engine matches strings and adds numbers, the pack says what they mean.
 
 use crate::ammo::AmmoRun;
+use crate::burst::Fuze;
 use crate::error::{Ctx, WorldError};
 use crate::limits::{MAGAZINE_MAX, MAX_TEXT_CHARS};
 use crate::{EntityId, is_asset_path};
@@ -165,6 +166,10 @@ pub struct Item {
     /// (`docs/design/ui.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starts_folded: Option<bool>,
+    /// What goes off a time after the item left a hand ([`Fuze`], `docs/design/burst.md`); left
+    /// out, nothing does. Only for a single item: `stack_max` 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fuze: Option<Box<Fuze>>,
 }
 
 impl Default for Item {
@@ -180,6 +185,7 @@ impl Default for Item {
             hold: None,
             pickup_prompt: None,
             starts_folded: None,
+            fuze: None,
         }
     }
 }
@@ -239,6 +245,16 @@ impl Item {
                 HOLD_MAX_S,
                 " seconds",
             )?;
+        }
+        if let Some(fuze) = &self.fuze {
+            if self.stack_max != 1 {
+                return Err(ctx.invalid(
+                    "item.stack_max",
+                    self.stack_max,
+                    "it must be 1 for an item with a `fuze`: each runs down on its own",
+                ));
+            }
+            fuze.check(ctx, "item.fuze")?;
         }
         Ok(())
     }

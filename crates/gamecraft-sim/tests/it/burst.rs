@@ -416,6 +416,40 @@ fn what_flies_is_bounded_and_what_was_not_thrown_is_said() {
 }
 
 #[test]
+fn the_items_of_a_tick_leave_the_world_in_one_take_over() {
+    let mut w = field(12);
+    let fuzed: Component = serde_json::from_value(json!({"type": "item", "mass_kg": 0.4,
+        "volume_l": 0.4, "fuze": {"after_s": [1, 1], "burst": {"effect": "none"}}}))
+    .unwrap();
+    let items: Vec<EntityId> = (0..20)
+        .map(|i| {
+            w.add_entity(EntityDraft {
+                name: format!("Charge {i}"),
+                position: [f64::from(i), 0.0, 0.0],
+                components: vec![fuzed.clone()],
+                ..EntityDraft::default()
+            })
+            .unwrap()
+        })
+        .collect();
+    let mut sim = Sim::new(w).unwrap();
+    for item in &items {
+        sim.end_fuze(*item, EntityId::NOBODY).unwrap();
+    }
+    let mut went = Vec::new();
+    for (take_overs, left) in [(1, 4), (2, 0), (2, 0)] {
+        for e in bursts(&steps(&mut sim, 1)) {
+            went.push(serde_json::to_value(e).unwrap()["item"].clone());
+        }
+        assert_eq!(sim.burst_take_overs(), take_overs);
+        let there = |id: &&EntityId| sim.world().entity(**id).is_some();
+        assert_eq!(items.iter().filter(there).count(), left);
+    }
+    let ids: Vec<_> = items.iter().map(|id| json!(id.0)).collect();
+    assert_eq!(went, ids, "each once, in the order of their ids");
+}
+
+#[test]
 fn what_waits_is_in_the_hash_with_what_it_goes_off_in_and_what_it_is() {
     let of = |kg: f64, at: Option<usize>| {
         let mut w = field(13);

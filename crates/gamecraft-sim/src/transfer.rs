@@ -235,6 +235,13 @@ impl Sim {
                 // The body exists now: it leaves the hand with its speed.
                 self.start_loose(who, applied.item, &released);
             }
+            if transfer.kind.releases()
+                && let Ok(applied) = &outcome
+                && !matches!(event, Some(EventKind::InventoryFailed { .. }))
+            {
+                let thrown = transfer.kind == TransferKind::Throw;
+                self.light_fuze(who, applied.item, thrown, stepping);
+            }
             events.extend(event);
         }
         events

@@ -22,7 +22,7 @@ pub(crate) const SPECS: &[Registration] = &[Registration {
 }];
 
 /// The notation of the bursts of a running world in `sim.state`.
-pub(crate) const BURSTS_DOC: &str = "{waiting, dropped, \
+pub(crate) const BURSTS_DOC: &str = "{fuzes: [{item, who, left_s}], waiting, dropped, \
     live_fragments}";
 
 fn set_off_spec() -> CommandSpec {
@@ -152,6 +152,7 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
             })
             .map_err(failed)?;
         }
+        (None, Some(id)) if fuzed(world, id) => sim.end_fuze(id, who).map_err(failed)?,
         _ => {
             return Err(bad("give `burst` (what goes off); \
                  only an `entity` that is an item with a `fuze` has one of its own"));
@@ -160,7 +161,7 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
     let mut answer = json!({
         "at": point,
         "who": who.somebody(),
-        "waiting": sim.bursts_waiting(),
+        "waiting": waiting(sim),
     });
     if let (Some(id), Some(object)) = (entity, answer.as_object_mut()) {
         object.insert("entity".into(), json!(id.0));
@@ -169,11 +170,29 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
     Ok(answer)
 }
 
+fn fuzed(world: &World, id: EntityId) -> bool {
+    world
+        .entity(id)
+        .and_then(gamecraft_world::Entity::item)
+        .is_some_and(|item| item.fuze.is_some())
+}
+
+/// How many bursts go off from the next tick on: those that wait and the fuzes that end in it.
+fn waiting(sim: &Sim) -> usize {
+    let ending = sim
+        .lit_fuzes()
+        .iter()
+        .filter(|fuze| fuze.left_s <= gamecraft_sim::DT)
+        .count();
+    sim.bursts_waiting().saturating_add(ending)
+}
+
 /// What `sim.state` says of bursts; `None` for a world in which nothing ever went off, whose
 /// answer stays as it was.
 pub(crate) fn bursts_json(sim: &Sim) -> Option<Value> {
     sim.has_bursts().then(|| {
         json!({
+            "fuzes": sim.lit_fuzes(),
             "waiting": sim.bursts_waiting(),
             "dropped": sim.bursts_dropped(),
             "live_fragments": sim.live_fragments(),

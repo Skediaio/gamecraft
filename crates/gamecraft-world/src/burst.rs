@@ -425,6 +425,19 @@ impl Impact {
     }
 }
 
+impl Fuze {
+    pub(crate) fn check(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        check_span(
+            ctx,
+            &format!("{at}.after_s"),
+            self.after_s,
+            FUZE_MAX_S,
+            " seconds",
+        )?;
+        self.burst.check(ctx, &format!("{at}.burst"))
+    }
+}
+
 fn says<'a>(
     table: &'a BySurface,
     surface: Option<&str>,
@@ -473,6 +486,27 @@ fn label(ctx: Ctx, field: String, name: Option<&str>) -> Result<(), WorldError> 
         }
         _ => Ok(()),
     }
+}
+
+/// A `[least, most]` of numbers from 0 to `max`, the least first.
+pub(crate) fn check_span(
+    ctx: Ctx,
+    field: &str,
+    span: [f64; 2],
+    max: f64,
+    unit: &str,
+) -> Result<(), WorldError> {
+    let [least, most] = span;
+    ctx.range(format!("{field}[0]"), least, 0.0, max, unit)?;
+    ctx.range(format!("{field}[1]"), most, 0.0, max, unit)?;
+    if most < least {
+        return Err(ctx.invalid(
+            format!("{field}[1]"),
+            most,
+            format!("it is the most, and must be at least the first, {least}"),
+        ));
+    }
+    Ok(())
 }
 
 fn above(ctx: Ctx, field: String, value: f64, max: f64, unit: &str) -> Result<(), WorldError> {
@@ -590,6 +624,35 @@ mod tests {
             serde_json::json!({"sound": {"level_db": 300}}),
             "item.fuze.burst.sound.level_db",
         );
+    }
+
+    #[test]
+    fn an_item_names_what_is_wrong_with_its_fuze() {
+        let item = |more: serde_json::Value| {
+            let item: crate::Component = serde_json::from_value(more).unwrap();
+            let mut w = crate::World::new("items", 1);
+            w.add_entity(crate::EntityDraft {
+                name: "Charge".into(),
+                components: vec![item],
+                ..crate::EntityDraft::default()
+            })
+        };
+        item(serde_json::json!({"type": "item", "fuze": {"after_s": [3, 5], "burst": {}}}))
+            .unwrap();
+        for (more, names) in [
+            (
+                serde_json::json!({"type": "item", "fuze": {"after_s": [5, 3], "burst": {}}}),
+                "fuze.after_s",
+            ),
+            (
+                serde_json::json!({"type": "item", "stack_max": 5,
+                    "fuze": {"after_s": [3, 5], "burst": {}}}),
+                "item.stack_max",
+            ),
+        ] {
+            let e = item(more).unwrap_err().to_string();
+            assert!(e.contains(names), "{e}");
+        }
     }
 
     #[test]

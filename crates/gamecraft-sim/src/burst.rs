@@ -2,7 +2,7 @@
 //! [`gamecraft_world::Burst`] on the bodies in its sight, its push on what moves, and the
 //! fragments it throws, each a [`Projectile`] like any other from there on.
 //!
-//! **What sets one off** is a command ([`Sim::set_off_burst`]). All of them pass
+//! **What sets one off** is a fuze that ran out ([`Lit`]) or a command ([`Sim::set_off_burst`]). All of them pass
 //! [`Sim::go_off`], once a tick, after the rounds flew: first the fuzes whose tick it is, by
 //! their tick and their item, then what waits in the queue, in the order it came.
 //!
@@ -15,7 +15,7 @@
 //! **Deterministic.** Every draw is keyed by what caused the burst ([`Cause`]), and every body
 //! is looked at in the order of its id.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use gamecraft_math::{DVec3, Portable, Rng, StateHasher};
@@ -45,12 +45,14 @@ pub const EXPOSURE_POINTS: usize = 5;
 /// of its axis: the soles and the crown, just inside the skin.
 const EXPOSURE_ENDS: f64 = 0.9;
 
-/// The mark of the waiting bursts and the numbers of them in the state hash.
+/// The mark of the running fuzes, the waiting bursts and the numbers of them in the state hash.
 pub const HASH_MARK_BURSTS: u64 = 0xB025_7000_B025_7001;
 /// The mark of the fragments in the state hash.
 pub const HASH_MARK_BURST_ROUNDS: u64 = 0xB025_7000_B025_7002;
 /// The label of the stream a burst's fragments are drawn from.
 const LABEL_FRAGMENTS: u64 = 0xB025_7F4A_6D3E_7501;
+/// The label of the stream an item's fuze is drawn from.
+const LABEL_FUZE: u64 = 0xB025_7F4A_6D3E_7502;
 
 /// How a burst was set off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -94,6 +96,8 @@ pub struct Hurt {
 /// what goes off elsewhere changes nothing of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cause {
+    /// The fuze of this item.
+    Item(EntityId),
     /// The burst of this number a command set off.
     Command(u64),
 }
@@ -101,6 +105,7 @@ pub(crate) enum Cause {
 impl Cause {
     fn words(self) -> [u64; 3] {
         match self {
+            Cause::Item(id) => [1, id.0, 0],
             Cause::Command(number) => [3, number, 0],
         }
     }
@@ -125,6 +130,8 @@ pub(crate) struct Pending {
     /// The projectile that struck, and its ammunition.
     pub(crate) projectile: Option<u64>,
     pub(crate) round: Option<String>,
+    /// The item whose fuze ran out.
+    pub(crate) item: Option<Gone>,
     /// What it struck, or the entity the command named.
     pub(crate) target: Option<EntityId>,
     /// The surface it went off on.
@@ -134,9 +141,38 @@ pub(crate) struct Pending {
     pub(crate) within: Option<EntityId>,
 }
 
+/// An item that went off, as its event keeps it: it is gone from the world.
+#[derive(Clone, Debug)]
+pub(crate) struct Gone {
+    id: EntityId,
+    name: String,
+    prefab: Option<String>,
+}
+
+/// A fuze that runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lit {
+    /// Who let the item go.
+    pub(crate) who: EntityId,
+    /// The tick it ends in.
+    pub(crate) at_tick: u64,
+}
+
+/// A running fuze as [`Sim::lit_fuzes`] answers and `sim.state` reports.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LitFuze {
+    /// The item.
+    pub item: EntityId,
+    /// Who let it go.
+    pub who: EntityId,
+    /// Seconds left.
+    pub left_s: f64,
+}
+
 /// What the simulation keeps of bursts: state, hashed while there is any.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bursts {
+    pub(crate) lit: BTreeMap<EntityId, Lit>,
     waiting: VecDeque<Pending>,
     /// The number of the last burst that went off, counted from 1.
     last: u64,
@@ -144,6 +180,8 @@ pub(crate) struct Bursts {
     commanded: u64,
     /// How many of rounds did not come, for the queue was full.
     dropped: u64,
+    /// How many times items that went off were taken out of the world: work, no state.
+    take_overs: u64,
 }
 
 /// What a command asks a burst with ([`Sim::set_off_burst`]).
@@ -159,6 +197,15 @@ pub struct SetOff {
     pub who: EntityId,
     /// The entity it goes off at, which is no cover from it.
     pub at: Option<EntityId>,
+}
+
+fn drawn(rng: &mut Rng, [least, most]: [f64; 2]) -> f64 {
+    let value = least + (most - least) * rng.unit();
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// A direction drawn evenly over the sphere: a height even between -1 and 1, and a turn.
@@ -211,6 +258,19 @@ fn exposure_points(a: [f64; 3], b: [f64; 3], radius: f64) -> [[f64; 3]; EXPOSURE
 }
 
 impl Sim {
+    /// The fuzes that run in the running world, in the order of their items.
+    pub fn lit_fuzes(&self) -> Vec<LitFuze> {
+        self.bursts
+            .lit
+            .iter()
+            .map(|(item, lit)| LitFuze {
+                item: *item,
+                who: lit.who,
+                left_s: lit.at_tick.saturating_sub(self.tick) as f64 * crate::DT,
+            })
+            .collect()
+    }
+
     /// How many bursts wait for the next tick.
     pub fn bursts_waiting(&self) -> usize {
         self.bursts.waiting.len()
@@ -226,6 +286,12 @@ impl Sim {
         self.bursts.last
     }
 
+    /// How many times the items that went off were taken out of the world so far: once in a
+    /// tick, however many went off in it (AGENTS.md rule 18).
+    pub fn burst_take_overs(&self) -> u64 {
+        self.bursts.take_overs
+    }
+
     /// How many fragments fly.
     pub fn live_fragments(&self) -> usize {
         self.projectiles
@@ -237,7 +303,7 @@ impl Sim {
     /// Whether anything of a burst runs, waits or ever went off.
     pub fn has_bursts(&self) -> bool {
         let b = &self.bursts;
-        b.last != 0 || b.commanded != 0 || b.dropped != 0
+        b.last != 0 || b.commanded != 0 || b.dropped != 0 || !b.lit.is_empty()
     }
 
     /// Sets off a burst a command asks for: it goes off in the next tick, or as soon as those
@@ -273,6 +339,7 @@ impl Sim {
             burst: set.burst,
             projectile: None,
             round: set.round,
+            item: None,
             target: set.at,
             surface: None,
             // A body is no container: one that a command goes off at takes it as from outside.
@@ -285,20 +352,146 @@ impl Sim {
         Ok(self.bursts.waiting.len())
     }
 
+    /// Ends the fuze of `item` in the next tick, running or not, with its own burst: what a
+    /// command does to an item that has one. Refused for an entity without a fuze.
+    pub fn end_fuze(&mut self, item: EntityId, who: EntityId) -> Result<(), SimError> {
+        let fuzed = self
+            .world
+            .entity(item)
+            .ok_or(SimError::NoEntity(item))?
+            .item()
+            .is_some_and(|i| i.fuze.is_some());
+        if !fuzed {
+            return Err(SimError::BadInput(format!("entity {item} has no fuze")));
+        }
+        let at_tick = self.tick.saturating_add(1);
+        self.bursts.lit.insert(item, Lit { who, at_tick });
+        Ok(())
+    }
+
+    /// Starts the fuze of `item`, let go by `who` in the tick `stepping`, when it has one that
+    /// this release starts and that does not run yet.
+    pub(crate) fn light_fuze(
+        &mut self,
+        who: EntityId,
+        item: EntityId,
+        thrown: bool,
+        stepping: u64,
+    ) {
+        let Some(fuze) = self
+            .world
+            .entity(item)
+            .and_then(Entity::item)
+            .and_then(|i| i.fuze.as_deref())
+        else {
+            return;
+        };
+        if !(thrown || fuze.on_drop) || self.bursts.lit.contains_key(&item) {
+            return;
+        }
+        let mut rng = Rng::new(self.world.seed).fork(LABEL_FUZE).fork(item.0);
+        let ticks = (drawn(&mut rng, fuze.after_s) / crate::DT).round() as u64;
+        let at_tick = stepping.saturating_add(ticks);
+        self.bursts.lit.insert(item, Lit { who, at_tick });
+    }
+
     /// The bursts of the tick being stepped ([module docs](self)) and what they brought about:
     /// a `burst` event each, followed by the `down` and `died` of who it downed.
     pub(crate) fn go_off(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
-        if self.bursts.waiting.is_empty() {
+        if self.bursts.lit.is_empty() && self.bursts.waiting.is_empty() {
             return events;
         }
-        for _ in 0..MAX_BURSTS_PER_TICK {
+        let stepping = self.tick.saturating_add(1);
+        let world = &self.world;
+        self.bursts.lit.retain(|id, _| {
+            world
+                .entity(*id)
+                .and_then(Entity::item)
+                .is_some_and(|i| i.fuze.is_some())
+        });
+        let mut due: Vec<(u64, EntityId)> = self
+            .bursts
+            .lit
+            .iter()
+            .filter(|(_, lit)| lit.at_tick <= stepping)
+            .map(|(id, lit)| (lit.at_tick, *id))
+            .collect();
+        due.sort_unstable();
+        due.truncate(MAX_BURSTS_PER_TICK);
+        let left = MAX_BURSTS_PER_TICK - due.len();
+        let ended: Vec<Pending> = due
+            .into_iter()
+            .filter_map(|(_, item)| self.fuze_ends(item))
+            .collect();
+        self.take_out(&ended);
+        for pending in ended {
+            self.one_goes_off(pending, &mut events);
+        }
+        for _ in 0..left {
             let Some(pending) = self.bursts.waiting.pop_front() else {
                 break;
             };
             self.one_goes_off(pending, &mut events);
         }
         events
+    }
+
+    /// Takes the items whose fuzes ended in this tick out of the world, all in one take-over.
+    fn take_out(&mut self, ended: &[Pending]) {
+        if ended.is_empty() {
+            return;
+        }
+        let mut next = self.world.clone();
+        for item in ended.iter().filter_map(|p| p.item.as_ref()) {
+            next.remove_entity(item.id);
+        }
+        self.bursts.take_overs = self.bursts.take_overs.saturating_add(1);
+        if let Err(why) = self.replace_world(next) {
+            self.problem(format!(
+                "{} items went off and could not be taken out of the world: {why}",
+                ended.len()
+            ));
+        }
+    }
+
+    /// The fuze of `item` is out: its burst, where the item is. The item itself is still to be
+    /// taken out ([`Sim::take_out`]).
+    fn fuze_ends(&mut self, item: EntityId) -> Option<Pending> {
+        let lit = self.bursts.lit.remove(&item)?;
+        let entity = self.world.entity(item)?;
+        let burst = Arc::new(entity.item()?.fuze.as_deref()?.burst.clone());
+        let gone = Gone {
+            id: item,
+            name: entity.name.clone(),
+            prefab: entity.prefab.clone(),
+        };
+        let holder = self.world.holder_of(item);
+        let carried = self
+            .world
+            .entity(holder)
+            .is_some_and(|h| h.character().is_some());
+        let (point, within) = if holder == item {
+            (self.middle_of(entity), None)
+        } else if carried {
+            let hand = self.hand_point_of(holder, crate::throw::LET_GO_AHEAD_M, 0.0);
+            (hand.unwrap_or(entity.position), None)
+        } else {
+            let at = self.world.entity(holder).map(|h| self.middle_of(h));
+            (at.unwrap_or(entity.position), Some(holder))
+        };
+        Some(Pending {
+            cause: Cause::Item(item),
+            who: lit.who,
+            point,
+            burst,
+            projectile: None,
+            round: None,
+            item: Some(gone),
+            target: None,
+            surface: None,
+            within,
+        })
     }
 
     /// Says once that `whose` names an effect preset this world does not have, so nothing is
@@ -355,13 +548,14 @@ impl Sim {
         events.push(EventKind::Burst {
             burst: number,
             by: match pending.cause {
+                Cause::Item(_) => SetOffBy::Fuze,
                 Cause::Command(_) => SetOffBy::Command,
             },
             who: who.somebody(),
             point: pending.point,
-            item: None,
-            item_name: None,
-            item_prefab: None,
+            item: pending.item.as_ref().map(|item| item.id),
+            item_name: pending.item.as_ref().map(|item| item.name.clone()),
+            item_prefab: pending.item.as_ref().and_then(|item| item.prefab.clone()),
             projectile: pending.projectile,
             round: pending.round.clone(),
             target: pending.target,
@@ -650,13 +844,19 @@ impl Sim {
         })
     }
 
-    /// Writes the waiting bursts and their numbers, and what is a burst's of the
+    /// Writes the fuzes, the waiting bursts and their numbers, and what is a burst's of the
     /// projectiles, in the state hash: nothing for a world without any.
     pub(crate) fn hash_bursts(&self, hasher: &mut StateHasher) {
         if self.has_bursts() || !self.bursts.waiting.is_empty() {
             hasher.write_u64(HASH_MARK_BURSTS);
             for n in [self.bursts.last, self.bursts.commanded, self.bursts.dropped] {
                 hasher.write_u64(n);
+            }
+            hasher.write_u64(self.bursts.lit.len() as u64);
+            for (id, lit) in &self.bursts.lit {
+                for n in [id.0, lit.who.0, lit.at_tick] {
+                    hasher.write_u64(n);
+                }
             }
             hasher.write_u64(self.bursts.waiting.len() as u64);
             for p in &self.bursts.waiting {

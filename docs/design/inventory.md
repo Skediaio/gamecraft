@@ -210,6 +210,11 @@ went) when it lies still; `item_dropped` carries `from` and `velocity` too. A tr
 the landing: `who` is then null. A jointed item is refused every move, pick up, drop and throw
 with the reason `attached`.
 
+**A fuze** (`item.fuze {after_s: [min, max], on_drop?, burst}`, since 2026-12-31): the item goes
+off that long after it left the hand by a throw, or by a drop when `on_drop` is true, wherever it
+is by then, and is gone (`design/burst.md`). `sim.state` lists what runs in `bursts.fuzes`. Such an
+item does not stack (`stack_max` 1).
+
 **Picking up while it moves** is allowed, out of the air too (decided 2026-12-07): the item
 leaves the loose items and never lands; no `item_landed` follows.
 
