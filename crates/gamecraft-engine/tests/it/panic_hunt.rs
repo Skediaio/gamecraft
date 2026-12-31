@@ -103,8 +103,14 @@ fn call(base: &Session, state: &str, command: &str, params: &Value, panics: &mut
     }
 }
 
-#[test]
-fn no_command_panics_on_hostile_parameters() {
+/// How many threads share the hostile calls. Every call runs on a clone of its own, so the order
+/// between them does not matter.
+const PARTS: usize = 8;
+
+/// Goes over every hostile call and runs one in [`PARTS`] of them, those whose number leaves
+/// `part`: together the parts run each call once. Answers how many calls there are in all, and
+/// the panics of its own.
+fn hostile_calls(part: usize) -> (usize, Vec<String>) {
     let values = hostile_values();
     let not_objects = [json!(1), json!("x"), json!([]), json!(true), json!([{}])];
     let mut panics = Vec::new();
@@ -114,8 +120,10 @@ fn no_command_panics_on_hostile_parameters() {
         for spec in specs {
             let example = spec.example.as_object().cloned().unwrap_or_default();
             let mut run = |params: &Value| {
+                if calls % PARTS == part {
+                    call(&base, state, &spec.name, params, &mut panics);
+                }
                 calls += 1;
-                call(&base, state, &spec.name, params, &mut panics);
             };
             for p in &not_objects {
                 run(p);
@@ -141,6 +149,23 @@ fn no_command_panics_on_hostile_parameters() {
             }
         }
     }
+    (calls, panics)
+}
+
+#[test]
+fn no_command_panics_on_hostile_parameters() {
+    let parts: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..PARTS)
+            .map(|part| scope.spawn(move || hostile_calls(part)))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let calls = parts[0].0;
+    assert!(
+        parts.iter().all(|(all, _)| *all == calls),
+        "the parts number the calls differently"
+    );
+    let mut panics: Vec<String> = parts.into_iter().flat_map(|(_, panics)| panics).collect();
     // Commands that do not exist, with hostile ids.
     let base = Session::new(World::new("", 0));
     for name in ["", "x", "entity.", ".", &"e".repeat(10_000), "entity.add\0"] {
