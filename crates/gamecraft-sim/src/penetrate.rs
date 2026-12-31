@@ -402,8 +402,30 @@ pub(crate) fn segment<'c>(
                     wound: None,
                 });
             }
+            // The way out of a zone it is in is no contact: what it struck is outside.
+            let at = ray::along(pos, dir, face.at_m);
+            let goes_off = !face.leaving && p.bursts_at(at);
+            let (vehicle, normal) = (face.vehicle, face.normal);
             match vehicle_damage::meet(field, p, face, pos, dir, speed, events, zone_hits) {
                 vehicle_damage::ZoneMet::Ends(struck) => return Some(*struck),
+                // It did to the zone what a round does, and it goes no further.
+                vehicle_damage::ZoneMet::GoesOn { .. } if goes_off => {
+                    return Some(Struck {
+                        target: Some(vehicle),
+                        attachment: None,
+                        point: at,
+                        normal,
+                        speed_mps: speed,
+                        energy_j: 0.5 * p.mass_kg * speed * speed,
+                        material: None,
+                        depth_m: None,
+                        zone: None,
+                        plate: None,
+                        plate_wear: None,
+                        plate_failed: None,
+                        wound: None,
+                    });
+                }
                 vehicle_damage::ZoneMet::GoesOn {
                     used,
                     point,
@@ -446,6 +468,10 @@ pub(crate) fn segment<'c>(
         };
         // Too many surfaces in one substep, or in this round's flight: the next one stops it.
         if met > MAX_SURFACES_PER_SUBSTEP || p.turns >= MAX_SURFACES_PER_ROUND {
+            return Some(struck(None));
+        }
+        // A round that bursts does so here, once, and goes no further.
+        if p.bursts_at(point) {
             return Some(struck(None));
         }
         let normal = hit.normal;

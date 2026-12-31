@@ -1142,6 +1142,34 @@ fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
     })
 }
 
+/// Where the round whose events are `events` struck, for the burst it carries: what, the point
+/// off its surface, and the name of the surface ([`burst::surface_of_hit`]). `None` when its
+/// flight ended without a hit.
+fn struck_at(
+    world: &World,
+    events: &[EventKind],
+) -> Option<(Option<EntityId>, [f64; 3], Option<String>)> {
+    events.iter().find_map(|e| match e {
+        EventKind::Hit {
+            target,
+            point,
+            normal,
+            material,
+            plate,
+            ..
+        } => {
+            let surface =
+                burst::surface_of_hit(world, *target, material.as_deref(), plate.as_deref());
+            Some((
+                *target,
+                ray::along(*point, *normal, burst::OFF_SURFACE_M),
+                surface.map(str::to_owned),
+            ))
+        }
+        _ => None,
+    })
+}
+
 /// The sound of a splash in `world`: a level by what went in and how fast
 /// ([`sound::splash_level_db`]: `landing` is a character that landed, else a round), starting
 /// where it met the surface, caused by the shooter or by the one who landed, and naming the
@@ -6176,6 +6204,8 @@ impl Sim {
             .collect();
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
+        // The rounds that burst where they struck.
+        let mut going_off: Vec<burst::Pending> = Vec::new();
         // Who a round downed, with what momentum it came ([`collapse`]).
         let mut struck: Vec<(EntityId, [f64; 3])> = Vec::new();
         let listening = self.world.sound.is_some() || self.any_feels();
@@ -6211,6 +6241,24 @@ impl Sim {
                 tick,
                 p,
             );
+            // A round that struck something armed goes off there, off the surface it struck.
+            if !flies
+                && let Some(contact) = p.bursts.take()
+                && let Some((target, point, surface)) = struck_at(&self.world, &mine)
+            {
+                going_off.push(burst::Pending {
+                    cause: burst::Cause::Shot(p.shooter, p.number),
+                    who: p.shooter,
+                    point,
+                    burst: contact.burst,
+                    projectile: Some(p.id),
+                    round: p.round.clone(),
+                    item: None,
+                    target,
+                    surface,
+                    within: None,
+                });
+            }
             // A fragment is no round of anybody's that passes an ear: its burst was heard.
             if listening && p.burst.is_none() {
                 let hit = mine.iter().find_map(|e| match e {
@@ -6281,6 +6329,10 @@ impl Sim {
             }
         }
         self.projectiles = flying;
+        self.know_impact_effects(&events);
+        for pending in going_off {
+            self.round_bursts(pending);
+        }
         self.character_tests = self.character_tests.saturating_add(tests.characters);
         self.round_entity_tests = self.round_entity_tests.saturating_add(tests.entities);
         self.cracks = stretches;
@@ -7519,12 +7571,16 @@ impl Sim {
         for kind in hits {
             let source = match &kind {
                 EventKind::Burst { .. } => self.burst_source(&kind),
-                // A fragment's impact is one with its burst.
-                EventKind::Hit { burst: Some(_), .. } => None,
+                // A fragment's impact and that of a round that bursts are one with the burst.
+                EventKind::Hit { burst: Some(_), .. } | EventKind::Hit { bursts: true, .. } => None,
                 EventKind::Hit {
                     shooter,
+                    target,
                     point,
                     normal,
+                    material,
+                    plate,
+                    round,
                     ..
                 } => self.world.sound.as_ref().map(|settings| SoundSource {
                     kind: SoundKind::Impact,
@@ -7536,7 +7592,19 @@ impl Sim {
                     until_tick: 0,
                     round: None,
                     surface: None,
-                    event: None,
+                    // What its card says of that surface, when it says anything.
+                    event: round
+                        .as_deref()
+                        .and_then(|id| self.world.ammo(id)?.impact.as_deref())
+                        .and_then(|impact| {
+                            let on = burst::surface_of_hit(
+                                &self.world,
+                                *target,
+                                material.as_deref(),
+                                plate.as_deref(),
+                            );
+                            impact.sound_event_on(on).map(str::to_owned)
+                        }),
                     own_hears: false,
                     ai_hears: true,
                 }),

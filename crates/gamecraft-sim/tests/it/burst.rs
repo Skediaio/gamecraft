@@ -15,11 +15,13 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use gamecraft_math::Portable;
-use gamecraft_sim::burst::{Hurt, MAX_LIVE_FRAGMENTS, MAX_WAITING_BURSTS, SetOff};
+use gamecraft_sim::burst::{
+    Hurt, MAX_BURSTS_PER_TICK, MAX_LIVE_FRAGMENTS, MAX_WAITING_BURSTS, SetOff, SetOffBy,
+};
 use gamecraft_sim::{Event, EventKind, Input, Sim, Stance};
 use gamecraft_world::{
-    Body, Burst, Character, Component, EntityDraft, EntityId, Health, HitZones, Material, Plate,
-    PlateFacing, Plates, Pressure, Shape, World,
+    Ammo, Body, Burst, Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher,
+    Material, Plate, PlateFacing, Plates, Pressure, Shape, World,
 };
 use serde_json::json;
 
@@ -388,6 +390,240 @@ fn a_burst_pushes_what_is_loose_by_its_impulse_over_the_front() {
     assert!(velocity(sheltered)[0].abs() < 1e-3);
 }
 
+/// A round that bursts, armed from `arm_m` on.
+fn shell(arm_m: Option<[f64; 2]>) -> Ammo {
+    let mut card = json!({
+        "id": "shell", "name": "a shell", "calibre": "wide", "muzzle_velocity_mps": 100,
+        "mass_kg": 0.2, "ballistic_coefficient": 5000, "diameter_mm": 30,
+        "burst": {
+            "pressure": {"charge_kg": 0.05, "end_m": 5},
+            "fragments": {"count": 40, "mass_kg": 0.0005, "speed_mps": 800,
+                          "ballistic_coefficient": 50, "max_flight_s": 0.2},
+            "effect": "dust",
+            "by_surface": {"plank": {"effect": "none"}, "body": {"effect": "sparks"}},
+        }
+    });
+    if let Some(arm_m) = arm_m {
+        card["arm_m"] = json!(arm_m);
+    }
+    let ammo: Ammo = serde_json::from_value(card).unwrap();
+    ammo.validate().unwrap();
+    ammo
+}
+
+fn gun(w: &mut World) -> EntityId {
+    w.add_entity(EntityDraft {
+        name: "Gun".into(),
+        position: [0.0; 3],
+        components: vec![Component::Launcher(Launcher {
+            dispersion_mrad: 0.0,
+            muzzle_height_m: 1.2,
+            magazine: 5,
+            max_flight_s: 10.0,
+            ammo: Some("shell".into()),
+            sound_range_m: 0.0,
+            ..Launcher::default()
+        })],
+        ..EntityDraft::default()
+    })
+    .unwrap()
+}
+
+/// Two planks a round goes through, the first at `first_m`, north of the gun.
+fn planks(w: &mut World, first_m: f64) -> [EntityId; 2] {
+    w.materials.insert(
+        "plank".into(),
+        serde_json::from_value::<Material>(json!({"resistance_mpa": 5, "hard": false})).unwrap(),
+    );
+    [first_m, first_m + 5.0].map(|z| {
+        let shape: Shape =
+            serde_json::from_value(json!({"kind": "box", "size": [6, 3, 0.02], "solid": true}))
+                .unwrap();
+        let made_of: Component =
+            serde_json::from_value(json!({"type": "material", "material": "plank"})).unwrap();
+        w.add_entity(EntityDraft {
+            name: format!("Plank {z}"),
+            position: [0.0, 0.0, -z],
+            components: vec![Component::Shape(shape), made_of],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+    })
+}
+
+#[test]
+fn a_round_bursts_once_on_its_first_contact_and_flies_no_further() {
+    let mut w = field(5);
+    w.set_ammo_catalog(vec![shell(Some([10.0, 10.0]))]);
+    let gun = gun(&mut w);
+    let [first, _] = planks(&mut w, 30.0);
+    let mut sim = Sim::new(w).unwrap();
+    let round = sim.fire(gun, Some(0.0), Some(0.0)).unwrap().unwrap();
+    let events = steps(&mut sim, 60);
+    let of_round: Vec<serde_json::Value> = events
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap())
+        .filter(|e| e["projectile"] == round)
+        .collect();
+    // It would have gone through the plank: a hit, and the burst in the same tick, no more.
+    let names: Vec<&str> = of_round
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["hit", "burst"], "{of_round:?}");
+    let [hit, it] = [&of_round[0], &of_round[1]];
+    assert_eq!(hit["target"], first.0);
+    assert_eq!(hit["bursts"], true);
+    assert_eq!(hit["round"], "shell");
+    assert_eq!(hit["tick"], it["tick"]);
+    assert_eq!(it["by"], "round");
+    assert_eq!(it["who"], gun.0);
+    assert_eq!(it["target"], first.0);
+    assert_eq!(it["round"], "shell");
+    assert_eq!(it["surface"], "plank");
+    assert_eq!(it["effect"], "none", "what the card says of that surface");
+    assert_eq!(it["fragments"], 40);
+    // A centimetre before the plank, on the gun's side.
+    let z = it["point"][2].as_f64().unwrap();
+    assert!((z - (-30.0 + 0.01 + 0.01)).abs() < 1e-6, "{z}");
+    assert_eq!(bursts(&events).len(), 1);
+    // Its fragments fly from there, are the gun's, and name the burst.
+    let chips: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Hit {
+                burst: Some(b),
+                shooter,
+                ..
+            } => Some((*b, *shooter)),
+            _ => None,
+        })
+        .collect();
+    assert!(chips.len() > 10, "{}", chips.len());
+    assert!(chips.iter().all(|c| *c == (1, gun)));
+}
+
+#[test]
+fn a_round_that_meets_something_before_it_is_armed_is_an_ordinary_round() {
+    // The first plank stands within the arming distance, the second beyond it: it goes through
+    // both, and does not burst in the ground either.
+    let mut w = field(5);
+    w.set_ammo_catalog(vec![shell(Some([12.0, 12.0]))]);
+    let gun = gun(&mut w);
+    let [first, second] = planks(&mut w, 8.0);
+    let mut sim = Sim::new(w).unwrap();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let events = steps(&mut sim, 300);
+    let through: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Penetrate { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(through, [first, second]);
+    assert!(bursts(&events).is_empty());
+    let last = events.iter().find(|e| e.kind.name() == "hit").unwrap();
+    assert!(serde_json::to_value(last).unwrap().get("bursts").is_none());
+
+    // A man right before the muzzle takes the hit of an ordinary round.
+    let mut w = field(5);
+    w.set_ammo_catalog(vec![shell(Some([12.0, 12.0]))]);
+    let gun = self::gun(&mut w);
+    let near = man(&mut w, [0.0, 0.0, -5.0], 0.0, vec![]);
+    let mut sim = Sim::new(w).unwrap();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let events = steps(&mut sim, 60);
+    assert!(bursts(&events).is_empty());
+    assert!(health(&sim, near) < 100.0);
+
+    // Beyond it he is what it bursts on: of the surface `body`.
+    let mut w = field(5);
+    w.set_ammo_catalog(vec![shell(None)]);
+    let gun = self::gun(&mut w);
+    let near = man(&mut w, [0.0, 0.0, -5.0], 0.0, vec![]);
+    let mut sim = Sim::new(w).unwrap();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let events = steps(&mut sim, 60);
+    let said = serde_json::to_value(bursts(&events)[0]).unwrap();
+    assert_eq!(said["surface"], "body");
+    assert_eq!(said["effect"], "sparks");
+    assert_eq!(said["target"], near.0);
+}
+
+#[test]
+fn an_arming_distance_is_drawn_between_its_ends_for_each_shot() {
+    // Armed somewhere between 5 and 25 m with a plank at 15 m: over many shots about half burst
+    // there, and the same worlds give the same.
+    let count = |seeds: std::ops::Range<u64>| -> usize {
+        seeds
+            .filter(|seed| {
+                let mut w = field(*seed);
+                w.set_ammo_catalog(vec![shell(Some([5.0, 25.0]))]);
+                let gun = gun(&mut w);
+                let [first, _] = planks(&mut w, 15.0);
+                let mut sim = Sim::new(w).unwrap();
+                sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+                let events = steps(&mut sim, 30);
+                bursts(&events)
+                    .iter()
+                    .any(|e| e.kind.target() == Some(first))
+            })
+            .count()
+    };
+    let burst = count(0..100);
+    // 50, and 5 the standard deviation.
+    assert!((35..=65).contains(&burst), "{burst}");
+    assert_eq!(burst, count(0..100));
+}
+
+#[test]
+fn a_tick_sets_off_sixteen_and_the_queue_is_bounded_and_says_so() {
+    let mut w = field(6);
+    w.set_ammo_catalog(vec![shell(None)]);
+    let gun = gun(&mut w);
+    planks(&mut w, 1.0);
+    let mut sim = Sim::new(w).unwrap();
+    let quiet = burst(json!({}));
+    for _ in 0..MAX_WAITING_BURSTS {
+        set_off(&mut sim, &quiet, [50.0, 1.0, 50.0], EntityId::NOBODY);
+    }
+    let full = SetOff {
+        point: [50.0, 1.0, 50.0],
+        burst: Arc::clone(&quiet),
+        round: None,
+        who: EntityId::NOBODY,
+        at: None,
+    };
+    let refused = sim.set_off_burst(full).unwrap_err().to_string();
+    assert!(refused.contains("256"), "{refused}");
+    // A round that strikes in that tick finds the queue full: counted, and said.
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    let mut per_tick = Vec::new();
+    let mut all = Vec::new();
+    for _ in 0..17 {
+        let events = steps(&mut sim, 1);
+        per_tick.push(bursts(&events).len());
+        all.extend(events);
+    }
+    assert_eq!(per_tick[..16], [MAX_BURSTS_PER_TICK; 16]);
+    assert_eq!(per_tick[16], 0);
+    assert_eq!(sim.bursts_dropped(), 1);
+    assert!(sim.problems().iter().any(|p| p.contains("did not burst")));
+    // In the order they came, each numbered once.
+    let numbers: Vec<u64> = bursts(&all)
+        .iter()
+        .map(|e| match e.kind {
+            EventKind::Burst { burst, by, .. } => {
+                assert_eq!(by, SetOffBy::Command);
+                burst
+            }
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(numbers, (1..=256).collect::<Vec<_>>());
+}
+
 #[test]
 fn what_flies_is_bounded_and_what_was_not_thrown_is_said() {
     let mut sim = Sim::new(field(7)).unwrap();
@@ -413,6 +649,59 @@ fn what_flies_is_bounded_and_what_was_not_thrown_is_said() {
         .map(|i| if i < full { (512, 0) } else { (0, 512) })
         .collect();
     assert_eq!(said, expected);
+}
+
+#[test]
+fn the_same_world_goes_off_alike_and_a_copy_goes_on_alike() {
+    let start = || {
+        let mut w = field(8);
+        w.set_ammo_catalog(vec![shell(Some([5.0, 25.0]))]);
+        let gun = gun(&mut w);
+        planks(&mut w, 40.0);
+        man(&mut w, [2.0, 0.0, -38.0], 0.0, vec![]);
+        let mut sim = Sim::new(w).unwrap();
+        sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+        sim
+    };
+    // Of every tick its hash, its events in full (the number of the burst, of each round and
+    // of each fragment among them) and the ids of what flies: a rollback steps them again.
+    let run = |mut sim: Sim, ticks: u32| {
+        sim.take_events();
+        let mut told = Vec::new();
+        for _ in 0..ticks {
+            sim.step(1);
+            let flying: Vec<u64> = sim.projectiles().iter().map(|p| p.id).collect();
+            let events = serde_json::to_string(&sim.take_events()).unwrap();
+            told.push((sim.state_hash(), events, flying));
+        }
+        (sim, told)
+    };
+    let (_, whole) = run(start(), 60);
+    let gone_off = whole.iter().position(|(_, e, _)| e.contains("\"burst\""));
+    assert!(gone_off.is_some_and(|at| at > 12 && whole[at].2.len() > 1));
+    assert_eq!(run(start(), 60).1, whole);
+    // A copy taken while the armed round flies, as a rollback keeps one.
+    let (sim, _) = run(start(), 12);
+    assert_eq!(sim.projectiles().len(), 1);
+    assert_eq!(run(sim.clone(), 48).1, whole[12..]);
+    // And one taken while the fragments fly.
+    let (mut sim, mut at) = (start(), 0);
+    while sim.live_fragments() == 0 {
+        sim.step(1);
+        at += 1;
+        assert!(at < 60);
+    }
+    let left = u32::try_from(60 - at).unwrap();
+    assert_eq!(run(sim.clone(), left).1, whole[at..]);
+    // The arming distance is in the hash: another card, another state.
+    let mut other = field(8);
+    other.set_ammo_catalog(vec![shell(Some([6.0, 25.0]))]);
+    let gun = gun(&mut other);
+    planks(&mut other, 40.0);
+    man(&mut other, [2.0, 0.0, -38.0], 0.0, vec![]);
+    let mut sim = Sim::new(other).unwrap();
+    sim.fire(gun, Some(0.0), Some(0.0)).unwrap();
+    assert_ne!(run(sim, 1).1[0].0, whole[0].0);
 }
 
 #[test]

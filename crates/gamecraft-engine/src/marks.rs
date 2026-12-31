@@ -669,6 +669,7 @@ mod tests {
             medium: None,
             round: None,
             burst: None,
+            bursts: false,
         }
     }
 

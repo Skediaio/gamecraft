@@ -30,7 +30,8 @@ fn set_off_spec() -> CommandSpec {
         "burst.set_off",
         "Set Off Burst",
         "Sets off a burst in the running world, in its next tick: at a point (`at`) or at an \
-         entity (`entity`), with a `burst` given here. An entity that is an item with a `fuze` goes off as itself when neither is \
+         entity (`entity`), with a `burst` given here or that of a `round` of the ammunition \
+         catalog. An entity that is an item with a `fuze` goes off as itself when neither is \
          given, and is gone. The pressure hurts every body with `health` in its reach by \
          distance and by the share of it the burst sees (nothing goes behind a solid) and \
          pushes the rigid bodies; the fragments are rounds from the next tick on. The `burst` \
@@ -60,6 +61,12 @@ fn set_off_spec() -> CommandSpec {
                  penetration_mm?, penetration_ref_mps?, max_flight_s?}, effect?, sound?: \
                  {level_db, event?, ai_hears?}, by_surface?: {<material>: {effect?, \
                  sound_event?}}} (design/burst.md).",
+            ),
+            param(
+                "round",
+                T::String,
+                "The ammunition whose `burst` goes off, by its id in the catalog; this or \
+                 `burst`.",
             ),
             param(
                 "who",
@@ -115,15 +122,36 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
     let at = p.point3("at")?;
     let entity = p.entity("entity", world)?;
     let who = p.entity("who", world)?.unwrap_or(EntityId::NOBODY);
-    let burst = match p.value("burst") {
-        Some(value) => {
+    let round = p.str("round")?;
+    let burst = match (p.value("burst"), round) {
+        (Some(_), Some(_)) => {
+            return Err(bad(
+                "`burst` and `round` are both given; give one: a burst of your own, or the \
+                 round whose burst goes off",
+            ));
+        }
+        (Some(value), None) => {
             let burst: Burst = serde_json::from_value(value.clone())
                 .map_err(|e| bad(format!("`burst` is not a burst: {e}")))?;
             burst.validate("burst").map_err(|e| bad(e.to_string()))?;
             known_effects(world, &burst)?;
             Some(burst)
         }
-        None => None,
+        (None, Some(id)) => {
+            let ammo = world.ammo(id).ok_or_else(|| {
+                bad(format!(
+                    "`round` names no ammunition of the catalog: `{id}` (the \
+                     `ammo.json` of the project and its packs)"
+                ))
+            })?;
+            let burst = ammo.burst.as_deref().cloned().ok_or_else(|| {
+                bad(format!(
+                    "`round` names `{id}`, which has no `burst` on its card"
+                ))
+            })?;
+            Some(burst)
+        }
+        (None, None) => None,
     };
     let point = match (at, entity) {
         (Some(point), None) => point,
@@ -146,7 +174,7 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
             sim.set_off_burst(SetOff {
                 point,
                 burst: Arc::new(burst),
-                round: None,
+                round: round.map(str::to_owned),
                 who,
                 at,
             })
@@ -154,8 +182,10 @@ fn set_off(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> 
         }
         (None, Some(id)) if fuzed(world, id) => sim.end_fuze(id, who).map_err(failed)?,
         _ => {
-            return Err(bad("give `burst` (what goes off); \
-                 only an `entity` that is an item with a `fuze` has one of its own"));
+            return Err(bad(
+                "give `burst` (what goes off) or `round` (the ammunition whose burst it is); \
+                 only an `entity` that is an item with a `fuze` has one of its own",
+            ));
         }
     }
     let mut answer = json!({

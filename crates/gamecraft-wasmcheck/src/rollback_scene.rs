@@ -131,6 +131,18 @@ fn record(who: char, at: u64) -> Option<Value> {
     }
 }
 
+/// The record with the trigger pulled, when `fires`.
+fn pressed(record: Option<Value>, fires: bool) -> Option<Value> {
+    if !fires {
+        return record;
+    }
+    let mut record = record.unwrap_or_else(|| json!({}));
+    if let Some(object) = record.as_object_mut() {
+        object.insert("fire".to_owned(), json!(true));
+    }
+    Some(record)
+}
+
 /// A record with the entity it is for.
 fn with_entity(mut input: Value, id: EntityId) -> Value {
     if let Some(object) = input.as_object_mut() {
@@ -151,10 +163,18 @@ struct Peers {
     to_a: Wire,
     to_b: Wire,
     frame: u64,
+    /// The frame `bob` pulls a trigger in, in a scene that has one.
+    fires_at: Option<u64>,
 }
 
 impl Peers {
     fn new() -> Result<Peers, String> {
+        let (world, ann, bob, _) = seesaw_world()?;
+        Self::of(&world, ann, bob)
+    }
+
+    /// Two peers of `world`, that play `ann` and `bob`.
+    fn of(world: &World, ann: EntityId, bob: EntityId) -> Result<Peers, String> {
         let settings = RollbackSettings {
             input_delay_ticks: u8::try_from(INPUT_DELAY_TICKS)
                 .map_err(|_| "the input delay does not fit a byte".to_owned())?,
@@ -164,15 +184,13 @@ impl Peers {
             pace_ticks: 0,
             ..RollbackSettings::default()
         };
-        let (world, ann, bob, _) = seesaw_world()?;
-        let mut a = Session::new(world);
+        let mut a = Session::new(world.clone());
         run(&mut a, "a", "sim.start", &json!({}))?;
         a.open_rollback(settings, Some(vec![ann]))
             .map_err(|e| format!("peer a: {e}"))?;
         a.rollback_peer_joined(1, Some(vec![bob]))
             .map_err(|e| format!("peer a: {e}"))?;
-        let (world, _, _, _) = seesaw_world()?;
-        let mut b = Session::new(world);
+        let mut b = Session::new(world.clone());
         run(&mut b, "b", "sim.start", &json!({}))?;
         b.join_rollback(settings, 1, Some(vec![bob]))
             .map_err(|e| format!("peer b: {e}"))?;
@@ -186,6 +204,7 @@ impl Peers {
             to_a: Wire::new(),
             to_b: Wire::new(),
             frame: 0,
+            fires_at: None,
         })
     }
 
@@ -204,7 +223,7 @@ impl Peers {
             let input = with_entity(input, self.ann);
             run(&mut self.a, "a", "sim.input", &input)?;
         }
-        if let Some(input) = record('b', at) {
+        if let Some(input) = pressed(record('b', at), self.fires_at == Some(at)) {
             let input = with_entity(input, self.bob);
             run(&mut self.b, "b", "sim.input", &input)?;
         }
@@ -278,12 +297,23 @@ fn rollback_field(session: &mut Session, who: &str, field: &str) -> Result<Strin
 /// that steps that tick.
 fn one_session() -> Result<Session, String> {
     let (world, ann, bob, _) = seesaw_world()?;
+    one_session_of(world, ann, bob, None)
+}
+
+/// [`one_session`] in `world`, `bob`'s trigger pulled in the record of frame `fires_at`.
+fn one_session_of(
+    world: World,
+    ann: EntityId,
+    bob: EntityId,
+    fires_at: Option<u64>,
+) -> Result<Session, String> {
     let mut session = Session::new(world);
     run(&mut session, "one", "sim.start", &json!({}))?;
     for tick in 1..=END_TICKS {
         if let Some(at) = tick.checked_sub(INPUT_DELAY_TICKS).filter(|at| *at >= 1) {
             for (who, id) in [('a', ann), ('b', bob)] {
-                if let Some(input) = record(who, at) {
+                let fires = who == 'b' && fires_at == Some(at);
+                if let Some(input) = pressed(record(who, at), fires) {
                     let input = with_entity(input, id);
                     run(&mut session, "one", "sim.input", &input)?;
                 }
@@ -384,9 +414,173 @@ pub fn rollback_seesaw(hashes: &mut Hashes) -> Result<(), String> {
     }
 }
 
+/// The frame `Bob` fires in, in the scene of a burst.
+const FIRES_AT: u64 = 50;
+
+/// The world of the scene of a burst: `Ann` and `Bob` of the seesaw's, a charge in Ann's pouch
+/// whose fuze is drawn between half a second and a second and that a rule has her throw at 0.8 s,
+/// a launcher in Bob's hands whose round arms between 5 and 25 m, and a wall 60 m north of him.
+fn burst_world() -> Result<(World, EntityId, EntityId), String> {
+    let (world, ann, bob, _) = seesaw_world()?;
+    let mut session = Session::new(world);
+    let mut said = |command: &str, params: Value| run(&mut session, "scene", command, &params);
+    said(
+        "entity.set_component",
+        json!({"id": ann, "component": {"type": "container", "slots": [
+            {"name": "pouch", "access_s": 0.05, "max_count": 4, "max_volume_l": 60,
+             "max_mass_kg": 60}]}}),
+    )?;
+    said(
+        "entity.set_component",
+        json!({"id": bob, "component": {"type": "health"}}),
+    )?;
+    said(
+        "entity.set_component",
+        json!({"id": bob, "component": {"type": "launcher", "ammo": "shell", "magazine": 1,
+            "reload_s": 60, "dispersion_mrad": 1, "max_flight_s": 5, "muzzle_height_m": 1.5}}),
+    )?;
+    said(
+        "prefab.add",
+        json!({"id": "charge", "name": "Charge", "components": [
+        {"type": "item", "mass_kg": 0.4, "volume_l": 0.4, "fuze": {
+            "after_s": [0.5, 1.0], "burst": {
+                "pressure": {"charge_kg": 0.2, "end_m": 20},
+                "fragments": {"count": 60, "mass_kg": 0.0005, "speed_mps": 900,
+                              "ballistic_coefficient": 12}
+            }}}]}),
+    )?;
+    said(
+        "inventory.spawn",
+        json!({"prefab": "charge", "into": {"container": ann, "slot": "pouch"}}),
+    )?;
+    said(
+        "entity.add",
+        json!({"name": "Wall", "position": [0, 0, -62], "components": [
+            {"type": "shape", "kind": "box", "size": [60, 6, 0.4], "solid": true}]}),
+    )?;
+    said(
+        "trigger.add",
+        json!({"id": "throw", "when": {"event": "time", "at_s": 0.8}, "do": [
+            {"command": "inventory.throw", "params": {"who": "Ann", "item": "Charge",
+             "speed_mps": 10, "toward": [9, 6, 0]}}]}),
+    )?;
+    let mut world = session.document().clone();
+    let shell = json!({"id": "shell", "name": "a shell", "calibre": "wide",
+        "muzzle_velocity_mps": 150, "mass_kg": 0.2, "ballistic_coefficient": 5000,
+        "arm_m": [5, 25], "burst": {
+            "pressure": {"charge_kg": 0.05, "end_m": 5},
+            "fragments": {"count": 40, "mass_kg": 0.0005, "speed_mps": 800,
+                          "ballistic_coefficient": 50}}});
+    world.set_ammo_catalog(vec![
+        serde_json::from_value(shell).map_err(|e| format!("the shell is no round: {e}"))?,
+    ]);
+    world
+        .validate()
+        .map_err(|e| format!("the scene of a burst is not a valid world: {e}"))?;
+    Ok((world, ann, bob))
+}
+
+/// What of a burst runs in the world: how many fuzes, and how many rounds that will burst.
+fn on_their_way(session: &Session) -> Result<(usize, usize), String> {
+    let sim = session
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    let armed = sim
+        .projectiles()
+        .iter()
+        .filter(|p| p.bursts.is_some())
+        .count();
+    Ok((sim.lit_fuzes().len(), armed))
+}
+
+/// A rollback and a save between what sets a burst off and the burst (`docs/design/burst.md`):
+/// a drawn fuze runs and a round flies armed when peer `a` steps again from a snapshot
+/// ([`rollback_seesaw`] says how), and when a session is saved and resumed. The oracle is one
+/// session that plays both: peers and resumed end on its hash. Recorded: its hash every ten
+/// ticks from the throw on, natively and in wasm.
+pub fn burst_between(hashes: &mut Hashes) -> Result<(), String> {
+    let (world, ann, bob) = burst_world()?;
+    let mut peers = Peers::of(&world, ann, bob)?;
+    peers.fires_at = Some(FIRES_AT);
+    let mut held = (0, 0);
+    for at in 1..=END_TICKS {
+        peers.frame(at)?;
+        if at == HELD_TILL {
+            held = on_their_way(&peers.a)?;
+        }
+        if at >= 50 && at.is_multiple_of(10) {
+            hashes.push((format!("tick {at}"), hash_of(&mut peers.a)?));
+        }
+    }
+    peers.settle(LINK_FRAMES * 2)?;
+    if held != (1, 1) {
+        return Err(format!(
+            "the packets were held while {held:?} fuzes ran and armed rounds flew, not one each"
+        ));
+    }
+    if rollback_field(&mut peers.a, "a", "rollbacks")? == "0" {
+        return Err("peer a never rolled back".into());
+    }
+    let mut one = one_session_of(world, ann, bob, Some(FIRES_AT))?;
+    let end = hash_of(&mut one)?;
+    for (who, peer) in [("a", &mut peers.a), ("b", &mut peers.b)] {
+        let mine = hash_of(peer)?;
+        if mine != end {
+            return Err(format!("peer {who} ended on {mine}, one session on {end}"));
+        }
+    }
+    // The bursts of the charge and of the shell, and no other.
+    let bursts = one.live().map_or(0, gamecraft_sim::Sim::bursts_done);
+    hashes.push(("bursts".into(), bursts.to_string()));
+    if bursts != 2 {
+        return Err(format!(
+            "{bursts} bursts went off, not the two of the scene"
+        ));
+    }
+
+    // The same world saved in that moment.
+    let (world, _, bob) = burst_world()?;
+    let mut session = Session::new(world);
+    run(&mut session, "saved", "sim.start", &json!({}))?;
+    // Bob walks from behind Ann, who stands in his line, before he fires.
+    let input = |fire: bool| json!({"entity": bob, "right": 1, "fire": fire});
+    run(&mut session, "saved", "sim.input", &input(false))?;
+    run(
+        &mut session,
+        "saved",
+        "sim.step",
+        &json!({"ticks": FIRES_AT}),
+    )?;
+    run(&mut session, "saved", "sim.input", &input(true))?;
+    run(&mut session, "saved", "sim.step", &json!({"ticks": 12}))?;
+    if on_their_way(&session)? != (1, 1) {
+        return Err("no fuze runs and no armed round flies where the session is saved".into());
+    }
+    let mut resumed = crate::save_resume::rewind(&mut session)?;
+    if on_their_way(&resumed)? != (1, 1) {
+        return Err("the resumed session lost the fuze or the round".into());
+    }
+    crate::save_resume::step_ticks(&mut session, &mut resumed, 118, |tick, hash| {
+        if tick.is_multiple_of(20) {
+            hashes.push((format!("resumed, tick {tick}"), crate::hex(hash)));
+        }
+    })?;
+    if resumed.live().map(gamecraft_sim::Sim::bursts_done) != Some(2) {
+        return Err("the resumed session did not have its two bursts".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_comes_the_same_after_a_rollback_and_a_resumed_save() {
+        let mut hashes = Vec::new();
+        burst_between(&mut hashes).unwrap();
+        assert!(hashes.contains(&("bursts".to_owned(), "2".to_owned())));
+    }
 
     #[test]
     fn the_scene_gives_its_three_equal_hashes() {

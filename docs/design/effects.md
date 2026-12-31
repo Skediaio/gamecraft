@@ -92,6 +92,10 @@ whole.
   hit raises on the character a picture looks out of is not in that picture
   (`Session::effect_runs_without`): it would stand before the eye, and the HUD tells the player
   that he is hit. The holes in his own body are left out with it (`placed_marks_without`).
+- **What a round's card says** (since 2026-12-31; `Ammo::impact`, `design/ballistics.md`, *The
+  data*): an `impact` of the card names an `effect` for whatever it strikes, or one per surface
+  (`by_surface`, `body` for a character), and that preset is raised in place of the material's;
+  `none` raises nothing.
 - **A burst** (`burst` event; since 2026-12-31; `design/burst.md`) raises the preset it names at
   its point, once, standing up: the run's `source` is `burst`. A preset with a rate and a
   `duration_s` runs as it is, any other as one burst of particles. The round that burst raises

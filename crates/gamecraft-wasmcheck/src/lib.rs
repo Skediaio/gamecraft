@@ -740,6 +740,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "arrivals",
         run: arrivals_scene::scenario,
     },
+    Scenario {
+        name: "burst-between",
+        run: rollback_scene::burst_between,
+    },
 ];
 
 /// Plays one scenario.

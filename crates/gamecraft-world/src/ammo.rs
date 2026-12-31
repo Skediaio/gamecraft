@@ -5,6 +5,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
+use crate::burst::{ARM_MAX_M, Burst, Impact, check_span};
 use crate::error::Ctx;
 use crate::limits::MAGAZINE_MAX;
 use crate::{Fragmentation, Launcher, WorldError, is_asset_path};
@@ -102,6 +103,20 @@ pub struct Ammo {
     /// Asset for the spent case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case: Option<AmmoCase>,
+    /// What goes off where the round first meets something ([`Burst`], `docs/design/burst.md`):
+    /// it stops there, once, and does not go through or bounce. Only a round that fires a
+    /// projectile has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst: Option<Box<Burst>>,
+    /// How far from the muzzle the round arms, metres, `[least, most]`, each 0 to 10000: each
+    /// shot draws its own from the world's seed. What it meets nearer makes it an ordinary round
+    /// for good. Only with `burst`; left out, it is armed from the muzzle on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm_m: Option<[f64; 2]>,
+    /// The effect and the sound where the round hits, by the surface ([`Impact`]), in the place
+    /// of the engine's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<Box<Impact>>,
 }
 
 /// `fires` as JSON: its name, and an error that names the field for anything else (serde's
@@ -329,6 +344,7 @@ impl Ammo {
                 "the JSON object must be at most 4096 bytes",
             ));
         }
+        self.validate_burst()?;
         if let Some(kg) = self.cartridge_mass_kg {
             ctx.range(self.field("cartridge_mass_kg"), kg, 0.0, 1.0, " kilograms")?;
         }
@@ -439,6 +455,46 @@ impl Ammo {
             self.velocity_per_barrel_m,
             barrel_m,
         )
+    }
+
+    /// Checks the burst, its arming distance and what the round raises where it hits: all three
+    /// are a flying round's.
+    fn validate_burst(&self) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
+        for (field, given) in [
+            ("burst", self.burst.is_some()),
+            ("impact", self.impact.is_some()),
+        ] {
+            if given && !self.fires.is_projectile() {
+                return Err(ctx.invalid(
+                    self.field(field),
+                    "given",
+                    format!(
+                        "nothing flies from a round that fires {}, so it hits nothing; leave it \
+                         out",
+                        self.fires.name()
+                    ),
+                ));
+            }
+        }
+        if let Some(burst) = &self.burst {
+            burst.check(ctx, &self.field("burst"))?;
+        }
+        if let Some(impact) = &self.impact {
+            impact.check(ctx, &self.field("impact"))?;
+        }
+        if let Some(span) = self.arm_m {
+            if self.burst.is_none() {
+                return Err(ctx.invalid(
+                    self.field("arm_m"),
+                    format!("{span:?}"),
+                    "it is the arming distance of a `burst`, and the round has none; give it one \
+                     or leave `arm_m` out",
+                ));
+            }
+            check_span(ctx, &self.field("arm_m"), span, ARM_MAX_M, " metres")?;
+        }
+        Ok(())
     }
 
     /// Checks the tracer, the tip colour and the case, whatever the round does when fired.

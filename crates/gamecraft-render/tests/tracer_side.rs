@@ -149,6 +149,7 @@ impl Case {
             penetration: None,
             burst: None,
             within: None,
+            bursts: None,
         }
     }
 

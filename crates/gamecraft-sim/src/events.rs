@@ -244,6 +244,9 @@ pub enum EventKind {
         /// ([`crate::burst`]); left out for a round.
         #[serde(skip_serializing_if = "Option::is_none")]
         burst: Option<u64>,
+        /// Whether the round bursts here: its `burst` event follows. Left out when not.
+        #[serde(skip_serializing_if = "is_false")]
+        bursts: bool,
     },
     /// A collider of the rigid body `source`, whose `body` asks for events, began touching
     /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,

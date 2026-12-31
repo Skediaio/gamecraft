@@ -2,7 +2,8 @@
 //! [`gamecraft_world::Burst`] on the bodies in its sight, its push on what moves, and the
 //! fragments it throws, each a [`Projectile`] like any other from there on.
 //!
-//! **What sets one off** is a fuze that ran out ([`Lit`]) or a command ([`Sim::set_off_burst`]). All of them pass
+//! **What sets one off** is a fuze that ran out ([`Lit`]), a round that struck something beyond
+//! its arming distance ([`Sim::fly`]) or a command ([`Sim::set_off_burst`]). All of them pass
 //! [`Sim::go_off`], once a tick, after the rounds flew: first the fuzes whose tick it is, by
 //! their tick and their item, then what waits in the queue, in the order it came.
 //!
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use gamecraft_math::{DVec3, Portable, Rng, StateHasher};
-use gamecraft_world::{Burst, Entity, EntityId, Penetration};
+use gamecraft_world::{Burst, Entity, EntityId, Penetration, SURFACE_BODY, World};
 use serde::Serialize;
 
 use crate::combat::{MAX_PROJECTILES, Projectile};
@@ -47,12 +48,14 @@ const EXPOSURE_ENDS: f64 = 0.9;
 
 /// The mark of the running fuzes, the waiting bursts and the numbers of them in the state hash.
 pub const HASH_MARK_BURSTS: u64 = 0xB025_7000_B025_7001;
-/// The mark of the fragments in the state hash.
+/// The mark of the fragments and the rounds that burst in the state hash.
 pub const HASH_MARK_BURST_ROUNDS: u64 = 0xB025_7000_B025_7002;
 /// The label of the stream a burst's fragments are drawn from.
 const LABEL_FRAGMENTS: u64 = 0xB025_7F4A_6D3E_7501;
 /// The label of the stream an item's fuze is drawn from.
 const LABEL_FUZE: u64 = 0xB025_7F4A_6D3E_7502;
+/// The label of the stream a round's arming distance is drawn from.
+const LABEL_ARM: u64 = 0xB025_7F4A_6D3E_7503;
 
 /// How a burst was set off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -98,6 +101,8 @@ pub struct Hurt {
 pub(crate) enum Cause {
     /// The fuze of this item.
     Item(EntityId),
+    /// The shooter's shot of this number.
+    Shot(EntityId, u64),
     /// The burst of this number a command set off.
     Command(u64),
 }
@@ -106,6 +111,7 @@ impl Cause {
     fn words(self) -> [u64; 3] {
         match self {
             Cause::Item(id) => [1, id.0, 0],
+            Cause::Shot(id, number) => [2, id.0, number],
             Cause::Command(number) => [3, number, 0],
         }
     }
@@ -147,6 +153,29 @@ pub(crate) struct Gone {
     id: EntityId,
     name: String,
     prefab: Option<String>,
+}
+
+/// What a round in flight carries that goes off at its first contact ([`Projectile::bursts`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contact {
+    pub(crate) burst: Arc<Burst>,
+    /// How far from the muzzle this round arms, metres.
+    pub(crate) arm_m: f64,
+}
+
+impl Projectile {
+    /// Whether the round goes off at `point`, the first thing it meets. Nearer to its muzzle
+    /// than it arms it does not, and is an ordinary round from here on.
+    pub(crate) fn bursts_at(&mut self, point: [f64; 3]) -> bool {
+        let Some(contact) = &self.bursts else {
+            return false;
+        };
+        if length(minus(point, self.muzzle)) < contact.arm_m {
+            self.bursts = None;
+            return false;
+        }
+        true
+    }
 }
 
 /// A fuze that runs.
@@ -197,6 +226,12 @@ pub struct SetOff {
     pub who: EntityId,
     /// The entity it goes off at, which is no cover from it.
     pub at: Option<EntityId>,
+}
+
+/// The arming distance of the shot `number` of `shooter`, metres, between `least` and `most`.
+pub(crate) fn arming_m(seed: u64, shooter: EntityId, number: u64, span: [f64; 2]) -> f64 {
+    let mut rng = Rng::new(seed).fork(LABEL_ARM).fork(shooter.0).fork(number);
+    drawn(&mut rng, span)
 }
 
 fn drawn(rng: &mut Rng, [least, most]: [f64; 2]) -> f64 {
@@ -369,6 +404,20 @@ impl Sim {
         Ok(())
     }
 
+    /// The burst of a round that struck: waits for this tick's [`Sim::go_off`], or does not
+    /// come when too many wait.
+    pub(crate) fn round_bursts(&mut self, pending: Pending) {
+        if self.bursts.waiting.len() >= MAX_WAITING_BURSTS {
+            self.bursts.dropped = self.bursts.dropped.saturating_add(1);
+            self.problem(format!(
+                "a round struck and did not burst: {MAX_WAITING_BURSTS} bursts wait already, \
+                 the most there can be (`sim.state`, `bursts.dropped`, counts them)"
+            ));
+            return;
+        }
+        self.bursts.waiting.push_back(pending);
+    }
+
     /// Starts the fuze of `item`, let go by `who` in the tick `stepping`, when it has one that
     /// this release starts and that does not run yet.
     pub(crate) fn light_fuze(
@@ -507,6 +556,34 @@ impl Sim {
         }
     }
 
+    /// [`Sim::knows_effect`] for what the cards of the rounds that hit in `events` name for the
+    /// surfaces they struck ([`gamecraft_world::Impact`]).
+    pub(crate) fn know_impact_effects(&mut self, events: &[EventKind]) {
+        let named: Vec<(String, String)> = events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::Hit {
+                    target,
+                    material,
+                    plate,
+                    round: Some(round),
+                    burst: None,
+                    bursts: false,
+                    ..
+                } => {
+                    let impact = self.world.ammo(round)?.impact.as_deref()?;
+                    let (material, plate) = (material.as_deref(), plate.as_deref());
+                    let on = surface_of_hit(&self.world, *target, material, plate);
+                    Some((round.clone(), impact.effect_on(on)?.to_owned()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (round, name) in named {
+            self.knows_effect(&name, &format!("the impact of the round `{round}`"));
+        }
+    }
+
     /// The middle of `entity`: of its collider for a body and for an item, else where a shot at
     /// it aims.
     pub fn middle_of(&self, entity: &Entity) -> [f64; 3] {
@@ -549,6 +626,7 @@ impl Sim {
             burst: number,
             by: match pending.cause {
                 Cause::Item(_) => SetOffBy::Fuze,
+                Cause::Shot(..) => SetOffBy::Round,
                 Cause::Command(_) => SetOffBy::Command,
             },
             who: who.somebody(),
@@ -809,6 +887,7 @@ impl Sim {
                     .map(|(mm, ref_mps)| Penetration { mm, ref_mps }),
                 burst: Some(number),
                 within: pending.within,
+                bursts: None,
             });
         }
         u32::try_from(count).unwrap_or(u32::MAX)
@@ -878,16 +957,38 @@ impl Sim {
                 hasher.write_str(&format!("{:?}", p.burst));
             }
         }
-        let marked = || self.projectiles.iter().filter(|p| p.burst.is_some());
+        let marked = || {
+            self.projectiles
+                .iter()
+                .filter(|p| p.burst.is_some() || p.bursts.is_some())
+        };
         if marked().next().is_some() {
             hasher.write_u64(HASH_MARK_BURST_ROUNDS);
             for p in marked() {
                 hasher.write_u64(p.id);
                 hasher.write_u64(p.burst.unwrap_or(0));
                 hasher.write_u64(p.within.map_or(0, |id| id.0));
+                hasher.write_bool(p.bursts.is_some());
+                hasher.write_f64(p.bursts.as_ref().map_or(0.0, |b| b.arm_m));
             }
         }
     }
+}
+
+/// The name of the surface a hit on `target` is on, for what it raises there
+/// ([`gamecraft_world::BySurface`]): the plate or the material it struck, else what the entity
+/// is made of, else [`SURFACE_BODY`] for a character's own body.
+pub fn surface_of_hit<'a>(
+    world: &'a World,
+    target: Option<EntityId>,
+    material: Option<&'a str>,
+    plate: Option<&'a str>,
+) -> Option<&'a str> {
+    let entity = target.and_then(|id| world.entity(id));
+    plate
+        .or(material)
+        .or_else(|| Some(entity?.made_of()?.material.as_str()))
+        .or_else(|| entity?.character().map(|_| SURFACE_BODY))
 }
 
 #[cfg(test)]

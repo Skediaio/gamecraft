@@ -274,7 +274,9 @@ rings a bell hears it. A behaviour searches towards it unless it is its own.
 
 **A burst** (`design/burst.md`, 2026-12-31) sounds at its point with the kind `burst`, the level
 and the event its data gives, and moves the AI unless it says `ai_hears: false`; the window plays
-the event, or a blast of its own. Its fragments make no crack, no flyby and no impact sound.
+the event, or a blast of its own. Its fragments make no crack, no flyby and no impact sound. A
+round whose card has an `impact` (`design/ballistics.md`, *The data*) sounds where it hits by the
+event that card names for the surface, at the world's `impact_db`.
 
 A sound may also start **at a point** (`at` for `entity`, 2026-12-31): the thunder over a hill,
 a far door of a house that is only a shape. It is nobody's: its `heard` events have a null

@@ -182,6 +182,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "save-site",
             "tracked-turn",
             "arrivals",
+            "burst-between",
         ]
     );
 }
@@ -4642,6 +4643,38 @@ fn the_rollback_scene_hashes_are_pinned_and_both_peers_agree_after_the_rollbacks
     assert!(b >= 10, "{b}");
     assert!(again > 200, "{again}");
     assert_eq!(got[10], "", "{got:?}");
+}
+
+/// The checkpoints of `burst-between` (`rollback_scene.rs`), pinned on 2026-12-31: a charge
+/// whose fuze runs and a round that flies armed while a peer steps again from a snapshot and
+/// while a session is saved.
+const BURST_HASHES: [&str; 14] = [
+    "1fcfdb249786c01b",
+    "b1eaf853cedc4af2",
+    "dd2afd059a53f4ca",
+    "e80fed5593dd00e2",
+    "b58d68f7ae8639f1",
+    "b5c2b42b1fd7b54a",
+    "00c4648b24b9b399",
+    "250114d51f4ac0ea",
+    "57fd7fe3eed7f851",
+    "9f6d281fe1f013ab",
+    "a7ca2a8652f5cfa2",
+    "58e2b17ad4a1b84a",
+    "e50419caa6932d14",
+    "b55a5c5984865d90",
+];
+
+#[test]
+fn a_burst_comes_the_same_after_a_rollback_and_a_resumed_save() {
+    let o = outcome("burst-between");
+    let mut expected: Vec<String> = (5..=18).map(|i| format!("tick {}", i * 10)).collect();
+    expected.push("bursts".to_owned());
+    expected.extend((4..=9).map(|i| format!("resumed, tick {}", i * 20)));
+    assert_eq!(labels(&o), expected);
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(&got[..14], &BURST_HASHES, "golden hash changed");
+    assert_eq!(got[14], "2", "the charge's and the shell's");
 }
 
 /// The native checkpoints of `soil-dig-dump`, pinned on 2026-12-20: three bites out of flat

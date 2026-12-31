@@ -16,7 +16,7 @@ fn state(session: &Session) -> Result<(u64, u64), String> {
         .ok_or_else(|| "the simulation stopped during the play".to_owned())
 }
 
-fn rewind(session: &mut Session) -> Result<Session, String> {
+pub(crate) fn rewind(session: &mut Session) -> Result<Session, String> {
     let save = run(session, "sim.save", &json!({}))?;
     // Pass through UTF-8 JSON just like a host loading from storage.
     let bytes = serde_json::to_vec(&save).map_err(|e| e.to_string())?;
@@ -68,7 +68,7 @@ fn compare(uninterrupted: &Session, resumed: &Session) -> Result<(u64, u64), Str
     Ok((tick, hash))
 }
 
-fn step_ticks(
+pub(crate) fn step_ticks(
     uninterrupted: &mut Session,
     resumed: &mut Session,
     ticks: u64,

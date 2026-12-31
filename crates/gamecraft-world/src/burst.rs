@@ -413,6 +413,16 @@ impl Burst {
 }
 
 impl Impact {
+    pub(crate) fn check(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        label(ctx, format!("{at}.effect"), self.effect.as_deref())?;
+        label(
+            ctx,
+            format!("{at}.sound_event"),
+            self.sound_event.as_deref(),
+        )?;
+        check_surfaces(ctx, at, &self.by_surface)
+    }
+
     /// The effect preset it raises on that surface; `None`: the engine's choice.
     pub fn effect_on(&self, surface: Option<&str>) -> Option<&str> {
         says(&self.by_surface, surface, |s| s.effect.as_deref()).or(self.effect.as_deref())
@@ -627,7 +637,30 @@ mod tests {
     }
 
     #[test]
-    fn an_item_names_what_is_wrong_with_its_fuze() {
+    fn a_round_and_an_item_name_what_is_wrong_with_theirs() {
+        let round = |more: serde_json::Value| {
+            let mut card = serde_json::json!({"id": "shell", "name": "a shell",
+                "calibre": "wide", "muzzle_velocity_mps": 100, "mass_kg": 0.2,
+                "ballistic_coefficient": 500});
+            for (key, value) in more.as_object().unwrap() {
+                card[key] = value.clone();
+            }
+            serde_json::from_value::<crate::Ammo>(card)
+                .unwrap()
+                .validate()
+        };
+        round(serde_json::json!({"burst": {}, "arm_m": [10, 20]})).unwrap();
+        round(serde_json::json!({"impact": {"effect": "dust"}})).unwrap();
+        for (more, names) in [
+            (serde_json::json!({"arm_m": [10, 20]}), "arm_m"),
+            (serde_json::json!({"burst": {}, "arm_m": [20, 10]}), "arm_m"),
+            (serde_json::json!({"burst": {}, "arm_m": [-1, 10]}), "arm_m"),
+            (serde_json::json!({"burst": {}, "fires": "blank"}), "burst"),
+            (serde_json::json!({"impact": {}, "fires": "none"}), "impact"),
+        ] {
+            let e = round(more).unwrap_err().to_string();
+            assert!(e.contains(names), "{e}");
+        }
         let item = |more: serde_json::Value| {
             let item: crate::Component = serde_json::from_value(more).unwrap();
             let mut w = crate::World::new("items", 1);

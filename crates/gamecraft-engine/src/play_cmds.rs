@@ -1029,7 +1029,7 @@ fn note_marks(
                 .target()
                 .and_then(|target| sim.world().entity(target))
                 .is_some_and(|e| e.character().is_some());
-            if !on_a_body && marked.part_of_a_burst(id) {
+            if !on_a_body && marked.of(id).is_some_and(|m| m.part_of_a_burst()) {
                 continue;
             }
             let calibre = calibres

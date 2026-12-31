@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use gamecraft_math::{DQuat, DVec3, Portable};
 use gamecraft_sim::{DT, Event, EventKind, Sim};
-use gamecraft_world::{Effect, Emission, Emitter, EntityId, World};
+use gamecraft_world::{Effect, Emission, Emitter, EntityId, Impact, SURFACE_BODY, World};
 
 use crate::session::Session;
 
@@ -1071,34 +1071,80 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
     }
 }
 
-/// The fragments of a burst that flew or hit in a tick: their hits do not raise what any
-/// round's do. Empty in a tick without any.
+/// The projectiles of a tick whose hits do not raise what any round's does: the fragments of a
+/// burst, the rounds that burst, and the rounds whose card says what they raise
+/// ([`gamecraft_world::Ammo::impact`]). Empty in a tick without any.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Marked(std::collections::BTreeSet<u64>);
+pub(crate) struct Marked(BTreeMap<u64, Mark>);
+
+/// What one of them is.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    /// A fragment, or a round that goes off where it hits.
+    OfBurst,
+    /// A round whose card has an `impact`.
+    Says(Box<Impact>),
+}
+
+impl Mark {
+    /// Whether what it did is the burst's to show.
+    pub(crate) fn part_of_a_burst(&self) -> bool {
+        matches!(self, Mark::OfBurst)
+    }
+}
 
 impl Marked {
-    /// Adds the fragments in flight in `sim` and those that hit in `events`: asked before the
-    /// tick and after it, for one may be gone by the end of the tick.
+    /// Adds the projectiles in flight in `sim` and those that hit in `events`: asked before the
+    /// tick and after it, for a round may be gone by the end of the tick it was fired in.
     pub(crate) fn add(&mut self, sim: &Sim, events: &[Event]) {
-        self.0.extend(
-            sim.projectiles()
-                .iter()
-                .filter(|p| p.burst.is_some())
-                .map(|p| p.id),
-        );
-        self.0.extend(events.iter().filter_map(|e| match &e.kind {
-            EventKind::Hit {
+        let world = sim.world();
+        let says = |round: Option<&str>| {
+            let impact = world.ammo(round?)?.impact.clone()?;
+            Some(Mark::Says(impact))
+        };
+        for p in sim.projectiles() {
+            let mark = match p.burst {
+                Some(_) => Some(Mark::OfBurst),
+                None => says(p.round.as_deref()),
+            };
+            if let Some(mark) = mark {
+                self.0.insert(p.id, mark);
+            }
+        }
+        for event in events {
+            if let EventKind::Hit {
                 projectile,
-                burst: Some(_),
+                round,
+                burst,
+                bursts,
                 ..
-            } => Some(*projectile),
-            _ => None,
-        }));
+            } = &event.kind
+            {
+                let mark = match burst.is_some() || *bursts {
+                    true => Some(Mark::OfBurst),
+                    false => says(round.as_deref()),
+                };
+                if let Some(mark) = mark {
+                    self.0.insert(*projectile, mark);
+                }
+            }
+        }
     }
 
-    /// Whether the projectile `id` is one of them: what it did is the burst's to show.
-    pub(crate) fn part_of_a_burst(&self, id: u64) -> bool {
-        self.0.contains(&id)
+    /// What the projectile `id` is, when it is one of them.
+    pub(crate) fn of(&self, id: u64) -> Option<&Mark> {
+        self.0.get(&id)
+    }
+
+    /// The emitter the round `id` raises on `surface` by its card; the outer `None` when its
+    /// card says nothing of it, the inner when it says that nothing is raised.
+    fn says(&self, world: &World, id: u64, surface: Option<&str>) -> Option<Option<Emitter>> {
+        let Some(Mark::Says(impact)) = self.of(id) else {
+            return None;
+        };
+        impact
+            .effect_on(surface)
+            .map(|name| once(world, name, IMPACT_DUST_COUNT))
     }
 }
 
@@ -1147,20 +1193,27 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event], marked: &Marked) 
         }
         bodies.push((projectile, body));
         let material = material.or_else(|| made_of(body));
-        if let Some(emitter) = Raised::of_body(world, material) {
+        let emitter = marked
+            .says(world, projectile, material.or(Some(SURFACE_BODY)))
+            .unwrap_or_else(|| Raised::of_body(world, material));
+        if let Some(emitter) = emitter {
             bursts.push((emitter, point, frame_up(normal), Source::BodyImpact(body)));
         }
     };
-    // What a round raises on a surface; of a fragment the burst shows it all.
+    // What a round raises on a surface: what its card says, else what the material does. The
+    // burst it is part of shows it all.
     let raise = |bursts: &mut Vec<Burst>,
                  projectile: u64,
                  material: Option<&str>,
                  point: [f64; 3],
                  normal: [f64; 3]| {
-        if marked.part_of_a_burst(projectile) {
+        if marked.of(projectile).is_some_and(Mark::part_of_a_burst) {
             return;
         }
-        if let Some(emitter) = Raised::of(world, material).hit {
+        let emitter = marked
+            .says(world, projectile, material)
+            .unwrap_or_else(|| Raised::of(world, material).hit);
+        if let Some(emitter) = emitter {
             bursts.push((emitter, point, frame_up(normal), Source::Impact));
         }
     };
@@ -1176,6 +1229,8 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event], marked: &Marked) 
                     bursts.push((emitter, *point, frame_up([0.0, 1.0, 0.0]), Source::Burst));
                 }
             }
+            // A round that goes off where it hit: its burst shows it.
+            EventKind::Hit { bursts: true, .. } => {}
             // A round that stopped in something: where it struck.
             EventKind::Hit {
                 projectile,
@@ -1234,7 +1289,7 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event], marked: &Marked) 
                 direction,
                 normal,
                 ..
-            } if !marked.part_of_a_burst(*projectile) => {
+            } if !marked.of(*projectile).is_some_and(Mark::part_of_a_burst) => {
                 if let Some(emitter) = ricochet(world, Some(material.as_str())) {
                     let way = spray(*direction, *normal, emitter.spread_deg);
                     bursts.push((emitter, *point, frame(way, 0.0), Source::Ricochet));

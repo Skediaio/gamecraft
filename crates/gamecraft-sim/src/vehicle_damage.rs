@@ -2392,6 +2392,7 @@ mod tests {
             }),
             burst: None,
             within: None,
+            bursts: None,
         }
     }
 

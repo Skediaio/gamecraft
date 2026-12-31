@@ -191,6 +191,10 @@ pub struct Projectile {
     /// `burst`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<EntityId>,
+    /// What goes off at its first contact, while it is a round that bursts; gone once it met
+    /// something nearer than its arming distance. Part of the state hash while there is one.
+    #[serde(skip)]
+    pub bursts: Option<crate::burst::Contact>,
 }
 
 /// The streak a picture draws of a projectile in flight: a short line behind its head.
@@ -547,6 +551,12 @@ pub struct Card {
     /// The round's penetration card: how far it goes into armour at which speed
     /// ([`crate::vehicle_damage`]); `None`, it goes through no armour.
     pub(crate) penetration: Option<Penetration>,
+    /// What goes off at the round's first contact ([`gamecraft_world::Ammo::burst`]).
+    #[serde(skip)]
+    pub(crate) burst: Option<std::sync::Arc<gamecraft_world::Burst>>,
+    /// Its arming distance, `[least, most]` metres.
+    #[serde(skip)]
+    pub(crate) arm_m: [f64; 2],
 }
 
 impl Card {
@@ -563,6 +573,8 @@ impl Card {
             fragmentation: launcher.fragmentation.clone(),
             tracer: None,
             penetration: launcher.penetration(),
+            burst: None,
+            arm_m: [0.0; 2],
         }
     }
 
@@ -631,6 +643,8 @@ pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Rou
                                 ammo.penetration_mm,
                                 ammo.penetration_ref_mps,
                             ),
+                            burst: ammo.burst.as_deref().cloned().map(std::sync::Arc::new),
+                            arm_m: ammo.arm_m.unwrap_or([0.0; 2]),
                         }),
                         case,
                     )
@@ -785,6 +799,10 @@ pub(crate) fn launch(
         penetration: card.penetration,
         burst: None,
         within: None,
+        bursts: card.burst.as_ref().map(|burst| crate::burst::Contact {
+            burst: std::sync::Arc::clone(burst),
+            arm_m: crate::burst::arming_m(world.seed, shot.shooter, shot.number, card.arm_m),
+        }),
     }
 }
 
@@ -1567,6 +1585,7 @@ pub(crate) fn fly(
                 .map(|_| Medium::Water),
             round: p.round.clone(),
             burst: p.burst,
+            bursts: p.bursts.is_some(),
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.

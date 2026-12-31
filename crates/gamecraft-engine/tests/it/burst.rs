@@ -116,6 +116,10 @@ fn throw(s: &mut Session, item: &Value) {
 #[test]
 fn a_command_sets_one_off_at_a_point_and_at_an_entity() {
     let mut s = world(json!([1, 1]), false);
+    let shell = json!({"id": "shell", "name": "a shell", "calibre": "wide", "mass_kg": 0.2,
+        "muzzle_velocity_mps": 120, "ballistic_coefficient": 5000, "burst": {
+        "pressure": {"charge_kg": 0.01, "end_m": 3}}});
+    s.set_ammo_catalog(vec![serde_json::from_value(shell).unwrap()]);
     run(&mut s, "sim.start", json!({}));
     assert!(state(&mut s).get("bursts").is_none());
     let bob = run(&mut s, "entity.get", json!({"id": "Bob"}))["id"].clone();
@@ -151,17 +155,18 @@ fn a_command_sets_one_off_at_a_point_and_at_an_entity() {
     assert!(hits.iter().all(|h| h["burst"] == one["burst"]));
     assert!(hits.iter().all(|h| h["shooter"] == r["who"]));
 
-    // At an entity, nobody's: its middle.
+    // At an entity, nobody's: its middle, and the round's burst by its id.
     let r = run(
         &mut s,
         "burst.set_off",
-        json!({"entity": "Bob", "burst": {"pressure": {"charge_kg": 0.01, "end_m": 3}}}),
+        json!({"entity": "Bob", "round": "shell"}),
     );
     assert_eq!(r["who"], Value::Null);
     assert!(point(&r["at"])[1] > 0.5, "{r}");
     let events = step(&mut s, 1);
     let one = named(&events, "burst")[0].clone();
     assert_eq!(one["who"], Value::Null);
+    assert_eq!(one["round"], "shell");
     assert_eq!(one["target"], bob);
     assert_eq!(one["fragments"], 0);
 }
@@ -191,6 +196,11 @@ fn what_burst_set_off_refuses_names_the_parameter() {
             json!({"at": [0, 1, 0], "burst": of, "who": "Nobody"}),
             "Nobody",
         ),
+        (
+            json!({"at": [0, 1, 0], "burst": of, "round": "x"}),
+            "`round`",
+        ),
+        (json!({"at": [0, 1, 0], "round": "x"}), "`round`"),
         (json!({"at": [0, 1, 0], "burst": 3}), "`burst`"),
         (json!({"at": [0, 1, 0], "burst": {"boom": 1}}), "boom"),
         (
@@ -463,4 +473,52 @@ fn what_is_shown_of_a_burst_is_its_effect_and_no_marks_but_on_bodies() {
     );
     step(&mut s, 3);
     assert!(!s.placed_marks().is_empty());
+}
+
+#[test]
+fn a_card_says_what_its_round_raises_on_a_surface() {
+    // Two worlds alike but for the card: on the ground, of no material, and on steel.
+    let shown = |impact: Value| {
+        let mut s = world(json!([1, 1]), false);
+        let mut card = json!({"id": "ball", "name": "a ball", "calibre": "wide",
+            "mass_kg": 0.01, "muzzle_velocity_mps": 800, "ballistic_coefficient": 200});
+        if !impact.is_null() {
+            card["impact"] = impact;
+        }
+        s.set_ammo_catalog(vec![serde_json::from_value(card).unwrap()]);
+        run(
+            &mut s,
+            "entity.add",
+            json!({"name": "Gun", "position": [20, 0, 0], "components": [
+                {"type": "launcher", "ammo": "ball", "dispersion_mrad": 0,
+                 "muzzle_height_m": 1.5}]}),
+        );
+        run(&mut s, "sim.start", json!({}));
+        run(
+            &mut s,
+            "sim.fire",
+            json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": -20}),
+        );
+        step(&mut s, 5);
+        (sources(&mut s), state(&mut s)["problems"].clone())
+    };
+    assert_eq!(shown(Value::Null).0.len(), 1);
+    assert_eq!(shown(json!({"effect": "none"})), (vec![], json!([])));
+    let sparks = shown(json!({"effect": "sparks"}));
+    assert_eq!(sparks, (vec!["impact".to_owned()], json!([])));
+    // One the world does not have shows nothing, and that is said.
+    let (nothing, said) = shown(json!({"effect": "no_such"}));
+    assert!(nothing.is_empty());
+    let said = said.to_string();
+    assert!(
+        said.contains("`ball`") && said.contains("`no_such`"),
+        "{said}"
+    );
+    // A surface it does not meet changes nothing.
+    assert_eq!(
+        shown(json!({"by_surface": {"steel": {"effect": "none"}}}))
+            .0
+            .len(),
+        1
+    );
 }

@@ -171,6 +171,12 @@ action; a launcher's `loadout` or `pattern` says in which order its magazine hol
     `sound_event`, `penetrator` (the default, 1), and the members of `meta` that the pack
     reads itself.
   - `tracer` is for a projectile round: a blank or an inert round with one is refused.
+  - `burst` and `arm_m: [min, max]` (since 2026-12-31): the round goes off at its first contact
+    further from the muzzle than its arming distance, drawn once a shot, and flies no further
+    (`design/burst.md`). For a projectile round only, and `arm_m` only beside a `burst`.
+  - `impact` (since 2026-12-31): `{effect?, sound_event?, by_surface?: {<material>: {effect?,
+    sound_event?}}}`, what a hit of the round raises and which sound event the window plays for
+    it, in place of what the material says (`design/effects.md`, `design/sound.md`).
 - The world keeps the catalog the host hands over (`World::set_ammo_catalog`, `ammo(id)`,
   `ammo_catalog()`): data of the pack, not of the document, so it is not written to a file
   and not hashed. A round that does not validate is dropped; of two with one id the first

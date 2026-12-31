@@ -149,6 +149,7 @@ fn round(flown_m: f64, tracer: Option<gamecraft_world::Tracer>) -> Projectile {
         penetration: None,
         burst: None,
         within: None,
+        bursts: None,
     }
 }
 
