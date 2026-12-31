@@ -164,6 +164,7 @@ mod vehicle_sound;
 mod vehicle_wear;
 mod vehicles;
 mod view_cmds;
+mod voice;
 mod walk;
 mod water;
 mod weapon_kit;

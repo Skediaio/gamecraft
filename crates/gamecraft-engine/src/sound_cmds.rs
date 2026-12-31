@@ -43,6 +43,8 @@ pub(crate) const DEFAULT_REVEAL_S: f64 = 3.0;
 pub(crate) const MAX_REVEAL_S: f64 = 60.0;
 /// The colour the surfaces an echo found are lit with, by default: linear RGB, a pale blue.
 pub(crate) const DEFAULT_REVEAL_COLOR: [f64; 3] = [0.35, 0.65, 1.0];
+/// What `sound.emit` can start: a thing's `signal`, or a character's `voice`.
+pub(crate) const EMIT_KINDS: [&str; 2] = ["signal", "voice"];
 
 const SET_SUMMARY: &str = "Gives the world sound settings, and changes the fields given: from \
      then on a sound is heard where its level at the ear is above `threshold_db`. A shot is \
@@ -253,8 +255,9 @@ fn audible_spec() -> CommandSpec {
         &format!(
             "What a listener at `at` would notice of the sounds of the running simulation: the \
              shots (where the muzzle was), the impacts (where the projectile struck) and the \
-             steps of characters on the ground, each with who caused it (`source`: the \
-             shooter, the character that stepped), where it started, how far away it is, in \
+             steps of characters on the ground and the sounds commands started (a signal, a \
+             voice), each with who caused it (`source`: the shooter, the character that \
+             stepped or spoke), where it started, how far away it is, in \
              which direction (degrees as a character's rotation_y_deg: counter-clockwise from \
              north, 90 west), its level at `at`, how many solids the line from it crosses and \
              when it reaches `at` (`arrive_tick`, and `arrive_offset_s` into it; \
@@ -293,9 +296,10 @@ fn audible_spec() -> CommandSpec {
             ),
         ],
         "{at, tick, threshold_db, sounds: [{kind: \"shot\" | \"footstep\" | \"impact\" | \"splash\" | \
-         \"signal\", source, point, tick, distance_m, direction_deg (null at `at` itself), \
+         \"signal\" | \"voice\", source, point, tick, distance_m, direction_deg (null at `at` itself), \
          solids, level_db, arrive_tick, arrive_offset_s, surface? (a step on a surface that \
-         names a material, or a splash and the material of its water area), event? (the sound event a signal names)}], \
+         names a material, or a splash and the material of its water area), event? (the sound \
+         event a signal or a voice names)}], \
          at_tick?, from_tick?, to_tick?, why?}: `at_tick` is the tick asked and `from_tick` to \
          `to_tick` the ticks its window covers, when `at_tick` is given. `why` says why nothing \
          can be listed: no simulation is running (tick is null then), or the world has no \
@@ -411,11 +415,12 @@ fn emit_spec() -> CommandSpec {
         "sound.emit",
         "Emit Sound",
         &format!(
-            "Starts a sound at the entity `entity`, a thing that is no weapon (a bell, a \
-             chime, a door): `level_db` at 1 m, heard by every ear it reaches as the thing's \
-             signal, the thing's own included (a character that rings a bell hears it), \
-             travelling at 343 m/s as every sound does and named by `event` for the window, as \
-             a launcher's sound_event names its shot. With `echo_rays` the surfaces around it \
+            "Starts a sound at the entity `entity`: a thing that is no weapon (a bell, a \
+             chime, a door), or with `kind` \"voice\" a character's own voice (a cry, a \
+             shout, a word on the radio). `level_db` at 1 m, heard by every ear it reaches, \
+             the thing's own included (a character that rings a bell hears it), travelling at \
+             343 m/s as every sound does and named by `event` for the window, as \
+            a launcher's sound_event names its shot. With `echo_rays` the surfaces around it \
              are found, in that many directions up to `echo_max_m`, and each one's echo comes \
              back: heard as an `echo` by every ear it reaches back, {ECHO_LOSS_DB} dB under the \
              sound and by the length of its way there and back (a surface 5 m away is heard \
@@ -425,23 +430,43 @@ fn emit_spec() -> CommandSpec {
              where, how far, which way, so an agent reads the space around the thing as a \
              sonar reads it. A trigger's `do`, a script or a game master may start it. Nothing \
              of it is in the state hash (it follows from the commands, which a journal \
-             replays). Only while the world plays, and it needs sound settings (sound.set).",
+             replays), but what a behaviour remembers of a friend's voice is. Only while the \
+             world plays, and it needs sound settings (sound.set). \
+             A behaviour that is not fighting searches towards a `signal`, unless it is its \
+             own, and towards a `voice` unless the character it comes from is its friend: a \
+             voice of its own side moves it not at all and is remembered (`ai.inspect`, \
+             `voice`; design/sound.md, *A voice*).",
         ),
         vec![
             param(
                 "entity",
                 T::Entity,
                 "The thing that sounds: the sound starts at its position, and its own ear \
-                 hears it.",
+                 hears it. For `kind` \"voice\": the character that speaks or cries; refused \
+                 for anything else, naming `entity`.",
             )
             .required(),
+            param(
+                "kind",
+                T::String,
+                "What the sound is: `signal`, a thing's (a bell, a chime, a door); or `voice`, \
+                 a character's own (a cry, a shout, a word on the radio). Both are heard by \
+                 every ear the same way, and the `heard` events say the kind and who it came \
+                 from. A behaviour searches towards a signal as it always did, and towards a \
+                 voice unless the character it comes from is its friend: a friend's voice \
+                 gives it no search, no pause and no alertness, and is remembered for \
+                 `ai.inspect` (`voice`).",
+            )
+            .allowed(&EMIT_KINDS)
+            .default(json!("signal")),
             param(
                 "height_m",
                 T::Number,
                 &format!(
                     "How far over the entity's position the sound starts, metres, 0 to \
                      {MAX_EMIT_HEIGHT_M}: the feet of a character, so a carried thing sounds at \
-                     its hand height. Default {DEFAULT_EMIT_HEIGHT_M}."
+                     its hand height, and a voice at {DEFAULT_EMIT_HEIGHT_M}. Default \
+                     {DEFAULT_EMIT_HEIGHT_M}."
                 ),
             )
             .unit("m")
@@ -521,6 +546,19 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         ));
     };
     let source = p.required_entity("entity", sim.world())?;
+    let voice = p.str("kind")?.is_some_and(|kind| kind == "voice");
+    if voice
+        && sim
+            .world()
+            .entity(source)
+            .is_none_or(|e| e.character().is_none())
+    {
+        return Err(bad(format!(
+            "`entity` names entity {source}, which is not a character: a voice is somebody's. \
+             Name a character for `kind` \"voice\", or leave `kind` out to sound a thing's \
+             signal",
+        )));
+    }
     let height_m = p.f64("height_m")?.unwrap_or(DEFAULT_EMIT_HEIGHT_M);
     let level_db = p
         .f64("level_db")?
@@ -573,9 +611,12 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         color: [color[0] as f32, color[1] as f32, color[2] as f32],
     });
     let tick = sim.tick();
-    let found = sim
-        .emit_sound(source, height_m, level_db, event, echo)
-        .map_err(failed)?;
+    let found = if voice {
+        sim.emit_voice(source, height_m, level_db, event, echo)
+    } else {
+        sim.emit_sound(source, height_m, level_db, event, echo)
+    }
+    .map_err(failed)?;
     let mut shown_until_tick = None;
     if echo.is_some() {
         shown_until_tick = sim.reveals().map(|r| r.until_tick).max();

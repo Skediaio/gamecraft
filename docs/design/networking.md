@@ -730,6 +730,10 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
   session packet, to each seat with a view point within reach. The seat whose entity it is is
   not told: its client shows its own character's shot from its own prediction. At most 32 a
   packet and 1024 waiting; more are dropped and counted.
+  The `heard` events of the simulation never travel: a client is sent the sound itself, when
+  the command ran, not by the simulation's kind. A `sound.emit` with `kind: "voice"`
+  (2026-12-30) goes as the same `sound` event, with `"kind": "voice"` in its `data`, so a
+  client tells a cry from a bell (`sound.md`, *A voice*); a signal's `data` is as it was.
 - **Lag compensation** (`lagcomp`: `PoseHistory`, `trace`, `placement`;
   `NetServer::compensate`; the engine's `projectile.place` and `Sim::place_projectile`). An
   input may carry `view_tick`, the tick its client showed; the server takes it out before

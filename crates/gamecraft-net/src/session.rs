@@ -2707,6 +2707,11 @@ impl NetServer {
                 json!(name.chars().take(64).collect::<String>()),
             );
         }
+        // A voice says so in its data (said only then, so a signal's is as it was): a client
+        // tells a cry from a bell, as the `heard` events do by their kind.
+        if params.get("kind").and_then(Value::as_str) == Some("voice") {
+            data.insert("kind".into(), json!("voice"));
+        }
         self.emit(NetEvent {
             tick: now,
             kind: "sound".to_string(),

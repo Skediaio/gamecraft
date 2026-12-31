@@ -48,7 +48,8 @@
 //! or an `eye`: `docs/design/physics.md`, *Seats*; of a body that lies, where its head lies,
 //! ahead of its feet, so a man flat behind a low wall is sheltered by it, 2026-12-28) is above
 //! `threshold_db`: a `heard` event with the kind and the level, and a
-//! behaviour that is not fighting searches towards it (a step of its own team it lets pass).
+//! behaviour that is not fighting searches towards it (a step of its own team it lets pass,
+//! and a voice of its side: [`crate::Sim::note_sound`]).
 //! The shooter never hears its own shot, nor its impact, nor the splash of its round; nobody
 //! hears their own steps; a character that is down hears nothing. A splash of a landing is
 //! heard by the one who landed, like a sound a command started.
@@ -193,6 +194,10 @@ pub enum SoundKind {
     /// A sound a command started at a thing that is no weapon (`Sim::emit_sound`): a bell, a
     /// chime, a door. Heard by every ear, the thing's own included, as a `signal`.
     Signal,
+    /// A sound a command started at a character (`Sim::emit_voice`): a cry, a shout, a word on
+    /// the radio. Heard by every ear as a signal is; a behaviour takes it by the side of the
+    /// character it came from (`crate::Sim::note_sound`).
+    Voice,
     /// What a commanded sound's echo gives back from a surface around it (`Sim::emit_sound`
     /// with echoes): a `heard` event only (`docs/design/sound.md`, *The echo of a sound*),
     /// one per surface found and listener, arriving by the length of its way.
@@ -211,6 +216,7 @@ impl SoundKind {
             SoundKind::Crack => "crack",
             SoundKind::Flyby => "flyby",
             SoundKind::Signal => "signal",
+            SoundKind::Voice => "voice",
             SoundKind::Echo => "echo",
         }
     }
@@ -584,7 +590,7 @@ pub struct SoundSource {
     /// names one: a step and a splash only.
     pub surface: Option<String>,
     /// The pack's sound event a command named for the sound (`Sim::emit_sound`), carried to
-    /// its `heard` events for the window: a signal and its echoes only.
+    /// its `heard` events for the window: a signal, a voice and their echoes only.
     pub event: Option<String>,
     /// Whether the entity the sound comes from hears it itself: so for a sound a command
     /// started (a character that rings a bell hears it) and for the splash of a landing (the
@@ -659,7 +665,7 @@ pub struct Audible {
     /// The material of the surface under the foot or of the water area a splash met, when it
     /// names one: a step and a splash only.
     pub surface: Option<String>,
-    /// The pack's sound event a command named for the sound, while it is a signal.
+    /// The pack's sound event a command named for the sound, while it is a signal or a voice.
     pub event: Option<String>,
 }
 
@@ -1705,6 +1711,12 @@ mod tests {
             serde_json::to_string(&SoundKind::Crack).unwrap(),
             "\"crack\""
         );
+        assert_eq!(SoundKind::Signal.name(), "signal");
+        assert_eq!(SoundKind::Voice.name(), "voice");
+        assert_eq!(
+            serde_json::to_string(&SoundKind::Voice).unwrap(),
+            "\"voice\""
+        );
         assert_eq!(DistanceBand::of(50.0), DistanceBand::Near);
         assert_eq!(DistanceBand::of(50.1), DistanceBand::Middle);
         assert_eq!(DistanceBand::of(500.0), DistanceBand::Middle);
@@ -1713,6 +1725,30 @@ mod tests {
             serde_json::to_string(&DistanceBand::Middle).unwrap(),
             "\"middle\""
         );
+    }
+
+    #[test]
+    fn the_kinds_a_heard_trigger_waits_for_are_the_kinds_a_heard_event_names() {
+        // A shot starts as a `shot` and is heard as a `blast` (with settings; without them it
+        // has no kind), so `shot` is no kind a `heard` event names: every other kind is.
+        let named: std::collections::BTreeSet<&str> = [
+            SoundKind::Footstep,
+            SoundKind::Impact,
+            SoundKind::Splash,
+            SoundKind::Blast,
+            SoundKind::Crack,
+            SoundKind::Flyby,
+            SoundKind::Signal,
+            SoundKind::Voice,
+            SoundKind::Echo,
+        ]
+        .iter()
+        .map(|k| k.name())
+        .collect();
+        let waited: std::collections::BTreeSet<&str> =
+            gamecraft_world::HEARD_KINDS.into_iter().collect();
+        assert_eq!(named, waited);
+        assert!(!gamecraft_world::HEARD_KINDS.contains(&SoundKind::Shot.name()));
     }
 
     #[test]

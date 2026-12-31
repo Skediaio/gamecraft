@@ -141,6 +141,9 @@ pub const HASH_MARK_SEEN_IN_COVER: u64 = 0x5EE2_1C0F_E2AC_0B21;
 pub const HASH_MARK_WAITS_FOR_COVER: u64 = 0x3A17_5F02_C0FE_2B57;
 /// Marks the enemy a behaviour heard come round its cover in the state hash.
 pub const HASH_MARK_EXPECTS: u64 = 0x51D3_7E88_0B6C_94AF;
+/// Marks the voices of their side the behaviours remember in the state hash, only while any
+/// does ([`Brain::voice`](crate::behaviour::Brain::voice), [`VoiceHeard`]).
+pub const HASH_MARK_VOICE: u64 = 0x0401_CE40_1CE4_01CE;
 
 /// A number of 0 to 1 that is not finite, as 1: the best a pack can have meant (the document
 /// refuses such a number; a world built in code may hold one).
@@ -637,6 +640,19 @@ pub struct Expected {
     pub point: [f64; 3],
     /// Seconds until it turns back, counted anew at each sound ([`EXPECT_S`]).
     pub left_s: f64,
+}
+
+/// A voice of its side a behaviour heard, as it keeps the last one until it hears another
+/// (`docs/design/sound.md`, *A voice*): what `ai.inspect` says of it, and what a behaviour
+/// that goes to help will act on. Kept whether or not the behaviour has the numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct VoiceHeard {
+    /// The character whose voice it was.
+    pub who: EntityId,
+    /// Where the voice started, world metres.
+    pub point: [f64; 3],
+    /// The tick it reached the ear.
+    pub tick: u64,
 }
 
 /// Why a behaviour in cover moves or stays, as `ai.inspect` says it ([`crate::Sim::cover_now`]).

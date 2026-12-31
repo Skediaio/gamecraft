@@ -640,6 +640,11 @@ pub struct Brain {
     /// When it pressed `fire` last, for a behaviour that selects its fire mode ([`Rhythm`]):
     /// kept only while its behaviour has rules, so a world without them keeps every hash.
     pub rhythm: Option<Rhythm>,
+    /// The last voice of its side it heard ([`crate::ai::VoiceHeard`]), while it remembers
+    /// one: a friend's cry moves a behaviour not at all, and this is what it keeps of it for
+    /// `ai.inspect` and for a behaviour that goes to help. Hashed under its own mark, only
+    /// while any behaviour remembers one.
+    pub voice: Option<crate::ai::VoiceHeard>,
 }
 
 /// The trigger rhythm of a behaviour that selects its fire mode (`docs/design/ai.md`, *The
@@ -665,6 +670,7 @@ impl Brain {
             ai: behaviour.uses_ai_numbers().then(Ai::default),
             graph: GraphRun::start(graphs, &behaviour.graph, Doing::base(behaviour.mode)),
             rhythm: behaviour.selects_mode().then(Rhythm::default),
+            voice: None,
         }
     }
 

@@ -13,12 +13,13 @@ crossfades), built 2026-12-04 (roadmap M8); step 5, the flyby of a passing round
 steps, ambience by weather and place and arrival times in `sound.audible`, built 2026-12-05
 (roadmap M8); the engines and tyres of vehicles (*Engines*), built 2026-12-08; step 6, the
 tools and the actuators of a machine (*Tools and actuators*), built 2026-12-21 (roadmap M8,
-for Spoilbank). Decisions in `decisions.md` (*Sound travels by
+for Spoilbank); a sound that is somebody's voice, taken by side (*A voice*), built 2026-12-30.
+Decisions in `decisions.md` (*Sound travels by
 level, and only a world that says so hears it*; *A sound reaches an ear when it does, and a shot
 is a blast and a crack*; *Sound output: Web Audio in the browser, cpal behind a feature
 natively*; *A launcher names its sound event; the crack keeps the shock wave's law; the HDR
 window judges a sound by its loudest layer*; *Music is not simulation state; buses, ducks and
-tracks are data of the world*).
+tracks are data of the world*; *A voice is taken by side*).
 
 ## Two rules, and which one a world gets
 
@@ -317,6 +318,55 @@ a chime and what they open are a pack's (`AGENTS.md`, rule 16).
  "kind": "echo", "level_db": 56.7, "arrive_tick": 16, "arrive_offset_s": 0.002,
  "distance_m": 12.26, "direction_deg": 90.0, "sound_event": "bell.ring"}
 ```
+
+## A voice
+
+A bell is a signal, and so was a cry: every behaviour that heard one searched towards it,
+friend and foe, so a character that cried out when hit pulled its own side off its post or
+off its order. A voice is a sound that is **somebody's**, and is taken by side (2026-12-30;
+`decisions.md`, *A voice is taken by side*).
+
+`sound.emit {entity, kind: "voice", level_db, ...}` starts it. Everything of a sound is the
+same for a voice as for a signal: the level at the ear, the air, the solids, the arrival, the
+echoes, the host's ear, the mix and the window's playback (the pack's event the command
+names, else the chime). `entity` is then **a character**, refused else naming `entity`: a
+voice is somebody's. The `heard` events say `kind: "voice"` and, as `target`, the character
+the voice came from, so a trigger waits for them by both: `{"event": "heard", "kind":
+"voice", "target": "tag:mate"}`.
+
+What a behaviour does with it is decided where footsteps already look at sides
+(`Sim::note_sound`), by the sides the sight uses (`ai.md`, *Sides*: the same side, or a pair
+the world names `friend`; never a name):
+
+- **A friend's voice moves it not at all**: no search, no pause, no alertness, no stress, no
+  order lost. It is **remembered**: the brain keeps the last voice of its side it heard, who,
+  where it started and in which tick it reached the ear, and `ai.inspect` says it as `voice:
+  {entity, name, point, tick}` while it has one (a behaviour with or without the numbers). A
+  later behaviour acts on it: a medic that goes to help.
+- **Nobody's own**: a character does not go and look for its own cry, also without a side.
+- **Anybody else's is taken as a signal is**: an enemy's (a cry gives a place away, which is
+  right), and a neutral's too: a character of no side, or of a side the world does not relate
+  to the hearer's, as a neutral's step is heard today. A patrol with the numbers remembers it
+  as `patrol.noise` and is wary; one without searches towards it.
+
+The voice's source is a character; whether the hearer is a friend is the hearer's side against
+the source's, so a player's character (often of no side) cries to everybody, and hears
+everybody's cry as a stranger's. What a friend's voice left is state of the simulation, under
+a mark of its own and only while some behaviour remembers one (`ai.md`, *The hash*): no world
+without a voice hashes otherwise.
+
+```json
+{"command": "sound.emit", "params": {"entity": "Hurt", "kind": "voice", "level_db": 85,
+ "event": "hurt.groan", "height_m": 1.5}}
+{"tick": 6, "event": "heard", "who": 4, "target": 7, "point": [3.0, 1.5, 0.0],
+ "kind": "voice", "level_db": 75.5, "arrive_tick": 6, "arrive_offset_s": 0.009,
+ "distance_m": 3.0, "direction_deg": 90.0, "sound_event": "hurt.groan"}
+{"voice": {"entity": 7, "name": "Hurt", "point": [3.0, 1.5, 0.0], "tick": 6}}
+```
+
+The rifleman 4, of the same side as Hurt 7, hears the groan 3 m east, and `ai.inspect` of
+the rifleman says the voice; it walks on to where its order sends it. A trigger on
+`{"event": "heard", "kind": "voice"}` fires for the groan and for no step, shot or bell.
 
 ## Playback
 

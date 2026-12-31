@@ -1797,7 +1797,7 @@ fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
 
     // A game master rings a bell at the crate: 60 dB carries about 32 m, to Ana and Bo and
     // not to Cy.
-    let (world, _, crate_id) = armed_world();
+    let (world, ids, crate_id) = armed_world();
     let mut host = Host::new(world.clone());
     host.session
         .run("sound.set", &json!({"enabled": true}))
@@ -1849,6 +1849,42 @@ fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
     assert!(sounds(&mut peers[2]).is_empty());
     assert_eq!(gamecraft_net::audible_reach_m(30.0), 1.0);
     assert_eq!(gamecraft_net::audible_reach_m(f64::NAN), 0.0);
+
+    // A voice is a sound event too, and its data says the kind (2026-12-30): a client tells a
+    // cry from a bell. Ana cries out: 60 dB carries about 32 m, to Bo 10 m away and to nobody
+    // else; Ana's own is not sent to her, as her shot was not.
+    let cries = |peer: &mut Peer| -> Vec<gamecraft_net::NetEvent> {
+        peer.client
+            .take_events()
+            .into_iter()
+            .filter(|e| e.kind == "sound")
+            .collect()
+    };
+    run(&mut host, &mut peers, 61..=120, |index, now, client| {
+        if index == 3 && now == 90 {
+            client
+                .request(
+                    "sound.emit",
+                    json!({"entity": ids[0].0, "kind": "voice", "level_db": 60.0,
+                           "event": "hurt.groan"}),
+                )
+                .unwrap();
+        }
+        None
+    });
+    assert!(
+        peers[3].replies.iter().all(|(_, r)| r.is_ok()),
+        "{:?}",
+        peers[3].replies
+    );
+    let got = cries(&mut peers[1]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].entity, Some(ids[0]));
+    assert!((got[0].reach_m - 31.623).abs() < 0.01, "{}", got[0].reach_m);
+    assert_eq!(got[0].data["kind"], "voice");
+    assert_eq!(got[0].data["event"], "hurt.groan");
+    assert!(cries(&mut peers[0]).is_empty(), "her own: not sent to her");
+    assert!(cries(&mut peers[2]).is_empty(), "Cy is beyond its reach");
 }
 
 // ---------------------------------------------------------------------------------------------

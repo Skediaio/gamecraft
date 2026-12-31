@@ -601,7 +601,8 @@ pub enum EventKind {
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
     /// with `sound` settings) a step of the character that made it, the impact of the
-    /// shooter's projectile, the crack of a round passing or its flyby, or a splash ([`crate::sound`]). In a world without settings the event is given
+    /// shooter's projectile, the crack of a round passing or its flyby, a splash, a signal or
+    /// a voice ([`crate::sound`]). In a world without settings the event is given
     /// out with the shot, as it always was; in a world with them it is given out when the
     /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
     /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
@@ -612,14 +613,15 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityId>,
         /// The shooter (`$target`); for a step, the character that stepped; for a splash of a
-        /// landing, the character that landed.
+        /// landing, the character that landed; for a signal, the thing that sounded; for a
+        /// voice, the character that spoke.
         target: EntityId,
         /// Where the sound started: the muzzle, the step, the impact, the surface of the water
         /// a splash met; for a crack, the point of the round's path its shock wave came from.
         /// World metres.
         point: [f64; 3],
         /// What reached the ear (`shot` without settings; with them `blast`, `crack`,
-        /// `footstep`, `impact`, `splash`, `signal`, `echo`). Absent in a world without `sound` settings, where only a shot
+        /// `footstep`, `impact`, `splash`, `signal`, `voice`, `echo`). Absent in a world without `sound` settings, where only a shot
         /// is heard, within the launcher's `sound_range_m`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<SoundKind>,
@@ -660,7 +662,7 @@ pub enum EventKind {
         surface: Option<String>,
         /// The pack's sound event a command named for the sound (`sound.emit {event}`), as a
         /// launcher's `sound_event` names its shot's: what the window plays where the sound and
-        /// its echoes are heard. A `signal` and an `echo` only, while one was named.
+        /// its echoes are heard. A `signal`, a `voice` and an `echo` only, while one was named.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sound_event: Option<String>,
     },

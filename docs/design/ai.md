@@ -44,11 +44,13 @@ What a relation means in the simulation (`gamecraft-sim`'s `behaviour`: `stand_o
   near miss of it is known.
 - **`friend`**: never fought; fire is held for a friend who crosses the line of fire
   (`Mind::friend_in_the_line`), friends walk in a formation together (`Mind::friends`), a
-  friend's footsteps are heard as a friend's, and a friend's shot near a friend is no reason
-  to know them.
+  friend's footsteps are heard as a friend's, a friend's voice moves the behaviour not at all
+  and is remembered (*A voice of its side*), and a friend's shot near a friend is no reason to
+  know them.
 - **`neutral`**: neither. Not seen as an enemy and never engaged; not a friend either (no
   formation, no held fire). A neutral's shot that misses close *is* known, like anyone's but a
-  friend's: who fires close is worth knowing, though not fighting.
+  friend's: who fires close is worth knowing, though not fighting; a neutral's step and a
+  neutral's voice are searched towards, as a stranger's.
 
 A side always stands as a **friend to itself**. A character without a side stands to everyone,
 and everyone to it, as `neutral`: nobody's friend, nobody's enemy, and it cannot be named by
@@ -154,6 +156,32 @@ What it does with it:
   otherwise as a shot heard: the behaviour searches towards it, as it always did.
 
 At most 32 enemies are kept; a full list takes no more.
+
+## A voice of its side
+
+A sound a command starts at a character is a **voice** (`sound.emit {kind: "voice"}`,
+`sound.md`, *A voice*; 2026-12-30): a cry, a shout, a word on the radio. Every ear hears it as
+it hears a signal. What a behaviour does with it is decided in `Sim::note_sound`, where a
+footstep of its own side is already let pass, by the sides above:
+
+- **A friend's voice moves it not at all.** It is not a sound to search towards (`heard` is
+  not fed to the graph), not a shot for a patrol (`patrol.noise` stays empty, no pause, no
+  alertness) and no reason to leave an order: a move, a patrol or a post is kept through any
+  number of them. The brain **remembers** the last voice of its side it heard until it hears
+  another: who, where the voice started, and the tick it reached the ear. `ai.inspect` says it
+  as `voice: {entity, name, point, tick}` while it has one, for a behaviour with the numbers
+  and one without. Nothing acts on it yet: a behaviour that goes to help (a medic) is a
+  later card's.
+- **Nobody's own**: a character does not search towards its own cry, with a side or without.
+- **Anybody else's voice is taken as a signal is**: an enemy's, and a neutral's too (a
+  character of no side, or of a side the world does not relate to the hearer's). A behaviour
+  that is not fighting searches towards it; a patrol with the numbers remembers it as
+  `patrol.noise` and is wary, as for a shot.
+
+The rule looks at the hearer's side against the voice's source, never at a name or a team's
+members. A trigger is not a behaviour: a `heard` trigger filters on the kind and on whose
+voice it was (`{"event": "heard", "kind": "voice", "target": "tag:mate"}`), whatever the
+sides.
 
 ## Alertness
 
@@ -1030,6 +1058,12 @@ already says, so every world on it hashes as it did.
 The rhythm of a behaviour that selects its fire mode has a mark of its own
 (`HASH_MARK_RHYTHM`, in `lib.rs`), written only while a behaviour has rules: the tick of its
 last press of `fire`. A world without rules keeps every hash.
+
+The voice of its side a behaviour remembers has a mark of its own (`ai::HASH_MARK_VOICE`),
+written only while some behaviour remembers one: who, where it started and the tick it reached
+the ear. A world where nobody hears a voice of its side hashes as it did (*The hash* of
+`sound.md`: nothing of a sound a command started is in the hash but what a behaviour keeps
+of it).
 
 ## Proven by
 

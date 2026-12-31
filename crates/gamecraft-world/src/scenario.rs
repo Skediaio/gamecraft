@@ -256,6 +256,13 @@ impl fmt::Display for EntityRef {
 /// Why a played clip ended, as a `clip_ended` trigger's `reason` names it
 /// ([`When::ClipEnded`]); the simulation's own words.
 pub const CLIP_END_REASONS: [&str; 3] = ["ended", "stopped", "replaced"];
+/// The kinds of sound a `heard` trigger can wait for (`When::Heard::kind`): the names a
+/// `heard` event's `kind` has in a world with `sound` settings, as the simulation's
+/// `SoundKind` names them (`gamecraft-sim` keeps the two lists equal by a test). A shot is
+/// heard as `blast` with settings and has no kind without, so `shot` is none of them.
+pub const HEARD_KINDS: [&str; 9] = [
+    "blast", "crack", "footstep", "impact", "splash", "flyby", "signal", "voice", "echo",
+];
 
 /// The event a trigger waits for. In JSON an object whose `event` field names the kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -501,14 +508,22 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
     },
-    /// A character heard a shot. `who` is the character that heard it, `target` the shooter.
+    /// A character heard a sound: a shot, or in a world with `sound` settings a step, a signal
+    /// a command started at a thing, or a voice (`docs/design/sound.md`, *A voice*). `who` is
+    /// the character that heard it, `target` the one whose sound it was: the shooter, the
+    /// character that stepped or spoke, the thing that sounded.
     Heard {
         /// Only this listener, or listeners with this tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
-        /// Only this shooter, or shooters with this tag.
+        /// Only the one whose sound it was, or those with this tag: the shooter, the character
+        /// that stepped or spoke, the thing that sounded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
+        /// Only this kind of sound ([`HEARD_KINDS`]: `voice`, `signal`, `footstep`, ...);
+        /// any when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
     },
     /// A character that walks the navigation mesh is held back by something the mesh does
     /// not know (`docs/design/navigation.md`, *Held back by what the mesh does not know*):
@@ -1159,6 +1174,24 @@ impl When {
                 ),
             ));
         }
+        if let When::Heard {
+            kind: Some(kind), ..
+        } = self
+            && !HEARD_KINDS.contains(&kind.as_str())
+        {
+            return Err(ctx.invalid(
+                field("kind"),
+                kind,
+                format!(
+                    "it must be one of {}",
+                    HEARD_KINDS
+                        .iter()
+                        .map(|k| format!("`{k}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
         match self {
             When::Enter { zone, who } | When::Leave { zone, who } => {
                 zone.validate(ctx, &field("zone"))?;
@@ -1180,7 +1213,7 @@ impl When {
             | When::TaskDone { target, who }
             | When::Hit { who, target }
             | When::Down { who, target }
-            | When::Heard { who, target }
+            | When::Heard { who, target, .. }
             | When::NavHeld { who, target }
             | When::Contact { who, target }
             | When::ContactLost { who, target }

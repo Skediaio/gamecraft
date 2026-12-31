@@ -33,7 +33,7 @@ use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_project::locale::Translate;
 use gamecraft_project::palette::Role;
-use gamecraft_sim::{Event, EventKind, Sim, TreatKind};
+use gamecraft_sim::{Event, EventKind, Sim, SoundKind, TreatKind};
 use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1075,6 +1075,15 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         // waits for one of those.
         return Ok(None);
     }
+    // A `heard` trigger waits for one kind of sound only, when it says which: a voice of a
+    // mate and not his every step (`docs/design/sound.md`, *A voice*).
+    if let (When::Heard { kind: wanted, .. }, EventKind::Heard { kind: said, .. }) = (when, kind)
+        && wanted
+            .as_deref()
+            .is_some_and(|wanted| Some(wanted) != said.map(SoundKind::name))
+    {
+        return Ok(None);
+    }
     // A splash waits for how fast it went in: a landing at a few metres a second, a round at
     // hundreds.
     if let (
@@ -1250,7 +1259,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Down { who, target }
         | When::Died { who, target }
         | When::Revived { who, target }
-        | When::Heard { who, target }
+        | When::Heard { who, target, .. }
         | When::NavHeld { who, target }
         | When::Contact { who, target }
         | When::ContactLost { who, target }

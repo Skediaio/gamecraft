@@ -5193,6 +5193,43 @@ impl Sim {
         event: Option<&str>,
         echo: Option<sound::Echo>,
     ) -> Result<Vec<sound::Reflected>, SimError> {
+        self.start_sound(SoundKind::Signal, source, height_m, level_db, event, echo)
+    }
+
+    /// Starts the voice of the character `source`: a sound as [`Sim::emit_sound`] starts one,
+    /// in every way but the kind ([`SoundKind::Voice`]), which says it is somebody's. Its
+    /// `heard` events name the character as their `target`, a trigger may wait for them by
+    /// the kind, and a behaviour takes the voice by the side of the character it came from
+    /// ([`Sim::note_sound`]): a friend's does not move it. `NotACharacter` for an entity that
+    /// is no character: a voice is somebody's, and a thing sounds a `signal`.
+    pub fn emit_voice(
+        &mut self,
+        source: EntityId,
+        height_m: f64,
+        level_db: f64,
+        event: Option<&str>,
+        echo: Option<sound::Echo>,
+    ) -> Result<Vec<sound::Reflected>, SimError> {
+        let Some(entity) = self.world.entity(source) else {
+            return Err(SimError::NoEntity(source));
+        };
+        if entity.character().is_none() {
+            return Err(SimError::NotACharacter(source));
+        }
+        self.start_sound(SoundKind::Voice, source, height_m, level_db, event, echo)
+    }
+
+    /// What [`Sim::emit_sound`] and [`Sim::emit_voice`] start, with the kind that tells them
+    /// apart.
+    fn start_sound(
+        &mut self,
+        kind: SoundKind,
+        source: EntityId,
+        height_m: f64,
+        level_db: f64,
+        event: Option<&str>,
+        echo: Option<sound::Echo>,
+    ) -> Result<Vec<sound::Reflected>, SimError> {
         let Some(entity) = self.world.entity(source) else {
             return Err(SimError::NoEntity(source));
         };
@@ -5227,7 +5264,7 @@ impl Sim {
             return Err(SimError::NoSound);
         };
         let mut started = sound::SoundSource {
-            kind: SoundKind::Signal,
+            kind,
             source,
             point,
             level_db,
@@ -5360,36 +5397,59 @@ impl Sim {
     }
 
     /// Keeps a `heard` event for its listener's next decision: a shot, as always; a step of a
-    /// character of another team, or of none (its own team's steps it lets pass); never an
-    /// impact, which is the shot's consequence and was heard or not.
+    /// character of another team, or of none (its own team's steps it lets pass); a signal
+    /// that is not the listener's own; a voice of anybody who is not its friend, while a voice
+    /// of its side it keeps instead ([`behaviour::Brain::voice`]) and does not go looking
+    /// for, and its own neither (`docs/design/sound.md`, *A voice*); never an impact, which
+    /// is the shot's consequence and was heard or not.
     fn note_sound(&mut self, kind: &EventKind) {
-        if let EventKind::Heard {
+        let EventKind::Heard {
             who: Some(who),
             target,
             point,
             kind,
             ..
         } = kind
-            && self.brains.contains_key(who)
-            && self.sounds.len() < MAX_PENDING_EVENTS
-            && match kind {
-                // An impact, a crack, a flyby, an echo and a splash are a sound's consequence,
-                // or the fall's or the shot's: what caused it was heard or was not (a
-                // character's own splash it hears itself, and does not go looking for). A
-                // sound a command started is a thing's own: the character it came from does
-                // not go looking for it.
-                Some(
-                    SoundKind::Impact
-                    | SoundKind::Crack
-                    | SoundKind::Flyby
-                    | SoundKind::Echo
-                    | SoundKind::Splash,
-                ) => false,
-                Some(SoundKind::Footstep) => !self.are_friends(*who, *target),
-                Some(SoundKind::Signal) => *who != *target,
-                _ => true,
-            }
+        else {
+            return;
+        };
+        if !self.brains.contains_key(who) || self.sounds.len() >= MAX_PENDING_EVENTS {
+            return;
+        }
+        // A voice of its side moves a behaviour not at all: it is kept for `ai.inspect`, for
+        // a behaviour that goes to help, and looked for by nobody. By the sides the sight
+        // uses, never by a name; a character's own voice is nobody's to go looking for.
+        if matches!(kind, Some(SoundKind::Voice))
+            && *who != *target
+            && self.are_friends(*who, *target)
         {
+            if let Some(brain) = self.brains.get_mut(who) {
+                brain.voice = Some(ai::VoiceHeard {
+                    who: *target,
+                    point: *point,
+                    tick: self.tick,
+                });
+            }
+            return;
+        }
+        let kept = match kind {
+            // An impact, a crack, a flyby, an echo and a splash are a sound's consequence,
+            // or the fall's or the shot's: what caused it was heard or was not (a
+            // character's own splash it hears itself, and does not go looking for). A
+            // sound a command started is a thing's own: the character it came from does
+            // not go looking for it.
+            Some(
+                SoundKind::Impact
+                | SoundKind::Crack
+                | SoundKind::Flyby
+                | SoundKind::Echo
+                | SoundKind::Splash,
+            ) => false,
+            Some(SoundKind::Footstep) => !self.are_friends(*who, *target),
+            Some(SoundKind::Signal | SoundKind::Voice) => *who != *target,
+            _ => true,
+        };
+        if kept {
             self.sounds.push((*who, *target, *point));
         }
     }
@@ -12311,6 +12371,25 @@ impl Sim {
             for (id, p) in patrols {
                 hasher.write_u64(id.0);
                 p.write_hash(hasher);
+            }
+        }
+        // The voices of their side the behaviours remember, under their own mark and only
+        // while any does: a world where nobody hears one hashes as it did.
+        let voices: Vec<(EntityId, &ai::VoiceHeard)> = self
+            .brains
+            .iter()
+            .filter_map(|(id, b)| b.voice.as_ref().map(|v| (*id, v)))
+            .collect();
+        if !voices.is_empty() {
+            hasher.write_u64(ai::HASH_MARK_VOICE);
+            hasher.write_u64(voices.len() as u64);
+            for (id, v) in voices {
+                hasher.write_u64(id.0);
+                hasher.write_u64(v.who.0);
+                for x in v.point {
+                    hasher.write_f64(x);
+                }
+                hasher.write_u64(v.tick);
             }
         }
         // Where the behaviours on a pack's graph are in it, under their own mark and only

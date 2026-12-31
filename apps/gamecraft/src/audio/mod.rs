@@ -954,6 +954,9 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "impact" => Some(Kind::Impact),
         "flyby" => Some(Kind::Flyby),
         "signal" => Some(Kind::Signal),
+        // A voice is a character's own sound a command started: it plays as a signal does,
+        // the event its command named, else the chime (`docs/design/sound.md`, *A voice*).
+        "voice" => Some(Kind::Signal),
         "echo" => Some(Kind::Echo),
         "splash" => Some(Kind::Splash),
         _ => None,
@@ -1262,6 +1265,44 @@ mod tests {
         let played = audio.backend_played();
         assert_eq!(played[0].when_s, 0.0, "not in the past");
         assert_eq!(played[0].sample, "synth:step");
+    }
+
+    #[test]
+    fn a_voice_reaches_the_players_ear_as_a_signal_does() {
+        // A voice is a character's own sound a command started (`docs/design/sound.md`,
+        // *A voice*): the player's ear has the same floor, and the window plays it as it
+        // plays a signal, the pack's event the command named, else the chime. Only what a
+        // behaviour does with it is by side, and that is not the window's.
+        let mut audio = Audio::silent(Bank::own());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "signal",
+                10,
+                0.0,
+                85.0,
+                json!({"distance_m": 3.0, "sound_event": "bell.ring"}),
+            ),
+            None,
+        );
+        audio.hear(
+            &heard(
+                "voice",
+                10,
+                0.0,
+                85.0,
+                json!({"distance_m": 3.0, "sound_event": "hurt.groan"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 2);
+        let (signal, voice) = (played[0].clone(), played[1].clone());
+        assert_eq!(signal.sample, "synth:chime");
+        assert_eq!(voice.sample, "synth:chime", "the same path as a signal's");
+        assert_eq!(voice.gain, signal.gain);
+        assert_eq!(voice.pan, signal.pan);
+        assert_eq!(voice.when_s, signal.when_s);
     }
 
     #[test]

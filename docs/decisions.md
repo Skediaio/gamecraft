@@ -16760,3 +16760,33 @@ for a character with a `weapons` component. A character whose weapons sit in the
 
 Why: rule 4 (nothing is hidden) and rule 16 (the simulation knows what a character has; the
 window asks it, in one place).
+
+### 2026-12-30: A voice is taken by side
+
+A `sound.emit` was always a `signal`, and every behaviour that heard one and was not fighting
+searched towards it, friend and foe. So a character that cried out when hit pulled its own side
+off its post or off its order. A lower threshold did not help: the player's ear has the same
+floor.
+
+- **A sound kind `voice`**: `sound.emit {entity, kind: "voice"}` starts it, and `entity` is
+  then a character (refused else, naming `entity`): a voice is somebody's. Every `heard` event
+  says `kind: "voice"` and the character as `target`; a `heard` trigger filters on `kind` since
+  the same day. Everything a sound does is the same for a voice as for a signal (level, air,
+  walls, arrival, echoes, the host's ear, the mix, the window): one path.
+- **The rule stands where footsteps already look at sides** (`Sim::note_sound`), by the sides
+  the sight uses (`stand_of`), never by a name: a friend's voice is not kept for the mind, so
+  no search, no pause, no alertness and no order lost; nobody's own is; anybody else's, an
+  enemy's and a neutral's alike, is kept as a signal is.
+- **A friend's voice is remembered**: the brain keeps the last one (`who`, `point`, `tick`),
+  `ai.inspect` says it as `voice` while it has one, and it is hashed under `ai::HASH_MARK_VOICE`
+  only while some behaviour remembers one. No behaviour acts on it yet: a medic that goes to
+  help is a later card's.
+- **No `alerts: false` flag**: a sound the player hears and nobody else could would be a
+  hidden rule (rule 4). The player's ear hears a voice as it hears a signal.
+- **A client** is sent the sound as before (`NetEvent` of kind `sound`, by reach), with
+  `"kind": "voice"` in its `data`; `heard` events never travel.
+
+Why: rule 4 (nothing is hidden), rule 6 (a running world takes the same commands: a game
+master or a trigger starts a cry as it rings a bell) and rule 16 (the mechanism is the
+engine's; whose voice means what is a pack's). No pin moves: no voice existed before, and the
+mark is written only where one was heard. `signal` and every footstep are as they were.

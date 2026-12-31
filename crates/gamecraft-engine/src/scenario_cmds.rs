@@ -372,7 +372,10 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"fall\", \
     \"who\"? (the character that landed)} (a landing after a fall cost it health, on the \
     ground or in deep water: design/falls.md), {\"event\": \"heard\", \
-    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"splash\", \"who\"? (the shooter of \
+    \"kind\"? (one kind of sound only: blast, crack, footstep, impact, splash, flyby, signal, \
+    voice or echo, as the heard event's kind names it; any when left out), \
+    \"who\"? (the listener), \"target\"? (the one whose sound it was: the shooter, the character \
+    that stepped or spoke, the thing that sounded)}, {\"event\": \"splash\", \"who\"? (the shooter of \
     the round or the one who landed), \"target\"? (the water area), \"min_speed_mps\"?, \
     \"max_speed_mps\"?} (something met the surface of water: by its speed, in metres a second, a \
     landing is told from a round; design/water.md), {\"event\": \"dived\"|\"surfaced\", \"who\"? (the \

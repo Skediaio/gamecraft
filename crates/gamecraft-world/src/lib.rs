@@ -372,8 +372,8 @@ pub use runoff::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CLIP_END_REASONS, CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX,
-    Script, ScriptWhen, Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
+    CLIP_END_REASONS, CompareOp, Condition, EntityRef, HEARD_KINDS, Objective, ObjectiveStatus,
+    PREFAB_PREFIX, Script, ScriptWhen, Step, TAG_PREFIX, TickEvent, Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{
     LAYER_MATERIAL_FADE_M, LAYER_MATERIAL_STRENGTH, LAYER_MATERIAL_TILE_M, PaintRule, TerrainEdit,

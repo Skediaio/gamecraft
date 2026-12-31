@@ -552,7 +552,10 @@ fn inspect_spec() -> CommandSpec {
          state with the doing, what the last step was fed and what it found odd \
          (`design/state-machines.md`); `waits_for_cover_since` is there only while it waits its \
          turn to search for cover: the tick it asked in, when the searches of a tick were used \
-         up; `drive` is its order to drive while it has one \
+         up; `voice` is there only while it remembers the last voice of its side it heard \
+         (2026-12-30: a friend's cry moves a behaviour not at all, and is kept instead): whose \
+         it was, where it started and the tick it reached the ear; `drive` is its order to \
+         drive while it has one \
          (ai.drive). While editing, the running parts are null; a character \
          without a behaviour has `behaviour` null (`design/ai.md`).",
         vec![param("entity", T::Entity, "The character: its id or name.").required()],
@@ -561,6 +564,7 @@ fn inspect_spec() -> CommandSpec {
          alertness, stress, knowledge: [{entity, name, knowledge, seen, last_known, from, \
          since_tick}], cover: {point, via, peek, protection, concealment, score, phase, \
          left_s, seen_by, why, source?, stance?} | null, patrol: {mode, pause_left_s, noise} | null, \
+         voice: {entity, name, point, tick}?, \
          squad: {id, name, leader, role, rank} | null, graph: {named, id, own, state: {id, \
          doing, time_s, since_s}, fed: \
          {name: value}, problems, refused} | null, drive: {to, speed_mps, arrived, gave_up, \
@@ -693,6 +697,20 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         && let Some(object) = answer.as_object_mut()
     {
         object.insert("waits_for_cover_since".into(), json!(since));
+    }
+    // As it is: the last voice of its side it heard, said only while it remembers one.
+    if let Some(voice) = sim.and_then(|s| s.brain(id)).and_then(|b| b.voice)
+        && let Some(object) = answer.as_object_mut()
+    {
+        object.insert(
+            "voice".into(),
+            json!({
+                "entity": voice.who.0,
+                "name": world.entity(voice.who).map(|o| o.name.as_str()),
+                "point": voice.point,
+                "tick": voice.tick,
+            }),
+        );
     }
     Ok(answer)
 }

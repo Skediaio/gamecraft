@@ -459,6 +459,24 @@ fn sound_emit_refuses_what_it_cannot_do_naming_the_parameter() {
             json!({"entity": "Ringer", "level_db": 100, "loudness": 3}),
             "loudness",
         ),
+        // The kind is a signal or a voice.
+        (
+            json!({"entity": "Ringer", "level_db": 100, "kind": "shout"}),
+            "kind",
+        ),
+        (
+            json!({"entity": "Ringer", "level_db": 100, "kind": 5}),
+            "kind",
+        ),
+        // A voice is somebody's: a wall has none.
+        (
+            json!({"entity": "Wall north", "level_db": 100, "kind": "voice"}),
+            "entity",
+        ),
+        (
+            json!({"entity": "Wall north", "level_db": 100, "kind": "voice"}),
+            "not a character",
+        ),
     ] {
         refuse(&mut s, "sound.emit", params.clone(), &[field]);
     }
