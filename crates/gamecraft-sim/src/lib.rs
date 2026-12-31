@@ -1918,6 +1918,10 @@ pub struct Sim {
     /// ([`avoid`]): they walk over the mesh towards something. Decided every tick; not in
     /// the state hash.
     steering: BTreeMap<EntityId, Option<EntityId>>,
+    /// The characters whose step this tick is their behaviour's own and not on a link its way
+    /// means: they step over no drop that would hurt them (`docs/design/ai.md`, *The edge of a
+    /// drop*). Decided every tick; not in the state hash.
+    minds_the_drop: BTreeSet<EntityId>,
     /// The characters held back by something the navigation mesh does not know, since when
     /// and by what ([`held_back`]): runtime state, in the state hash under its own mark and
     /// only while there are any. One that walks straight or as its input says is among them.
@@ -2396,6 +2400,7 @@ impl Sim {
             steers: BTreeMap::new(),
             wanted: BTreeMap::new(),
             steering: BTreeMap::new(),
+            minds_the_drop: BTreeSet::new(),
             held_back: BTreeMap::new(),
             stalls: BTreeMap::new(),
             climb_asks: BTreeMap::new(),
@@ -5695,6 +5700,7 @@ impl Sim {
         // asked is gone.
         self.wanted.clear();
         self.steering.clear();
+        self.minds_the_drop.clear();
         self.climb_asks.clear();
         self.door_asks.clear();
         for (id, brain, decision, steer) in decided {
@@ -5716,6 +5722,9 @@ impl Sim {
             }
             if decision.gives_way {
                 self.steering.insert(id, decision.closes_on);
+            }
+            if decision.link.is_none() {
+                self.minds_the_drop.insert(id);
             }
             if let Some(link) = decision.link
                 && link.kind == LinkKind::Ladder
@@ -6949,6 +6958,11 @@ impl Sim {
                     }
                     (None, None) => (motion::Led::None, Vec::new()),
                 };
+                let hurts = |landing| falls::would_hurt(entity, landing);
+                let minds = self
+                    .minds_the_drop
+                    .contains(&id)
+                    .then_some(&hurts as &dyn Fn(falls::Landing) -> bool);
                 let Stepped {
                     state: next,
                     landing_mps,
@@ -6968,6 +6982,7 @@ impl Sim {
                         // Down, dead or alive: in deep water it floats at the surface.
                         down: entity.is_down(),
                     },
+                    minds,
                 );
                 // On its feet, not on a vault or a ladder before the step: a body in
                 // the air, or carried over a link, makes no progress to count.
@@ -7733,12 +7748,7 @@ impl Sim {
             // with a boot is armour a landing meets ([`falls`]).
             let zones = entity.has_zones().then(|| entity.zones());
             let legs = zones.as_deref().and_then(falls::legs);
-            let boots = match (entity.plates(), legs.as_ref()) {
-                (Some(worn), Some(legs)) => {
-                    worn.plates.iter().any(|plate| falls::is_boot(plate, legs))
-                }
-                _ => false,
-            };
+            let boots = falls::wears_boots(entity, legs.as_ref());
             let head = zones
                 .as_ref()
                 .is_some_and(|zones| zones.iter().any(|zone| zone.name == "head"));
@@ -7748,26 +7758,11 @@ impl Sim {
             if health.is_down() {
                 return events;
             }
-            // In deep water the rule is by the speed the body entered it with and all of it
-            // goes from the water's fatal speed; on the ground, and in water too shallow to
-            // soften the fall, by the speed of the landing.
-            let (speed_mps, fatal_mps, line) = match landing.entry_mps {
-                Some(entry_mps) => (
-                    entry_mps,
-                    falls::WATER_FATAL_ENTRY_MPS,
-                    falls::lost_in_water(health.current, entry_mps),
-                ),
-                None => (
-                    landing.speed_mps,
-                    FALL_FATAL_MPS,
-                    falls::lost(health.current, landing.speed_mps),
-                ),
-            };
-            // The `armor` of the health comes off once, as off a round, when a leg wears a
-            // boot; for no other landing, and from the fatal speed on for none.
-            let at_once = speed_mps >= fatal_mps;
-            let armor = if boots && !at_once { health.armor } else { 0.0 };
-            let lost = (line - armor).max(0.0);
+            let falls::Cost {
+                speed_mps,
+                at_once,
+                lost,
+            } = falls::cost(health, boots, landing);
             if lost <= 0.0 {
                 return events;
             }

@@ -113,6 +113,7 @@ mod ring_zones;
 mod river;
 mod river_bed;
 mod roads;
+mod roof_edge;
 mod rounds;
 mod runoff;
 mod runoff_cost;

@@ -27,7 +27,9 @@
 //! so a world in which nobody is hurt by a landing, and every world without deep water,
 //! hashes as it did.
 
-use gamecraft_world::{HitZone, Limb, Plate};
+use gamecraft_world::{Entity, Health, HitZone, Limb, Plate};
+
+use crate::DT;
 
 /// The vertical impact speed, metres per second, up to which a landing hurts nobody: a drop
 /// of about 1.8 m (`v^2 / (2 g)`), a table, a wall, any jump.
@@ -94,6 +96,83 @@ pub(crate) struct Landing {
     /// in water deep enough to swim in: what the landing is by, whoever lands where. `None`
     /// for every other landing.
     pub entry_mps: Option<f64>,
+}
+
+/// What a landing costs a body: what [`cost`] says of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cost {
+    /// The speed the landing is by, metres per second downwards: that of the entry in deep
+    /// water, else that of the landing.
+    pub speed_mps: f64,
+    /// Whether it downs at once, whatever the health: from the fatal speed on.
+    pub at_once: bool,
+    /// The health it takes, 0 when nobody feels it.
+    pub lost: f64,
+}
+
+/// What `landing` costs a body with `health` that wears `boots` over its legs or not. In deep
+/// water the rule is by the speed the body entered it with and all of it goes from the
+/// water's fatal speed; on the ground, and in water too shallow to soften the fall, by the
+/// speed of the landing. The `armor` of the health comes off once, as off a round, when a leg
+/// wears a boot; for no other landing, and from the fatal speed on for none. The one rule: a
+/// landing takes by it (`Sim::landed`), and a behaviour looks down an edge by it
+/// ([`would_hurt`]).
+pub(crate) fn cost(health: &Health, boots: bool, landing: Landing) -> Cost {
+    let (speed_mps, fatal_mps, line) = match landing.entry_mps {
+        Some(entry_mps) => (
+            entry_mps,
+            WATER_FATAL_ENTRY_MPS,
+            lost_in_water(health.current, entry_mps),
+        ),
+        None => (
+            landing.speed_mps,
+            FALL_FATAL_MPS,
+            lost(health.current, landing.speed_mps),
+        ),
+    };
+    let at_once = speed_mps >= fatal_mps;
+    let armor = if boots && !at_once { health.armor } else { 0.0 };
+    Cost {
+        speed_mps,
+        at_once,
+        lost: (line - armor).max(0.0),
+    }
+}
+
+/// Whether `entity` wears a boot over one of its `legs`.
+pub(crate) fn wears_boots(entity: &Entity, legs: Option<&Legs>) -> bool {
+    match (entity.plates(), legs) {
+        (Some(worn), Some(legs)) => worn.plates.iter().any(|plate| is_boot(plate, legs)),
+        _ => false,
+    }
+}
+
+/// Whether `landing` would take health from `entity` ([`cost`]): never from one without a
+/// `health`, or one that is down.
+pub(crate) fn would_hurt(entity: &Entity, landing: Landing) -> bool {
+    let Some(health) = entity.health().filter(|health| !health.is_down()) else {
+        return false;
+    };
+    let legs = entity
+        .has_zones()
+        .then(|| entity.zones())
+        .and_then(|zones| legs(&zones));
+    cost(health, wears_boots(entity, legs.as_ref()), landing).lost > 0.0
+}
+
+/// The speed, metres per second downwards, at the end of the tick in which a body that leaves
+/// an edge at rest has fallen `drop_m` under `gravity_mps2`, and how many ticks it fell: the
+/// movement's own sum (the velocity first, then the place), so after `n` ticks it is
+/// `g dt^2 n (n + 1) / 2` down at `n g dt`. Nothing for a drop that is not above 0 or not a
+/// number.
+pub(crate) fn fallen(drop_m: f64, gravity_mps2: f64) -> (f64, f64) {
+    let a_tick = gravity_mps2 * DT;
+    let ticks = (((1.0 + 8.0 * drop_m / (a_tick * DT)).sqrt() - 1.0) / 2.0).ceil();
+    if drop_m > 0.0 && ticks.is_finite() && a_tick.is_finite() {
+        (ticks * a_tick, ticks)
+    } else {
+        (0.0, 0.0)
+    }
 }
 
 /// Where the loss of a landing goes on a body with hit zones ([`legs`]): the zones of its
@@ -209,6 +288,25 @@ mod tests {
         let down = WATER_SAFE_ENTRY_MPS + (FALL_DOWN_MPS - FALL_SAFE_MPS);
         assert!((lost_in_water(100.0, down) - 100.0).abs() < 1e-9);
         assert_eq!(lost_in_water(30.0, down), 30.0, "never more than it has");
+    }
+
+    #[test]
+    fn a_fall_is_as_long_and_as_fast_as_the_movement_makes_it() {
+        for drop_m in [0.01, 0.36, 1.0, 1.8, 1.84, 6.0, 13.0, 100.0] {
+            let (mut down, mut speed, mut ticks) = (0.0, 0.0, 0.0);
+            while down < drop_m {
+                speed += crate::GRAVITY_MPS2 * DT;
+                down += speed * DT;
+                ticks += 1.0;
+            }
+            let (v, n) = fallen(drop_m, crate::GRAVITY_MPS2);
+            assert_eq!(n, ticks, "{drop_m} m");
+            assert!((v - speed).abs() < 1e-9, "{drop_m} m: {v} {speed}");
+        }
+        for nothing in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(fallen(nothing, crate::GRAVITY_MPS2), (0.0, 0.0));
+        }
+        assert_eq!(fallen(1.0, 0.0), (0.0, 0.0));
     }
 
     #[test]

@@ -45,6 +45,7 @@ use std::cell::Cell;
 
 use crate::avoid::{Disc, out_of_disc, out_of_lying};
 use crate::dive;
+use crate::falls::{self, Landing};
 use crate::index::SpatialIndex;
 use crate::pace;
 use crate::runoff::Runoff;
@@ -467,6 +468,69 @@ impl Surroundings<'_> {
                         <= floor_of_the_world(self.heights, [x, feet, z])
                             + Self::NEAR_THE_FLOOR_M
                         || down_mps > Self::FELL_PAST_MPS)))
+    }
+
+    /// What a body lands on that comes down at (`x`, `z`), over the surface at `bed`, from
+    /// `from` metres up, having left the ground at rest under `gravity_mps2`: how far down
+    /// the ground is, or the level a swimmer floats at (`float_depth_m`), and the landing
+    /// there, by the speed it enters the water with where that is deeper than a character
+    /// wades.
+    fn landing_from(
+        &self,
+        [x, from, z]: [f64; 3],
+        bed: f64,
+        gravity_mps2: f64,
+        float_depth_m: Option<f64>,
+    ) -> (f64, Landing) {
+        let depth = self.deep(x, z, bed);
+        let ground = match (depth, float_depth_m) {
+            (Some(depth), Some(float)) => bed.max(bed + depth - float),
+            _ => bed,
+        };
+        let landing = Landing {
+            speed_mps: falls::fallen(from - ground, gravity_mps2).0,
+            entry_mps: depth.map(|d| falls::fallen(from - (bed + d), gravity_mps2).0),
+        };
+        (from - ground, landing)
+    }
+
+    /// Whether the step a character is about to take off the ground, to `to` at `velocity`
+    /// (x, z), ends in a landing that `hurts` (`docs/design/ai.md`, *The edge of a drop*): its
+    /// feet are at `feet` and the surface under `to`, at `bed`, lies more than a step lower.
+    /// One more look at the ground, ahead:
+    ///
+    /// - the landing right there hurts: is there ground it comes over before it has fallen a
+    ///   step, the far side of a crack? Then it goes, as it always went over one;
+    /// - it does not: the fall carries it on, past a sill and over the deep behind it. What
+    ///   it lands on by then must not hurt either.
+    #[allow(clippy::too_many_arguments)]
+    fn a_drop_that_hurts(
+        &self,
+        to: [f64; 2],
+        bed: f64,
+        feet: f64,
+        velocity: [f64; 2],
+        gravity_mps2: f64,
+        float_depth_m: Option<f64>,
+        hurts: &dyn Fn(Landing) -> bool,
+    ) -> bool {
+        let (drop_m, landing) =
+            self.landing_from([to[0], feet, to[1]], bed, gravity_mps2, float_depth_m);
+        let deep = hurts(landing);
+        let ticks = if deep {
+            // The last tick it has not fallen a step yet.
+            falls::fallen(STEP_HEIGHT_M, gravity_mps2).1 - 1.0
+        } else {
+            falls::fallen(drop_m, gravity_mps2).1
+        };
+        let ahead_s = ticks.max(0.0) * DT;
+        let (x, z) =
+            self.clamp_horizontal(to[0] + velocity[0] * ahead_s, to[1] + velocity[1] * ahead_s);
+        let bed = self.surface(x, z, feet + STEP_HEIGHT_M);
+        hurts(
+            self.landing_from([x, feet, z], bed, gravity_mps2, float_depth_m)
+                .1,
+        )
     }
 
     /// Pushes a character's circle at `start` out of the solids around it, exactly as a walk
@@ -1285,6 +1349,12 @@ impl Surroundings<'_> {
     /// the level it floats at it goes where its input asks instead of floating up at once; a
     /// body that is down floats in deep water at the surface as a body lying in the water
     /// does, block or none, and rises to there slowly.
+    ///
+    /// `minds` is a behaviour's own step (`None` for every other): whether a landing would
+    /// hurt it. A step that would take it off the ground into one is not taken: it stands
+    /// where it would have stood without it, what pushes or carries it aside
+    /// ([`Self::a_drop_that_hurts`]).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &self,
         state: State,
@@ -1293,6 +1363,7 @@ impl Surroundings<'_> {
         led: Led,
         discs: &[Disc],
         under_by: dive::Under,
+        minds: Option<&dyn Fn(Landing) -> bool>,
     ) -> Stepped {
         let dive::Under { diver, down } = under_by;
         let (course, pull) = match led {
@@ -1474,7 +1545,7 @@ impl Surroundings<'_> {
         // grows with the depth at its feet. What it asks of its legs is slowed by the water
         // first, as before; the push comes on top of that, and is part of its step: deep water
         // ahead refuses the whole step to a character that does not swim, push included.
-        let (vx, vz) = match flow {
+        let (mut vx, mut vz) = match flow {
             Some([fx, fz]) => {
                 let carried = if afloat {
                     1.0
@@ -1597,15 +1668,47 @@ impl Surroundings<'_> {
                 self.surface(px, pz, reach_y)
             }
         };
-        let under = read(x, z);
         let reach = posture.reach(character);
-        let mut ground = if reach > 0.0 {
-            let f = yaw_forward(rotation_y_deg);
-            let under_head = read(x + f.x * reach, z + f.z * reach);
-            under.max(under_head - posture.eye_height(character) + crate::stance::LYING_CLEARANCE_M)
-        } else {
-            under
+        let ground_at = |x: f64, z: f64| {
+            let under = read(x, z);
+            let ground = if reach > 0.0 {
+                let f = yaw_forward(rotation_y_deg);
+                let under_head = read(x + f.x * reach, z + f.z * reach);
+                under.max(
+                    under_head - posture.eye_height(character) + crate::stance::LYING_CLEARANCE_M,
+                )
+            } else {
+                under
+            };
+            (under, ground)
         };
+        let (mut under, mut ground) = ground_at(x, z);
+        // A behaviour's own step off the ground into a landing that hurts is not taken: it
+        // stands where it is, and what pushes it or carries it there still does.
+        if let Some(hurts) = minds
+            && grounded
+            && !beneath
+            && set_out != [0.0, 0.0]
+            && ground < y - STEP_HEIGHT_M
+            && self.a_drop_that_hurts(
+                [x, z],
+                under,
+                y,
+                [vx, vz],
+                tuning.map_or(GRAVITY_MPS2, |jump| {
+                    jump.gravity_mps2(false, button, GRAVITY_MPS2)
+                }),
+                float_depth_m,
+                hurts,
+            )
+        {
+            (vx, vz) = (vx - set_out[0], vz - set_out[1]);
+            let stays = self.clamp_horizontal(x0 + vx * DT, z0 + vz * DT);
+            let stays = self.push_out([stays.0, stays.1], y0, character, &posture);
+            (x, z) = self.clamp_horizontal(stays[0], stays[1]);
+            y = y0;
+            (under, ground) = ground_at(x, z);
+        }
         // A swimmer's water is ground to it: where the water is deeper than it wades, it
         // floats at the level its body hangs at, and from this tick on it is swimming. What
         // was ground before the water took over is the bed under a diver (`bed`). A body that

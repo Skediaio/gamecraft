@@ -2317,6 +2317,14 @@ impl Mind<'_> {
         }
     }
 
+    /// Whether it is a guard set to stay (`docs/design/ai.md`, *A post is held*): it neither
+    /// searches (`search_s` 0) nor looks for cover (`cover_search_m` 0), so nothing it sees or
+    /// hears takes it off its post. It turns, changes stance and fires from there.
+    fn holds_its_post(&self) -> bool {
+        let b = self.behaviour;
+        b.mode == BehaviourMode::Guard && b.search_s <= 0.0 && b.cover_search_m <= 0.0
+    }
+
     /// An input that walks (or runs) towards `to`.
     pub(crate) fn go(&self, to: [f64; 3], run: bool) -> Input {
         match yaw_towards(self.me.position, to) {
@@ -3026,6 +3034,13 @@ impl Mind<'_> {
                         {
                             (self.aim(t, true, error_mrad), false, None, None)
                         }
+                        // Out of range of a guard set to stay: it waits for it, aiming.
+                        Some(t)
+                            if self.holds_its_post()
+                                && !steer.as_ref().is_some_and(|s| s.crossing().is_some()) =>
+                        {
+                            (self.aim(t, false, error_mrad), false, None, None)
+                        }
                         Some(t) => walking(
                             self.head_for(t.position, true, steer, &mut wanted),
                             Some(t.id),
@@ -3034,7 +3049,17 @@ impl Mind<'_> {
                     },
                     BrainState::Search { point: [x, z], .. } => {
                         let to = [x, self.me.position[1], z];
-                        if horizontal(self.me.position, to) > ARRIVE_M {
+                        if self.holds_its_post() {
+                            // Its search lasts the tick it lost its enemy or heard a shot: a
+                            // step a shot would take it off its post, over any edge. It turns there.
+                            let yaw = yaw_towards(self.me.position, to);
+                            (
+                                self.stand(yaw.unwrap_or(self.me.rotation_y_deg)),
+                                false,
+                                None,
+                                None,
+                            )
+                        } else if horizontal(self.me.position, to) > ARRIVE_M {
                             walking(self.head_for(to, true, steer, &mut wanted), None)
                         } else {
                             (

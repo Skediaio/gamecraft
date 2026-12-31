@@ -908,7 +908,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   its route or holds its post; on seeing a character of another team (a behaviour's `team` or a
   tag `team:<name>`; a character without a team is left alone) it turns, waits `reaction_s`, and
   fires with its aim error; when it hears a shot or loses its enemy it searches there for
-  `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
+  `search_s`, then returns. A guard with `search_s` 0 and no `cover_search_m` never leaves its
+  post, and none of them steps off an edge into a fall that costs it health. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`. Those steps between idle, patrol,
   guard, alert, engage, search and return are a state machine that is data: `graph.get {id:

@@ -16790,3 +16790,15 @@ Why: rule 4 (nothing is hidden), rule 6 (a running world takes the same commands
 master or a trigger starts a cry as it rings a bell) and rule 16 (the mechanism is the
 engine's; whose voice means what is a pack's). No pin moves: no voice existed before, and the
 mark is written only where one was heard. `signal` and every footstep are as they were.
+
+### 2026-12-31: a guard set to stay keeps its post, and no behaviour steps into a fall that hurts
+
+- **A guard with `search_s` 0 that looks for no cover** takes no step off its post, for a shot it
+  hears, an enemy it lost or one out of its range: it turns, changes stance and aims. A search
+  always lasts a tick and a return ends within a metre of the post, so small steps added up and
+  took it off a roof.
+- **No step of a behaviour's own** goes off the ground into a landing that costs health by the
+  rule of the falls (`falls::cost`, one rule for both). Links, pushes and characters a player
+  drives go over an edge as before.
+- What follows: a straight patrol over a ledge that hurts stops there and needs a link; at an
+  edge a character stands and does not slide along it; one without a `health` still walks off.

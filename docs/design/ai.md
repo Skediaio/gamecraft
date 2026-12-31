@@ -596,6 +596,40 @@ places are scored with what the leaves of the slab between two plants leave, so 
 riflemen behind a hedge row is hidden wherever it stands along the row, and not only behind
 every second segment.
 
+## A post is held
+
+Since 2026-12-31 a guard that is set to stay stays: `mode: "guard"` with `search_s: 0` and
+`cover_search_m: 0` (its default). It turns, changes stance and fires from where it stands, and
+nothing it sees or hears moves it:
+
+- a shot it hears, or an enemy it loses (one it saw only because its shot showed it, two
+  seconds long), turns it that way for the tick its search lasts. Until then it also ran
+  towards the place in that tick, 8 cm at a time; a return ends within a metre of the post, so
+  nothing brought it back, and a guard near the edge of a roof went over it;
+- an enemy farther than `engage_range_m` it aims at and waits for, where any other behaviour
+  runs towards it.
+
+One that is pushed more than a metre off its post still walks back to it, and a guard with a
+search time or a cover radius leaves its post as it always did.
+
+## The edge of a drop
+
+Since 2026-12-31 no step of a behaviour's own (a patrol's, a fighter's, a search, a way to
+cover, a follower's, a worker's, with the course avoidance chose for it) takes a character off
+the ground into a landing that would cost it health. It stands at the edge instead, and a
+character that stands there is held back as at a wall (`nav.held`, by nothing).
+
+- **What hurts** is what a landing costs by the rule of [`falls.md`](falls.md), for this
+  character: its health, its boots, deep water below. One without a `health` is hurt by no
+  fall, so it goes on over the edge as before.
+- **Where it is looked at**: where the movement takes the step (`motion.rs`,
+  `a_drop_that_hurts`), when the ground under it lies more than a step (`STEP_HEIGHT_M`) lower.
+  One look ahead tells a crack it comes over before it has fallen a step from a street, and a
+  sill it would fly past from a floor. A step that stays on the ground costs no look; one at an
+  edge costs two, the look ahead and the ground where it stands instead.
+- **What still goes over**: a jump down, a vault, a ladder or a door its way means (an off-mesh
+  link), a character something pushes, one a player or an agent drives.
+
 ## A patrol and its alertness
 
 A **patrol with the numbers** (any of the table above) walks its route by its alertness. Its
@@ -1082,6 +1116,11 @@ of it).
   one point, the higher one moving; suppression keeping it down; hashes that change only for a
   behaviour with the numbers; a soldier in cover fires from its **first** peek within 14 s
   against an exposed enemy 150 m away, at the same tick every run (2026-12-06).
+- `gamecraft-sim/tests/it/roof_edge.rs` (2026-12-31): a guard set to stay, half a metre from
+  the edge of a roof, twenty shots from 175 m: it hears them, or sees an enemy out of range, and
+  stands on its post to the bit; one that searches stops at the edge of a 6 m drop, goes down
+  1.5 m, walks over a crack of 0.3 m and not over a sill or a street; a link, a push and a
+  player still go down.
 - `gamecraft-sim/src/ai.rs` (`peek_s`): the step out, the spotting at range and light, the
   reaction and the fire, with the cap on the sighting.
 - `gamecraft-sim/tests/it/cover_lines.rs` (2026-12-08): two hedge plants close together hide

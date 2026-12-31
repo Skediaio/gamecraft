@@ -55,6 +55,8 @@ gravity (0.08 m/s) either way: a test holds it to that, not to the closed form i
 - **Following the ground down is not a fall**: a grounded character follows a drop of at most
   `STEP_HEIGHT_M` per tick (a slope, stairs) without landing; one that walks off a ledge higher
   than that falls from the next tick on and lands at the speed of that fall.
+- **A behaviour looks first**: no step of its own takes a character into a landing that costs it
+  health by this rule ([`ai.md`](ai.md), *The edge of a drop*; 2026-12-31).
 - **Down already**: a character that is down and lands again loses nothing more and gives no
   event.
 
