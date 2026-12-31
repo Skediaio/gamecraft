@@ -234,7 +234,7 @@ found these gaps, now part of the milestones named:
   air, deflect under a landing and strike the rim when soft; tyre forces from slip ratio and slip
   angle with grip per surface; an engine, a clutch, gears, differentials that lock and four-wheel
   drive; soft ground in which a wheel sinks, leaves ruts and gets stuck. Five steps, the last an
-  example game: `design/vehicle-dynamics.md`. Bodies that deform are a later question there.
+  example game: `design/vehicle-dynamics.md`. Bodies that deform: *Cars that crumple* below.
   **Step 1, suspension and tyres that hold air, is done (2026-12-04)**: our own wheel model stepped eight times in a tick, springs and dampers
   with real numbers behind a fence that refuses by name, bump stops, anti-roll bars, the wheel's
   mass, tyres as springs of air that squash by their pressure and strike the rim when soft, a
@@ -789,6 +789,36 @@ or what it is buried by is simulation, deterministic and counted; crumbs, powder
 picture's. The test scene is one valley in winter: a walk through knee-deep snow in low sun, then the
 slope above it comes down. Judged on films; measured by volume kept to the bit, the angle at rest,
 the run-out against a closed form for a flow on a slope, and a budget per tick.
+
+### Cars that crumple (2026-12-31)
+
+The developer: a car that hits a wall, a post or another car should crumple as real ones do. Vehicles
+drive like real ones already (springs, tyres, drivetrain, soft ground) but their body is rigid. The
+study is `design/soft-body-vehicles.md`; what it leaves open is settled by measuring.
+
+- (a) *(planned)* **Measure first**: one generated body of about 150 nodes and 900 beams, natively
+  and in wasm, by the scenario and the oracles of the study (its §8).
+- (b) *(planned)* **Ends that crumple**: a cage of nodes and beams, front, rear, sides and roof, on
+  the rigid chassis. It yields, stays bent and takes up the energy of the crash, so a post cuts in
+  deep and narrow, a wall presses flat, and a slow bump leaves a dent. The cabin holds longest.
+- (c) *(planned)* **It counts for driving**: a bent mount pulls the car to one side, a wheel rubs or
+  jams, a pierced radiator ends the engine after a while. A repair puts it back.
+- (d) *(planned)* **Parts of their own**: a bonnet that folds and flies open, bumpers, doors, lamps
+  and wheels that hang by one hinge and then come off as bodies that lie on the road.
+- (e) *(planned)* **Glass, splinters, airbags**: a windscreen that crazes and sags, side windows that
+  burst, crumbs and pieces on the ground, airbags that fill and go limp.
+- (f) *(planned)* **Who sits in it** is thrown against belt, airbag or glass: wounds follow from how
+  hard the cabin was stopped, by the same treatment as other wounds.
+- (g) *(planned)* **What it hits gives too**: posts, fences, walls and trees bend or break by the
+  same energy.
+- (h) *(planned)* **For everybody**: the same wreck for all players and after a saved game; far and
+  crowded traffic takes a cheaper form of the same damage.
+
+In this order. If (a) shows that a cage does not fit in a tick, (b) becomes dents drawn on impact, and
+the rest stands. The test scene is a crash yard: a wall, a wall met with half the front, a post, two
+cars head-on and a roll-over, at three speeds. Judged on films; measured by the energy taken up, the
+length of the crumple against published crash tests, the cabin's deceleration, equal hashes natively
+and in wasm, and a budget per tick.
 
 ### Open: found by building one showcase block (2026-11-24)
 
