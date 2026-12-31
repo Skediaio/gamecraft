@@ -1321,6 +1321,7 @@ fn every_listed_example_runs() {
             || id == "query.shape_cast"
             || id == "query.overlap"
             || id == "sound.emit"
+            || id == "burst.set_off"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }

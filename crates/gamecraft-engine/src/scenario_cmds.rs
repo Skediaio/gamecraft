@@ -372,7 +372,7 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"fall\", \
     \"who\"? (the character that landed)} (a landing after a fall cost it health, on the \
     ground or in deep water: design/falls.md), {\"event\": \"heard\", \
-    \"kind\"? (one kind of sound only: blast, crack, footstep, impact, splash, flyby, signal, \
+    \"kind\"? (one kind of sound only: blast, burst, crack, footstep, impact, splash, flyby, signal, \
     voice or echo, as the heard event's kind names it; any when left out), \
     \"who\"? (the listener), \"target\"? (the one whose sound it was: the shooter, the character \
     that stepped or spoke, the thing that sounded)}, {\"event\": \"splash\", \"who\"? (the shooter of \
@@ -407,11 +407,14 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     character that cut it), {\"event\": \"trunk_landed\", \"target\"?} (the trunk of the felled plant \
     `target` came to rest; nobody's doing) and {\"event\": \"entity_broken\", \"target\"?, \"who\"?} \
     (an entity broke: `target` what broke, by its id or the name it had; `who` the character that \
-    broke it: design/physics.md, *Felling and breaking*) and {\"event\": \"spawned\", \"tag\"?, \
+    broke it: design/physics.md, *Felling and breaking*), {\"event\": \"spawned\", \"tag\"?, \
     \"prefab\"?, \"who\"?} (a command, a trigger or a script placed an entity, a prefab or an item \
     in the running world, not what stands there at the start: `tag` one it carries, `prefab` the \
     id it was made from, `who` the character it was placed for; answered after the next tick: \
-    design/scenarios.md, *What arrives*). `zone`, `target` and `who` \
+    design/scenarios.md, *What arrives*) and {\"event\": \"burst\", \"who\"?, \
+    \"item\"? (an id, a name or \"prefab:<id>\"), \"target\"?} (something went off: `item` whose \
+    fuze ran out, `target` what the round struck or the command named: design/burst.md). \
+    `zone`, `target` and `who` \
     are entity ids or names, or \"tag:<tag>\" (a `target` of entity_broken is never a tag)";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
@@ -425,7 +428,7 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     for hit, down, heard, splash, vault, picked_up, put_down, thrown, body_taken, \
     body_released, door_opened, \
     door_closed, door_unlocked, door_locked_refused, task_started, task_done, lamp, plant_felled, \
-    trunk_landed, entity_broken and spawned the \
+    trunk_landed, entity_broken, spawned and burst the \
     event's `target`; for item_moved, item_picked, \
     item_dropped, item_thrown, item_landed and inventory_failed the item). A `fall`, `action`, \
     `weapon` or `clip_ended` event has `$who` only; a `trunk_landed` event has `$target` only.";

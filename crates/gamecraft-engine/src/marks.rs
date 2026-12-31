@@ -668,6 +668,7 @@ mod tests {
             plate_failed: None,
             medium: None,
             round: None,
+            burst: None,
         }
     }
 

@@ -7,7 +7,9 @@
 //! and characters (`relay::Empty`), a seat's last word carries the records of its last
 //! ticks from the lowest head a joiner still needs, and version 5 the same day, when a
 //! character's record may carry `grab` (`input::KEYS`'s last field, written only while it is
-//! on): a build of version 4 reads 42 fields and refuses a record with that byte.
+//! on): a build of version 4 reads 42 fields and refuses a record with that byte. Version 6
+//! since 2026-12-31: the bytes are those of 5, and a peer of 5 simulates no burst
+//! (`docs/design/burst.md`).
 //!
 //! A **state packet** goes from the server to one client: its number, the tick it is of, the
 //! newest input of that client the server has taken, the entities that left the client's
@@ -521,12 +523,13 @@ mod tests {
         ));
     }
 
-    /// The version is a number, not only its sentence: 5 while a character's record may carry
-    /// `grab`, the last of `input::KEYS`. The sentence said 5 on 2026-12-29 while the constant
-    /// stayed at 4, so two builds that differ in `grab` read each other's packets.
+    /// The version is a number, not only its sentence: 5 came with `grab`, the last of
+    /// `input::KEYS`, and 6 with the bursts a peer of 5 does not simulate. The sentence said 5 on
+    /// 2026-12-29 while the constant stayed at 4, so two builds that differ in `grab` read each
+    /// other's packets.
     #[test]
-    fn the_version_is_five_while_a_record_may_carry_grab() {
-        assert_eq!(PROTOCOL_VERSION, 5);
+    fn the_version_is_six_since_a_world_may_hold_what_goes_off() {
+        assert_eq!(PROTOCOL_VERSION, 6);
         assert_eq!(crate::input::KEYS.len(), 43);
         assert_eq!(crate::input::KEYS.last().copied(), Some("grab"));
     }

@@ -260,8 +260,8 @@ pub const CLIP_END_REASONS: [&str; 3] = ["ended", "stopped", "replaced"];
 /// `heard` event's `kind` has in a world with `sound` settings, as the simulation's
 /// `SoundKind` names them (`gamecraft-sim` keeps the two lists equal by a test). A shot is
 /// heard as `blast` with settings and has no kind without, so `shot` is none of them.
-pub const HEARD_KINDS: [&str; 9] = [
-    "blast", "crack", "footstep", "impact", "splash", "flyby", "signal", "voice", "echo",
+pub const HEARD_KINDS: [&str; 10] = [
+    "blast", "burst", "crack", "footstep", "impact", "splash", "flyby", "signal", "voice", "echo",
 ];
 
 /// The event a trigger waits for. In JSON an object whose `event` field names the kind.
@@ -383,6 +383,21 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         who: Option<EntityRef>,
         /// Only this entity, by its id or its name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// Something went off at a point: the fuze of an item ran out, a round struck, or a command
+    /// did it (`docs/design/burst.md`). `who` is whose doing it is, when it is anybody's,
+    /// `target` what the round struck or the command named.
+    Burst {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this item, by its id or its name, or those of this prefab (`prefab:<id>`). It is
+        /// gone when the event comes, and its tags with it: a tag is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this entity, or entities with this tag.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
@@ -1020,6 +1035,7 @@ impl When {
             When::TrunkLanded { .. } => "trunk_landed",
             When::CameToFloor { .. } => "came_to_floor",
             When::EntityBroken { .. } => "entity_broken",
+            When::Burst { .. } => "burst",
             When::DoorOpened { .. } => "door_opened",
             When::DoorClosed { .. } => "door_closed",
             When::DoorLockedRefused { .. } => "door_locked_refused",
@@ -1090,6 +1106,7 @@ impl When {
                 | When::VehicleDisabled { .. }
                 | When::PlantFelled { .. }
                 | When::EntityBroken { .. }
+                | When::Burst { .. }
                 | When::DoorOpened { .. }
                 | When::DoorClosed { .. }
                 | When::DoorLockedRefused { .. }
@@ -1277,6 +1294,21 @@ impl When {
             | When::CameToFloor { target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
+                }
+            }
+            When::Burst { who, item, target } => {
+                for (name, r) in [("who", who), ("item", item), ("target", target)] {
+                    if let Some(r) = r {
+                        r.validate(ctx, &field(name))?;
+                    }
+                }
+                if let Some(tag) = item.as_ref().and_then(EntityRef::tag) {
+                    return Err(ctx.invalid(
+                        field("item"),
+                        format!("tag:{tag}"),
+                        "the id, the name or the `prefab:<id>` of what goes off: it is gone when \
+                         the event comes, and its tags went with it, so a tag cannot name it",
+                    ));
                 }
             }
             When::EntityBroken { target, who } => {

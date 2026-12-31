@@ -170,7 +170,7 @@ pub const MAX_EVENT_REACH_M: f64 = 20_000.0;
 pub struct NetEvent {
     /// The server's tick it happened in.
     pub tick: u64,
-    /// What it is (`shot`, `sound`), at most [`MAX_EVENT_KIND_BYTES`].
+    /// What it is (`shot`, `sound`, `burst`), at most [`MAX_EVENT_KIND_BYTES`].
     pub kind: String,
     /// The entity it is of, if any.
     pub entity: Option<EntityId>,

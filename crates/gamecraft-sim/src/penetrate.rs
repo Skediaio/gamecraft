@@ -328,7 +328,11 @@ pub(crate) fn segment<'c>(
     let start = p.position;
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
     let len = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-    let skip = (p.age_s < crate::combat::SELF_HIT_GRACE_S).then_some(p.shooter);
+    // A shot leaves its shooter's own body, a fragment what its burst went off in.
+    let skip = match p.burst {
+        Some(_) => p.within,
+        None => (p.age_s < crate::combat::SELF_HIT_GRACE_S).then_some(p.shooter),
+    };
     let Some(mut dir) = ray::normalize(delta) else {
         p.position = end;
         p.velocity = end_velocity;

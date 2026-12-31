@@ -1636,9 +1636,12 @@ A word said to begin more than 600 ticks in the server's future is malformed. An
 word or an error that names the field; a number out of its range is held into it.
 
 The protocol version is 2: a packet of version 1 is refused with the sentence of
-`NetError::Version`, on both sides. (It is 5 since 2026-12-30, as `PROTOCOL_VERSION` says;
-the version moves when a packet's bytes change, never for a sentence or a field of the
-relay's JSON messages, which say it instead: *As built: the protocol version at a relay*.)
+`NetError::Version`, on both sides. (It is 6 since 2026-12-31, as `PROTOCOL_VERSION` says.
+The version moves when a packet's bytes change, and when two builds would simulate one world
+differently: peers each simulate for themselves, so a build that reads every message and does
+not know what a world holds parts from the others. 6 is of the second kind, for bursts,
+`design/burst.md`. It never moves for a sentence or a field of the relay's JSON messages,
+which say it instead: *As built: the protocol version at a relay*.)
 
 **Who.** Each seat is told of the bodies it holds: the bodies of its own characters and those
 that came within `enter_m` of them. A seat that comes near later, or joins late, is told a

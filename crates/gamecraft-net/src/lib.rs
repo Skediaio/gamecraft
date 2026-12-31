@@ -8,7 +8,8 @@
 //! - [`replica`]: the state of one moving entity as integers ([`Replica`]), its difference
 //!   from another ([`Delta`]), and [`capture`], which reads the replicas off a running
 //!   simulation;
-//! - [`packet`]: the two packets of the protocol, of version [`PROTOCOL_VERSION`] (5 since
+//! - [`packet`]: the two packets of the protocol, of version [`PROTOCOL_VERSION`] (6 since
+//!   2026-12-31, for bursts, which a build of 5 would not simulate; 5 since
 //!   2026-12-29: a character's record may carry `grab`, the press that takes hold of a body
 //!   that is down or lets go of it; 4 since 2026-12-29: a peer's packet says under which
 //!   holders of seats its told hash was confirmed, and the welcome of a newcomer carries an
@@ -161,7 +162,12 @@ pub use socket::{Ending, Listener, SocketLink};
 pub use transport::Transport;
 pub use view::{Around, INTERP_TICKS, Pose, Timeline};
 
-/// The version of the protocol this build speaks: the first byte of every packet. 5 since
+/// The version of the protocol this build speaks: the first byte of every packet. 6 since
+/// 2026-12-31, though no packet's bytes changed: a world may hold what goes off (the `fuze` of
+/// an item, the `burst` of a round, `burst.set_off`; `docs/design/burst.md`). In a session of
+/// peers every window simulates for itself, and a build of version 5 has none of it: it reads
+/// every message, refuses such a world at best, and parts from the others at the first burst at
+/// worst. So the two may not play together. 5 since
 /// 2026-12-29: a character's record carries `grab` (`input::KEYS`, 43 fields), the press
 /// that takes hold of a body that is down or lets go of it (`docs/design/physics.md`,
 /// *Dragging a body*), written only while it is on; a build of version 4 knows 42 fields
@@ -176,7 +182,7 @@ pub use view::{Around, INTERP_TICKS, Pose, Timeline};
 /// 2026-12-29: a peer's packet says under how many holders of seats its told hashes stand
 /// (`PeerPacket::holders`), and a build that does not read it compares hashes told under
 /// holders that were given again.
-pub const PROTOCOL_VERSION: u8 = 5;
+pub const PROTOCOL_VERSION: u8 = 6;
 
 /// The most bytes a packet may have. A longer one is refused before it is read.
 pub const MAX_PACKET_BYTES: usize = 16 * 1024;

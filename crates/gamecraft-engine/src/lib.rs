@@ -51,6 +51,7 @@ mod arrivals;
 mod attachment_cmds;
 mod audio_cmds;
 mod body_cmds;
+mod burst_cmds;
 mod camera_cmds;
 mod catalog_cmds;
 mod clock_cmds;

@@ -192,6 +192,7 @@ impl Serving {
         // The shots of the tick: lag compensation, then their events.
         self.net.compensate(now, session);
         self.net.note_shots(now, session);
+        self.net.note_bursts(now, session);
         // What the step showed the players (a trigger's or a script's message, or the host's
         // own this tick), to the seats it is for.
         self.net.note_messages(now, session);

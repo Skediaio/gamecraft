@@ -272,6 +272,10 @@ launcher's `sound_event` names its shot's). It is a **signal**, a kind of its ow
 every ear its level reaches as any sound is: the entity's own included, for a character that
 rings a bell hears it. A behaviour searches towards it unless it is its own.
 
+**A burst** (`design/burst.md`, 2026-12-31) sounds at its point with the kind `burst`, the level
+and the event its data gives, and moves the AI unless it says `ai_hears: false`; the window plays
+the event, or a blast of its own. Its fragments make no crack, no flyby and no impact sound.
+
 A sound may also start **at a point** (`at` for `entity`, 2026-12-31): the thunder over a hill,
 a far door of a house that is only a shape. It is nobody's: its `heard` events have a null
 `target`, and every behaviour that hears it searches towards it. With `ai_hears: false`, at a
@@ -1072,7 +1076,7 @@ range the level falls by only 0.012 dB per metre, and a wall takes about 500 m o
 - **Events.** Every character that hears a sound gets a `heard` event `{who, target, point,
   kind, level_db}`: `who` the listener, `target` the source (the shooter, the character that
   stepped), `point` where the sound started, `kind` one of `blast` (a shot), `crack`, `flyby`,
-  `footstep`, `impact`, `splash`, `signal`, `echo`, and `level_db` the level at its ear; in a world
+  `footstep`, `impact`, `splash`, `signal`, `burst`, `echo`, and `level_db` the level at its ear; in a world
   with settings also when
   it arrived, from how far and from where (*When it reaches the ear*), a crack's and a flyby's
   `miss_m` (*The crack*, *The flyby*), a flyby's `speed_mps`, and a step's `surface`, the

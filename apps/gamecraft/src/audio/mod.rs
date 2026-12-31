@@ -468,10 +468,15 @@ impl Audio {
                         .event_index("step")
                         .map(|i| ("step".to_owned(), i))
                 }),
-            Kind::Impact => self
-                .bank
-                .impact_event(hearing.material.as_deref())
-                .and_then(|_| {
+            // An impact plays the event the round's card names for that surface, else the
+            // material's.
+            Kind::Impact => hearing
+                .event
+                .as_ref()
+                .and_then(named_event)
+                .and_then(|name| self.bank.event_index(&name).map(|i| (name, i)))
+                .or_else(|| {
+                    self.bank.impact_event(hearing.material.as_deref())?;
                     let name = impact_name(hearing.material.as_deref());
                     self.bank.event_index(&name).map(|i| (name, i))
                 }),
@@ -488,7 +493,7 @@ impl Audio {
                 .and_then(|name| self.bank.event_index(name).map(|i| (name.to_owned(), i))),
             // A signal plays the event its command named (`sound.emit {event}`), as a
             // launcher's names its shot's; an echo the pack's `echo`.
-            Kind::Signal => hearing
+            Kind::Signal | Kind::Burst => hearing
                 .event
                 .as_ref()
                 .and_then(named_event)
@@ -530,6 +535,8 @@ impl Audio {
             Kind::Impact => self.bank.impact(),
             Kind::Flyby => self.bank.flyby(),
             Kind::Signal => self.bank.chime(),
+            // No sample of its own yet: a blast's, by its distance.
+            Kind::Burst => self.bank.blast(None, DistanceBand::of(sound.distance_m)),
             Kind::Echo => self.bank.echo(),
             Kind::Splash => self.bank.splash(),
         };
@@ -954,6 +961,7 @@ fn heard_kind(event: &Value) -> Option<Kind> {
         "impact" => Some(Kind::Impact),
         "flyby" => Some(Kind::Flyby),
         "signal" => Some(Kind::Signal),
+        "burst" => Some(Kind::Burst),
         // A voice is a character's own sound a command started: it plays as a signal does,
         // the event its command named, else the chime (`docs/design/sound.md`, *A voice*).
         "voice" => Some(Kind::Signal),
@@ -1303,6 +1311,25 @@ mod tests {
         assert_eq!(voice.gain, signal.gain);
         assert_eq!(voice.pan, signal.pan);
         assert_eq!(voice.when_s, signal.when_s);
+    }
+
+    #[test]
+    fn a_burst_plays_a_blast_when_the_pack_has_none() {
+        let mut audio = Audio::silent(Bank::own());
+        audio.sync(0.0);
+        audio.hear(
+            &heard(
+                "burst",
+                10,
+                0.0,
+                110.0,
+                json!({"distance_m": 40.0, "sound_event": "big.bang"}),
+            ),
+            None,
+        );
+        let played = audio.backend_played();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0].sample, "synth:blast");
     }
 
     #[test]

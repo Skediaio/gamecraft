@@ -13,6 +13,7 @@ mod barrel_velocity;
 mod behaviour_graph;
 mod bleed_out;
 mod bodies;
+mod burst;
 mod cables;
 mod carry;
 mod clock_cmds;

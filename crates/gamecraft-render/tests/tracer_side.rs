@@ -147,6 +147,8 @@ impl Case {
             ],
             tracer: card.cloned(),
             penetration: None,
+            burst: None,
+            within: None,
         }
     }
 

@@ -114,6 +114,7 @@ pub mod bed;
 pub mod body;
 /// The `breakable` component: what an entity breaks into.
 pub mod breaking;
+mod burst;
 pub mod cable;
 pub mod camera;
 pub mod collapse;
@@ -252,6 +253,11 @@ pub use body::{
     PLATE_SIDE_EPSILON, Plate, PlateBand, PlateFacing, PlateSides, Plates, Reperfusion,
 };
 pub use breaking::Breakable;
+pub use burst::{
+    AMBIENT_KPA, ARM_MAX_M, BURST_CHARGE_MAX_KG, BURST_END_MAX_M, BURST_FRAGMENTS_MAX,
+    BY_SURFACE_MAX, Burst, BurstSound, BySurface, FUZE_MAX_S, Fragments, Fuze, Impact, Pressure,
+    SURFACE_BODY, SurfaceSays,
+};
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use collapse::{BodySide, ClipFall, Collapse, CollapseStyle, FallStance, Lies, LiesOn};

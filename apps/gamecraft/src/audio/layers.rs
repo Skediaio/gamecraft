@@ -50,6 +50,9 @@ pub enum Kind {
     Echo,
     /// Something met the surface of water: a round, or a body that fell in.
     Splash,
+    /// Something went off (`docs/design/burst.md`): the event its burst names, at the level the
+    /// simulation gives it.
+    Burst,
 }
 
 /// The files of one layer as the bank resolved them: the sample, and the gain that undoes

@@ -277,6 +277,7 @@ pub mod behaviour;
 mod bleed;
 /// Breaking: an entity with a `breakable` component replaced by its pieces as bodies.
 pub mod breaking;
+pub mod burst;
 pub mod carry;
 pub mod cells;
 mod chain;
@@ -1124,6 +1125,14 @@ fn hurt_of(hits: &[EventKind], falls: &[EventKind]) -> Vec<EntityId> {
             }
             | EventKind::Fall { who: id, .. } => Some(*id),
             EventKind::Penetrate { target: id, .. } => Some(*id),
+            EventKind::Burst { hurt: by_it, .. } => {
+                for one in by_it {
+                    if !hurt.contains(&one.target) {
+                        hurt.push(one.target);
+                    }
+                }
+                None
+            }
             _ => None,
         };
         if let Some(id) = id.filter(|id| !hurt.contains(id)) {
@@ -2109,6 +2118,8 @@ pub struct Sim {
     /// The items a character dropped or threw and that are still moving, by item ([`loose`]
     /// docs): part of the state hash while there is any.
     loose_items: BTreeMap<EntityId, loose::Loose>,
+    /// The fuzes that run and the bursts that wait ([`burst`] docs).
+    bursts: burst::Bursts,
     /// The trunks still hinged to their stumps with their plants, by trunk, in id order
     /// ([`felling`] docs): derived from the document, the hinge itself lives in the physics.
     fellings: Vec<(EntityId, EntityId)>,
@@ -2460,6 +2471,7 @@ impl Sim {
             holding: BTreeMap::new(),
             dragging: BTreeMap::new(),
             loose_items: BTreeMap::new(),
+            bursts: burst::Bursts::default(),
             fellings: Vec::new(),
             settling: Vec::new(),
             fell_directions: BTreeMap::new(),
@@ -5470,7 +5482,7 @@ impl Sim {
                 | SoundKind::Splash,
             ) => false,
             Some(SoundKind::Footstep) => !self.are_friends(*who, *target),
-            Some(SoundKind::Signal | SoundKind::Voice) => *who != *target,
+            Some(SoundKind::Signal | SoundKind::Voice | SoundKind::Burst) => *who != *target,
             _ => true,
         };
         if kept {
@@ -6199,7 +6211,8 @@ impl Sim {
                 tick,
                 p,
             );
-            if listening {
+            // A fragment is no round of anybody's that passes an ear: its burst was heard.
+            if listening && p.burst.is_none() {
                 let hit = mine.iter().find_map(|e| match e {
                     EventKind::Hit { point, .. } => Some(*point),
                     _ => None,
@@ -6250,7 +6263,9 @@ impl Sim {
                 })
             {
                 self.at_stake.push(*target);
-                self.at_stake_by.insert(*target, *shooter);
+                if *shooter != EntityId::NOBODY {
+                    self.at_stake_by.insert(*target, *shooter);
+                }
                 let from = self.world.entity(*shooter).map(|e| e.position);
                 if let Some(from) = from
                     && self
@@ -7249,7 +7264,9 @@ impl Sim {
             self.carry_children();
             profile::mark("footsteps, actions, mounts, children");
             let shots = self.shoot();
-            let hits = self.fly();
+            let mut hits = self.fly();
+            // What goes off sees the bodies where the tick put them, after the rounds.
+            hits.extend(self.go_off());
             profile::mark("weapons and projectiles");
             // What a hit broke or brought down: a breakable at no health, a tree used up,
             // each said with the one whose round did it.
@@ -7501,6 +7518,9 @@ impl Sim {
         let started = tick.saturating_sub(1);
         for kind in hits {
             let source = match &kind {
+                EventKind::Burst { .. } => self.burst_source(&kind),
+                // A fragment's impact is one with its burst.
+                EventKind::Hit { burst: Some(_), .. } => None,
                 EventKind::Hit {
                     shooter,
                     point,
@@ -11133,6 +11153,8 @@ impl Sim {
         // nobody drops anything hashes as it did before the mechanism existed (`loose` docs):
         // the item's own pose is in the bodies' mark.
         self.hash_loose(&mut hasher);
+        // Written only once anything of a burst happened ([`burst`] docs).
+        self.hash_bursts(&mut hasher);
         // Written only while anybody holds a body in its hands, so a world where nobody does
         // hashes as it did before the mechanism existed: the body's own pose is in the
         // bodies' mark.

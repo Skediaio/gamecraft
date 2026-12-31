@@ -92,6 +92,11 @@ whole.
   hit raises on the character a picture looks out of is not in that picture
   (`Session::effect_runs_without`): it would stand before the eye, and the HUD tells the player
   that he is hit. The holes in his own body are left out with it (`placed_marks_without`).
+- **A burst** (`burst` event; since 2026-12-31; `design/burst.md`) raises the preset it names at
+  its point, once, standing up: the run's `source` is `burst`. A preset with a rate and a
+  `duration_s` runs as it is, any other as one burst of particles. The round that burst raises
+  no hit of its own, and its fragments leave neither dust nor a hole in what they strike (up to
+  512 each); on a body they raise what any round does.
 - **A glancing round** (`ricochet` event; since 2026-12-07). A round that bounces off a
   surface raises a **short burst at the glancing point**, turned along the way it flies on
   (its `direction`; a direction that is not usable is up), turned further off the surface as

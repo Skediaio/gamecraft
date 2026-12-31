@@ -66,8 +66,9 @@ pub(crate) const MESSAGE_COMMAND: &str = "message.show";
 /// (`vehicle.right`, since 2026-12-24); and what makes a character apply a treatment to a zone
 /// of a body between two ticks (`body.treat`, since 2026-12-30: a key treats through an action
 /// and a trigger on it, `docs/design/ballistics.md`, *Treatment by one key*; the simulation
-/// chooses the zone and the item, on every peer alike).
-pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 22] = [
+/// chooses the zone and the item, on every peer alike); and what sets off a burst
+/// (`burst.set_off`, since 2026-12-31: a trap, a barrel that is shot).
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 23] = [
     "message.show",
     "timer.start",
     "timer.stop",
@@ -76,6 +77,7 @@ pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 22] = [
     "music.play",
     "music.stop",
     "sound.emit",
+    "burst.set_off",
     "effect.emit",
     "effect.burst",
     "effect.stop",
@@ -381,6 +383,9 @@ pub(crate) struct PlayLog {
     /// ([`Self::note_shots`]): what a host without a window plays in its pictures
     /// ([`crate::Session::shots`]). Never hashed.
     pub(crate) shots: Vec<gamecraft_sim::Shots>,
+    /// The `burst` events of the last tick any came in ([`crate::Session::bursts`]): what a
+    /// server tells its clients. Never hashed.
+    pub(crate) bursts: Vec<Event>,
     /// Those of them the window has not taken yet, in order and each once
     /// ([`crate::Session::take_shots`]): the window plays a shot as it comes, and takes it
     /// from the same list a picture is taken from. Let go of with the rest. Never hashed.
@@ -427,6 +432,17 @@ impl PlayLog {
         self.shots_fresh.retain(kept);
         if self.shots.len() > SHOTS_MAX {
             let _ = self.shots.drain(..self.shots.len() - SHOTS_MAX);
+        }
+    }
+
+    /// Keeps the `burst` events of a tick in the place of those before, when it had any.
+    pub(crate) fn note_bursts(&mut self, events: &[Event]) {
+        let mut went_off = events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Burst { .. }))
+            .peekable();
+        if went_off.peek().is_some() {
+            self.bursts = went_off.cloned().collect();
         }
     }
 
@@ -493,6 +509,7 @@ impl Happening {
             | (Happening::Sim(EventKind::CameToFloor { .. }), When::CameToFloor { .. })
             | (Happening::Sim(EventKind::Spawned { .. }), When::Spawned { .. })
             | (Happening::Sim(EventKind::EntityBroken { .. }), When::EntityBroken { .. })
+            | (Happening::Sim(EventKind::Burst { .. }), When::Burst { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Died { .. }), When::Died { .. })
@@ -1227,6 +1244,37 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
                 && passes_item(world, *item, want.as_ref())?
                 && passes(world, Some(*actor), by.as_ref(), "who")?)
             .then_some((Some(*actor), Some(*item))));
+        }
+        // The item that went off is gone too: the event keeps its name and its prefab.
+        (
+            When::Burst {
+                who: by,
+                item: want,
+                target: struck,
+            },
+            EventKind::Burst {
+                who: actor,
+                item,
+                item_name,
+                item_prefab,
+                target,
+                ..
+            },
+        ) => {
+            let of_item = match (want, item) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(want), Some(item)) => match want.prefab() {
+                    Some(prefab) => item_prefab.as_deref() == Some(prefab),
+                    None => {
+                        names_the_broken(Some(want), *item, item_name.as_deref().unwrap_or(""))?
+                    }
+                },
+            };
+            return Ok((of_item
+                && passes(world, *target, struck.as_ref(), "target")?
+                && passes(world, *actor, by.as_ref(), "who")?)
+            .then_some((*actor, *target)));
         }
         // What broke is gone from the world when the event comes: its id or the name the event
         // keeps says it, not a lookup (a tag went with the entity).

@@ -183,6 +183,14 @@ pub struct Projectile {
     /// hash (it follows from the shot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub penetration: Option<Penetration>,
+    /// The number of the burst that threw it, for a fragment ([`crate::burst`]): it makes no
+    /// sound of its own. Part of the state hash then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub burst: Option<u64>,
+    /// The solid its burst went off in, which is not in its way. Part of the state hash with
+    /// `burst`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within: Option<EntityId>,
 }
 
 /// The streak a picture draws of a projectile in flight: a short line behind its head.
@@ -775,6 +783,8 @@ pub(crate) fn launch(
         muzzle: shot.from,
         tracer: card.tracer.clone(),
         penetration: card.penetration,
+        burst: None,
+        within: None,
     }
 }
 
@@ -1556,6 +1566,7 @@ pub(crate) fn fly(
                 .submerged(struck.point, heights)
                 .map(|_| Medium::Water),
             round: p.round.clone(),
+            burst: p.burst,
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.

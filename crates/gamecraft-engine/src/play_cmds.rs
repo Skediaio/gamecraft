@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::body_cmds::{BODY_DOC, bodies_json, put_problems};
+use crate::burst_cmds::BURSTS_DOC;
 use crate::combat_cmds::{
     PROJECTILE_DOC, behaviour_json, health_json, magazine_json, projectiles_json,
 };
@@ -998,12 +999,13 @@ fn step_spec() -> CommandSpec {
 /// stays on: a character's body or an entity's frame as it was at the hit
 /// ([`crate::marks::anchored`]). `before` is how each character's body stood before the tick
 /// ([`note_postures`]): the capsule a round met when a leg it broke put the body on the ground
-/// later in the same tick.
+/// later in the same tick. `marked` tells the fragments of a burst.
 fn note_marks(
     session: &mut Session,
     events: &[gamecraft_sim::Event],
     calibres: &[(u64, f64)],
     before: &[(EntityId, Posture)],
+    marked: &crate::effects::Marked,
 ) {
     let mut marks = std::mem::take(&mut session.play_mut().marks);
     if let Some(sim) = session.live() {
@@ -1019,6 +1021,17 @@ fn note_marks(
                 | EventKind::Ricochet { projectile, .. } => *projectile,
                 _ => continue,
             };
+            // A burst's fragments mark the bodies they hit and nothing else: hundreds of holes
+            // would push every other mark out of the ring. What a burst leaves where it went
+            // off is the pack's.
+            let on_a_body = event
+                .kind
+                .target()
+                .and_then(|target| sim.world().entity(target))
+                .is_some_and(|e| e.character().is_some());
+            if !on_a_body && marked.part_of_a_burst(id) {
+                continue;
+            }
             let calibre = calibres
                 .iter()
                 .find(|(p, _)| *p == id)
@@ -1276,6 +1289,10 @@ pub(crate) fn step_one_tick(
     } else {
         Vec::new()
     };
+    let mut marked = crate::effects::Marked::default();
+    if notes {
+        marked.add(sim, &[]);
+    }
     gamecraft_sim::profile::mark("engine: before the tick");
     sim.step(1);
     let tick = sim.tick();
@@ -1286,9 +1303,13 @@ pub(crate) fn step_one_tick(
         session.mixer_mut().tick();
         session.engines_tick();
         let postures = postures.unwrap_or_default();
-        note_marks(session, &events, &calibres, &postures);
+        if let Some(sim) = session.live() {
+            marked.add(sim, &events);
+        }
+        note_marks(session, &events, &calibres, &postures, &marked);
         session.play_mut().postures = postures;
-        crate::effects::note(session, &events);
+        crate::effects::note(session, &events, &marked);
+        session.play_mut().note_bursts(&events);
         crate::effects::tick(session, tick);
         crate::hud_cmds::note(session, &events, &fired);
         crate::ui_cmds::note(session, &events);
@@ -2812,7 +2833,8 @@ fn state_spec() -> CommandSpec {
              [sentences], problems_omitted?, actuators?: [{ACTUATOR_DOC}] (only where actuators hang \
              from a body that is no vehicle; a vehicle's are in its own), \
              projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], loose_items: [{{item, who, \
-             ticks, speed_mps, fastest_mps}}], inputs: [{INPUT_DOC}], \
+             ticks, speed_mps, fastest_mps}}], bursts?: {BURSTS_DOC} (once anything went off \
+             or a fuze runs), inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger or script, tick, error}}], \
@@ -2891,6 +2913,10 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         map.insert("tools".into(), Value::Array(tools));
     }
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
+        // What goes off and waits to, only once anything did (`design/burst.md`).
+        if let Some(bursts) = crate::burst_cmds::bursts_json(sim) {
+            map.insert("bursts".into(), bursts);
+        }
         // The loose soil the wheels packed: how many samples wait to be written, and the
         // writes made so far (`design/soil.md`, *Fewer writes*). Only once a wheel noted or
         // wrote something, as `wetness` is: a world on firm ground, or one whose wheels are

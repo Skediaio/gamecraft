@@ -280,6 +280,7 @@ const MODULES: &[&[Registration]] = &[
     crate::scenario_cmds::SPECS,
     crate::script_cmds::SPECS,
     crate::sound_cmds::SPECS,
+    crate::burst_cmds::SPECS,
     crate::network_cmds::SPECS,
     crate::effect_cmds::SPECS,
     crate::audio_cmds::SPECS,
@@ -1364,6 +1365,14 @@ impl Session {
     /// picture's only: never hashed, and whether anybody asks changes nothing.
     pub fn shots(&self) -> &[gamecraft_sim::Shots] {
         &self.play.shots
+    }
+
+    /// The `burst` events of the last tick in which anything went off
+    /// (`docs/design/burst.md`), each with its tick: what a server tells its clients
+    /// (`gamecraft_net::NetServer::note_bursts`). Empty while nothing plays and until
+    /// something went off. Never hashed.
+    pub fn bursts(&self) -> &[gamecraft_sim::Event] {
+        &self.play.bursts
     }
 
     /// How each character of the running world moved, tick by tick, up to the tick it stands

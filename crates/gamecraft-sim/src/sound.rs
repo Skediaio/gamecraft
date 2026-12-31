@@ -191,6 +191,8 @@ pub enum SoundKind {
     /// The hiss of a round passing near the ear, sub- or supersonic: a `heard` event only
     /// (`docs/design/sound.md`, *The flyby*), once per round and listener.
     Flyby,
+    /// Something went off ([`crate::burst`]): heard by every ear, whoever's doing it was.
+    Burst,
     /// A sound a command started at a thing that is no weapon (`Sim::emit_sound`): a bell, a
     /// chime, a door. Heard by every ear, the thing's own included, as a `signal`.
     Signal,
@@ -215,6 +217,7 @@ impl SoundKind {
             SoundKind::Blast => "blast",
             SoundKind::Crack => "crack",
             SoundKind::Flyby => "flyby",
+            SoundKind::Burst => "burst",
             SoundKind::Signal => "signal",
             SoundKind::Voice => "voice",
             SoundKind::Echo => "echo",
@@ -1746,6 +1749,7 @@ mod tests {
             SoundKind::Blast,
             SoundKind::Crack,
             SoundKind::Flyby,
+            SoundKind::Burst,
             SoundKind::Signal,
             SoundKind::Voice,
             SoundKind::Echo,

@@ -224,6 +224,7 @@ fn run(
         host.compensated
             .extend(host.net.compensate(now, &mut host.session));
         host.net.note_shots(now, &host.session);
+        host.net.note_bursts(now, &host.session);
         // The messages shown by the step (a trigger's, a script's), as the server's host does.
         host.net.note_messages(now, &host.session);
         let replicas = capture(host.session.live().unwrap());
@@ -1902,6 +1903,67 @@ fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].entity, None);
     assert_eq!(got[0].at, [60.0, 1.0, 50.0]);
+}
+
+/// What goes off (`docs/design/burst.md`) is told to who is near, the one whose doing it was
+/// among them: nobody draws it before the server says it. Its fragments are not told.
+#[test]
+fn a_burst_reaches_the_clients_near_it_and_the_one_who_did_it() {
+    let (world, ids, _) = armed_world();
+    let mut host = Host::new(world.clone());
+    let config = SessionConfig {
+        shot_reach_m: 60,
+        ..session_config()
+    };
+    host.net = NetServer::new(config, replication_config(), host.session.document()).unwrap();
+    let mut peers = Vec::new();
+    for (conn, (name, role)) in [
+        ("ana", Role::Player),
+        ("bo", Role::Player),
+        ("cy", Role::Player),
+        ("gm", Role::GameMaster),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let conn = conn as u32 + 1;
+        host.net.connect(ClientId(conn)).unwrap();
+        let client = NetClient::new(hello(name, role), world.clone()).unwrap();
+        peers.push(peer(conn, client, clean(3), u64::from(conn)));
+    }
+    let of = json!({"fragments": {"count": 20, "mass_kg": 0.0005, "speed_mps": 300,
+        "ballistic_coefficient": 5, "damage_per_joule": 0},
+        "effect": "dust", "sound": {"level_db": 40, "event": "big.bang"}});
+    run(&mut host, &mut peers, 1..=60, |index, now, client| {
+        if index == 3 && now == 30 {
+            client
+                .request(
+                    "burst.set_off",
+                    json!({"at": [60.0, 1.0, 50.0], "who": ids[0].0, "burst": of}),
+                )
+                .unwrap();
+        }
+        None
+    });
+    assert!(
+        peers[3].replies.iter().all(|(_, r)| r.is_ok()),
+        "{:?}",
+        peers[3].replies
+    );
+    for (index, told) in [(0, 1), (1, 1), (2, 0)] {
+        let got = peers[index].client.take_events();
+        assert_eq!(got.len(), told, "{index}: {got:?}");
+        let Some(event) = got.first() else { continue };
+        assert_eq!(event.kind, "burst");
+        assert_eq!(event.entity, None);
+        assert_eq!(event.at, [60.0, 1.0, 50.0]);
+        assert_eq!(event.reach_m, 60.0, "as far as a shot is seen");
+        assert_eq!(
+            event.data,
+            json!({"by": "command", "who": ids[0].0, "effect": "dust",
+                   "event": "big.bang", "level_db": 40.0})
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

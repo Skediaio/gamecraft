@@ -24,7 +24,7 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a projectile in flight.
 pub(crate) const PROJECTILE_DOC: &str = "{id, shooter, position, velocity, speed_mps, age_s, \
-    energy_j, turns, round?, medium?}";
+    energy_j, turns, round?, medium?, burst? (of a fragment: the number of its burst)}";
 /// The notation of a behaviour's state.
 pub(crate) const BEHAVIOUR_DOC: &str = "{state: \"idle\" | \"patrol\" | \"guard\" | \"alert\" | \
     \"engage\" | \"search\" | \"return\", target?, wait_s?, point?, left_s?, waypoint, \
@@ -45,7 +45,7 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
             let speed = (vx * vx + vy * vy + vz * vz).sqrt();
             let mut row = json!({
                 "id": p.id,
-                "shooter": p.shooter.0,
+                "shooter": p.shooter.somebody(),
                 "position": p.position,
                 "velocity": p.velocity,
                 "speed_mps": speed,
@@ -63,6 +63,9 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
                 && let Some(object) = row.as_object_mut()
             {
                 object.insert("medium".into(), json!(medium));
+            }
+            if let (Some(burst), Some(object)) = (p.burst, row.as_object_mut()) {
+                object.insert("burst".into(), json!(burst));
             }
             row
         })

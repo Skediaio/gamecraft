@@ -107,6 +107,8 @@ pub enum Source {
     Splash(EntityId),
     /// A round glanced off a surface.
     Ricochet,
+    /// Something went off: the effect its burst names (`docs/design/burst.md`).
+    Burst,
     /// The wheel `wheel` of `vehicle` rolling on the ground.
     Wheels(EntityId, usize),
     /// Soil that falls from the tool of this entity.
@@ -124,6 +126,7 @@ impl Source {
             Self::Impact | Self::BodyImpact(_) => "impact",
             Self::Splash(_) => "splash",
             Self::Ricochet => "ricochet",
+            Self::Burst => "burst",
             Self::Wheels(..) => "wheels",
             Self::Soil(_) => "soil",
             Self::SoilDust(_) => "soil_dust",
@@ -1068,13 +1071,55 @@ pub(crate) fn sync_standing(session: &mut Session, tick: u64) {
     }
 }
 
+/// The fragments of a burst that flew or hit in a tick: their hits do not raise what any
+/// round's do. Empty in a tick without any.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Marked(std::collections::BTreeSet<u64>);
+
+impl Marked {
+    /// Adds the fragments in flight in `sim` and those that hit in `events`: asked before the
+    /// tick and after it, for one may be gone by the end of the tick.
+    pub(crate) fn add(&mut self, sim: &Sim, events: &[Event]) {
+        self.0.extend(
+            sim.projectiles()
+                .iter()
+                .filter(|p| p.burst.is_some())
+                .map(|p| p.id),
+        );
+        self.0.extend(events.iter().filter_map(|e| match &e.kind {
+            EventKind::Hit {
+                projectile,
+                burst: Some(_),
+                ..
+            } => Some(*projectile),
+            _ => None,
+        }));
+    }
+
+    /// Whether the projectile `id` is one of them: what it did is the burst's to show.
+    pub(crate) fn part_of_a_burst(&self, id: u64) -> bool {
+        self.0.contains(&id)
+    }
+}
+
+/// The emitter of the preset `name` for something that happens once: a rate that says how long
+/// it lasts plays as it is, any other is made a burst ([`hit_of`]). `None` for `none` and for a
+/// preset the world does not have.
+fn once(world: &World, name: &str, count: u32) -> Option<Emitter> {
+    let emitter = world.effect_preset(name)?.emitter;
+    Some(match (&emitter.emission, emitter.duration_s) {
+        (Emission::Rate { .. }, Some(_)) => emitter,
+        _ => hit_of(emitter, count),
+    })
+}
+
 /// What the hits of a tick raise ([`crate::effects::note`]): a burst where each projectile
 /// struck something, of what the material says or its hardness does; one on a character's body
 /// for each round, where it first met it ([`Raised::of_body`]); a round that went through a wall
 /// raises one where it went in and one where it came out; a round that glanced off a surface
 /// raises a short one along its new way; and what meets the surface of a water area, a round or
 /// a landing, raises the water's splash there.
-fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
+fn impacts(session: &mut Session, tick: u64, events: &[Event], marked: &Marked) {
     let Some(world) = session.live().map(Sim::world) else {
         return;
     };
@@ -1101,23 +1146,36 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
             return;
         }
         bodies.push((projectile, body));
-        if let Some(emitter) = Raised::of_body(world, material.or_else(|| made_of(body))) {
+        let material = material.or_else(|| made_of(body));
+        if let Some(emitter) = Raised::of_body(world, material) {
             bursts.push((emitter, point, frame_up(normal), Source::BodyImpact(body)));
         }
     };
-    fn raise(
-        world: &World,
-        bursts: &mut Vec<Burst>,
-        material: Option<&str>,
-        point: [f64; 3],
-        normal: [f64; 3],
-    ) {
+    // What a round raises on a surface; of a fragment the burst shows it all.
+    let raise = |bursts: &mut Vec<Burst>,
+                 projectile: u64,
+                 material: Option<&str>,
+                 point: [f64; 3],
+                 normal: [f64; 3]| {
+        if marked.part_of_a_burst(projectile) {
+            return;
+        }
         if let Some(emitter) = Raised::of(world, material).hit {
             bursts.push((emitter, point, frame_up(normal), Source::Impact));
         }
-    }
+    };
     for event in events {
         match &event.kind {
+            // What went off: the effect it names, standing up.
+            EventKind::Burst {
+                point,
+                effect: Some(name),
+                ..
+            } => {
+                if let Some(emitter) = once(world, name, IMPACT_DUST_COUNT) {
+                    bursts.push((emitter, *point, frame_up([0.0, 1.0, 0.0]), Source::Burst));
+                }
+            }
             // A round that stopped in something: where it struck.
             EventKind::Hit {
                 projectile,
@@ -1136,7 +1194,7 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                 }
                 // A zone of a vehicle names no material: the vehicle's own.
                 let struck = struck.or_else(|| target.filter(|_| zone.is_some()).and_then(made_of));
-                raise(world, &mut bursts, struck, *point, *normal);
+                raise(&mut bursts, *projectile, struck, *point, *normal);
             }
             // A round that went through: where it went in, and where it came out with the
             // far side facing away.
@@ -1156,10 +1214,10 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
                     continue;
                 }
                 let struck = struck.or_else(|| zone.as_ref().and_then(|_| made_of(*target)));
-                raise(world, &mut bursts, struck, *point, *normal);
+                raise(&mut bursts, *projectile, struck, *point, *normal);
                 raise(
-                    world,
                     &mut bursts,
+                    *projectile,
                     struck,
                     *exit,
                     [-normal[0], -normal[1], -normal[2]],
@@ -1170,12 +1228,13 @@ fn impacts(session: &mut Session, tick: u64, events: &[Event]) {
             // is not usable is up). The surface of water (no material) raises none of its
             // own: the `splash` beside the ricochet is what it throws up.
             EventKind::Ricochet {
+                projectile,
                 point,
                 material: Some(material),
                 direction,
                 normal,
                 ..
-            } => {
+            } if !marked.part_of_a_burst(*projectile) => {
                 if let Some(emitter) = ricochet(world, Some(material.as_str())) {
                     let way = spray(*direction, *normal, emitter.spread_deg);
                     bursts.push((emitter, *point, frame(way, 0.0), Source::Ricochet));
@@ -1280,12 +1339,13 @@ pub(crate) fn tick(session: &mut Session, tick: u64) {
     ring.prune(tick);
 }
 
-/// The hits of the tick that just stepped.
-pub(crate) fn note(session: &mut Session, events: &[Event]) {
+/// The hits and the bursts of the tick that just stepped, `marked` the projectiles that raise
+/// something else than any round.
+pub(crate) fn note(session: &mut Session, events: &[Event], marked: &Marked) {
     let Some(tick) = events.first().map(|e| e.tick) else {
         return;
     };
-    impacts(session, tick, events);
+    impacts(session, tick, events, marked);
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ use gamecraft_world::{Entity, EntityId, Limb, ScriptWhen, When, World, ZoneShape
 use serde::Serialize;
 
 use crate::ballistics::Medium;
+use crate::burst::{Hurt, SetOffBy};
 use crate::drag::ReleaseReason;
 use crate::incapacity::DeathCause;
 use crate::sound::{DistanceBand, SoundKind};
@@ -42,6 +43,16 @@ const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 /// Serialization: a flag is written only when it is true.
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Serialization: a flag that is on by default is written only when it is off.
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// Serialization: a count is written only when there is one.
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Why a character went down otherwise than by a hit itself ([`EventKind::Down`]): that it
@@ -229,6 +240,10 @@ pub enum EventKind {
         /// named any; left out otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         round: Option<String>,
+        /// The number of the burst that threw it, when what hit is a fragment
+        /// ([`crate::burst`]); left out for a round.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        burst: Option<u64>,
     },
     /// A collider of the rigid body `source`, whose `body` asks for events, began touching
     /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,
@@ -1242,6 +1257,62 @@ pub enum EventKind {
         /// The trunk that lies still.
         trunk: EntityId,
     },
+    /// Something went off at `point` ([`crate::burst`], `docs/design/burst.md`): once, in the
+    /// tick it did. Who its pressure downed gets a `down` after it; its fragments fly from the
+    /// next tick and hit with `hit` events that name `burst`. A trigger waits for it with
+    /// `{"event": "burst", "who"?, "item"?, "target"?}`.
+    Burst {
+        /// Its number, counted from 1.
+        burst: u64,
+        /// What set it off.
+        by: SetOffBy,
+        /// Whose doing it is (`$who`): who let the item go, the shooter, the one the command
+        /// names; `None` for nobody's, and for one who is gone.
+        who: Option<EntityId>,
+        /// Where, world metres.
+        point: [f64; 3],
+        /// The item whose fuze ran out; it is gone from the world.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        item: Option<EntityId>,
+        /// The name that item had.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        item_name: Option<String>,
+        /// The prefab it was made of.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        item_prefab: Option<String>,
+        /// The projectile that struck.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        projectile: Option<u64>,
+        /// The ammunition whose burst it is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        round: Option<String>,
+        /// What the round struck or the command named (`$target`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target: Option<EntityId>,
+        /// The surface it went off on, by its material; `body` for a character.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        /// How many fragments it threw.
+        fragments: u32,
+        /// How many it did not throw, for there is a cap on what flies
+        /// ([`crate::burst::MAX_LIVE_FRAGMENTS`]); left out for none.
+        #[serde(skip_serializing_if = "is_zero")]
+        fragments_dropped: u32,
+        /// The effect preset raised there.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        effect: Option<String>,
+        /// The level of its sound at 1 m, decibels; left out when it is silent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level_db: Option<f64>,
+        /// The pack's sound event.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sound_event: Option<String>,
+        /// Whether the characters with a `behaviour` hear it; left out when they do.
+        #[serde(skip_serializing_if = "is_true")]
+        ai_hears: bool,
+        /// What its pressure did, in id order: every body in its reach and its sight.
+        hurt: Vec<Hurt>,
+    },
     /// The entity `target` broke ([`crate::breaking`]): it is gone from the world, and
     /// `pieces` cubes with a body stand in its place, named `<name> piece N`. Said once, on
     /// the tick of the breaking: the tick of the `entity.break` that broke it, or of the round
@@ -1302,15 +1373,15 @@ pub enum EventKind {
         /// more than the rule that placed it otherwise. What answers it runs that deep, so a
         /// rule that places things whenever things are placed ends at the depth every chain of
         /// rules ends at.
-        #[serde(skip_serializing_if = "is_zero")]
+        #[serde(skip_serializing_if = "is_outermost")]
         depth: usize,
     },
 }
 
 // serde hands a field to `skip_serializing_if` by reference.
 #[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_zero(n: &usize) -> bool {
-    *n == 0
+fn is_outermost(depth: &usize) -> bool {
+    *depth == 0
 }
 
 /// What a round did at the armour of a zone of a vehicle.
@@ -1416,6 +1487,7 @@ impl EventKind {
             EventKind::PlantFelled { .. } => "plant_felled",
             EventKind::TrunkLanded { .. } => "trunk_landed",
             EventKind::EntityBroken { .. } => "entity_broken",
+            EventKind::Burst { .. } => "burst",
             EventKind::CameToFloor { .. } => "came_to_floor",
             EventKind::Spawned { .. } => "spawned",
         }
@@ -1496,7 +1568,9 @@ impl EventKind {
             // A trunk that came to rest: nobody's doing.
             EventKind::TrunkLanded { .. } => None,
             // A plant cut or an entity broken: the character that did, when one did.
-            EventKind::PlantFelled { who, .. } | EventKind::EntityBroken { who, .. } => *who,
+            EventKind::PlantFelled { who, .. }
+            | EventKind::EntityBroken { who, .. }
+            | EventKind::Burst { who, .. } => *who,
             // Something placed: the character it was placed for, when one was named.
             EventKind::Spawned { who, .. } => *who,
             // A body that passed the floor of the world: nobody's doing.
@@ -1532,7 +1606,9 @@ impl EventKind {
             EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
                 Some(*target)
             }
-            EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            EventKind::Hit { target, .. }
+            | EventKind::Ricochet { target, .. }
+            | EventKind::Burst { target, .. } => *target,
             // A sound at a point is nobody's.
             EventKind::Heard { target, .. } => target.somebody(),
             EventKind::Splash { target, .. } | EventKind::Spent { target, .. } => Some(*target),

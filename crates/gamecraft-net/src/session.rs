@@ -41,8 +41,8 @@ use serde_json::{Map, Value, json};
 
 use crate::client::Client;
 use crate::control::{
-    Check, Clock, Hello, MAX_EVENT_REACH_M, MAX_EVENTS_PER_PACKET, MAX_UNITS_PER_PACKET, NetEvent,
-    Refusal, Role, SessionPacket, Welcome,
+    Check, Clock, Hello, MAX_EVENT_DATA_BYTES, MAX_EVENT_REACH_M, MAX_EVENTS_PER_PACKET,
+    MAX_UNITS_PER_PACKET, NetEvent, Refusal, Role, SessionPacket, Welcome,
 };
 use crate::echo::Echo;
 use crate::fall::{FALL_TICK_SLACK, FallWord};
@@ -805,6 +805,59 @@ pub struct NetServer {
     /// them, else the configuration's ([`NetServer::follow`]).
     absent: (AbsentRule, u64),
     stats: SessionStats,
+}
+
+/// What a client is told of a burst; `None` for any other event. It is of no entity, so the one
+/// who threw is told as well (a seat's own entity's events are not sent to it, and nobody draws
+/// a burst before the server says it): whose doing it was is the `who` of its data. A name is
+/// cut to 64 characters, and left out when the whole would pass [`MAX_EVENT_DATA_BYTES`].
+fn burst_said(now: u64, kind: &gamecraft_sim::EventKind, least_m: f64) -> Option<NetEvent> {
+    let gamecraft_sim::EventKind::Burst {
+        by,
+        who,
+        point,
+        item_prefab,
+        round,
+        surface,
+        effect,
+        level_db,
+        sound_event,
+        ..
+    } = kind
+    else {
+        return None;
+    };
+    let mut data = Map::new();
+    data.insert("by".into(), json!(by.name()));
+    if let Some(who) = who {
+        data.insert("who".into(), json!(who.0));
+    }
+    if let Some(level_db) = level_db {
+        data.insert("level_db".into(), json!(level_db));
+    }
+    for (name, said) in [
+        ("effect", effect),
+        ("event", sound_event),
+        ("surface", surface),
+        ("round", round),
+        ("prefab", item_prefab),
+    ] {
+        if let Some(said) = said {
+            let cut: String = said.chars().take(64).collect();
+            data.insert(name.into(), json!(cut));
+            if Value::Object(data.clone()).to_string().len() > MAX_EVENT_DATA_BYTES {
+                data.remove(name);
+            }
+        }
+    }
+    Some(NetEvent {
+        tick: now,
+        kind: "burst".to_string(),
+        entity: None,
+        at: *point,
+        reach_m: level_db.map_or(least_m, |db| audible_reach_m(db).max(least_m)),
+        data: Value::Object(data),
+    })
 }
 
 impl NetServer {
@@ -2754,6 +2807,25 @@ impl NetServer {
             .collect();
         for shot in shots {
             self.emit(shot);
+        }
+    }
+
+    /// Raises the event of every burst of tick `now` in the server's `session`
+    /// (`docs/design/burst.md`), kind `burst`: where it went off, whose doing it was, and what a
+    /// client shows and plays of it, reaching as far as its sound carries and at least
+    /// [`SessionConfig::shot_reach_m`], for it is seen as well. What it did to the world the
+    /// server's records say. A host calls it after each step, as it calls
+    /// [`NetServer::note_shots`].
+    pub fn note_bursts(&mut self, now: u64, session: &gamecraft_engine::Session) {
+        let least = self.config.shot_reach_m as f64;
+        let said: Vec<NetEvent> = session
+            .bursts()
+            .iter()
+            .filter(|event| event.tick == now)
+            .filter_map(|event| burst_said(now, &event.kind, least))
+            .collect();
+        for event in said {
+            self.emit(event);
         }
     }
 

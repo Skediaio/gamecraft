@@ -16,6 +16,7 @@ mod body_sleep;
 mod body_walk;
 mod brake_hold;
 mod breaking;
+mod burst;
 mod carry;
 mod centre_of_mass;
 mod character_state;

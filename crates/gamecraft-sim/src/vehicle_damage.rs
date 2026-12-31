@@ -2390,6 +2390,8 @@ mod tests {
                 mm: card_mm,
                 ref_mps,
             }),
+            burst: None,
+            within: None,
         }
     }
 
