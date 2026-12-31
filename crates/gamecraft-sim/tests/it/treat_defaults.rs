@@ -3,9 +3,10 @@
 //! input, the command and an AI alike. A zone is the worst wound the kind can treat, ranked by
 //! what the kind mends (a tourniquet and a dressing by what bleeds now, a splint by the limb's
 //! function); an item is the carried one of the kind, a tourniquet on a limb that bleeds heavy
-//! and a dressing otherwise; ties go to the body's zone order and to the slot order. What has
-//! no default is refused with a sentence, and a treatment by default is the same treatment, to
-//! the bit, as one asked for by name.
+//! and a dressing otherwise, and where nothing bleeds a splint on the limb that works worst, a
+//! broken bone included (2026-12-31); ties go to the body's zone order and to the slot order.
+//! What has no default is refused with a sentence, and a treatment by default is the same
+//! treatment, to the bit, as one asked for by name.
 
 #![allow(
     clippy::unwrap_used,
@@ -875,12 +876,14 @@ fn table() -> Vec<Row> {
             Expect::Refused(&["carries no splint", "Dressing"]),
         ),
         // A splint ranks by what the limb's wounds leave it (`Limbs::wound_function`, the
-        // number the named zone judges too); bleeding plays no part, and a fracture is not
-        // a wound's share: no splint mends a broken bone yet (`zones.rs`, the bone). The
-        // round through the gushing thigh cost that leg its function; the broken one keeps
-        // its wound share of 1, so the splint goes on the thigh.
+        // number the named zone judges too); bleeding plays no part. A break costs the limb
+        // all its function at once (`Limbs::fracture`), so the broken leg is a limb that
+        // works at 0 as the gushing thigh does: a tie, and the first in the order of the
+        // body's zones is the left leg. (Until 2026-12-31 the comment here said the broken
+        // leg kept a wound share of 1: it never did; the tie decided.)
         row(
-            "a splint goes on the leg its wounds cost, not on the one that bleeds less",
+            "kind splint, a leg its wounds spent and a broken leg, both at 0: the body's zone \
+             order decides, the left first",
             &[L_THIGH_200, R_LEG_BROKEN],
             FULL,
             Ask {
@@ -894,10 +897,25 @@ fn table() -> Vec<Row> {
                 item: Some("Splint"),
             },
         ),
+        // Where nothing bleeds that a carried tourniquet or dressing treats, the splint goes
+        // on the limb that works worst, a broken bone included (2026-12-31): a press on a
+        // broken leg that bleeds nothing splints it.
         row(
-            "a splint by default wants bleeding: a broken leg that bleeds nothing is refused",
+            "a broken leg that bleeds nothing gets the splint by default: nothing bleeds that \
+             a tourniquet or a dressing treats",
             &[R_LEG_BROKEN],
             FULL,
+            by_default(),
+            Expect::Treats {
+                kind: TreatKind::Splint,
+                zone: "leg_right",
+                item: Some("Splint"),
+            },
+        ),
+        row(
+            "a broken leg that bleeds nothing, and no splint carried: refused, saying what is",
+            &[R_LEG_BROKEN],
+            LIMB_TOURNIQUET_AND_DRESSING,
             by_default(),
             Expect::Refused(&[
                 "`treat.kind` is dressing without `treat.item`",
@@ -1071,8 +1089,9 @@ fn table() -> Vec<Row> {
             Expect::Refused(&["carries no dressing", "\"tourniquet\" to force one"]),
         ),
         // An item named, the zone left out: its kind decides the zone.
+        // Both legs at 0 (the gushing thigh spent, the other broken): the body's zone order.
         row(
-            "the splint named goes on the leg its wounds cost, not on the broken one",
+            "the splint named, two legs at 0: the body's zone order decides, the left first",
             &[L_THIGH_200, R_LEG_BROKEN],
             FULL,
             Ask {
@@ -1123,8 +1142,8 @@ fn table() -> Vec<Row> {
             expect: Expect::Refused(&["carries no dressing", "\"tourniquet\" to force one"]),
         },
         row(
-            "nothing bleeds: nothing to treat",
-            &[R_LEG_BROKEN],
+            "nothing is wrong with the body: nothing to treat",
+            &[],
             FULL,
             by_default(),
             Expect::Refused(&[

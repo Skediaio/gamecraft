@@ -69,7 +69,9 @@ fn treat_spec() -> CommandSpec {
          (`docs/design/ballistics.md`, Treatment by one key): from now on `by` \
          stands still, hands free, within reach, until the application is done, and then the \
          treatment acts as `sim.input`'s `treat` does (a tourniquet stops its zone's bleeding \
-         whole, a dressing a share of it, a splint raises a limb's function, a heal restores \
+         whole, a dressing a share of it, a splint raises a limb's function, a broken bone \
+         included: the bone stays broken, and the leg carries weight at a walk, never runs \
+         or jumps, a heal restores \
          health and blood, a revive stands a character that is down and alive up). A \
          `treating` event says when it will be done and a `treated` event when it is; an \
          input that moves, jumps, vaults or fires, a hit, a fall or a target out of reach \
@@ -86,7 +88,10 @@ fn treat_spec() -> CommandSpec {
          the zone treated, with a tourniquet when a carried one goes on it and it bleeds \
          heavy (alone it would down the body within ten minutes), else with a dressing (ties \
          by slot order); where only a tourniquet goes on the worst zone and it bleeds light, \
-         the dressing goes on the worst zone where one has work. With `kind` and no `item`, \
+         the dressing goes on the worst zone where one has work; where nothing bleeds that a \
+         carried tourniquet or a dressing treats, the carried splint goes on the limb that \
+         works worst, a broken bone included (since 2026-12-31: a leg a round broke without \
+         opening a wound that bleeds is splinted by a press). With `kind` and no `item`, \
          the carried item of that kind. The answer \
          says the zone, the kind and the item chosen, and `treating`. Refused with a sentence \
          for a treater that is down, moving, in the air, firing or dragging a body, a target \

@@ -32,7 +32,14 @@
 //!   before a heavy limb gets the tourniquet, and the next press goes to the limb; of the
 //!   kind on its zone, the first item in slot order that has work there is the one taken (a
 //!   dressing for limbs only is passed over for a torso). With `kind` named and no item, the
-//!   first of the kind with work on the zone the kind ranks first. A sentence for what has no
+//!   first of the kind with work on the zone the kind ranks first. Where nothing bleeds that a
+//!   carried tourniquet or dressing can treat, **a splint goes on** (2026-12-31): the carried
+//!   splint on the limb that works worst below its share, a broken bone included (the break
+//!   costs the limb all its function, so that limb is the one that works worst), the first of
+//!   the kind in slot order with work there. So a press splints a leg a round broke without
+//!   opening a wound that bleeds, as it dresses one that bleeds; the limb then carries weight
+//!   at the leg-wound rule, and never runs or jumps while the bone is broken
+//!   ([`crate::zones::Limbs::may_run`]). A sentence for what has no
 //!   default: nothing to treat, nothing carried that has work, and a light bleeding with a
 //!   tourniquet only, which says `kind` forces one. What starts is the treatment asked for
 //!   by name, to the bit: the defaults are in the input or the command they came from, and
@@ -706,8 +713,10 @@ impl Sim {
     /// What the treatment `data` has to do on the zone `name` of `target`, by its kind's
     /// ranking ([`gamecraft_world::treatment::TreatRank`]): what the zone bleeds now for a
     /// tourniquet (none on it) or a dressing (something open to it, none on it), the function
-    /// of its limb by its wounds for a splint (below the share it raises to, the limb whole).
-    /// `None` where the treatment goes on no site of the zone or has nothing to do there.
+    /// of its limb by its wounds for a splint (below the share it raises to: a limb its wounds
+    /// spent or a bone a round broke, which costs the limb all it has at once; never a limb
+    /// lost to a tourniquet). `None` where the treatment goes on no site of the zone or has
+    /// nothing to do there.
     fn work_on(
         &self,
         target: EntityId,
@@ -931,8 +940,10 @@ impl Sim {
     /// there and the zone bleeds light, a dressing goes on the worst zone where one has
     /// work. So a trunk that gushes gets the dressing before a heavy limb gets the
     /// tourniquet, and the next press goes to the limb. Of the kind on its zone, the first
-    /// item in slot order. Refused, with the sentence that says which was wanted and why,
-    /// when nothing carried has work.
+    /// item in slot order. Where nothing bleeds that a carried tourniquet or dressing can
+    /// treat, **a splint goes on** instead (2026-12-31, [`Self::splint_left_out`]): on the
+    /// limb that works worst below its share, a broken bone included. Refused, with the
+    /// sentence that says which was wanted and why, when nothing carried has work.
     fn item_left_out(&self, treater: EntityId, treat: &Treat) -> Result<Picked, SimError> {
         let target = treat.target;
         let carried = self.treatment_items(treater);
@@ -954,6 +965,12 @@ impl Sim {
         // The worst zone where something carried has work; with none, the sentence speaks of
         // the zone named, else of the worst that bleeds.
         let Some(worst_zone) = worst(&found, Some(TreatRank::Bleeding)) else {
+            // Nothing bleeds that a carried tourniquet or dressing treats (or the zone named
+            // is not one they go on with work): a splint goes on the limb that works worst,
+            // a broken bone included, as a splint exists for fractures (2026-12-31).
+            if let Some(splint) = self.splint_left_out(treater, target, treat.zone.as_deref()) {
+                return Ok(splint);
+            }
             let judged = treat
                 .zone
                 .as_deref()
@@ -982,6 +999,25 @@ impl Sim {
         chosen
             .and_then(Found::picked)
             .ok_or_else(|| refused(Some((zone.to_owned(), self.zone_rate(target, zone)))))
+    }
+
+    /// The splint a press with nothing named puts on where nothing bleeds that a carried
+    /// tourniquet or dressing can treat ([`Self::item_left_out`], 2026-12-31): among the
+    /// zones of `target` (the zone `zone` named, if any, limiting them) where a carried splint
+    /// has work ([`Self::search`], [`Self::work_on`]: its limb works below the share it raises
+    /// to and is not lost, a broken bone included, since the break costs the limb all its
+    /// function), the one the kind ranks first ([`TreatRank::Function`]: the lowest function,
+    /// the first of a tie in the order of the body's zones), and of the splints the first in
+    /// slot order with work there. `None` where no carried splint has work.
+    fn splint_left_out(
+        &self,
+        treater: EntityId,
+        target: EntityId,
+        zone: Option<&str>,
+    ) -> Option<Picked> {
+        let candidates = self.rule_candidates(treater, &[TreatKind::Splint]);
+        let found = self.search(target, &candidates, zone);
+        worst_of_kind(&found, TreatKind::Splint).and_then(Found::picked)
     }
 
     /// The item when `treat.kind` is named and `treat.item` is not: of that kind, the first

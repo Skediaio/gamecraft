@@ -1167,6 +1167,8 @@ without a `hit_zones` and without a `plates` component is what it always was: on
      an input that keeps asking to stand loses nothing else), it cannot run or jump, and it
      crawls at the leg-wound rule: a quarter of the walking speed for the prone notch and a
      quarter of that for the leg with no function left (0.10 m/s for the default character).
+     A splint changes that for the rise and the walk only (*A splint*, 2026-12-31): the leg
+     never runs or jumps while the bone is broken, splinted or not.
    - **A broken arm cannot hold a rifle**: the aim is taken and the shots widen, exactly as for
      an arm a round disabled without a bone. The body stands.
 
@@ -1401,7 +1403,13 @@ pack's, and applying any of them takes time during which the treater is busy.
    a splinted broken leg carries weight again: asked to stand, the body rises, where an
    unsplinted broken leg keeps it prone (*A broken bone*). Since 2026-12-11 the share is judged
    on what the limb's wounds leave it: a tourniquet on the limb goes on taking its share of
-   that (*Ischaemia*), and a limb lost to one is refused, naming it.
+   that (*Ischaemia*), and a limb lost to one is refused, naming it. **A splint is for the
+   fracture** (2026-12-31): a break is among what the wounds leave the limb (the bone costs it
+   all its function at once), so a splint has work on a broken leg that bleeds nothing, named
+   or chosen by a press with nothing named (*Treatment by one key*); and what it does not mend
+   stays: the bone stays broken, a later round costs the limb again, and the leg never runs or
+   jumps while the bone is broken, splinted or not (`Limbs::may_run`). A splint holds a limb
+   at a walk, as one does in first aid; it does not make the bone whole.
 5. **A heal** needs no zone. From the tick after it is asked for (after the item is out of its
    slot, for an item in a slot that has an `access_s`) to its last it restores a
    tick's worth at a time: health by a closed form from where the heal started (so the cap is
@@ -2210,7 +2218,8 @@ is the source of what a helmet and a plate cover.
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
 - A bone is not mended over time: a splint raises a broken limb (*Treatment and healing*,
-  2026-12-05), nothing more. The window has no key for a treatment: it is a command only.
+  2026-12-05; by a press with nothing named too since 2026-12-31), nothing more. The window
+  has no key for a treatment: it is a command only.
 - ~~A limb under a tourniquet does not suffer (about two hours, then the limb is lost)~~
   (done 2026-12-11: the `ischaemia` block of a limb's zone, the count, the line and the limb
   lost for good, *Ischaemia*; *As built: ischaemia*). What it leaves open: the straight line
@@ -3402,10 +3411,12 @@ command's refusals name the command's own parameters (`kind`, `item`, `zone`, `b
    bleeds, a dressing where something is open to it and no tourniquet is on, a splint on a
    limb that works below the share it raises to and is not lost. So a round through a thigh
    costs that leg its function, whatever it does to the health, and a splint by default goes
-   on the leg its wounds cost most; a broken bone is no wound share (a limb that works at the
-   share already has nothing to splint, *A splint*), so a broken leg that bleeds nothing is
-   refused as ever. The first of a tie in the order of the body's zones. A kind that takes no zone (a
-   heal, a revive) ignores the rule. Nothing qualifies and the sentence says what the kind
+   on the leg its wounds cost most. A broken bone is a limb that works at 0 (the break costs
+   it all its function at once, `Limbs::fracture`), so it ranks with a leg its wounds spent;
+   the first of a tie in the order of the body's zones (until 2026-12-31 this page said a
+   broken bone was no wound share and kept its share of 1: it never did, the tie decided;
+   *As built: a splint on a broken bone*). A kind that takes no zone (a heal, a
+   revive) ignores the rule. Nothing qualifies and the sentence says what the kind
    needed and what the body has ("entity 7 has nothing a tourniquet can treat: no zone a
    tourniquet goes on (limb) bleeds without one on already; its wounds are leg_right at 0 mL/min,
    under a tourniquet"). So a second press goes to the next wound, never to a zone under a
@@ -3414,7 +3425,9 @@ command's refusals name the command's own parameters (`kind`, `item`, `zone`, `b
    target (`Sim::search`): every (item, zone) where the item has work, the zones in the order
    of the body and on each the items in slot order, a zone named limiting the zones. With no
    item and no kind named, **the worst wound comes first**: the worst zone where a carried
-   **tourniquet or dressing** has work, by what it bleeds now, is the zone treated, with a
+   **tourniquet or dressing** has work, by what it bleeds now, is the zone treated (where
+   nothing bleeds that one of them treats, **a splint goes on** instead, since 2026-12-31: on
+   the limb that works worst below its share, a broken bone included, as in point 1), with a
    tourniquet when a carried one goes on it and it bleeds **heavy**, `HEAVY_BLEED_DOWN_MIN`
    (10): alone it would lose the down share of the blood within ten minutes, counted as a
    wound counts its down tick (175 mL/min for the default body: the 200 mL/min thigh of the
@@ -3461,4 +3474,43 @@ the command inside the tick on every peer (`gamecraft-net` `tests/rollback_treat
 **Not here.** A tourniquet to take off has no default zone (it names the ones that have one on);
 a character down and alive gets no default (nothing bleeds: `kind: "heal"` or `"revive"` names
 what it needs); the heavy threshold is not a pack's; a game master's command still does not
-travel with a tick.
+travel with a tick. The refusal of a press that finds nothing still speaks of the dressing the
+rule wanted first (what is carried is named): it does not say that a splint was looked for
+and had no work (2026-12-31).
+
+## As built: a splint on a broken bone (2026-12-31)
+
+Found 2026-12-30 by the card *treatment by one key*: with nothing named, a press on a soldier
+whose leg a round broke, in a thigh that bled nothing, was refused, though the medic carried a
+splint. The rule only looked for work of a tourniquet or a dressing, and nothing bled.
+
+**What was already so.** A break is a state of its own (`Limbs::broken`, hashed under its own
+mark) *and* it costs the limb all its function at once (`Limbs::fracture` calls
+`Limbs::wound(limb, 1.0)`), so what the wounds leave the limb is 0: a splint named by its
+zone, by its item or by its kind had work on a broken leg that bled nothing, and raised it to
+its share; the body rose when asked to stand (*A splint*). The page's sentence that a broken
+bone was no wound share was wrong: the leg broken and the thigh a gushing round spent were both
+at 0, and the body's zone order decided the tie.
+
+**What was not.** Two things, both built here:
+
+1. **The press with nothing named never chose a splint.** Now, where no carried tourniquet or
+   dressing has work anywhere (or on the zone named), the rule looks for the work of a carried
+   splint, as it does when `kind` is `splint`: the limb that works worst below its share, a
+   broken bone included, the first of a tie in the order of the body's zones, and of the
+   splints the first in slot order with work there. Bleeding still comes first: a thigh that
+   gushes gets its tourniquet, and the press after that, nothing bleeding any more, is the
+   splint. A splint without a `function_share` would keep doing what it did (nothing: its share
+   is 0), but no document accepts one, so no such item exists.
+2. **A splinted broken leg ran and jumped.** The run and the jump were the stance's to allow
+   (standing), and a splinted leg stands. Now `Limbs::may_run` says no while a leg's bone is
+   broken, splinted or not: the character walks at the leg-wound rule (`1.6 × 0.625 = 1.0 m/s`
+   for the default character with one leg splinted to one half), does not jump, and its weapon
+   is not lowered by a run. The same `may_run` is asked by the step of a character, by the
+   avoidance that foresees it, by the held-back detection that measures its progress and by the
+   weapon's gate, so they agree. The throw's charge (`throw.rs`, another card's code) still
+   reads the posture's run alone: a splinted leg there is taken to run.
+
+**No hash moved** (`gamecraft-wasmcheck`'s pinned scenarios, native and wasm): the one scenario
+that declares a bone, `treat-wounds`, names its zones, never presses with nothing named and
+never runs or jumps. No default zone declares a bone.

@@ -139,6 +139,7 @@ mod soil_collider;
 mod solids;
 mod sound;
 mod spall;
+mod splint_bone;
 mod stair;
 mod stance;
 mod steer;

@@ -5835,19 +5835,20 @@ impl Sim {
             let mut acted: Option<combat::Fired> = None;
             let input = self.inputs.get(&id).cloned();
             let posture = self.posture_or_default(id);
+            let limbs = self.limbs_of(id);
             // The weapon down (lowered on a toggle, or by a run) and coming up: nothing fires
             // until it is up, and a shot asked for while it was down fires in the tick it is
-            // ([`lower`] docs).
+            // ([`lower`] docs). A run is the posture's and the limbs' to allow: a leg with a
+            // broken bone runs not, splinted or not ([`Limbs::may_run`]), so it lowers nothing.
             let gate = self.lower.gate(
                 id,
                 input.as_ref(),
-                &posture,
+                posture.may_run() && limbs.may_run(),
                 lower::raise_ticks_of(launcher),
             );
             // A wounded arm shoots worse and cannot aim; sound limbs change nothing (a share
             // of exactly 1). The breath the character holds steadies the shot, or sways it
             // once spent.
-            let limbs = self.limbs_of(id);
             let spread = self.spread(id) * limbs.spread_share();
             // A body on a vault fires nothing and aims at nothing; nor does one in deep water:
             // it swims, and keeps its weapon up ([`water`] docs, *Swimming*).

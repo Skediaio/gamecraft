@@ -73,7 +73,7 @@
 
 use crate::avoid::{AVOID_CLEARANCE_M, Crowd, Intent};
 use crate::events::EventKind;
-use crate::motion::wanted_velocity;
+use crate::motion::wanted_velocity_of;
 use crate::steer::Steer;
 use crate::{DT, Sim, SimError, TICK_HZ};
 use gamecraft_math::StateHasher;
@@ -815,13 +815,8 @@ impl OnTheWay<'_> {
                 else {
                     return 0.0;
                 };
-                let (vx, vz) = wanted_velocity(
-                    input,
-                    character,
-                    &body.posture,
-                    body.limbs.speed_share(),
-                    None,
-                );
+                let (vx, vz) =
+                    wanted_velocity_of(input, character, &body.posture, &body.limbs, None);
                 (vx * vx + vz * vz).sqrt()
             });
         self.speeds.insert(id, speed);

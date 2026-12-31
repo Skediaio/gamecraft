@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gamecraft_world::{Character, Entity, EntityId, World};
 
-use crate::motion::wanted_velocity;
+use crate::motion::wanted_velocity_of;
 use crate::seats::BodyPlace;
 use crate::{Body, DT, Input, Posture};
 
@@ -567,8 +567,8 @@ impl Crowd {
                 .filter(|_| !entity.is_down())
                 .map_or((0.0, 0.0), |i| {
                     // The step it is about to take, as `Surroundings::step` will ask for it:
-                    // at the share its legs still give.
-                    wanted_velocity(i, character, &posture, body.limbs.speed_share(), None)
+                    // at the share its legs still give, a run only if they let it.
+                    wanted_velocity_of(i, character, &posture, &body.limbs, None)
                 });
             let [x, y, z] = entity.position;
             movers.push(Mover {

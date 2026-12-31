@@ -54,7 +54,7 @@ use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
 use crate::vault::{self, Vault, VaultKind};
 use crate::water::{Waters, refused, wade_flow_share, wade_share};
 use crate::{
-    Body, DT, FALL_FLOOR_M, GRAVITY_MPS2, Input, MAX_PUSH_ITERATIONS, STEP_HEIGHT_M,
+    Body, DT, FALL_FLOOR_M, GRAVITY_MPS2, Input, Limbs, MAX_PUSH_ITERATIONS, STEP_HEIGHT_M,
     floor_of_the_world,
 };
 
@@ -232,12 +232,47 @@ pub(crate) fn swimming_velocity(
 /// speed when it asks to run and may (standing only); and times `legs`, the share its legs
 /// still give (1 while they are sound). With a `course` (a unit vector) the character walks
 /// along that instead of along its input, at the same speed: the way it gives way to another
-/// character ([`crate::avoid`]).
+/// character ([`crate::avoid`]). Whether it may run is the posture's say alone here; the
+/// limbs of a body may refuse a run too, a broken bone does ([`wanted_velocity_of`]).
 pub(crate) fn wanted_velocity(
     input: &Input,
     character: &Character,
     posture: &Posture,
     legs: f64,
+    course: Option<(f64, f64)>,
+) -> (f64, f64) {
+    velocity(input, character, posture, legs, posture.may_run(), course)
+}
+
+/// As [`wanted_velocity`], for the `limbs` of a body: at the share its legs give, and it runs
+/// only if its limbs let it ([`Limbs::may_run`]: never while a leg's bone is broken, splinted
+/// or not, 2026-12-31) as well as its posture does. What the step of a character asks of it
+/// ([`Surroundings::step`]), of the way it gives way to another ([`crate::avoid`]) and of
+/// the progress it should make ([`crate::held_back`]).
+pub(crate) fn wanted_velocity_of(
+    input: &Input,
+    character: &Character,
+    posture: &Posture,
+    limbs: &Limbs,
+    course: Option<(f64, f64)>,
+) -> (f64, f64) {
+    velocity(
+        input,
+        character,
+        posture,
+        limbs.speed_share(),
+        posture.may_run() && limbs.may_run(),
+        course,
+    )
+}
+
+/// The two above: `may_run` says whether a run is the character's to ask.
+fn velocity(
+    input: &Input,
+    character: &Character,
+    posture: &Posture,
+    legs: f64,
+    may_run: bool,
     course: Option<(f64, f64)>,
 ) -> (f64, f64) {
     let (dx, dz) = steered(input, course);
@@ -249,7 +284,7 @@ pub(crate) fn wanted_velocity(
     } else {
         pace::DEFAULT
     };
-    let speed = if input.run && posture.may_run() {
+    let speed = if input.run && may_run {
         character.run_speed_mps
     } else {
         character.walk_speed_mps * posture.speed_share() * share
@@ -1492,11 +1527,10 @@ impl Surroundings<'_> {
                 i.yaw_deg,
                 match swim.filter(|_| afloat) {
                     Some(swim) => swimming_velocity(i, swim, body.limbs.speed_share(), course),
-                    None => {
-                        wanted_velocity(i, character, &posture, body.limbs.speed_share(), course)
-                    }
+                    None => wanted_velocity_of(i, character, &posture, &body.limbs, course),
                 },
-                i.jump && posture.may_run() && !afloat,
+                // A leg with a broken bone jumps not, splinted or not (`Limbs::may_run`).
+                i.jump && posture.may_run() && body.limbs.may_run() && !afloat,
             ),
             (None, None) => (state.rotation_y_deg, (0.0, 0.0), false),
         };

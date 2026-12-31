@@ -189,8 +189,9 @@ fn chance_of(f: &Fragmentation, entry_speed: f64) -> f64 {
 /// not of the document; a round that goes through a limb's zone lowers it ([`Limbs::wound`])
 /// and a round that breaks its bone disables it at once ([`Limbs::fracture`]). A splint
 /// raises a limb's function to a set share ([`Limbs::splint`], `treat` docs), a broken bone
-/// included: the bone stays broken, and a splinted leg carries weight again at that share.
-/// Nothing mends a bone yet.
+/// included: the bone stays broken, and a splinted leg carries weight again at that share,
+/// at a walk: a leg with a broken bone never runs or jumps, splinted or not
+/// ([`Limbs::may_run`]). Nothing mends a bone yet.
 ///
 /// What a tourniquet left on costs a limb is kept apart from all that ([`crate::ischaemia`]):
 /// the fields below are what the simulation uses, what the limb's wounds and splints leave it
@@ -312,8 +313,9 @@ impl Limbs {
         self.refresh(limb);
     }
 
-    /// A round broke the bone of `limb`: the limb's function is gone at once, and the bone
-    /// stays broken until something mends it (nothing does yet).
+    /// A round broke the bone of `limb`: the limb's function is gone at once, its wound share
+    /// too (what a splint is judged on, [`Limbs::wound_function`]: so a splint has work on a
+    /// broken limb), and the bone stays broken until something mends it (nothing does yet).
     pub(crate) fn fracture(&mut self, limb: Limb) {
         self.wound(limb, 1.0);
         if let Some(slot) = self.broken.get_mut(limb.index()) {
@@ -580,6 +582,15 @@ impl Limbs {
     /// The share of its speed the character's legs still give: exactly 1 while they are sound.
     pub fn speed_share(&self) -> f64 {
         1.0 - LEG_WOUND_SLOW * (1.0 - self.legs())
+    }
+
+    /// Whether the character may run and jump as its limbs go (2026-12-31): not while a
+    /// leg's bone is broken, splinted or not. A splint lets a broken leg carry weight, at the
+    /// leg-wound rule; it does not make the bone whole, and a run or a jump would. An
+    /// unsplinted broken leg keeps the body prone, which runs and jumps not anyway; an arm
+    /// breaks nothing of a run.
+    pub fn may_run(&self) -> bool {
+        !(self.is_broken(Limb::LegLeft) || self.is_broken(Limb::LegRight))
     }
 }
 
@@ -2271,6 +2282,7 @@ mod tests {
         // The flags and the ceiling follow the limbs they name.
         let limbs = Limbs::default();
         assert!(!limbs.any_broken() && limbs.broken().is_empty() && limbs.rise_ceiling().is_none());
+        assert!(limbs.may_run(), "sound legs run");
         let mut limbs = Limbs::default();
         limbs.fracture(Limb::ArmLeft);
         assert_eq!(limbs.broken(), vec![Limb::ArmLeft]);
@@ -2279,11 +2291,13 @@ mod tests {
             (0.0, 0.0, None),
             "an arm does not keep the body down"
         );
+        assert!(limbs.may_run(), "an arm does not stop a run");
         limbs.fracture(Limb::LegLeft);
         assert_eq!(
             limbs.rise_ceiling(),
             Some(crate::stance::broken_leg_upright())
         );
+        assert!(!limbs.may_run(), "a broken leg does not run");
         // A broken limb stays broken whatever a later round costs it.
         limbs.wound(Limb::LegLeft, 0.5);
         assert!(limbs.is_broken(Limb::LegLeft));
@@ -2308,6 +2322,14 @@ mod tests {
         assert_eq!(limbs.splinted(), vec![Limb::LegRight]);
         assert_eq!(limbs.splint_flags(), [false, false, false, true]);
         assert_eq!(limbs.rise_ceiling(), None, "a splinted leg carries weight");
+        assert!(
+            !limbs.may_run(),
+            "a splint holds the limb, it does not make the bone whole: no run"
+        );
+        // The same bone mended (nothing does it yet): the leg may run again.
+        limbs.broken[3] = false;
+        assert!(limbs.is_splinted(Limb::LegRight) && limbs.may_run());
+        limbs.broken[3] = true;
         limbs.splint(Limb::ArmLeft, 0.5);
         assert_eq!(limbs.arm_left, 0.8, "above the share already");
         assert_eq!(limbs.splinted(), vec![Limb::ArmLeft, Limb::LegRight]);

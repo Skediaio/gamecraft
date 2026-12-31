@@ -33,7 +33,7 @@ use gamecraft_math::StateHasher;
 use gamecraft_world::EntityId;
 use serde::{Deserialize, Serialize};
 
-use crate::{Input, stance::Posture};
+use crate::Input;
 
 /// Marks the weapons that are down, coming up, or have a shot asked for, in the state hash
 /// (only while any is).
@@ -127,19 +127,20 @@ impl State {
         }
     }
 
-    /// This tick's step of the weapon in `id`'s hands: what the input asks (`run` with a
-    /// standing body that asks to move is a run; `fire` is a trigger), and whether the weapon
-    /// is up and a shot asked for fires now. Called once a tick, before the shots.
+    /// This tick's step of the weapon in `id`'s hands: what the input asks (`run` with a body
+    /// that may run (`may_run`: its posture's and its limbs' say, [`crate::Limbs::may_run`])
+    /// and asks to move is a run; `fire` is a trigger), and whether the weapon is up and a
+    /// shot asked for fires now. Called once a tick, before the shots.
     pub(crate) fn gate(
         &mut self,
         id: EntityId,
         input: Option<&Input>,
-        posture: &Posture,
+        may_run: bool,
         raise_ticks: u32,
     ) -> Gate {
         let (running, fire) = input.map_or((false, false), |i| {
             (
-                i.run && posture.may_run() && (i.forward != 0.0 || i.right != 0.0),
+                i.run && may_run && (i.forward != 0.0 || i.right != 0.0),
                 i.fire,
             )
         });
@@ -315,7 +316,7 @@ mod tests {
         s.toggle(id, 15);
         let mut left = Vec::new();
         for _ in 0..15 {
-            s.gate(id, None, &Posture::default(), 15);
+            s.gate(id, None, true, 15);
             left.push(s.weapon_down(id).map(|d| d.1));
         }
         assert_eq!(
@@ -324,7 +325,7 @@ mod tests {
             "the tick of the press counts for itself"
         );
         assert_eq!(left[14], Some(crate::DT), "one tick left after fifteen");
-        s.gate(id, None, &Posture::default(), 15);
+        s.gate(id, None, true, 15);
         assert!(
             s.weapon_down(id).is_none(),
             "up fifteen ticks after the press"
@@ -340,21 +341,21 @@ mod tests {
             fire: true,
             ..Input::default()
         };
-        let gate = s.gate(id, Some(&fire), &Posture::default(), 3);
+        let gate = s.gate(id, Some(&fire), true, 3);
         assert!(
             !gate.up && !gate.fires,
             "the tick of the click counts for itself"
         );
         for _ in 0..2 {
-            let gate = s.gate(id, Some(&Input::default()), &Posture::default(), 3);
+            let gate = s.gate(id, Some(&Input::default()), true, 3);
             assert!(!gate.up && !gate.fires);
         }
-        let gate = s.gate(id, Some(&Input::default()), &Posture::default(), 3);
+        let gate = s.gate(id, Some(&Input::default()), true, 3);
         assert!(
             gate.up && gate.fires,
             "the click fires once it is up, three ticks after the tick of the click"
         );
-        let gate = s.gate(id, Some(&Input::default()), &Posture::default(), 3);
+        let gate = s.gate(id, Some(&Input::default()), true, 3);
         assert!(gate.up && !gate.fires, "once");
     }
 
@@ -367,10 +368,10 @@ mod tests {
             fire: true,
             ..Input::default()
         };
-        let _ = s.gate(id, Some(&fire), &Posture::default(), 10);
+        let _ = s.gate(id, Some(&fire), true, 10);
         let still = Input::default();
         for _ in 0..3 {
-            let _ = s.gate(id, Some(&still), &Posture::default(), 10);
+            let _ = s.gate(id, Some(&still), true, 10);
         }
         assert!(
             matches!(s.weapon_down(id), Some((DownBy::Lowered, raising_s, _)) if raising_s > 0.0),
@@ -382,7 +383,7 @@ mod tests {
             forward: 1.0,
             ..Input::default()
         };
-        let gate = s.gate(id, Some(&run), &Posture::default(), 10);
+        let gate = s.gate(id, Some(&run), true, 10);
         assert!(!gate.up && !gate.fires);
         assert_eq!(
             s.weapon_down(id),
@@ -395,12 +396,32 @@ mod tests {
         run.forward = 0.0;
         let mut ups = Vec::new();
         for _ in 0..11 {
-            ups.push(s.gate(id, Some(&run), &Posture::default(), 10));
+            ups.push(s.gate(id, Some(&run), true, 10));
         }
         assert!(ups.iter().all(|g| !g.fires), "no shot asked for is left");
         assert!(
             !ups[9].up && ups[10].up,
             "up after the whole raise, its first tick counting for itself"
         );
+    }
+
+    #[test]
+    fn a_body_that_may_not_run_lowers_nothing_by_its_run() {
+        // The same input on a body whose legs refuse the run (a broken bone,
+        // `Limbs::may_run`): it walks, and the weapon stays up: the trigger fires as ever.
+        let mut s = State::default();
+        let id = EntityId(7);
+        let run = Input {
+            run: true,
+            forward: 1.0,
+            ..Input::default()
+        };
+        let gate = s.gate(id, Some(&run), false, 10);
+        assert!(gate.up && !gate.fires);
+        assert_eq!(s.weapon_down(id), None, "no run, nothing down");
+        let mut fire = run.clone();
+        fire.fire = true;
+        let gate = s.gate(id, Some(&fire), false, 10);
+        assert!(gate.up && !gate.fires, "up: nothing is put by");
     }
 }

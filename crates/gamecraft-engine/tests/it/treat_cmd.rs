@@ -101,6 +101,20 @@ fn tourniquet() -> Value {
     json!({"type": "treatment", "kind": "tourniquet", "applies_to": ["limb"], "duration_s": 10})
 }
 
+/// A splint for limbs that raises the function to one half, in 8 s.
+fn splint() -> Value {
+    json!({"type": "treatment", "kind": "splint", "applies_to": ["limb"], "duration_s": 8,
+           "function_share": 0.5})
+}
+
+/// A thigh whose bone any round that reaches it breaks, and that bleeds nothing: a broken leg
+/// without a wound that bleeds.
+fn broken_thigh(name: &str) -> Value {
+    json!({"name": name, "from": 0.05, "to": 0.47, "radius": 0.4,
+           "offset": if name.ends_with("right") { 0.35 } else { -0.35 },
+           "damage": 0.6, "limb": name, "bone_radius": 0.25, "fracture_above_j": 0})
+}
+
 /// The range, a target whose right thigh bleeds 100 mL/min from tick 1 (light: under the
 /// 175 mL/min that is heavy), a medic at 1.5 m carrying a kit, and the kit's items.
 fn field(s: &mut Session, kit: &[(&str, Value)]) -> (u64, u64, Vec<u64>) {
@@ -220,6 +234,123 @@ fn a_treatment_by_command_with_nothing_named_treats_the_worst_wound_with_the_car
         gone.contains("no entity") || gone.contains("No entity"),
         "{gone}"
     );
+}
+
+#[test]
+fn a_press_with_nothing_named_splints_a_leg_broken_by_a_round_that_bled_nothing() {
+    // A splint exists for fractures (2026-12-31): where nothing bleeds that a carried
+    // tourniquet or a dressing treats, the press puts the carried splint on the limb that
+    // works worst, a broken bone included. The limb then carries weight up to the splint's
+    // share, the bone stays broken, and the leg never runs or jumps while it is.
+    let mut s = Session::new(range());
+    let gun = add_gun(&mut s, [0.105, 0.0, 0.0], 0.4);
+    let target = add_soldier(
+        &mut s,
+        "Target",
+        [0.0, 0.0, -10.0],
+        &[broken_thigh("leg_right")],
+    );
+    let splint = add_item(&mut s, "Splint", splint());
+    let medic = run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Medic", "position": [1.5, 0.0, -10.0], "components": [
+            {"type": "character"},
+            {"type": "health", "max": 1000, "current": 1000, "armor": 0},
+            {"type": "container", "slots": [{"name": "kit", "items": [splint]}]}]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": gun}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+    let [broke] = events(&answer, "fracture")[..] else {
+        panic!("no fracture in {answer}");
+    };
+    assert_eq!(broke["limb"], "leg_right");
+    assert!(events(&answer, "bleeding").is_empty(), "{answer}");
+    let state = run(&mut s, "sim.state", json!({}));
+    let before = character(&state, "Target");
+    assert_eq!(
+        before["limbs"],
+        json!({"arm_left": 1.0, "arm_right": 1.0, "leg_left": 1.0, "leg_right": 0.0,
+               "broken": ["leg_right"]})
+    );
+    assert_eq!(before["stance"], "prone");
+    assert!(before.get("wounds").is_none(), "nothing bleeds: {before}");
+    // The press: the splint on the broken leg, by the rule, and the answer says so.
+    let got = run(
+        &mut s,
+        "body.treat",
+        json!({"by": "Medic", "target": "Target"}),
+    );
+    assert_eq!(
+        got,
+        json!({
+            "by": medic, "target": target, "zone": "leg_right", "kind": "splint",
+            "item": "Splint",
+            "treating": {"target": target, "zone": "leg_right", "kind": "splint",
+                         "started_tick": 60, "out_at_tick": 60, "done_at_tick": 540,
+                         "progress": 0.0, "left_s": 8.0, "phase": "application"},
+        }),
+        "{got}"
+    );
+    // Done: the limb carries at the share, the bone stays broken, the splint is on, and the
+    // one unit is used up.
+    let answer = run(&mut s, "sim.step", json!({"ticks": 480}));
+    let [done] = events(&answer, "treated")[..] else {
+        panic!("no treated in {answer}");
+    };
+    assert_eq!(
+        (done["kind"].clone(), done["zone"].clone()),
+        (json!("splint"), json!("leg_right"))
+    );
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(
+        character(&state, "Target")["limbs"],
+        json!({"arm_left": 1.0, "arm_right": 1.0, "leg_left": 1.0, "leg_right": 0.5,
+               "broken": ["leg_right"], "splinted": ["leg_right"]})
+    );
+    assert!(
+        s.run("entity.get", &json!({"id": splint})).is_err(),
+        "the splint is used up"
+    );
+    // Asked to stand it rises; asked to run it walks, at the leg-wound rule (1.6 m/s times
+    // what a leg at one half gives: 1.0 m/s); asked to jump it stays on the ground.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Target", "stance": "stand"}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 120}));
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(character(&state, "Target")["stance"], "stand");
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Target", "stance": "stand", "forward": 1, "run": true}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 10}));
+    let state = run(&mut s, "sim.state", json!({}));
+    let v = character(&state, "Target")["velocity"].as_array().unwrap();
+    let (vx, vz) = (v[0].as_f64().unwrap(), v[2].as_f64().unwrap());
+    let speed = (vx * vx + vz * vz).sqrt();
+    assert!((speed - 1.0).abs() < 1e-6, "a walk, not a run: {speed}");
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Target", "stance": "stand", "jump": true}),
+    );
+    for _ in 0..5 {
+        let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+        assert_eq!(character(&answer, "Target")["grounded"], true, "{answer}");
+    }
+    // A second press: the one splint is used up, nothing is carried, and a sentence says so.
+    let err = s
+        .run("body.treat", &json!({"by": "Medic", "target": "Target"}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("carries no treatment item at all"), "{err}");
 }
 
 #[test]

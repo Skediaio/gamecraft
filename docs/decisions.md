@@ -7414,6 +7414,21 @@ command. Decisions:
   the limb's function is raised to the splint's share, and the rise no longer counts a
   splinted broken leg: asked to stand, the body rises. A limb that works at the share already
   is not splinted (refused).
+- **A splint is for the fracture, and the one-key rule says so; a broken leg never runs**
+  (2026-12-31, the card *splintbone*). Where a press with nothing named finds no bleeding a
+  carried tourniquet or dressing can treat, the carried splint goes on the limb that works
+  worst below its share, a broken bone included: the break costs the limb all its function, so
+  the broken leg is that limb, and a leg broken by a round that bled nothing is splinted by a
+  press instead of refused. Bleeding still comes first (a gushing thigh gets its tourniquet
+  before any splint). And while a leg's bone is broken the character never runs or jumps,
+  splinted or not: a splint holds the limb at a walk, as first aid does; it does not make the
+  bone whole. Why: a splint exists for fractures, and before this the rule never chose one,
+  while a splinted leg ran at the leg-wound share of the running speed and lowered its weapon
+  by the run. Rejected: letting a broken bone outrank a limb its wounds spent at the same
+  function; a tie stays the body's zone order, one rule for every tie (the press after splints
+  the other leg). Not changed: a splint without a `function_share` would still raise nothing,
+  but no document accepts one; the refusal of a press that finds nothing still speaks of the
+  dressing the rule wanted first.
 - **A heal is a closed form from a base.** Health is restored at `health_per_s` from where the
   heal started, up to `up_to` of `max` and never beyond `max`, so the cap is reached on the tick
   the numbers say (40 at 10 a second up to three quarters is exactly 75.0 after 210 ticks), not

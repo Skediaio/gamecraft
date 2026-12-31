@@ -1870,6 +1870,11 @@ downs the character is computed where the rate changes and goes through the same
   while a limb carries a load, so no pinned hash moved; a wasmcheck scenario
   (`limb-reperfusion`). The literature gives no dose: the shape is the engine's and every
   number a pack's, which stays open there.
+  2026-12-31: **a splint on a broken bone** (`design/ballistics.md`, *As built: a splint on a
+  broken bone*): a press with nothing named splints a leg a round broke though nothing bleeds
+  (where no carried tourniquet or dressing has work, the carried splint goes on the limb that
+  works worst, a break included; bleeding still comes first), and a leg with a broken bone
+  never runs or jumps, splinted or not; no pinned hash moved.
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
   keeps the walk over every character as the reference the battle oracles compare against), and

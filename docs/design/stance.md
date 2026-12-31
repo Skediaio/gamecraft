@@ -177,7 +177,14 @@ A leg spent to no function by flesh wounds alone (a round that stops in it) is n
 one: the character stands on it and shuffles at 0.4 m/s, as before. A broken arm changes
 nothing of the posture: it takes the aim and widens the shots as a disabled arm does.
 
-Nothing mends a bone yet (no medic): the body stays prone until the simulation stops.
+A splint on the broken leg (`design/ballistics.md`, *A splint*) changes the rise and the walk
+(2026-12-05), not the bone: the limb's function is raised to the splint's share, `limbs.splinted`
+names it, and from then on the body rises when asked to stand and walks at the leg-wound rule
+(one leg at one half: 0.625 of the walk, 1.0 m/s for the default character). It does not run or
+jump while the bone is broken, splinted or not (since 2026-12-31: until then a splinted leg ran
+and jumped as any standing body did, and a run asked for lowered its weapon), and nothing mends
+a bone yet: `broken` keeps naming it, and a later round through the leg costs it its function
+again.
 
 ## The inputs
 
