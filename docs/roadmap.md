@@ -1896,6 +1896,16 @@ one set of face units (CC0, made for the topology we use), and data that says wh
 - (e) *(open)* Tan and sunburn that grow from the hours in the sun while a world plays, beside the
   recipe's own values: a mechanism any game may leave off.
 
+- (f) *(planned)* **Nobody is flawless** (the developer, the same day: flaws, spots, veins, botox).
+  Marks are data of the recipe, each with a place, a size and a strength, or drawn from the
+  seed with an amount: moles, freckles, age spots, spots and acne scars, birthmarks, vitiligo,
+  broken veins, scars, dark rings, red eyes; veins under the skin of temples, neck, forearms
+  and hands, stronger with age, low fat and effort; an uneven face, a broken nose, worn teeth.
+  A drawn person always gets a few, fitting the age: a skin without any looks made.
+  Cosmetic work is values too: fuller lips or cheeks, a smoother brow, and a **stiffness** per
+  region that holds the expressions back, so a treated forehead hardly moves in anger.
+  A mark that matters (a scar by which somebody is known) is locked like any other value.
+
 Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
 simulation's.
 
