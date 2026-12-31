@@ -703,8 +703,10 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   left alone, whatever the layer's revision.
 - **A bounded part at a sync.** A renderer that draws live frames makes the tiles that are
   out of date again nearest the eye first, until [`REDRAW_CELLS_PER_SYNC`] cells were read
-  or [`REDRAW_TILES_PER_SYNC`] tiles made (always one tile); what waits keeps the meshes it
-  has. A puddle that runs is a tile or two and is level at every sync. A renderer that only
+  or [`REDRAW_TILES_PER_SYNC`] tiles made, or [`REDRAW_HEIGHTS_PER_SYNC`] heights asked of
+  the ground, or [`REDRAW_TRIANGLES_PER_SYNC`] triangles made (always one tile); what waits
+  keeps the meshes it has. The last two bound the time: a cell is a poor measure of it (*What
+  a tile costs*, below). A puddle that runs is a tile or two and is level at every sync. A renderer that only
   makes pictures makes every tile at once: a picture is always of the whole layer.
 - **A running world's layer is walked, not handed over** (`WorldRenderer::follow_runoff`).
   Full rain on ground that takes none of it fills the layer to its 32,768 cells within
@@ -726,6 +728,20 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   micrometres a step; signed by the bits of its cells, every tile that draws was made again
   at every step. A layer handed whole (`set_runoff`: pictures, the document's water) keeps
   the signature, so a picture never depends on what was drawn before.
+- **Only what is drawn counts.** Of a tile that shows another picture by that rule, what
+  moved must also be read by something drawn (`runoff::remakes`): a depth within two cells of
+  a cell drawn as water, a soak within two cells of one in another band. A film with no
+  water by it draws nothing, and ground that is soaked further inside its band is as dark as
+  it was. A shower soaks the whole map from dry to full, fifty steps of [`REDRAW_WETNESS`],
+  and each made every tile again with the very meshes it had.
+- **What a tile costs** is the heights it asks of the ground and the triangles it makes. The
+  roads over a tile are laid out once for all its heights (`gamecraft_world::RoadSurfaces`,
+  only the pieces over the tile), a ray is cast only where a road holds the point, and a
+  height is found once for the four cells around a corner. On a town of 640 m with 120 streets
+  (`tests/rain_cost.rs`, 2026-12-31) the 121 tiles asked 328,278 heights and cast a ray at
+  327,429 of them, each laying out every road near it: 2,837 ms, of which 74 ms were not the
+  roads'. They ask 59,861 heights and cast 12,239 rays now: 175 ms on the same machine. The soak of
+  that map made its tiles 6,814 times and makes them 1,220 times.
 - **Tiles have no draw distance.** Each is drawn however far it is. What one would save is
   in `docs/decisions.md` (2026-12-26); it is not built.
 - **The water is drawn over the soaked ground**: a tile's item has the bands as its first
@@ -735,7 +751,9 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   out of date: they are made again on the new ground, after the ruts, by the same rule.
 
 `WorldRenderer::runoff_tiles_made`, `runoff_cells_read`, `runoff_cells_looked`,
-`runoff_triangles_uploaded` and `runoff_tiles_waiting` count the work.
+`runoff_heights_asked`, `runoff_triangles_uploaded` and `runoff_tiles_waiting` count the work,
+and `view.stats` says it of a frame (`water_tiles`, `water_heights`, `water_triangles`,
+`water_waiting`).
 
 ## Tests
 
@@ -784,7 +802,9 @@ show, and then half a second of meshes a step. So the layer is drawn in square t
   signed by the cells it reads; a shower on asphalt reads the puddle's tiles and not the ten
   thousand films around it; a flood of every cell that rises at every step is made again a
   bounded part at a sync and is whole once it rests; a renderer that works a part at a sync
-  ends on the picture of the layer made at once, to the pixel.
+  ends on the picture of the layer made at once, to the pixel; a shower that soaks a town asks
+  a bounded number of heights and makes a bounded number of triangles at a sync, asks the
+  streets only where they lie and makes a tile again only for what it draws.
 - **The shoreline** (`gamecraft-render`, unit and GPU): a pond in a bowl filled to a known
   level is one disc: its sheet covers everything a metre inside the waterline, nothing beyond
   it, every vertex at the level, and the same reach in every direction; drawn from above, the

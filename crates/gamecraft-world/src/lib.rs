@@ -364,8 +364,8 @@ pub use ring_mount::RingMount;
 pub use river::{RIVER_BANK_FLOW_SHARE, River, RiverBed, RiverCourse, RiverPlace, flow_profile};
 pub use road::{
     DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
-    RoadProfile, RoadRuts, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier, raycast_roads,
-    retier_roads, road_neighbours,
+    RoadProfile, RoadRuts, RoadSurfaces, RoadUv, RoadWall, RoadWear, RutBand, free_road_tier,
+    raycast_roads, retier_roads, road_neighbours,
 };
 pub use runoff::{
     CHEZY_PER_MANNING, CellState, EVAPORATION_MPS_DEFAULT, MANNING_REFERENCE_M, MUD_AT,

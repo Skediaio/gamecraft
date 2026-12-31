@@ -19,7 +19,9 @@
 
 use crate::mesh::MeshData;
 use gamecraft_sim::RunoffView;
-use gamecraft_world::{Entity, HeightField, Road, World};
+use gamecraft_world::{Entity, HeightField, Road, RoadSurfaces, World};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use visioncraft_render as vc;
 
@@ -182,29 +184,9 @@ fn push_vertex(mesh: &mut MeshData, point: Point) {
     }
 }
 
-/// The roads of `roads` whose bounds meet the box `lo` to `hi` (world x, z): the only ones a
-/// height over the box is asked of. A road's bounds are a walk over its nodes, so they are
-/// found once for a part of the map ([`tile_meshes`]: a tile) and not at every vertex of a
-/// drape, which asked the bounds of every road anew at every sample.
-pub fn roads_near<'a>(
-    roads: &'a [(&'a Entity, &'a Road)],
-    lo: [f64; 2],
-    hi: [f64; 2],
-) -> Vec<(&'a Entity, &'a Road)> {
-    roads
-        .iter()
-        .copied()
-        .filter(|(e, r)| {
-            r.bounds(e).is_some_and(|(blo, bhi)| {
-                blo[0] <= hi[0] && lo[0] <= bhi[0] && blo[1] <= hi[1] && lo[1] <= bhi[1]
-            })
-        })
-        .collect()
-}
-
 /// How many heights were asked of the ground since the count was last taken: of the terrain's
-/// height field, and of the roads (a raycast over the roads near). A count for the gate of
-/// rule 18: the work of a tile is its cells, and a drape asks a height at every vertex of it.
+/// height field, and of the roads (a raycast, where a road holds the point). A count for the
+/// gate of rule 18: the work of a tile is the heights it asks, at every vertex of a drape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeightAsks {
     /// Heights asked of the terrain's height field.
@@ -222,47 +204,68 @@ thread_local! {
     };
 }
 
+impl HeightAsks {
+    /// The heights of both.
+    pub fn all(self) -> u64 {
+        self.terrain.saturating_add(self.roads)
+    }
+
+    /// These and `other` together.
+    pub(crate) fn plus(self, other: HeightAsks) -> HeightAsks {
+        HeightAsks {
+            terrain: self.terrain.saturating_add(other.terrain),
+            roads: self.roads.saturating_add(other.roads),
+        }
+    }
+}
+
 /// The heights asked since this was last called; the count starts from nought again.
 pub fn take_height_asks() -> HeightAsks {
     HEIGHTS_ASKED.with_borrow_mut(std::mem::take)
 }
 
 /// The ground the layer is laid on: the height field, and the roads over it whose surface
-/// stands where a road is ([`raycast_roads`]: the ground under it lifted by the road's offset,
-/// sunk in its ruts). `near` holds the roads that meet the part of the map the ground is made
-/// for ([`roads_near`]): the only ones a height is asked of.
+/// stands where a road is ([`gamecraft_world::raycast_roads`]: the ground under it lifted by
+/// the road's offset, sunk in its ruts).
 #[derive(Clone, Copy)]
-pub struct Ground<'a> {
+struct Ground<'a> {
     /// The height field of the terrain as the host has it.
-    pub field: &'a HeightField,
-    /// The roads that meet the part, each with the entity it is on.
-    pub near: &'a [(&'a Entity, &'a Road)],
+    field: &'a HeightField,
+    /// The roads that meet the part of the map the ground is made for, laid out once for all
+    /// its heights: laid out anew at every height they were nearly all the time a tile took
+    /// (until 2026-12-31).
+    roads: &'a RoadSurfaces,
+    /// The heights found so far, by the bits of their place: a corner is asked by the four
+    /// cells around it, for the water and for every band.
+    known: &'a RefCell<HashMap<[u64; 2], Option<f64>>>,
 }
 
-impl<'a> Ground<'a> {
-    /// The ground over a list of roads already found to be near.
-    pub fn over(field: &'a HeightField, near: &'a [(&'a Entity, &'a Road)]) -> Ground<'a> {
-        Ground { field, near }
+impl Ground<'_> {
+    /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
+    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain. Found once
+    /// for a place, and counted then in [`HeightAsks`].
+    fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+        let place = [x.to_bits(), z.to_bits()];
+        if let Some(height) = self.known.borrow().get(&place) {
+            return *height;
+        }
+        let height = self.find(x, z);
+        self.known.borrow_mut().insert(place, height);
+        height
     }
 
-    /// The height of the ground at `x`, `z`: a road's surface where one lies there (lifted at
-    /// most [`ROAD_MAX_LIFT_M`]), else the height field's; `None` off the terrain. Counted in
-    /// [`HeightAsks`].
-    pub fn height_at(&self, x: f64, z: f64) -> Option<f64> {
+    /// [`Self::height_at`] where it was not asked before.
+    fn find(&self, x: f64, z: f64) -> Option<f64> {
         HEIGHTS_ASKED.with_borrow_mut(|asks| asks.terrain = asks.terrain.saturating_add(1));
         let ground = self.field.height_at(x, z).filter(|h| h.is_finite())?;
-        if self.near.is_empty() {
+        if !self.roads.contains(x, z) {
             return Some(ground);
         }
         HEIGHTS_ASKED.with_borrow_mut(|asks| asks.roads = asks.roads.saturating_add(1));
         let top = ground + ROAD_MAX_LIFT_M;
-        let hit = gamecraft_world::raycast_roads(
-            self.field,
-            self.near,
-            [x, top, z],
-            [0.0, -1.0, 0.0],
-            2.0 * ROAD_MAX_LIFT_M,
-        );
+        let hit = self
+            .roads
+            .below(self.field, [x, top, z], 2.0 * ROAD_MAX_LIFT_M);
         Some(match hit {
             Some((along, _)) => (top - along).max(ground),
             None => ground,
@@ -977,7 +980,12 @@ pub fn meshes_over(
     field: &HeightField,
     roads: &[(&Entity, &Road)],
 ) -> RunoffMeshes {
-    let ground = Ground::over(field, roads);
+    let roads = RoadSurfaces::near(roads, [f64::NEG_INFINITY; 2], [f64::INFINITY; 2]);
+    let ground = Ground {
+        field,
+        roads: &roads,
+        known: &RefCell::default(),
+    };
     let cells: Vec<Held> = held(&view.cells, view.cell_m, &ground, false).collect();
     let layer = meshes_where(cells, view.cell_m, &ground, &|_| true);
     // The sheet by the same code, over its own cells and their size ([`RunoffView::sheet`]).
@@ -1263,6 +1271,19 @@ pub const REDRAW_CELLS_PER_SYNC: usize = 512;
 /// few cells each, a hundred of them within the bound in cells.
 pub const REDRAW_TILES_PER_SYNC: usize = 16;
 
+/// How many heights of the ground, of the terrain and of the roads together, a live frame's
+/// sync asks to make tiles again, at most (the tile that takes it past this is the last of
+/// that sync; one tile is always made). The bound in cells ([`REDRAW_CELLS_PER_SYNC`]) does
+/// not bound the work: a soaked cell asks two heights and one the shore runs through
+/// twenty-five, and a road under them as many again.
+pub const REDRAW_HEIGHTS_PER_SYNC: u64 = 6144;
+
+/// How many triangles of tiles made again a live frame's sync uploads, at most (as
+/// [`REDRAW_HEIGHTS_PER_SYNC`]: the tile that takes it past this is the last): where a band of
+/// soaked ground ends in every cell, as it does all over the map twice in a shower, a tile is
+/// some thousands of them and they are most of what it costs.
+pub const REDRAW_TRIANGLES_PER_SYNC: usize = 2048;
+
 /// The most cells of a running world's layer a renderer looks at in one frame to find which
 /// tiles draw and which changed ([`crate::WorldRenderer::follow_runoff`]); the tile it is
 /// looking at is looked at whole. A full layer of 32,768 cells is walked within sixteen
@@ -1415,16 +1436,93 @@ pub fn shows(
     drawn: &[gamecraft_sim::RunoffViewCell],
     now: &[gamecraft_sim::RunoffViewCell],
 ) -> bool {
-    let band = |wetness: f64| DAMP_BANDS.iter().filter(|from| wetness >= **from).count();
     drawn.len() != now.len()
         || drawn.iter().zip(now).any(|(was, is)| {
-            let depth_bound = REDRAW_DEPTH_M.max(REDRAW_DEPTH_SHARE * was.depth_m);
             was.cell != is.cell
-                || (was.depth_m >= DRAW_AT_M) != (is.depth_m >= DRAW_AT_M)
-                || band(was.wetness) != band(is.wetness)
-                || (was.depth_m - is.depth_m).abs() > depth_bound
-                || (was.wetness - is.wetness).abs() > REDRAW_WETNESS
+                || class(was) != class(is)
+                || depth_moved(was, is)
+                || soak_moved(was, is)
         })
+}
+
+/// What a cell draws as: whether as water, and in how many bands of soaked ground.
+fn class(cell: &gamecraft_sim::RunoffViewCell) -> (bool, usize) {
+    let bands = DAMP_BANDS.iter().filter(|from| cell.wetness >= **from);
+    (cell.depth_m >= DRAW_AT_M, bands.count())
+}
+
+fn depth_moved(was: &gamecraft_sim::RunoffViewCell, is: &gamecraft_sim::RunoffViewCell) -> bool {
+    let bound = REDRAW_DEPTH_M.max(REDRAW_DEPTH_SHARE * was.depth_m);
+    (was.depth_m - is.depth_m).abs() > bound
+}
+
+fn soak_moved(was: &gamecraft_sim::RunoffViewCell, is: &gamecraft_sim::RunoffViewCell) -> bool {
+    (was.wetness - is.wetness).abs() > REDRAW_WETNESS
+}
+
+/// Whether a tile made from the cells `drawn` must be made again now that they are `now`:
+/// they show another picture ([`shows`]), and what moved is read by something that is drawn.
+/// The water's surface reads the depths of a drawn cell and of the cells within two of it (its
+/// shore's corners), and the soaked ground ends where the soak crosses a band's bound, which
+/// is between cells of different bands. So the depth of a film with no water within two cells
+/// draws nothing, and a soak that moves among cells of its own band leaves the ground as dark
+/// as it was: under a shower that soaks a whole map that is nearly every tile, dozens of
+/// times over.
+pub fn remakes(
+    drawn: &[gamecraft_sim::RunoffViewCell],
+    now: &[gamecraft_sim::RunoffViewCell],
+) -> bool {
+    if !shows(drawn, now) {
+        return false;
+    }
+    let same = drawn.len() == now.len()
+        && drawn
+            .iter()
+            .zip(now)
+            .all(|(was, is)| was.cell == is.cell && class(was) == class(is));
+    if !same {
+        return true;
+    }
+    let Some((first, whole)) = now.first().map(|cell| (cell.cell, class(cell))) else {
+        return false;
+    };
+    // Soaked alike and without water, as most tiles are at most times: nothing to look for.
+    if !whole.0 && now.iter().all(|cell| class(cell) == whole) {
+        return false;
+    }
+    // The classes of the cells on the square they lie in, a tile and its ring.
+    let low = now.iter().fold(first, |low, cell| {
+        [low[0].min(cell.cell[0]), low[1].min(cell.cell[1])]
+    });
+    let side = TILE_CELLS + 2;
+    let place = |x: i64, z: i64| -> Option<usize> {
+        let (dx, dz) = (x.checked_sub(low[0])?, z.checked_sub(low[1])?);
+        let inside = (0..side).contains(&dx) && (0..side).contains(&dz);
+        inside.then(|| usize::try_from(dx * side + dz).ok())?
+    };
+    let mut classes = vec![None; usize::try_from(side * side).unwrap_or(0)];
+    for cell in now {
+        let at = place(cell.cell[0], cell.cell[1]);
+        let Some(slot) = at.and_then(|at| classes.get_mut(at)) else {
+            // Wider than a tile: not a tile's cells.
+            return true;
+        };
+        *slot = Some(class(cell));
+    }
+    let around = |cell: [i64; 2]| {
+        let (classes, place) = (&classes, &place);
+        (-2..=2).flat_map(move |dx| {
+            (-2..=2).filter_map(move |dz| {
+                let at = place(cell[0].checked_add(dx)?, cell[1].checked_add(dz)?)?;
+                classes.get(at).copied().flatten()
+            })
+        })
+    };
+    drawn.iter().zip(now).any(|(was, is)| {
+        let (_, bands) = class(is);
+        (depth_moved(was, is) && around(is.cell).any(|(water, _)| water))
+            || (soak_moved(was, is) && around(is.cell).any(|(_, other)| other != bands))
+    })
 }
 
 /// The first and the last index along one axis of the cells of the tile `tile` along it:
@@ -1480,8 +1578,12 @@ pub fn tile_meshes(
         (last_x as f64 + 2.0) * cells.cell_m,
         (last_z as f64 + 2.0) * cells.cell_m,
     ];
-    let near = roads_near(roads, lo, hi);
-    let ground = Ground::over(field, &near);
+    let roads = RoadSurfaces::near(roads, lo, hi);
+    let ground = Ground {
+        field,
+        roads: &roads,
+        known: &RefCell::default(),
+    };
     let held: Vec<Held> = held(&cells.cells, cells.cell_m, &ground, cells.sheet).collect();
     meshes_where(held, cells.cell_m, &ground, &|cell| tile_of(cell) == tile)
 }
@@ -1649,6 +1751,73 @@ mod tests {
         assert!(shows(&drawn, &[other]));
         assert!(shows(&drawn, &[cell(0.02, 0.3), other]));
         assert!(!shows(&drawn, &drawn));
+    }
+
+    /// A tile is made again only for what it draws: where [`remakes`] says that nothing drawn
+    /// reads what moved, the meshes of the cells before and after are the same to the bit; and
+    /// where water or a band's end is within two cells of what moved, it is made again.
+    #[test]
+    fn a_tile_is_made_again_only_for_what_it_draws() {
+        // A tile and its ring: soaked to `soak`, a film of `film`; a puddle and a drier
+        // patch in two corners.
+        let tile = |soak: f64, film: f64, puddle: f64, patch: f64| -> Vec<RunoffViewCell> {
+            (-9..=8)
+                .flat_map(|x| (-9..=8).map(move |z| (x, z)))
+                .map(|(x, z)| {
+                    let depth = if x >= 5 && z >= 5 { puddle } else { film };
+                    let wet = if x <= -6 && z <= -6 { patch } else { soak };
+                    cell(x, z, depth, wet)
+                })
+                .collect()
+        };
+        let made = |cells: &[RunoffViewCell]| {
+            let cut = tile_cut(4.0, false, cells.to_vec()).unwrap();
+            let m = tile_meshes([0, 0], &cut, &flat(), &[]);
+            let of = |m: &MeshData| (m.positions.clone(), m.uvs.clone(), m.indices.clone());
+            (of(&m.water), m.damp.iter().map(of).collect::<Vec<_>>())
+        };
+        // All in one band, films only: the soak and the films may move as they like.
+        let (was, is) = (tile(0.2, 0.0, 0.001, 0.2), tile(0.4, 0.003, 0.004, 0.45));
+        assert!(shows(&was, &is));
+        assert!(!remakes(&was, &is));
+        assert_eq!(made(&was), made(&is));
+        // The films far from a puddle that stands, and the soak far from the patch's edge.
+        let was = tile(0.6, 0.0, 0.05, 0.2);
+        let mut is = was.clone();
+        for c in is.iter_mut().filter(|c| c.cell[0] <= 2 && c.cell[0] >= -3) {
+            c.depth_m = 0.003;
+            c.wetness = 0.9;
+        }
+        assert!(shows(&was, &is));
+        assert!(!remakes(&was, &is));
+        assert_eq!(made(&was), made(&is));
+        // The puddle rises, a film beside it does, the patch's soak or that beside it moves,
+        // a cell comes into another band: made again, for the picture is another.
+        let moved = |at: [i64; 2], depth: f64, wet: f64| {
+            let mut is = was.clone();
+            for c in is.iter_mut().filter(|c| c.cell == at) {
+                c.depth_m = depth;
+                c.wetness = wet;
+            }
+            is
+        };
+        for is in [
+            moved([6, 6], 0.06, 0.6),
+            moved([4, 6], 0.004, 0.6),
+            moved([-6, -7], 0.0, 0.3),
+            moved([-5, -7], 0.0, 0.7),
+            moved([0, 0], 0.0, 0.4),
+        ] {
+            assert!(remakes(&was, &is));
+            assert_ne!(made(&was), made(&is));
+        }
+        // Cells that came and went, and more than a tile's.
+        assert!(remakes(&was, was.get(1..).unwrap()));
+        assert!(!remakes(&was, &was));
+        assert!(!remakes(&[], &[]));
+        let wide = [cell(0, 0, 0.0, 0.2), cell(i64::MAX, i64::MIN, 0.0, 0.6)];
+        let wider = [cell(0, 0, 0.0, 0.3), cell(i64::MAX, i64::MIN, 0.0, 0.6)];
+        assert!(remakes(&wide, &wider));
     }
 
     fn view(cells: Vec<RunoffViewCell>) -> RunoffView {

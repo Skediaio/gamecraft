@@ -17,8 +17,9 @@
 //!   whose signature is that of what stands is left alone.
 //! - **A bounded part at a sync.** A renderer that draws live frames makes the out-of-date
 //!   tiles again nearest the eye first, at most [`crate::runoff::REDRAW_CELLS_PER_SYNC`]
-//!   cells and [`crate::runoff::REDRAW_TILES_PER_SYNC`] tiles of them a sync; what waits
-//!   keeps the meshes it has. A renderer that only makes pictures makes every tile at once,
+//!   cells and [`crate::runoff::REDRAW_TILES_PER_SYNC`] tiles of them a sync, and no other
+//!   once [`crate::runoff::REDRAW_HEIGHTS_PER_SYNC`] heights were asked for them or
+//!   [`crate::runoff::REDRAW_TRIANGLES_PER_SYNC`] triangles made; what waits keeps the meshes it has. A renderer that only makes pictures makes every tile at once,
 //!   so a picture is always of the whole layer.
 //! - **A running world's layer is walked, not handed over.** Under a long shower the layer
 //!   is full, 32,768 cells all over the map, and another one at every step of the
@@ -31,8 +32,8 @@
 //!   what the layer holds; what the layer holds decides how soon a change far away shows.
 //! - **Only what shows is made again.** A tile of a layer that is followed is made again
 //!   when a cell of it moved by more than can be seen, measured against what the tile was
-//!   made from ([`crate::runoff::shows`]): under rain every depth moves by micrometres at
-//!   every step.
+//!   made from, and something drawn reads that cell ([`crate::runoff::remakes`]): under rain
+//!   every depth moves by micrometres at every step, and the soak of the whole map rises.
 //! - **The water over the soaked ground.** A tile is one item whose parts are the bands of
 //!   soaked ground in their order and the water last: the renderer draws blended parts far
 //!   to near and those of one item in their order, so the water of a tile is always drawn
@@ -46,8 +47,9 @@
 
 use super::*;
 use crate::runoff::{
-    LOOK_CELLS_PER_SYNC, LOOK_TILES_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC,
-    RunoffMeshes, TILE_CELLS, TileCells, TileKey, shows, tile_cut, tile_of, tile_span,
+    HeightAsks, LOOK_CELLS_PER_SYNC, LOOK_TILES_PER_SYNC, REDRAW_CELLS_PER_SYNC,
+    REDRAW_HEIGHTS_PER_SYNC, REDRAW_TILES_PER_SYNC, REDRAW_TRIANGLES_PER_SYNC, RunoffMeshes,
+    TILE_CELLS, TileCells, TileKey, remakes, tile_cut, tile_of, tile_span,
 };
 use std::ops::Bound;
 
@@ -96,7 +98,7 @@ pub(super) struct RunoffDrawn {
     cells_looked: u64,
     /// How many heights were asked of the ground to make the tiles, since the renderer was
     /// made: of the terrain's height field, and of the roads ([`crate::runoff::HeightAsks`]).
-    heights: crate::runoff::HeightAsks,
+    heights: HeightAsks,
 }
 
 impl RunoffDrawn {
@@ -129,7 +131,7 @@ struct TileDrawn {
     /// the ground or the ruts under it changed, so it is made again whatever its cells say.
     signature: Option<u64>,
     /// The cells it was made from: what a layer that is followed is measured against, so
-    /// that steps too small to see add up until they show ([`crate::runoff::shows`]).
+    /// that steps too small to see add up until they show ([`crate::runoff::remakes`]).
     cells: Vec<gamecraft_sim::RunoffViewCell>,
     /// The item that draws it, `None` where its cells draw nothing, and the meshes of the
     /// item's parts: the bands of soaked ground that have a cell, then the water.
@@ -278,10 +280,10 @@ impl WorldRenderer {
             match tile_cut(cell_m, tile.sheet, cells) {
                 None => self.drop_tile(tile),
                 Some(cut) => {
-                    // Level while nothing in it moved by more than shows, measured
+                    // Level while nothing it draws moved by more than shows, measured
                     // against what it was made from.
                     let level = self.runoff.tiles.get(&tile).is_some_and(|drawn| {
-                        drawn.signature.is_some() && !shows(&drawn.cells, &cut.cells)
+                        drawn.signature.is_some() && !remakes(&drawn.cells, &cut.cells)
                     });
                     if level {
                         self.runoff.waiting.remove(&tile);
@@ -598,7 +600,8 @@ impl WorldRenderer {
     /// layer when it is another ([`Self::plan_runoff`]) and makes out-of-date tiles again
     /// over `field`, the longest out of date first; all of them for a renderer that only
     /// makes pictures, and for one that draws live frames until
-    /// [`REDRAW_CELLS_PER_SYNC`] cells were read (always one tile). Without a height field
+    /// [`REDRAW_CELLS_PER_SYNC`] cells were read, [`REDRAW_HEIGHTS_PER_SYNC`] heights asked or
+    /// [`REDRAW_TRIANGLES_PER_SYNC`] triangles made (always one tile). Without a height field
     /// to lay them on the tiles wait for a sync that brings one. `world` is the mounted
     /// world, whose roads the layer lies on.
     pub(super) fn place_runoff(
@@ -673,14 +676,26 @@ impl WorldRenderer {
             .map(|(tile, waiting)| (away(*tile, waiting.cells.cell_m), waiting.since, *tile))
             .collect();
         order.sort_unstable();
-        let (budget, most_tiles) = if self.runoff.live {
-            (REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC)
+        let (budget, most_tiles, most_heights, most_triangles) = if self.runoff.live {
+            (
+                REDRAW_CELLS_PER_SYNC,
+                REDRAW_TILES_PER_SYNC,
+                REDRAW_HEIGHTS_PER_SYNC,
+                REDRAW_TRIANGLES_PER_SYNC,
+            )
         } else {
-            (usize::MAX, usize::MAX)
+            (usize::MAX, usize::MAX, u64::MAX, usize::MAX)
         };
-        let mut read = 0usize;
+        let (mut read, mut triangles) = (0usize, 0usize);
+        // What this thread asked before is not this sync's.
+        let _ = crate::runoff::take_height_asks();
+        let mut asked = HeightAsks::default();
         for (made, (_, _, tile)) in order.into_iter().enumerate() {
-            if read >= budget || made >= most_tiles {
+            if read >= budget
+                || made >= most_tiles
+                || asked.all() >= most_heights
+                || triangles >= most_triangles
+            {
                 break;
             }
             let Some(waiting) = self.runoff.waiting.remove(&tile) else {
@@ -692,12 +707,12 @@ impl WorldRenderer {
                 .cells_read
                 .saturating_add(waiting.cells.cells.len() as u64);
             let meshes = crate::runoff::tile_meshes(tile.at, &waiting.cells, field, &roads);
+            asked = asked.plus(crate::runoff::take_height_asks());
+            triangles = triangles.saturating_add(meshes.triangles());
             self.replace_tile(tile, waiting.cells, &meshes, problems);
         }
         drop(roads);
-        let asks = crate::runoff::take_height_asks();
-        self.runoff.heights.terrain = self.runoff.heights.terrain.saturating_add(asks.terrain);
-        self.runoff.heights.roads = self.runoff.heights.roads.saturating_add(asks.roads);
+        self.runoff.heights = self.runoff.heights.plus(asked);
         self.runoff.roads = Some(road_ids);
     }
 }

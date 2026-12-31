@@ -1,7 +1,7 @@
 use crate::limits::{ROAD_TIER_STEP_M, TERRAIN_CELL_MIN_M};
 use crate::{
-    Component, Entity, EntityDraft, EntityId, HeightField, Road, RoadEnds, Terrain, TerrainSource,
-    World, WorldError, free_road_tier, raycast_roads, retier_roads,
+    Component, Entity, EntityDraft, EntityId, HeightField, Road, RoadEnds, RoadSurfaces, Terrain,
+    TerrainSource, World, WorldError, free_road_tier, raycast_roads, retier_roads,
 };
 
 /// A terrain of 128 m at 2 m cells: a slope of 1 in 10 along x and 1 in 20 along z with
@@ -1643,6 +1643,55 @@ fn a_ray_meets_the_sunk_surface_of_a_rut() {
     let at = [10.0, 20.0 + dir[1] * t, -1.5 - 20.0 + dir[2] * t];
     assert!((at[2] - -1.5).abs() < 0.08, "{at:?}");
     assert!(at[1] < offset && at[1] > offset - 0.08 - 1e-9, "{at:?}");
+}
+
+/// Roads laid out once answer what a ray down onto the roads answers, to the bit, on every
+/// kind of piece: segments, a join on either side, round and square ends, a turn back, ruts,
+/// two tiers and two roads of one tier over each other; and beside them.
+#[test]
+fn roads_laid_out_once_answer_what_a_ray_down_answers() {
+    let mut bent = Road::new(vec![[-50.0, 0.0], [0.0, 6.0], [20.0, -20.0], [50.0, 3.0]]);
+    bent.lift_m = 0.1;
+    bent.ruts = Some(ruts(0.08, 0.6));
+    let mut crossing = Road::new(vec![[0.0, -50.0], [4.0, 40.0], [3.0, 10.0]]);
+    crossing.tier = 1;
+    crossing.ends = RoadEnds::Round;
+    let mut beside = Road::new(vec![[-40.0, -3.0], [10.0, 8.0]]);
+    beside.lift_m = 0.1;
+    let (world, field, ids) = world_with(hilly(), vec![bent, crossing, beside]);
+    let roads: Vec<_> = ids.iter().map(|id| road_of(&world, *id)).collect();
+    let laid = RoadSurfaces::near(&roads, [-60.0; 2], [60.0; 2]);
+    let (mut on, mut off) = (0, 0);
+    for i in 0..240_i32 {
+        for j in 0..240_i32 {
+            let (x, z) = (-60.0 + 0.5 * f64::from(i), -60.0 + 0.5 * f64::from(j));
+            let top = field.height_at(x, z).unwrap() + 0.95;
+            let ray = raycast_roads(&field, &roads, [x, top, z], [0.0, -1.0, 0.0], 1.9);
+            assert_eq!(laid.below(&field, [x, top, z], 1.9), ray, "at {x}, {z}");
+            let held = roads.iter().any(|(e, r)| r.contains(e, x, z));
+            assert_eq!(laid.contains(x, z), held, "at {x}, {z}");
+            if held { on += 1 } else { off += 1 }
+        }
+    }
+    assert!(on > 3_000 && off > 3_000, "{on} on a road, {off} beside");
+    // Laid out over a part of the map they answer the same there.
+    let part = RoadSurfaces::near(&roads, [-3.0, -4.0], [21.0, 9.0]);
+    for i in 0..=48_i32 {
+        for j in 0..=26_i32 {
+            let (x, z) = (-3.0 + 0.5 * f64::from(i), -4.0 + 0.5 * f64::from(j));
+            let origin = [x, field.height_at(x, z).unwrap() + 0.95, z];
+            assert_eq!(
+                part.below(&field, origin, 1.9),
+                laid.below(&field, origin, 1.9),
+                "at {x}, {z}"
+            );
+        }
+    }
+    // Roads that do not meet the box are not laid out, and a hostile ray meets nothing.
+    let far = RoadSurfaces::near(&roads, [200.0; 2], [300.0; 2]);
+    assert!(!far.contains(0.0, 0.0));
+    assert_eq!(laid.below(&field, [f64::NAN, 1.0, 0.0], 1.0), None);
+    assert_eq!(laid.below(&field, [0.0, 50.0, 0.0], f64::INFINITY), None);
 }
 
 #[test]

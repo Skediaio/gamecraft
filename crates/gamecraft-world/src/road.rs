@@ -2144,23 +2144,28 @@ impl Road {
         let Some(ruts) = &self.ruts else {
             return 0.0;
         };
-        let p = [x, z];
         let Layout { segments, pieces } = self.layout(e);
-        let mut sunk: f64 = f64::INFINITY;
-        let mut inside = false;
-        for piece in &pieces {
-            let (ring, map) = match piece {
-                Piece::Segment(quad, map) => (quad.as_slice(), map),
-                Piece::Round(ring, map) => (ring.as_slice(), map),
-            };
-            if convex_contains(ring, p) {
-                inside = true;
-                let [_, _, across, width] = map.at(&segments, p);
-                sunk = sunk.min(ruts.depth_at(across, width));
-            }
-        }
-        if inside { sunk } else { 0.0 }
+        rut_depth_in(ruts, &segments, pieces.iter(), [x, z])
     }
+}
+
+/// [`Road::rut_depth_at`] of the pieces `pieces` of a road with the segments `segments`.
+fn rut_depth_in<'a>(
+    ruts: &RoadRuts,
+    segments: &[Segment],
+    pieces: impl Iterator<Item = &'a Piece>,
+    p: [f64; 2],
+) -> f64 {
+    let mut sunk: f64 = f64::INFINITY;
+    let mut inside = false;
+    for piece in pieces {
+        if convex_contains(piece.ring(), p) {
+            inside = true;
+            let [_, _, across, width] = piece.map().at(segments, p);
+            sunk = sunk.min(ruts.depth_at(across, width));
+        }
+    }
+    if inside { sunk } else { 0.0 }
 }
 
 /// The nearest hit of a ray on the surface of one of `roads` (each with the entity it is on)
@@ -2188,24 +2193,59 @@ pub fn raycast_roads(
         return None;
     }
     let dir = [dx / len, dy / len, dz / len];
-    let [ox, oy, oz] = origin;
+    let [ox, _, oz] = origin;
     let end = [ox + dir[0] * max_m, oz + dir[2] * max_m];
     let reach = (
         [ox.min(end[0]), oz.min(end[1])],
         [ox.max(end[0]), oz.max(end[1])],
     );
-    let mut near: Vec<(f64, &Entity, &Road)> = roads
+    let mut near: Vec<OnRay<(&Entity, &Road)>> = roads
         .iter()
         .filter(|(e, r)| r.bounds(e).is_some_and(|b| boxes_meet(b, reach)))
-        .map(|&(e, r)| (r.surface_offset_m(), e, r))
+        .map(|&(e, r)| OnRay {
+            offset: r.surface_offset_m(),
+            id: e.id,
+            road: (e, r),
+        })
         .collect();
-    near.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    cast_roads(
+        field,
+        &mut near,
+        origin,
+        dir,
+        max_m,
+        |(e, r), x, z| r.contains(e, x, z),
+        |(e, r), x, z| r.rut_depth_at(e, x, z),
+    )
+}
+
+/// A road a ray may meet ([`cast_roads`]): how far its surface lies over the ground, the
+/// entity it is on, and the road as the caller has it.
+struct OnRay<T> {
+    offset: f64,
+    id: EntityId,
+    road: T,
+}
+
+/// The nearest hit of the ray from `origin` along the unit direction `dir` on the roads
+/// `near` ([`raycast_roads`], whose rule this is): `contains` says whether a road's footprint
+/// holds a point, `rut_depth` how far its ruts sink it there.
+fn cast_roads<T: Copy>(
+    field: &HeightField,
+    near: &mut [OnRay<T>],
+    [ox, oy, oz]: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    contains: impl Fn(T, f64, f64) -> bool,
+    rut_depth: impl Fn(T, f64, f64) -> f64,
+) -> Option<(f64, EntityId)> {
+    near.sort_by(|a, b| b.offset.total_cmp(&a.offset).then(a.id.cmp(&b.id)));
     let mut best: Option<(f64, EntityId)> = None;
-    let mut rest = near.as_slice();
-    while let Some(&(offset, _, _)) = rest.first() {
+    let mut rest = &*near;
+    while let Some(offset) = rest.first().map(|road| road.offset) {
         let split = rest
             .iter()
-            .position(|(o, _, _)| o.to_bits() != offset.to_bits())
+            .position(|road| road.offset.to_bits() != offset.to_bits())
             .unwrap_or(rest.len());
         let (group, after) = rest.split_at(split);
         rest = after;
@@ -2217,20 +2257,123 @@ pub fn raycast_roads(
         }
         let (x, z) = (ox + dir[0] * t, oz + dir[2] * t);
         // The group is in id order: the first road holding the point is the lowest id.
-        if let Some((_, e, r)) = group.iter().find(|(_, e, r)| r.contains(e, x, z))
-            && best.is_none_or(|(b, id)| t < b || (t == b && e.id < id))
+        if let Some(on) = group.iter().find(|on| contains(on.road, x, z))
+            && best.is_none_or(|(b, id)| t < b || (t == b && on.id < id))
         {
             // The surface is sunk in the road's ruts: a ray that comes down onto one meets it
             // further on, where it is that much lower.
             let sunk = if dir[1] < RUT_RAY_STEEPEST {
-                r.rut_depth_at(e, x, z)
+                rut_depth(on.road, x, z)
             } else {
                 0.0
             };
-            best = Some((if sunk > 0.0 { t + sunk / -dir[1] } else { t }, e.id));
+            best = Some((if sunk > 0.0 { t + sunk / -dir[1] } else { t }, on.id));
         }
     }
     best
+}
+
+/// The roads over a part of the map laid out once, to ask at many points of it how high their
+/// surfaces lie: a road's pieces are a walk over its nodes, which [`raycast_roads`] makes anew
+/// at every ray. Good for as long as the roads and what they are on stay as they were.
+pub struct RoadSurfaces {
+    roads: Vec<LaidRoad>,
+}
+
+/// A road of [`RoadSurfaces`]: its pieces over the part, each with the box around it.
+struct LaidRoad {
+    id: EntityId,
+    offset: f64,
+    segments: Vec<Segment>,
+    pieces: Vec<(Box2, Piece)>,
+    ruts: Option<RoadRuts>,
+}
+
+/// How far the box around a piece of a road is widened, metres: a point on the piece's edge is
+/// in the box whatever the last bits of either say.
+const PIECE_BOX_PAD_M: f64 = 1e-3;
+
+impl RoadSurfaces {
+    /// Lays out the pieces of `roads`, each with the entity it is on, over the box `lo` to
+    /// `hi` (world x, z). What the answer says of a point outside the box is not of all roads.
+    pub fn near(roads: &[(&Entity, &Road)], lo: [f64; 2], hi: [f64; 2]) -> RoadSurfaces {
+        let roads = roads
+            .iter()
+            .filter(|(e, r)| r.bounds(e).is_some_and(|b| boxes_meet(b, (lo, hi))))
+            .filter_map(|(e, r)| {
+                let Layout { segments, pieces } = r.layout(e);
+                let pieces: Vec<(Box2, Piece)> = pieces
+                    .into_iter()
+                    .filter_map(|piece| {
+                        let around = inflate(box_of(piece.ring())?, PIECE_BOX_PAD_M);
+                        boxes_meet(around, (lo, hi)).then_some((around, piece))
+                    })
+                    .collect();
+                (!pieces.is_empty()).then(|| LaidRoad {
+                    id: e.id,
+                    offset: r.surface_offset_m(),
+                    segments,
+                    pieces,
+                    ruts: r.ruts.clone(),
+                })
+            })
+            .collect();
+        RoadSurfaces { roads }
+    }
+
+    /// Whether world `x`, `z` lies on one of the roads ([`Road::contains`]).
+    pub fn contains(&self, x: f64, z: f64) -> bool {
+        self.roads.iter().any(|road| road.contains([x, z]))
+    }
+
+    /// What [`raycast_roads`] answers for a ray straight down from `origin` over at most
+    /// `max_m` metres, to the bit: only a road that holds the point can be met.
+    pub fn below(
+        &self,
+        field: &HeightField,
+        origin: [f64; 3],
+        max_m: f64,
+    ) -> Option<(f64, EntityId)> {
+        let [x, _, z] = origin;
+        let mut near: Vec<OnRay<&LaidRoad>> = self
+            .roads
+            .iter()
+            .filter(|road| road.contains([x, z]))
+            .map(|road| OnRay {
+                offset: road.offset,
+                id: road.id,
+                road,
+            })
+            .collect();
+        cast_roads(
+            field,
+            &mut near,
+            origin,
+            [0.0, -1.0, 0.0],
+            max_m,
+            |_, _, _| true,
+            |road, x, z| match &road.ruts {
+                Some(ruts) => rut_depth_in(ruts, &road.segments, road.pieces_at([x, z]), [x, z]),
+                None => 0.0,
+            },
+        )
+    }
+}
+
+impl LaidRoad {
+    /// The pieces whose boxes hold `p`.
+    fn pieces_at(&self, p: [f64; 2]) -> impl Iterator<Item = &Piece> {
+        self.pieces
+            .iter()
+            .filter(move |(around, _)| boxes_meet(*around, (p, p)))
+            .map(|(_, piece)| piece)
+    }
+
+    /// [`Road::contains`].
+    fn contains(&self, p: [f64; 2]) -> bool {
+        self.pieces_at(p)
+            .any(|piece| convex_contains(piece.ring(), p))
+    }
 }
 
 /// How steeply a ray must come down (its direction's y below this) to be followed into a rut:
@@ -2335,6 +2478,23 @@ enum Piece {
     Segment([[f64; 2]; 4], Map),
     /// A round join or end: the centre, then the rim.
     Round(Vec<[f64; 2]>, Map),
+}
+
+impl Piece {
+    /// Its convex ring.
+    fn ring(&self) -> &[[f64; 2]] {
+        match self {
+            Piece::Segment(quad, _) => quad,
+            Piece::Round(ring, _) => ring,
+        }
+    }
+
+    /// How it maps to the road's coordinates.
+    fn map(&self) -> &Map {
+        match self {
+            Piece::Segment(_, map) | Piece::Round(_, map) => map,
+        }
+    }
 }
 
 /// How a piece maps a point of it to the road's coordinates ([`Map::at`]): the distance along

@@ -25,7 +25,8 @@
 
 use gamecraft_project::streaming::{DEFAULT_BUDGET_BYTES, StreamingSettings};
 use gamecraft_render::runoff::{
-    LOOK_CELLS_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_TILES_PER_SYNC, TILE_CELLS, tiles,
+    LOOK_CELLS_PER_SYNC, REDRAW_CELLS_PER_SYNC, REDRAW_HEIGHTS_PER_SYNC, REDRAW_TILES_PER_SYNC,
+    REDRAW_TRIANGLES_PER_SYNC, TILE_CELLS, tiles,
 };
 use gamecraft_render::{
     Camera, CameraView, Picture, PictureRequest, Quality, WorldRenderer, encode_png, headless_gpu,
@@ -1179,5 +1180,274 @@ fn builds_of_the_scene_leave_a_frame_s_draws_as_they_were() {
         (&after.0, after.1),
         (&before.0, before.1),
         "the draws of a frame per pass and the items held, after 41 builds as before"
+    );
+}
+
+/// A town in the rain, after the map of a game built on this engine: 640 m of ground with a
+/// sample every 4 m that slopes with bumps and hollows into a river, 120 streets in a net of ten by ten
+/// lines, each 107 m long and winding, a node every 4 m, and the river. The rain soaks the ground first (the
+/// engine's own rates) and stands on it from about 40 s on, on nearly every cell of the map.
+fn town() -> World {
+    let mut world = World::new("town", 1);
+    let height = |x: f64, z: f64| {
+        0.02 * (x - 150.0).abs() + 0.8 * (x / 17.0).sin() * (z / 23.0).cos() + 0.004 * z
+    };
+    let nodes = 161;
+    let heights: Vec<f64> = (0..nodes)
+        .flat_map(|row| {
+            (0..nodes).map(move |col| {
+                height(-320.0 + f64::from(col) * 4.0, -320.0 + f64::from(row) * 4.0)
+            })
+        })
+        .collect();
+    world.terrain = Some(Terrain {
+        size_m: 640.0,
+        cell_m: 4.0,
+        source: TerrainSource::Grid {
+            cols: 161,
+            rows: 161,
+            heights: gamecraft_world::GridHeights::from(heights),
+        },
+        ..Default::default()
+    });
+    world.environment.time_of_day_h = 12.0;
+    let mut add = |component| {
+        world
+            .add_entity(gamecraft_world::EntityDraft {
+                components: vec![component],
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let mut river = gamecraft_world::River::new(
+        vec![[150.0, 310.0], [146.0, 0.0], [150.0, -310.0]],
+        vec![0.4, -0.6, -1.6],
+    );
+    river.width_m = 24.0;
+    river.bed = Some(gamecraft_world::RiverBed::new(2.0));
+    add(gamecraft_world::Component::Water(
+        gamecraft_world::Water::with_river(river),
+    ));
+    for line in 0..10_i32 {
+        let across = -285.0 + 60.0 * f64::from(line);
+        for piece in 0..6_i32 {
+            let from = -320.0 + 640.0 / 6.0 * f64::from(piece);
+            let along = |i: i32| from + 640.0 / 150.0 * f64::from(i);
+            let bend = |i: i32| across + 1.5 * (along(i) / 20.0).sin();
+            for turned in [false, true] {
+                let points = (0..=25)
+                    .map(|i| {
+                        if turned {
+                            [along(i), bend(i)]
+                        } else {
+                            [bend(i), along(i)]
+                        }
+                    })
+                    .collect();
+                let mut road = gamecraft_world::Road::new(points);
+                road.width_m = if line % 3 == 0 { 8.0 } else { 5.0 };
+                road.lift_m = 0.02;
+                road.tier = u32::from(turned);
+                add(gamecraft_world::Component::Road(road));
+            }
+        }
+    }
+    world.validate().unwrap();
+    world
+}
+
+/// The processor's time this thread has had, ms: what a busy machine does not blur as it does
+/// a clock's. The clock's where the system does not say.
+fn thread_ms(clock: std::time::Instant) -> f64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|line| line.split(' ').next()?.parse::<f64>().ok())
+        .map_or_else(|| clock.elapsed().as_secs_f64() * 1e3, |ns| ns / 1e6)
+}
+
+/// The middle of a hollow of the town, with a street through its rim.
+const HOLLOW: [f64; 2] = [-27.0, 0.0];
+
+/// From an eye 6 m over the town, over a street to the hollow behind it.
+fn street(sim: &Sim) -> Camera {
+    let ground = sim.world().build_ground().unwrap().unwrap().field;
+    let at = ground.height_at(-20.0, 40.0).unwrap();
+    Camera {
+        position: [-20.0, at + 6.0, 40.0],
+        target: [HOLLOW[0], at - 1.0, HOLLOW[1]],
+        fov_y_deg: 65.0,
+    }
+}
+
+/// How many seconds of the shower soak the town, dry to full.
+const SOAKING_S: u32 = 115;
+
+/// A shower on a town, 115 s of rain that soaks the whole map and then 35 s with a pond in a
+/// hollow by the eye that spreads and rises, followed by a renderer of live frames: what a
+/// sync does for the water is bounded in heights asked of the ground and in triangles, which are what it costs;
+/// the streets are asked only where they lie; the soak makes a tile again only where it
+/// changes the picture; and once it rests the picture is that of the layer made whole.
+///
+/// Until 2026-12-31 a height near a road laid out every road near it anew, nearly all the time
+/// of a sync, and the soak made every tile again some fifty times over with the same meshes.
+#[test]
+fn a_shower_on_a_town_costs_a_sync_a_bounded_work() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let clock = std::time::Instant::now();
+    let mut sim = Sim::new(town()).unwrap();
+    let camera = street(&sim);
+    let mut r = live(device.clone(), queue.clone());
+    r.set_view_point(camera.position);
+    assert_eq!(r.sync(sim.world(), None), Vec::<String>::new());
+    r.advance_view(&CameraView::from(camera), 0.0).unwrap();
+    rain(&mut sim, 1.0);
+    let made = r.runoff_tiles_made();
+    let (mut most_heights, mut most_uploaded, mut made_soaking) = (0, 0, 0);
+    for part in 0..30_u32 {
+        if part * 5 == SOAKING_S {
+            made_soaking = r.runoff_tiles_made() - made;
+            sim.pour_water(HOLLOW, 60.0).unwrap();
+        }
+        let (mut sync, mut most_sync, mut follow, mut most_follow) = (0.0, 0.0_f64, 0.0, 0.0_f64);
+        let (mut most_terrain, mut most_roads, mut most_triangles) = (0, 0, 0);
+        let mut waiting = 0;
+        let start = (Cost::of(&r), r.runoff_heights_asked());
+        for _ in 0..300 {
+            sim.step(1);
+            let before = (r.runoff_heights_asked(), r.runoff_triangles_uploaded());
+            let t0 = thread_ms(clock);
+            r.follow_runoff(Some(sim.runoff()));
+            let t1 = thread_ms(clock);
+            let _ = r.sync(sim.world(), None);
+            let t2 = thread_ms(clock);
+            follow += t1 - t0;
+            most_follow = most_follow.max(t1 - t0);
+            sync += t2 - t1;
+            most_sync = most_sync.max(t2 - t1);
+            let asks = r.runoff_heights_asked();
+            most_terrain = most_terrain.max(asks.terrain - before.0.terrain);
+            most_roads = most_roads.max(asks.roads - before.0.roads);
+            most_heights =
+                most_heights.max(asks.terrain - before.0.terrain + asks.roads - before.0.roads);
+            most_triangles = most_triangles.max(r.runoff_triangles_uploaded() - before.1);
+            waiting += r.runoff_tiles_waiting();
+        }
+        most_uploaded = most_uploaded.max(most_triangles);
+        r.advance_view(&CameraView::from(camera), f64::from(part + 1) * 5.0)
+            .unwrap();
+        let cost = Cost::of(&r).since(start.0);
+        let asks = r.runoff_heights_asked();
+        let stands: f64 = sim
+            .runoff()
+            .read_between([i64::MIN; 2], [i64::MAX; 2])
+            .map(|c| c.depth_m * 16.0)
+            .sum();
+        println!(
+            "TOWN {:>3} s: {} cells, {stands:.1} m3; a sync: tiles {:.2}, cells {:.0}, terrain \
+             asks {:.0} (most {most_terrain}), road asks {:.0} (most {most_roads}), triangles \
+             {:.0} (most {most_triangles}), waiting {:.1}; sync {:.2} ms (most {most_sync:.2}), \
+             follow {:.2} ms (most {most_follow:.2}); drawn {:?}; builds {}",
+            (part + 1) * 5,
+            sim.runoff().len(),
+            cost.water_tiles as f64 / 300.0,
+            cost.water_cells as f64 / 300.0,
+            (asks.terrain - start.1.terrain) as f64 / 300.0,
+            (asks.roads - start.1.roads) as f64 / 300.0,
+            cost.water_triangles as f64 / 300.0,
+            waiting as f64 / 300.0,
+            sync / 300.0,
+            follow / 300.0,
+            r.runoff_cells_drawn(),
+            cost.scene_builds,
+        );
+    }
+    // Where the time of a tile goes: the same tiles made with the roads and without.
+    let view = sim.runoff_view().unwrap();
+    let field = sim.world().build_ground().unwrap().unwrap().field;
+    let roads: Vec<_> = sim
+        .world()
+        .entities()
+        .filter_map(|e| Some((e, e.road()?)))
+        .collect();
+    let cut = tiles(&view);
+    for (what, roads) in [
+        ("with its roads", roads.as_slice()),
+        ("without a road", &[]),
+    ] {
+        let _ = gamecraft_render::runoff::take_height_asks();
+        let (mut ms, mut most, mut triangles) = (0.0, 0.0_f64, 0);
+        for (key, cells) in &cut {
+            let t0 = thread_ms(clock);
+            let meshes = gamecraft_render::runoff::tile_meshes(key.at, cells, &field, roads);
+            let took = thread_ms(clock) - t0;
+            triangles += meshes.triangles();
+            ms += took;
+            most = most.max(took);
+        }
+        println!(
+            "TOWN the meshes of {} tiles {what}: {ms:.1} ms, the longest {most:.2} ms, \
+             {triangles} triangles, {:?}",
+            cut.len(),
+            gamecraft_render::runoff::take_height_asks()
+        );
+    }
+    let mut frames = 0;
+    while r.runoff_tiles_waiting() > 0 {
+        r.follow_runoff(Some(sim.runoff()));
+        let _ = r.sync(sim.world(), None);
+        frames += 1;
+        assert!(frames < 20_000, "the tiles come level");
+    }
+    println!("TOWN level {frames} syncs after the last step");
+    // The water as it stands under a clear sky, so that a person sees it.
+    let mut clear = sim.world().clone();
+    clear.environment.rain = 0.0;
+    clear.environment.cloud_cover = 0.0;
+    clear.environment.mist = 0.0;
+    clear.environment.time_of_day_h = 15.0;
+    let mut whole = WorldRenderer::new_for_stills(device, queue);
+    whole.set_quality(Quality::High);
+    whole.set_runoff(sim.runoff_view());
+    let _ = whole.sync(&clear, None);
+    let _ = r.sync(&clear, None);
+    let (followed, still) = (picture(&mut r, camera), picture(&mut whole, camera));
+    save("rain-cost-town.png", &still);
+    save("rain-cost-town-followed.png", &followed);
+    let (_, stray) = apart(&still, &followed, FOLLOW_LEVELS);
+    let asks = r.runoff_heights_asked();
+    println!(
+        "TOWN a sync asked at most {most_heights} heights; {made_soaking} tiles made while {} \
+         soaked; in all {asks:?}; {stray} pixels stray; drawn {:?}, made whole {:?}",
+        cut.len(),
+        r.runoff_cells_drawn(),
+        whole.runoff_cells_drawn()
+    );
+    assert!(r.runoff_cells_drawn().0 > 30, "the pond is drawn");
+    assert_eq!(r.runoff_cells_drawn(), whole.runoff_cells_drawn());
+    assert_eq!(r.runoff_items(), whole.runoff_items());
+    assert!(stray <= FOLLOW_STRAY, "{stray} pixels differ");
+    // The budget and the tile that took it past it: a tile and its ring at four a cell, and
+    // one tile of a band's end in every cell.
+    let side = TILE_CELLS as u64 + 2;
+    let bound = REDRAW_HEIGHTS_PER_SYNC + 4 * side * side;
+    assert!(
+        most_heights <= bound,
+        "a sync asked {most_heights} heights, more than {bound}"
+    );
+    let bound = REDRAW_TRIANGLES_PER_SYNC as u64 + 16 * side * side;
+    assert!(
+        most_uploaded <= bound,
+        "a sync uploaded {most_uploaded} triangles, more than {bound}"
+    );
+    assert!(
+        asks.roads * 2 <= asks.terrain,
+        "the streets are asked where they lie, a fifth of the map: {asks:?}"
+    );
+    assert!(
+        made_soaking <= 20 * cut.len() as u64,
+        "the soak made {made_soaking} tiles of the {} there are",
+        cut.len()
     );
 }
