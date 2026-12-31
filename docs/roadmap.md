@@ -736,6 +736,18 @@ against it, shafts in the mist, and real black outside the light. Lamps already 
   on a body, lamps and flares as well as sun and moon, so a flare gives a patrol away.
 - (g) *(planned)* **Short light**: muzzle flashes, bursts, tracers and fires light what stands near
   them for as long as they last, with (a) to (d).
+- (h) *(planned)* **A light on what is held.** The switch for a carried light also reaches the
+  `light` of the held item and of what is mounted on it. It shines from a socket along the barrel,
+  so it follows stance, pitch and a weapon drawn back from a wall, and it stays with the item when
+  that is dropped. A beam may have a second, wider cone: a hot spot and its spill.
+- (i) *(planned)* **Exposure by what is seen.** A lamp counts by the light it brings to the eye from
+  the surfaces in view, at the distance its beam really meets one, not at a fixed 10 m; a lamp that
+  points elsewhere does not darken the picture. Goes with (d).
+- (j) *(planned)* **Characters that use a light**: they notice one that is on (part of (f)), and
+  their behaviour says when they switch on their own.
+- (k) *(planned)* **Night vision** as a capability of a worn item: gain, a round field of view, a
+  tint, noise, one eye or both, an exposure of its own that a lamp bleaches; and lights in the
+  infrared that only it shows.
 
 Judged on pictures and on a film of a flare from ignition to dark; measured against closed forms
 (illuminance under a source at a height, the fall, the drift).
