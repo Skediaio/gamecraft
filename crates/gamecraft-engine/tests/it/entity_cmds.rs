@@ -21,6 +21,23 @@ fn ground(s: &Session, x: f64, z: f64) -> f64 {
     s.current_heights().unwrap().height_at(x, z).unwrap()
 }
 
+/// The world numbers its entities, from 1: `entity.add` takes no id, so no command brings in
+/// an entity 0, which is nobody (`EntityId::NOBODY`).
+#[test]
+fn the_first_entity_is_1_and_no_id_is_taken() {
+    let mut s = Session::new(World::new("empty", 1));
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"id": 0, "position": [0, 0, 0]}),
+        &["unknown parameter `id`"],
+    );
+    let r = s
+        .run("entity.add", &json!({"position": [0, 0, 0]}))
+        .unwrap();
+    assert_eq!(r["id"], json!(1));
+}
+
 #[test]
 fn add_with_position_and_components_with_defaults() {
     let mut s = example();

@@ -728,6 +728,9 @@ fn read_records(value: Value) -> Result<Vec<(EntityId, Option<Entity>)>, NetErro
             .as_u64()
             .map(EntityId)
             .ok_or_else(|| malformed("a record's id is not a whole number"))?;
+        if id == EntityId::NOBODY {
+            return Err(malformed("a record of entity 0; entity ids start at 1"));
+        }
         let entity = match body {
             Value::Null => None,
             body => {
@@ -1730,6 +1733,20 @@ mod tests {
                 .to_string();
             assert!(refused.contains("not valid"), "{refused}");
         }
+    }
+
+    /// Id 0 is nobody (`EntityId::NOBODY`): no record brings an entity in under it.
+    #[test]
+    fn a_record_of_entity_0_is_refused() {
+        let nobody = Entity {
+            id: EntityId::NOBODY,
+            ..entity()
+        };
+        let text = Message::Records(vec![(EntityId::NOBODY, Some(nobody))])
+            .encode()
+            .unwrap();
+        let e = Message::decode(&text).unwrap_err().to_string();
+        assert!(e.contains("entity 0") && e.contains("start at 1"), "{e}");
     }
 
     #[test]

@@ -1773,11 +1773,15 @@ impl World {
     }
 
     /// Puts back an entity taken out by [`World::remove_entity`] under the id it had (a
-    /// dropped magazine that was in flight): refused when the id is in use, is not below
-    /// `next_entity_id`, or the entity is not valid, and nothing changes.
+    /// dropped magazine that was in flight): refused when the id is 0
+    /// ([`EntityId::NOBODY`]), is in use or is not below `next_entity_id`, or the entity is
+    /// not valid, and nothing changes.
     pub fn restore_entity(&mut self, entity: Entity) -> Result<EntityId, WorldError> {
         let mut entity = entity;
         let id = entity.id;
+        if id == EntityId::NOBODY {
+            return Err(Ctx::entity(id).invalid("id", id, "entity ids start at 1"));
+        }
         if self.entities.contains_key(id) {
             return Err(WorldError::Invalid {
                 entity: Some(id),

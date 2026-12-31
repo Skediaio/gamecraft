@@ -478,3 +478,17 @@ fn a_reserved_id_can_be_restored_and_the_next_id_never_goes_down() {
     let next = w.add_entity(plain("new", vec![marker()])).unwrap();
     assert_eq!(next, EntityId(entity.id.0 + 1));
 }
+
+/// Id 0 is nobody (`EntityId::NOBODY`): an entity put back under it is refused by name, and
+/// the first entity a world numbers is 1. A file that brings one in is refused in `document`.
+#[test]
+fn no_entity_is_put_back_as_nobody() {
+    let mut w = World::new("copy", 1);
+    let first = w.add_entity(plain("first", vec![marker()])).unwrap();
+    assert_eq!(first, EntityId(1));
+    let mut entity = w.entity(first).unwrap().clone();
+    entity.id = EntityId::NOBODY;
+    let e = w.restore_entity(entity).unwrap_err().to_string();
+    assert!(e.contains("entity 0") && e.contains("start at 1"), "{e}");
+    assert_eq!(w.entities().count(), 1);
+}

@@ -481,7 +481,7 @@ fn emit_spec() -> CommandSpec {
                     "How far over the entity's position the sound starts, metres, 0 to \
                      {MAX_EMIT_HEIGHT_M}: the feet of a character, so a carried thing sounds at \
                      its hand height, and a voice at {DEFAULT_EMIT_HEIGHT_M}. Default \
-                     {DEFAULT_EMIT_HEIGHT_M}."
+                     {DEFAULT_EMIT_HEIGHT_M}. With `at` it is over that point, and 0 unless given."
                 ),
             )
             .unit("m")
