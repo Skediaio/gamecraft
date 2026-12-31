@@ -1986,9 +1986,22 @@ one set of face units (CC0, made for the topology we use), and data that says wh
   short hair and beards only tremble, coily hair keeps its volume; a helmet or a hood holds it,
   rain makes it hang. It stays off the face, the neck and the shoulders. The number of guides
   drops with distance, and far away nothing is reckoned. Drawn only: it changes no state hash.
+- (k) *(planned)* **Wet people** (the developer, 2026-12-31: people and their clothes wet from
+  sweat or rain, "hair and skin too"). The simulation keeps how wet a character is, in a few
+  parts (head, chest, back, arms, legs, feet) and with sweat apart from water: rain wets what
+  faces the sky and is not under a roof, water wets to the height a character stood or swam in
+  it, effort, heat and heavy gear bring sweat, and sun, wind and warmth dry it. It is state: in
+  the hash, in a save, sent to every player, read with a query, set by a command and by a game
+  master. The picture follows from it. Skin: a sheen, then beads and runs, sweat first on the
+  forehead, the nose, the upper lip and the neck. Cloth: darker and smoother, heavier in its
+  folds, sweat first at the armpits, the back, the chest and the collar, under straps and a
+  pack, with a pale rim where it dried; the fabric says how much it drinks, a rain jacket beads
+  and drips. Hair: darker, in strands that cling together, hanging, with less of the wind (j).
+  Wet clothes stay opaque: they never show what they cover. Clothes that carry no such data get
+  wet as a whole, so it works for every existing model.
 
-Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
-simulation's.
+Expressions and speech are drawn and change no state hash; what a wound, stress or wetness is
+stays the simulation's.
 
 **Realism first** (the developer, 2026-12-30, on the first pictures: "more realistic"): the look
 of a head (skin, eyes, brows, lashes, hair) is worked out from now on beside step 1, not after
