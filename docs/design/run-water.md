@@ -302,7 +302,10 @@ hold ([`RUNOFF_CELLS_MAX`]: over 724 m at 4 m), the rain stands on a **sheet** o
   cells with at most [`SHEET_CELLS_MAX`] (16,384) of its own: 8 m on 1 km, 16 m on 2 km, 32 m
   on 4 km, 64 m on 8 km, 128 m on 16 km at 4 m. Every cell of it is held from the start, over
   the whole terrain (a cell whose centre lies under a `water` is not), so a step of it is
-  bounded on every map, and so is its hash.
+  bounded on every map, and so is its hash. Whether anything stands on it is read from
+  the cells once after each thing that changes them, and kept: every character asks it
+  several times a tick, and until 2026-12-31 each read all the cells of a dry sheet to hear
+  that it was dry (`tests/it/runoff_sheet.rs` counts the cells read).
 - **Its ground** is the mean of the terrain's samples in its square, in the order of the field:
   the mass and the slope of the water over it are right. A narrow valley's mean is above its
   floor (a 32 m valley 4 m deep stands at −3 m on a 16 m cell), so the valley's water runs

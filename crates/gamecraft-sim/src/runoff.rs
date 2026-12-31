@@ -20,6 +20,7 @@
 //! all of it is `f64` with `+`, `-`, `*`, `/` and `sqrt`, and nothing else.
 
 use crate::LayerOrigin;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -36,6 +37,18 @@ use gamecraft_world::{
 use crate::DT;
 use crate::profile;
 use crate::wetness::towards;
+
+thread_local! {
+    /// Cells of a sheet this thread looked at to tell whether it is dry, since it started.
+    static DRY_LOOKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many cells of a sheet this thread looked at to tell whether anything stands on it
+/// ([`Runoff::is_empty`]), since it started: a measure for tests (AGENTS.md rule 18). It
+/// never affects a world and is not part of any state.
+pub fn sheet_dry_looks() -> u64 {
+    DRY_LOOKS.get()
+}
 
 /// The stride of the rain's sweep over `cells` cells: every cell is visited once per sweep,
 /// as `(n * stride) mod cells`, and the stride lies near 0.618 of the count (a leap of the
@@ -766,6 +779,11 @@ pub struct Runoff {
     /// bounded by [`SHEET_CELLS_MAX`] whatever the map (`docs/design/run-water.md`, *The
     /// sheet*).
     sheet: Option<Grid>,
+    /// Whether nothing stands on the sheet and none of its ground is soaked (or there is
+    /// none): what its cells say, read from them once after each thing that changes them
+    /// ([`Self::note_whether_dry`]). Every character asks it several times a tick, and a dry
+    /// sheet tells only after its last cell.
+    sheet_dry: bool,
     /// The sources of the running world, in id order: the entity and its rate.
     sources: Vec<(EntityId, f64)>,
     /// The water the layer was given and where it went.
@@ -810,6 +828,7 @@ impl Runoff {
             layer.take_the_document(world, heights, &[]);
         }
         layer.sources_of(world);
+        layer.note_whether_dry();
         layer
     }
 
@@ -825,6 +844,7 @@ impl Runoff {
             store_m: settings.store_m(),
             fine: Grid::new(cell_m, RUNOFF_CELLS_MAX, true),
             sheet: None,
+            sheet_dry: true,
             sources: Vec::new(),
             ledger: Ledger::default(),
             steps: 0,
@@ -901,6 +921,7 @@ impl Runoff {
             Some(ids) => self.sources_since(world, ids),
             None => self.sources_of(world),
         }
+        self.note_whether_dry();
     }
 
     /// [`Runoff::sources_of`] for a world that differs from the one the sources were listed
@@ -2002,6 +2023,7 @@ impl Runoff {
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
+        self.note_whether_dry();
         profile::mark("runoff: the sheet");
     }
 
@@ -2723,7 +2745,7 @@ impl Runoff {
     /// Whether nothing stands on the ground and no ground is soaked: no cell of the layer,
     /// and no cell of the sheet with water or soak.
     pub fn is_empty(&self) -> bool {
-        self.fine.cells.is_empty() && self.sheet_is_dry()
+        self.fine.cells.is_empty() && self.sheet_dry
     }
 
     /// How many cells the layer holds, of the cap ([`Runoff::cap`]). The sheet's are
@@ -2766,11 +2788,18 @@ impl Runoff {
         })
     }
 
-    /// Whether the sheet holds no water and no soak, or there is none.
-    fn sheet_is_dry(&self) -> bool {
-        self.sheet
-            .as_ref()
-            .is_none_or(|sheet| sheet.cells.values().all(|live| !holds(live)))
+    /// Reads from the cells of the sheet whether anything stands on it: at the end of each
+    /// call that may change them ([`Self::of`], [`Self::take_over`], [`Self::step`]).
+    fn note_whether_dry(&mut self) {
+        let mut looks = 0;
+        let dry = self.sheet.as_ref().is_none_or(|sheet| {
+            sheet.cells.values().all(|live| {
+                looks += 1;
+                !holds(live)
+            })
+        });
+        DRY_LOOKS.set(DRY_LOOKS.get().saturating_add(looks));
+        self.sheet_dry = dry;
     }
 
     /// The cells of the sheet that hold water or soak, in the order of their index; nothing
@@ -2996,7 +3025,7 @@ impl Runoff {
             hasher.write_f64(live.volume_m3);
             hasher.write_f64(live.wetness);
         }
-        let Some(sheet) = self.sheet.as_ref().filter(|_| !self.sheet_is_dry()) else {
+        let Some(sheet) = self.sheet.as_ref().filter(|_| !self.sheet_dry) else {
             return;
         };
         hasher.write_u64(HASH_MARK_SHEET);

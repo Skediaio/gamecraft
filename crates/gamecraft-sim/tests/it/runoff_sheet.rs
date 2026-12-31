@@ -18,10 +18,10 @@ use crate::common;
 
 use gamecraft_math::Portable;
 use gamecraft_math::StateHasher;
-use gamecraft_sim::{RUNOFF_STEP_DT, Runoff, Sim, TICK_HZ};
+use gamecraft_sim::{RUNOFF_STEP_DT, RUNOFF_STEP_TICKS, Runoff, Sim, TICK_HZ, sheet_dry_looks};
 use gamecraft_world::{
-    CHEZY_PER_MANNING, GridHeights, RAIN_M_PER_S_DEFAULT, Terrain, TerrainSource, World,
-    limits::SHEET_CELLS_MAX,
+    CHEZY_PER_MANNING, Character, Component, EntityDraft, GridHeights, MovedRect,
+    RAIN_M_PER_S_DEFAULT, Terrain, TerrainSource, Water, World, limits::SHEET_CELLS_MAX,
 };
 
 /// A world `size_m` wide of asphalt, which takes no water, whose ground is `height` at `x`,
@@ -656,4 +656,138 @@ fn the_sheet_s_cost_is_bounded_on_every_map() {
             layer.sheet_len()
         );
     }
+}
+
+/// Whether anything stands on a dry sheet is read once a step of the water, whoever asks and
+/// however many: a character asks several times a tick, and reading every cell for each of
+/// them cost a kilometre with a hundred characters 47 ms a tick (2026-12-31). Counted, on
+/// every size of map and on flat ground as on hills.
+#[test]
+fn a_dry_sheet_is_read_once_a_step_however_many_characters_stand_on_it() {
+    let looks_of = |size_m: f64, source: TerrainSource, men: u32| {
+        let mut world = World::new("dry", 3);
+        world.terrain = Some(Terrain {
+            size_m,
+            cell_m: 4.0,
+            source,
+            ..Terrain::default()
+        });
+        for i in 0..men {
+            world
+                .add_entity(EntityDraft {
+                    position: [f64::from(i % 10) * 3.0, 0.0, f64::from(i / 10) * 3.0],
+                    components: vec![Component::Character(Character::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(RUNOFF_STEP_TICKS as u32);
+        let before = sheet_dry_looks();
+        sim.step(10 * RUNOFF_STEP_TICKS as u32);
+        assert!(sim.runoff().is_empty(), "nothing rains");
+        sheet_dry_looks() - before
+    };
+    let flat = || TerrainSource::Flat { height_m: 0.0 };
+    let hills = || TerrainSource::Noise {
+        seed: 3,
+        relief_m: 40.0,
+        feature_m: 200.0,
+        octaves: 5,
+        roughness: 0.5,
+    };
+    let mut most = 0;
+    for size_m in [512.0, 768.0, 1024.0, 2048.0] {
+        for (ground, source) in [("flat", flat()), ("hills", hills())] {
+            let one = looks_of(size_m, source.clone(), 1);
+            let many = looks_of(size_m, source, 100);
+            println!(
+                "{size_m} m, {ground}: 1 character {one} cells, 100 characters {many} cells \
+                 in 10 steps; {} a character a tick",
+                many / 100 / (10 * RUNOFF_STEP_TICKS)
+            );
+            most = most.max(many.max(one));
+        }
+    }
+    // Ten steps and the question above.
+    let bound = 11 * SHEET_CELLS_MAX as u64;
+    assert!(most <= bound, "{most} cells looked at, {bound} at most");
+}
+
+/// Whether the ground is dry is what its cells say, after every step of a rain that begins
+/// and ends, and after the document's sheet came back in a take-over.
+#[test]
+fn a_sheet_is_dry_exactly_while_none_of_its_cells_holds_anything() {
+    let mut world = common::wide_asphalt(1024.0, 0.0);
+    let field = world.terrain.as_ref().unwrap().build().unwrap();
+    let (mut layer, areas) = layer_of(&mut world, &field);
+    let agrees = |layer: &Runoff| {
+        let holds = layer.len() + layer.sheet_len() > 0;
+        assert_eq!(layer.is_empty(), !holds);
+        assert_eq!(layer.view().is_none(), !holds);
+        holds
+    };
+    assert!(!agrees(&layer));
+    layer.step(&world, Some(&field), &areas);
+    assert!(!agrees(&layer), "no rain yet");
+    world.environment.rain = 1.0;
+    layer.step(&world, Some(&field), &areas);
+    assert!(agrees(&layer), "the first step of rain");
+    // The water kept in the document, and taken over by a layer that is dry.
+    world.runoff = layer.document();
+    let mut taken = Runoff::of(&mut World::new("other", 1), Some(&field));
+    assert!(!agrees(&taken));
+    taken.take_over(&mut world, Some(&field), &areas, true, &[], None);
+    assert!(agrees(&taken), "the document's sheet");
+    // A copy (a checkpoint, a replica) and what a stop keeps and a new play begins from.
+    assert!(agrees(&taken.clone()));
+    world.runoff = taken.document();
+    assert!(agrees(&Runoff::of(&mut world, Some(&field))));
+    // One cell alone holds water, and the ground under it is dug below a pond: the cell
+    // leaves with its water, and what is left is dry. The other way round it is not.
+    let mut lone = World::new("other", 1);
+    let mut dug = Runoff::of(&mut lone, Some(&field));
+    world.runoff = Some(gamecraft_world::Runoff {
+        sheet_cell_m: Some(8.0),
+        sheet: vec![gamecraft_world::RunoffCell {
+            cell: [10, 10],
+            depth_m: 0.05,
+            wetness: 1.0,
+        }],
+        ..gamecraft_world::Runoff::default()
+    });
+    dug.take_over(&mut world, Some(&field), &areas, true, &[], None);
+    assert!(agrees(&dug), "one cell holds");
+    assert_eq!(dug.sheet_len(), 1);
+    let before = dug.clone();
+    world
+        .add_entity(EntityDraft {
+            position: [84.0, 0.0, 84.0],
+            components: vec![Component::Water(Water {
+                level_m: 0.5,
+                outline: vec![[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]],
+                ..Water::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let pond = gamecraft_world::water_areas(&world);
+    let moved = [MovedRect {
+        min: [80.0, 80.0],
+        max: [88.0, 88.0],
+    }];
+    dug.take_over(&mut world, Some(&field), &pond, false, &moved, None);
+    assert!(!agrees(&dug), "the one wet cell went under the pond");
+    assert!(agrees(&before), "the copy taken before holds what it held");
+    // A thin film dries up: from some step on it is dry, and says so in that step.
+    world.environment.rain = 0.0;
+    let mut dried = false;
+    for _ in 0..20_000 {
+        layer.step(&world, Some(&field), &areas);
+        if !agrees(&layer) {
+            dried = true;
+            break;
+        }
+    }
+    assert!(dried, "{} cells still hold", layer.sheet_len());
 }
