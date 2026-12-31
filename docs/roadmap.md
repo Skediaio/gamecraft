@@ -708,6 +708,35 @@ the ground with `river.bed`: done 2026-12-10).
 - The renderer adapter updates only what changed; plants as instanced items with levels of
   detail and impostors.
 
+### Light that is real: flares, lamps, flashes (2026-12-31)
+
+The developer: light effects as real as in the best outdoor sandboxes, "look at a flare". A flare
+over a dark valley shows all of it at once, so it is the test scene. Lamps already carry real
+units (candela, lumens) and fall off with distance; what is missing is what the eye believes:
+
+- (a) *(planned)* **Lamps that throw shadows.** The strongest few lamps of a picture (a flare, head
+  lamps, a torch, a flash) throw shadows of terrain, plants, buildings and people; from a flare
+  that drifts and swings they sweep over the ground. Which lamps get one is chosen by what they
+  light in the picture, without flicker when the choice changes, and has a counted cost.
+- (b) *(planned)* **Smoke, dust and mist in the light.** Particles are lit by lamps as by the sun,
+  a flare lights its own trail of smoke from within, and a beam shows in mist and dust.
+- (c) *(planned)* **The light source itself**: too bright to look at, with a glare that grows as it
+  is brighter against what is around it, a flicker with a cause (burning, not noise on a lamp),
+  and nothing drawn through a wall.
+- (d) *(planned)* **Eyes that get used to it.** By night the picture opens slowly, a flare or a
+  flash blinds for a moment, and when it burns out the night is darker than before. By how much
+  and how fast is data of the world.
+- (e) *(planned)* **A flare as a thing of the world**: a burning body as a component, with its light
+  over its burning time, how fast it falls under a parachute, the wind that carries it, smoke and
+  sound. It is state, the same for every player; a round, a hand and a game master can place it.
+- (f) *(planned)* **Who is seen in it.** Characters that look for others see by the light that falls
+  on a body, lamps and flares as well as sun and moon, so a flare gives a patrol away.
+- (g) *(planned)* **Short light**: muzzle flashes, bursts, tracers and fires light what stands near
+  them for as long as they last, with (a) to (d).
+
+Judged on pictures and on a film of a flare from ignition to dark; measured against closed forms
+(illuminance under a source at a height, the fall, the drift).
+
 ### Open: found by building one showcase block (2026-11-24)
 
 One 100 × 100 m courtyard-house block was built with the current engine and no engine work.
