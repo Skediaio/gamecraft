@@ -70,6 +70,9 @@ enum Undo {
 /// The window's state of the map screen.
 #[derive(Debug)]
 pub(super) struct MapScreen {
+    /// Whether the pointer was the window's when the screen opened, so it is the window's
+    /// again when the screen closes; a pointer that was already free stays free.
+    pointer_taken: bool,
     /// The sheet shown, when the screen is open.
     sheet: Option<Arc<MapSheet>>,
     /// How much of it the picture shows.
@@ -103,6 +106,7 @@ impl Default for MapScreen {
     /// The screen closed, nothing in hand.
     fn default() -> MapScreen {
         MapScreen {
+            pointer_taken: false,
             sheet: None,
             view: MapView::WHOLE,
             tool: Tool::None,
@@ -144,6 +148,13 @@ impl Game {
     /// keeps the cursor inside the window meanwhile.
     pub(super) fn map_dragging(&self) -> bool {
         self.map.drag.is_some()
+    }
+
+    /// Whether the map screen gives the pointer back to the window at its closing: it took
+    /// it when it opened (the pointer was the window's to turn a view with then), and only
+    /// then.
+    pub(super) fn map_gives_back_pointer(&self) -> bool {
+        self.map_open() && self.map.pointer_taken
     }
 
     /// The player's notes on the open sheet, for a test or a tool.
@@ -280,6 +291,14 @@ impl Game {
             self.map_close();
             return;
         }
+        // Whoever is down or dead has no map to read (as the inventory screen refuses one
+        // down: it acts on nothing); it would close at the next frame.
+        if self.player().is_some() && self.player_down() {
+            self.told.push(
+                "The map does not open: the one who would read it is down or dead".to_string(),
+            );
+            return;
+        }
         let Some(sheet) = self.sheet_to_open().cloned().map(Arc::new) else {
             self.told.push(
                 "No map to open: no pack of this project declares a sheet (a `maps` list in \
@@ -291,7 +310,12 @@ impl Game {
         let key = self.notes_key(&sheet);
         let notes = self.load_notes(&key);
         let view = MapView::WHOLE;
+        // The screen takes the pointer when it was the window's to turn a view with: the
+        // window lets go of it ([`crate::app::App::release`]) and takes it back when the
+        // screen closes, as a screen that never opened would have kept it.
+        let pointer_taken = !self.pointer_is_free();
         self.map = MapScreen {
+            pointer_taken,
             sheet: Some(sheet.clone()),
             view,
             notes,
@@ -318,13 +342,19 @@ impl Game {
         ));
     }
 
-    /// Closes the screen, keeping the notes.
+    /// The one place the map closes, whoever closes it: the key, Esc, the sheet that is no
+    /// more, the reader going down or dead ([`Game::map_motion`]), a new game
+    /// ([`Game::started`]). Keeps the notes, and when the screen took the pointer at its
+    /// opening it is given back to the window ([`Game::take_pointer_back`]): before (request
+    /// 232) the mouse turned the view only after a click.
     pub(super) fn map_close(&mut self) {
+        let give_back = self.map_gives_back_pointer();
         if self.map_open() {
             self.save_notes();
             self.told.push("Map closed".to_string());
         }
         self.map = MapScreen::default();
+        self.map_pointer_back |= give_back;
     }
 
     /// Esc on the map: the typing of a marker ends without it, else the ruler and the
@@ -382,8 +412,9 @@ impl Game {
     }
 
     /// Brings the map to this frame ([`Game::frame`]): the sheet shown is still one of the
-    /// project's (a project opened meanwhile may have others), and the compass card follows
-    /// the character's heading.
+    /// project's (a project opened meanwhile may have others), the map closes when its reader
+    /// can no longer read it ([`Game::map_reader_gone`]), and the compass card follows the
+    /// character's heading.
     pub(super) fn map_motion(&mut self) {
         let Some(sheet) = self.map.sheet.clone() else {
             return;
@@ -393,8 +424,13 @@ impl Game {
                 "Map closed: the sheet `{}` is no longer one of this project's packs",
                 sheet.name
             ));
-            self.save_notes();
-            self.map = MapScreen::default();
+            self.map_close();
+            return;
+        }
+        if self.map_reader_gone() {
+            self.told
+                .push("Map closed: the one who read it is down or dead".to_string());
+            self.map_close();
             return;
         }
         let (world, player) = (self.session().current_world(), self.player());
@@ -408,6 +444,13 @@ impl Game {
             }
             None => self.map.needle.reset(),
         }
+    }
+
+    /// Whether the player, whose map this is, is down or dead: a map nobody can read is
+    /// closed over the end screen it covered (request 232). A world without a player keeps
+    /// its map.
+    fn map_reader_gone(&self) -> bool {
+        self.player().is_some() && self.player_down()
     }
 
     /// The cursor is at (`x`, `y`) logical pixels of a window of `width` by `height` logical

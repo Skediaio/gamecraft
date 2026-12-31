@@ -965,8 +965,15 @@ impl App {
         }
         // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
         let free_now = game.pointer_is_free();
+        // The map screen closed and took the pointer at its opening: the window has it
+        // again, without a click first (`Game::take_pointer_back`); a screen that is open
+        // meanwhile keeps it.
+        let pointer_back = game.take_pointer_back();
         if free_now && self.captured {
             self.release();
+        }
+        if pointer_back && !free_now && !self.captured {
+            self.capture();
         }
         // The pad's Back button on a join's screen or a failed loading leaves it, as Escape
         // does: said here, where the game is no longer borrowed by the frame above.

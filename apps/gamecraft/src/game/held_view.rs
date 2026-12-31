@@ -168,8 +168,9 @@ impl Game {
             && !self.player_down()
     }
 
-    /// Whether the player's character is down (its health is: it cannot act).
-    fn player_down(&self) -> bool {
+    /// Whether the player's character is down (its health is: it cannot act; the map closes
+    /// when its reader is, `game/map.rs`).
+    pub(super) fn player_down(&self) -> bool {
         self.player()
             .and_then(|id| self.session().current_world().entity(id))
             .and_then(Entity::health)

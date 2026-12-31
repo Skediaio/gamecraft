@@ -5956,8 +5956,11 @@ impl WorldRenderer {
             held_problems.extend(problems);
             held_problems.extend(unreadable);
         }
-        // The HUD's screen effects, under its widgets (`ui_frame_on` paints those).
-        if let Some(frame) = &self.hud {
+        // The HUD's screen effects, under its widgets (`ui_frame_on` paints those). Over the
+        // map, with the hit markers that one paints: a hit is seen while the map is open
+        // (2026-12-31); the effects would be hidden under the sheet.
+        let map_open = self.map.frame.is_some();
+        if !map_open && let Some(frame) = &self.hud {
             quads.extend(crate::hud::effect_quads(
                 frame,
                 [f64::from(width.max(1)), f64::from(height.max(1))],
@@ -5981,6 +5984,27 @@ impl WorldRenderer {
         }
         self.advance_map(pace);
         batches.extend(self.map_on(width, height));
+        if map_open && let Some(frame) = &self.hud {
+            let over = crate::hud::effect_quads(
+                frame,
+                [f64::from(width.max(1)), f64::from(height.max(1))],
+                &self.theme,
+            );
+            if !over.is_empty() {
+                batches.push(Arc::new(sprites::batch_of(
+                    &over,
+                    width,
+                    height,
+                    &sprites::Gpu {
+                        device: &self.device,
+                        queue: &self.queue,
+                        files: &self.asset_files,
+                    },
+                    &self.sprites,
+                    &mut self.sprite_textures,
+                )));
+            }
+        }
         (batches, held_problems)
     }
 
@@ -6007,8 +6031,23 @@ impl WorldRenderer {
         if self.loading.is_some() {
             return self.loading_ui(width, height);
         }
+        // The map screen takes the HUD's place, but the signs of a hit are drawn over it
+        // (2026-12-31): a hit is seen while the map is open, as it is over any screen.
         if self.map.frame.is_some() {
-            return None;
+            let frame = self.hud.clone().filter(crate::hud::has_markers)?;
+            let found = self.ui_images(crate::hud::marker_images(&frame));
+            let theme = self.theme;
+            let mut problems = Vec::new();
+            let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+                problems = crate::hud::paint_markers(
+                    painter,
+                    &frame,
+                    [width.max(1) as f32, height.max(1) as f32],
+                    &mut |path| found.get(path).copied(),
+                    &theme,
+                );
+            });
+            return Some((built, problems));
         }
         let theme = self.theme;
         let texts = self.texts.clone();

@@ -206,6 +206,22 @@ pub fn effect_quads(frame: &HudFrame, size: [f64; 2], theme: &Theme) -> Vec<Quad
     out
 }
 
+/// The images of the hit markers that are drawn ([`paint_markers`]), for the host to load.
+pub fn marker_images(frame: &HudFrame) -> Vec<String> {
+    frame
+        .shown
+        .iter()
+        .filter(|s| s.drawn)
+        .filter(|s| {
+            matches!(
+                frame.profile.widgets.get(s.index).map(|w| &w.kind),
+                Some(Kind::Marker { .. })
+            )
+        })
+        .filter_map(|s| s.image.clone())
+        .collect()
+}
+
 /// Whether `frame` has widgets that [`paint`] draws (everything but screen effects).
 pub fn has_widgets(frame: &HudFrame) -> bool {
     frame.shown.iter().filter(|s| s.drawn).any(|s| {
@@ -299,6 +315,39 @@ pub fn paint(
     image: &mut ImageLookup,
     theme: &Theme,
 ) -> Vec<String> {
+    paint_some(painter, frame, size, image, theme, false)
+}
+
+/// [`paint`] over the hit markers alone ([`Kind::Marker`]): the signs of a hit a screen draws
+/// that takes the HUD's place (the map screen), so a hit is seen while it is open.
+pub fn paint_markers(
+    painter: &egui::Painter,
+    frame: &HudFrame,
+    size: [f32; 2],
+    image: &mut ImageLookup,
+    theme: &Theme,
+) -> Vec<String> {
+    paint_some(painter, frame, size, image, theme, true)
+}
+
+/// Whether `frame` has hit markers that [`paint_markers`] draws.
+pub fn has_markers(frame: &HudFrame) -> bool {
+    frame.shown.iter().filter(|s| s.drawn).any(|s| {
+        matches!(
+            frame.profile.widgets.get(s.index).map(|w| &w.kind),
+            Some(Kind::Marker { .. })
+        )
+    })
+}
+
+fn paint_some(
+    painter: &egui::Painter,
+    frame: &HudFrame,
+    size: [f32; 2],
+    image: &mut ImageLookup,
+    theme: &Theme,
+    markers_only: bool,
+) -> Vec<String> {
     let mut problems = Vec::new();
     let frame_size = Vec2::new(size[0], size[1]);
     if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
@@ -313,6 +362,9 @@ pub fn paint(
         let Some(widget) = frame.profile.widgets.get(shown.index) else {
             continue;
         };
+        if markers_only && !matches!(widget.kind, Kind::Marker { .. }) {
+            continue;
+        }
         match &widget.kind {
             Kind::Text {
                 color,

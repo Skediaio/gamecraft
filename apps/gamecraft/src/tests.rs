@@ -7473,6 +7473,164 @@ fn raising_the_game_master_camera_closes_the_map() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A project with a sheet, playing: the window's player is the demo world's first character
+/// (Walker, who has no health component until a command sets one: a test downs, kills or
+/// brings the player back with `entity.set_component`).
+fn game_with_a_map_and_a_player(tag: &str) -> (std::path::PathBuf, Game, EntityId) {
+    let (tmp, game) = game_with_a_map(tag, None);
+    let player = game
+        .player()
+        .expect("the demo world's first character is the player");
+    (tmp, game, player)
+}
+
+/// The map leaves when its reader falls (request 232): shot dead with the map open, the map
+/// covered the end screen and after Play again it lay over the new game. It closes when the
+/// player goes down or dies, and when a new game begins, through the one close; the notes are
+/// kept.
+#[test]
+fn the_map_closes_when_its_reader_goes_down_or_dies_or_a_new_game_begins() {
+    let (tmp, mut game, scout) = game_with_a_map_and_a_player("reader-falls");
+    assert_eq!(game.player(), Some(scout));
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    // Still standing: the map stays over the frames.
+    for _ in 0..5 {
+        game.frame(DT);
+    }
+    assert!(game.map_open(), "a reader on its feet keeps the map");
+    // Down: closed at the frame that saw it, and told why.
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 0.0}}),
+    );
+    game.frame(DT);
+    assert!(!game.map_open(), "the map closes over the end screen");
+    let told = game.take_notices();
+    assert!(
+        told.iter().any(|n| n.contains("down or dead")) && told.iter().any(|n| n == "Map closed"),
+        "{told:?}"
+    );
+    // Up again: it opens, and death closes it the same way.
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 100.0}}),
+    );
+    game.frame(DT);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 0.0}}),
+    );
+    game.frame(DT);
+    assert!(!game.map_open());
+    // A new game (Play again, F6): the map does not lie over it.
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 100.0}}),
+    );
+    game.frame(DT);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    let _ = game.take_notices();
+    game.key(Key::Restart, true);
+    game.key(Key::Restart, false);
+    game.frame(DT);
+    assert!(!game.map_open(), "a new game begins without the map");
+    assert!(game.session().is_playing(), "and the game plays on");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The pointer is taken back when the map closes if it was taken when the map opened, and only
+/// then (request 232): before, the mouse turned the view only after a click. A pointer that
+/// was already another screen's when the map opened (the inventory's) stays that screen's.
+#[test]
+fn the_map_gives_the_pointer_back_only_when_it_took_it() {
+    let (tmp, mut game, scout) = game_with_a_map_and_a_player("pointer-back");
+    assert!(
+        !game.pointer_is_free(),
+        "the pointer is the window's to turn the view"
+    );
+    assert!(!game.take_pointer_back());
+    // Opened: the screen takes the pointer; nothing is asked while it is open.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    assert!(game.pointer_is_free());
+    assert!(!game.take_pointer_back());
+    // The key closes it: the pointer is the window's again, asked once.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(!game.pointer_is_free());
+    assert!(
+        game.take_pointer_back(),
+        "the window captures it again, no click needed"
+    );
+    assert!(!game.take_pointer_back(), "asked once");
+    // Esc closes it the same way.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_open());
+    assert!(game.take_pointer_back());
+    // The reader falls: over the end screen the pointer is the window's, as it was before
+    // the map opened.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 0.0}}),
+    );
+    for _ in 0..3 {
+        game.frame(DT);
+    }
+    assert!(!game.map_open());
+    assert!(game.take_pointer_back(), "given back over the end screen");
+    // Only then: opened while the inventory screen held the pointer, the map takes nothing
+    // and gives nothing back. (The inventory key is a pack's or the player's to bind.)
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"inventory": ["KeyI"]}}"#.to_string(),
+    ));
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "health", "max": 100.0, "current": 100.0}}),
+    );
+    game.frame(DT);
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "container", "slots": [{"name": "pocket"}]}}),
+    );
+    game.frame(DT);
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open(), "the inventory holds the pointer");
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(!game.map_open());
+    assert!(game.inventory_open());
+    assert!(game.pointer_is_free(), "the inventory keeps the pointer");
+    assert!(
+        !game.take_pointer_back(),
+        "the map took nothing, so it gives nothing back"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// The looting world of the inventory screen (neutral ids): the window's player, Marine, with
 /// a primary slot and hands, and beside it a body that is down, Insurgent, with a rifle; the
 /// key `inventory` bound to KeyI.

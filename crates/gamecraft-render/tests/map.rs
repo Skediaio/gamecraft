@@ -541,3 +541,110 @@ fn a_sheet_whose_image_is_missing_is_a_problem_and_a_dark_table() {
     r.set_map(None);
     assert_eq!(changed(&picture(&mut r), &base, 0), 0);
 }
+
+// ---- the signs of a hit over the map (2026-12-31) ----
+
+/// A profile with a red hit marker in the middle of the frame, a text at the bottom left and
+/// a red veil over the whole frame (the built-in profile's signs of a hit and of damage).
+fn hit_profile() -> gamecraft_project::hud::Profile {
+    gamecraft_project::hud::Profile::parse(
+        r#"{"gamecraft_hud": 1, "id": "hits", "widgets": [
+            {"kind": "marker", "anchor": "center", "size": 0.1, "color": [1, 0, 0, 1],
+             "bind": "hit.marker_s", "fade_s": 0.2},
+            {"kind": "text", "anchor": "bottom_left", "offset": [0.02, 0.02], "size": 0.1,
+             "color": [0, 0, 1, 1], "format": "Hello"},
+            {"kind": "screen_effect", "effect": "veil", "color": [1, 0, 0, 0.5],
+             "bind": "damage.flash_s", "curve": [[0, 1], [0.4, 0]]}
+        ]}"#,
+        "hits.json",
+    )
+    .unwrap()
+}
+
+/// What the profile shows `age` seconds after a hit (`damage.flash_s` is its binding).
+fn hit_frame(age: f64, with: &str) -> gamecraft_render::hud::HudFrame {
+    use gamecraft_project::hud::{ViewKind, evaluate};
+    let profile = std::sync::Arc::new(hit_profile());
+    let shown = evaluate(
+        &profile,
+        ViewKind::First,
+        &|name| {
+            if name == with {
+                serde_json::json!(age)
+            } else {
+                serde_json::Value::Null
+            }
+        },
+        &|_: &str| None,
+        &gamecraft_project::locale::CatalogTexts::default(),
+        &[],
+    );
+    gamecraft_render::hud::HudFrame { profile, shown }
+}
+
+/// A hit is seen while the map is open (request 232): the HUD's hit marker and the flash of
+/// a wound are drawn over the sheet, and the rest of the HUD (its text) is not. The still is
+/// `out/render-map-hit.png`.
+#[test]
+fn the_hit_marker_and_a_wound_s_flash_are_drawn_over_the_map() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = flat();
+    let _ = settled(&mut r, &world, &hf);
+    provide(&mut r);
+    let mut plain = frame();
+    plain.cursor_px = None;
+    r.set_map(Some(plain));
+    let sheet = picture(&mut r);
+    assert!(is(pixel(&sheet, 240, 180), PAPER, 4), "the sheet's middle");
+    // A hit four hundredths of a second ago: the marker at four fifths of its strength, the
+    // centre of the sheet under it. Its four ticks run from 0.35 to 0.9 of half a side of 36
+    // pixels (0.1 of the height) along the diagonals: the middle of one lies 8 pixels right
+    // and down of the centre.
+    r.set_hud(Some(hit_frame(0.04, "hit.marker_s")));
+    let hit = picture(&mut r);
+    save("render-map-hit.png", &hit);
+    let red = |p: [u8; 4]| p[0] > 200 && p[1] < 100 && p[2] < 100;
+    let ticks = (-3..=3)
+        .flat_map(|dx| (-3..=3).map(move |dy| (dx, dy)))
+        .filter(|(dx, dy)| red(pixel(&hit, (248 + dx) as u32, (188 + dy) as u32)))
+        .count();
+    assert!(
+        ticks >= 3,
+        "the marker's tick over the paper: {} red pixels around (248, 188), there {:?}",
+        ticks,
+        pixel(&hit, 248, 188)
+    );
+    assert!(
+        is(pixel(&hit, 243, 183), PAPER, 6),
+        "inside the ticks: the sheet"
+    );
+    // Only the marker: nothing else of the picture moved (the text is not drawn over the map).
+    for (x, y) in [(10, 350), (470, 10), (470, 350), (240, 20)] {
+        assert!(
+            is(pixel(&hit, x, y), pixel(&sheet, x, y), 4),
+            "({x}, {y}) is the sheet's"
+        );
+    }
+    // The flash of a wound: the whole frame reddened, the sheet included.
+    r.set_hud(Some(hit_frame(0.0, "damage.flash_s")));
+    let hurt = picture(&mut r);
+    save("render-map-wound.png", &hurt);
+    // Half pure red, half the paper, mixed as light and not as the numbers of the picture.
+    let at = pixel(&hurt, 240, 180);
+    assert!(
+        is(at, [239, 154, 130, 255], 3),
+        "the sheet under a red veil: {at:?}"
+    );
+    // No hit, no wound: the map as it was, and the HUD's own frame is nothing to the map.
+    r.set_hud(Some(hit_frame(5.0, "hit.marker_s")));
+    let none = picture(&mut r);
+    assert_eq!(
+        changed(&none, &sheet, 0),
+        0,
+        "a marker faded: nothing drawn"
+    );
+    r.set_hud(None);
+    r.set_map(None);
+}

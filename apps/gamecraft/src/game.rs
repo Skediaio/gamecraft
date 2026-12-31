@@ -597,6 +597,9 @@ pub struct Game {
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
+    /// The map screen closed after taking the pointer at its opening: the window is to
+    /// capture the pointer again ([`Game::take_pointer_back`]).
+    map_pointer_back: bool,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -1020,6 +1023,7 @@ impl Game {
             inventory: inventory::InventoryScreen::default(),
             menu: menu::Menu::default(),
             map_notes_dir: None,
+            map_pointer_back: false,
             clock_s: 0.0,
             quick_save: quick_save::QuickSave::default(),
             followed_view: asked,
@@ -1812,6 +1816,15 @@ impl Game {
         self.controls.wheel(up);
         self.gm_wheel(up);
         self.acted()
+    }
+
+    /// Whether the map screen closed since this was last asked and is to give the pointer
+    /// back to the window, which took it at the screen's opening
+    /// ([`game::map::MapScreen`]'s `pointer_taken`): the window captures the pointer again,
+    /// unless another screen holds it ([`Game::pointer_is_free`]). Read once: a screen that
+    /// is open meanwhile keeps it, as any screen does.
+    pub fn take_pointer_back(&mut self) -> bool {
+        std::mem::take(&mut self.map_pointer_back)
     }
 
     /// Does what the window actions that fired ask of the game itself; whether one of them
@@ -4948,6 +4961,11 @@ impl Game {
     /// made.
     fn started(&mut self) {
         self.reset_presentation();
+        // A new game has no reader for the old one's map: it closes here, as a key or the
+        // reader going down closes it (`game/map.rs`, the one close).
+        if self.map_open() {
+            self.map_close();
+        }
         let yaw = self
             .player()
             .and_then(|id| self.session().current_world().entity(id))
