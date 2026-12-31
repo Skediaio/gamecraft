@@ -1927,6 +1927,21 @@ one set of face units (CC0, made for the topology we use), and data that says wh
   closes over the days of the world into a scab and a scar; a recipe may also start with a scar.
   How much is shown is a setting of the game (none, little, all), and never changes a hash.
 
+- (i) *(planned)* **People from everywhere** (the developer, the same day: ethnicity). Where
+  somebody's family is from is a mix of shares in the recipe, never a fixed type. The body's
+  source knows three broad groups, which is too coarse: between them the face is said by its own
+  values (fold of the eyelid, bridge and wings of the nose, lips, cheekbones, jaw, brow), and
+  skin colour, eye colour and the form of the hair (straight, wavy, curly, coily) are values of
+  their own, so that every combination can be made and drawn. A pack may give named recipes for
+  the people of its region. Every sheet of pictures shows several skin colours and hair forms, and
+  skin, eyes and hair are judged on each: a look that is right only on pale skin is not done.
+- (j) *(planned)* **Hair that moves** (the same day: wind in the hair). Hair follows the head a
+  step late, falls with gravity when somebody bends or lies down, and blows with the world's own
+  wind, its strength, direction and gusts. Long hair moves by a few guide lines each lock follows,
+  short hair and beards only tremble, coily hair keeps its volume; a helmet or a hood holds it,
+  rain makes it hang. It stays off the face, the neck and the shoulders. The number of guides
+  drops with distance, and far away nothing is reckoned. Drawn only: it changes no state hash.
+
 Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
 simulation's.
 
