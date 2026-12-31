@@ -62,6 +62,42 @@ date. Those marked *(inferred)* follow from what was read and were not run. Cost
 A corpse is never something characters can stand on or be stopped by. A pile of them in a doorway
 would block a match, and moving people through moving bodies is a source of stuck players.
 
+**A body that is down and a vehicle** (2026-12-31). A body that is down
+*without* a `collapse` block keeps its capsule in the physics, lying where it lies, and a
+vehicle is nothing to it as it is nothing to a vehicle: the vehicle rides over or past it
+with **no bump at all**, its line does not turn by it, and the body stays where it lay or is
+dragged a little, never thrown or carried along. One rule for everything that moves:
+
+- A body that is down is pushed out of **what stands still only**: a wall, a closing door, as
+  before (`Surroundings::push_out_of_still` for its own step, `Surroundings::after_bodies`
+  with its `down` for the pass after the bodies moved). A moving body, a vehicle's hull or a
+  crate, that comes onto it passes over it and makes room for nothing. Until this rule the
+  hull pushed the body out ahead of it every tick, by both passes, and a game saw a man
+  carried 70 m ahead of a bumper at 7 m/s. What the body lies on carries it, as it carries a
+  crate.
+- **The casts of a vehicle's wheels do not meet its capsule**: the tyre gives, the body does
+  not. Until this rule a wheel's cast read the capsule's top, 0.6 m up, as the ground, and a
+  five-tonne vehicle with the wheels of one side over a man who lay across the road rolled
+  onto its roof at 8.4 m/s: its middle rose 1.7 m. The filter of the casts leaves the
+  capsules of the characters that are down out (`Physics::step_vehicles`); a body on its feet
+  is met as it was, by the casts and by the hull.
+- Its capsule still stops a body light enough to push (up to 100 kg), as any character's
+  does; rounds and queries still meet it where it lies.
+- A body that fell (`collapse`) is as it was: no capsule in the physics, its box in the
+  corpses' world, where a hull that comes onto it moves it a little (0.3 m measured by the
+  game at 7.7 m/s) and the car's speed and line do not change.
+- **The damage of being run over is no rule of the simulation today.** A body that is down and
+  alive, run over at 5, 15 and 25 m/s, takes nothing: no `fall`, no wound, no bleeding, no
+  `died`, its clock as it stood, before these rules and after
+  (`tests/it/down_vehicle.rs`, *the run-over hurts nobody today*). Open.
+
+The oracle (`gamecraft-sim`, `tests/it/down_vehicle.rs`): a straight drive over a body at 5,
+15 and 25 m/s, left and right alike, along the road and across it under the wheels of one
+side, with and without `collapse`, a car of 1.2 and one of 5 tonnes, against the same drive
+with nobody on the road: the body moves less than 0.5 m, the heading less than 1 degree, the
+middle's height within 2 cm, the tilt under 5 degrees, the speed lost under 0.1 m/s, and no
+wheel stands on the body; two peers step the drive alike over a rollback.
+
 **A character down and alive falls the same way.** The fall belongs to going down
 (`Sim::goes_down`), not to dying: which of the two it is shows only later, on its clock. One that
 dies while it lies there does not fall again.

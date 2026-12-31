@@ -9769,6 +9769,7 @@ impl Sim {
                 id,
                 CharacterCapsule::of(entity, character, &body.posture),
                 groups,
+                entity.is_down(),
             );
             // A body the layers keep from this character cannot be what it stands on.
             let through = walked_through(&self.world, &self.layers, &self.rigids, &self.solids, id);
@@ -9807,10 +9808,10 @@ impl Sim {
             if body.seated.is_some() || self.fallen.contains_key(&id) {
                 continue;
             }
-            let Some((character, position)) = self.world.entity(id).and_then(|entity| {
+            let Some((character, position, down)) = self.world.entity(id).and_then(|entity| {
                 entity
                     .character()
-                    .map(|character| (character, entity.position))
+                    .map(|character| (character, entity.position, entity.is_down()))
             }) else {
                 continue;
             };
@@ -9844,6 +9845,7 @@ impl Sim {
                 character,
                 &body.posture,
                 support.map(|(id, _, _)| id),
+                down,
             );
             if let Some(entity) = self.world.entity_mut(id) {
                 entity.position = position;

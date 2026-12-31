@@ -262,7 +262,8 @@ impl Sim {
                 if !self.physics.character_has_groups(id, groups)
                     && let Some(capsule) = capsule_of(self, id)
                 {
-                    self.physics.place_character(id, Some(capsule), groups);
+                    self.physics
+                        .place_character(id, Some(capsule), groups, entity.is_down());
                 }
             }
         }

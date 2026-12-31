@@ -843,6 +843,16 @@ character that walked straight into a car's nose 0.8 m to the car's side in one 
 back to the nose every few ticks along the side (`tests/it/noseslip.rs`: every side and
 corner of the car, a box and a turned box, at 16 angles, walking and running).
 
+**A body that is down is pushed out of what stands still only** (2026-12-31,
+`death.md`, *A body that is down and a vehicle*). Both passes, the circle's own step
+(`Surroundings::push_out_of_still`) and the one after the bodies moved
+(`Surroundings::after_bodies`), leave a moving body out of the way of a character that is
+down: a vehicle's hull or a crate that comes onto it passes over it and does not carry it along;
+until this rule a car carried a man who was down 70 m ahead of its bumper. A wall or a door
+pushes it as it did, and what it lies on carries it. A body on its feet is pushed out of
+everything, as ever (`noseslip.rs` keeps its oracle). Its kinematic capsule stays in the
+physics, lying where it lies, and still meets bodies light enough to push.
+
 **Decision (2026-12-04).** Each character has a position-based kinematic capsule sized for its
 current posture. The walking controller blocks against bodies of any mass. The capsule only
 contacts bodies of up to 100 kg, so walking cannot impart a solver impulse to heavier bodies.
@@ -1381,7 +1391,11 @@ them: off they are nothing, on they are refused, by name, where there is nothing
   are held on the library's body over its next step. The library's ray-cast vehicle controller,
   its `WheelTuning`, the gravity kick of the old adapter and the caps of 2000 and 100 were
   retired with it. The axle is the entity's +x, so a wheel rolls towards the facing (-z) and a
-  positive steer turns left, as a positive yaw. The casts leave the chassis's own collider out.
+  positive steer turns left, as a positive yaw. The casts leave the chassis's own collider out,
+  and nothing of a body that is down (2026-12-31: the capsule of a character that is down is
+  under the tyre, not a kerb; a wheel that read its top, 0.6 m up, as the ground rolled a
+  car onto its roof; `death.md`, *A body that is down and a vehicle*). A body on its feet
+  is met by the casts and by the hull as it was.
 - **The order of a tick.** The library's step of the tick first; then the wheels of every
   vehicle, in id order: each cast meets the world as the step left it, the model steps, and
   what it gives moves the body in the next step. f64, on no thread: the same bits natively and

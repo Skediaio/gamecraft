@@ -16817,3 +16817,36 @@ mark is written only where one was heard. `signal` and every footstep are as the
   drives go over an edge as before.
 - What follows: a straight patrol over a ledge that hurts stops there and needs a link; at an
   edge a character stands and does not slide along it; one without a `health` still walks off.
+
+### 2026-12-31: A body that is down is nothing to a vehicle: no wheel feels it and no hull carries it
+
+A game drove a five-tonne vehicle over a man who was down without a `collapse` block
+(.50 and .53) and met two faults of one kind. The man was carried 70 m ahead of the bumper at
+7 m/s: the walking controller's two passes (`Surroundings::step` and `Surroundings::after_bodies`)
+push his circle, tested where his feet are, out of the car's hull every tick. With the wheels
+of one side over a man who lay across the road the car rolled onto its roof at 8.4 m/s, its
+middle rising 1.7 m: the cast of a wheel met the lying capsule, 0.6 m up, as it meets the
+ground, and read a whole spring's travel in one step. A body that fell (`collapse`) has no
+capsule in the physics and was never met: 0.3 m moved, the car untouched.
+
+- **One rule for everything that moves**: a body that is down is pushed out of what stands
+  still only, a wall or a door (`Surroundings::push_out_of_still`, and `after_bodies` with
+  `down`); a moving body, a hull or a crate, that comes onto it passes over it and makes room
+  for nothing. What it lies on carries it, as a crate.
+- **No bump**: the casts of a vehicle's wheels leave the capsules of the characters that are
+  down out (`Physics::step_vehicles`, a `lying` on the character's collider). The tyre gives,
+  the body does not. There is no bump at all, not a small one: a bump by a rigid capsule is what
+  turned the car over, and a soft one needs a body that gives.
+- **Unchanged**: a body on its feet (the hull pushes it along, the casts meet its capsule:
+  `noseslip.rs`), the capsule of a body that is down against bodies light enough to push,
+  rounds and queries (hit where it lies), and every fall.
+- **The damage of being run over is no rule of the simulation**: a body down and alive, run
+  over at 5, 15 and 25 m/s, takes nothing, before and after (`the_run_over_hurts_nobody_today`).
+  Open.
+
+Why: rule 4 (a vehicle that carries a body 70 m or turns over a man is not what the world
+says), rule 11 (red before green: `tests/it/down_vehicle.rs` carries ahead and rolls on the
+base), rule 3 (two peers over a rollback step the drive alike). The hash of a scene moves only
+where a wheel stood on a body that is down or a hull pushed one. Not changed here: a prone man by will (not down) meets what a standing man
+meets; the crew of an overturned car is drawn upright at its seat (the renderer places
+a seated body by the entity's yaw alone, while `SeatedPlace::up` has the vehicle's up).

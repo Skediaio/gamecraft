@@ -3287,7 +3287,8 @@ pub struct Physics {
     /// colliders mounted on it, in the order they were given, and a [`Strike`] counts them
     /// from there ([`Strike::mounted`]).
     own_colliders: BTreeMap<EntityId, usize>,
-    /// Kinematic body, capsule and its dimensions by character id.
+    /// Kinematic body, capsule and its dimensions by character id, and whether the body lies
+    /// (a character that is down): nothing to a wheel's cast ([`Physics::step_vehicles`]).
     characters: BTreeMap<EntityId, CharacterCollider>,
     /// Every ground, a fixed triangle mesh that is nobody's collider, by entity.
     grounds: BTreeMap<EntityId, ColliderHandle>,
@@ -3354,6 +3355,9 @@ struct CharacterCollider {
     radius: f64,
     /// The character's collision layers, as last set.
     groups: Groups,
+    /// The character is down and its capsule lies where it does: a wheel's cast passes over
+    /// it (2026-12-31).
+    lying: bool,
 }
 
 impl Default for Physics {
@@ -5123,13 +5127,15 @@ impl Physics {
 
     /// Keep a position-based kinematic capsule where the character's body is
     /// ([`CharacterCapsule::of`]). Its collision layers are the character's `groups`, which
-    /// let it meet pushable bodies only ([`HIGH`]). A capsule that cannot be built (`None`, or
-    /// one that is not finite) leaves the last one in place.
+    /// let it meet pushable bodies only ([`HIGH`]). `lying`: the character is down, and a
+    /// wheel's cast does not meet its capsule ([`Physics::step_vehicles`]). A capsule that
+    /// cannot be built (`None`, or one that is not finite) leaves the last one in place.
     pub(crate) fn place_character(
         &mut self,
         id: EntityId,
         capsule: Option<CharacterCapsule>,
         groups: Groups,
+        lying: bool,
     ) {
         let Some(CharacterCapsule {
             centre,
@@ -5137,6 +5143,10 @@ impl Physics {
             radius,
         }) = capsule
         else {
+            // The last one stays where it is; whether the body lies is still said of it.
+            if let Some(held) = self.characters.get_mut(&id) {
+                held.lying = lying;
+            }
             return;
         };
         let translation = vector(centre);
@@ -5154,6 +5164,7 @@ impl Physics {
                 collider.set_collision_groups(groups.capsule());
                 held.groups = groups;
             }
+            held.lying = lying;
             if let Some(body) = self.world.bodies.get_mut(held.body)
                 && body.translation() != translation
             {
@@ -5180,6 +5191,7 @@ impl Physics {
                 half,
                 radius,
                 groups,
+                lying,
             },
         );
     }
@@ -5530,6 +5542,17 @@ impl Physics {
         if self.vehicles.is_empty() {
             return;
         }
+        // The capsules of the characters that are down: nothing to a wheel's cast
+        // (2026-12-31, `docs/design/death.md`, *A body that is down and a vehicle*). A body
+        // that lies is under the tyre, not a kerb: a wheel that met one read the ground
+        // where the capsule's top is, 0.6 m up, and a car with the wheels of one side over a
+        // body across the road rolled onto its roof. A body on its feet is met as it was.
+        let lying: HashSet<ColliderHandle> = self
+            .characters
+            .values()
+            .filter(|held| held.lying)
+            .map(|held| held.collider)
+            .collect();
         let dt = self.world.integration_parameters.dt;
         let gravity = self.world.gravity;
         let gravity_xyz = [gravity.x, gravity.y, gravity.z];
@@ -5680,8 +5703,11 @@ impl Physics {
                 ..input
             };
             // The casts meet everything but the chassis itself: a cast that starts on its
-            // own collider must not find it.
-            let filter = QueryFilter::default().exclude_rigid_body(chassis);
+            // own collider must not find it, and nothing of a body that is down.
+            let not_lying = |collider: ColliderHandle, _: &Collider| !lying.contains(&collider);
+            let filter = QueryFilter::default()
+                .exclude_rigid_body(chassis)
+                .predicate(&not_lying);
             let (mut frames, mut planes, mut ends) = (Vec::new(), Vec::new(), Vec::new());
             {
                 let queries = self.world.broad_phase.as_query_pipeline_mut(

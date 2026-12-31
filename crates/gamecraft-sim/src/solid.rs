@@ -586,6 +586,32 @@ impl Solids {
         out
     }
 
+    /// The solids of the entities `ids` that stand still: [`Solids::of_ids`] without the
+    /// moving bodies, in its order. What a body that is down is pushed out of
+    /// ([`crate::motion`], `Surroundings::push_out_of_still`): a vehicle's hull or a crate
+    /// that comes onto it passes over it and does not carry it along (2026-12-31).
+    pub(crate) fn of_ids_still(&self, ids: &[EntityId]) -> Vec<&Solid> {
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let from = self.fixed.owners.partition_point(|&o| o < id);
+            let to = self.fixed.owners.partition_point(|&o| o <= id);
+            out.extend(self.fixed.solids.get(from..to).into_iter().flatten());
+            out.extend(self.doors.get(&id));
+        }
+        out
+    }
+
+    /// Every solid that stands still: the fixed ones, then the panels of the doors. What
+    /// [`Solids::all_including_bodies`] is for a body that is down
+    /// ([`crate::motion`], `Surroundings::push_out_of_still`]).
+    pub(crate) fn all_still(&self) -> Vec<&Solid> {
+        self.fixed
+            .solids
+            .iter()
+            .chain(self.doors.values())
+            .collect()
+    }
+
     /// The shapes and models of the world (not the bodies of characters), each with the
     /// entity it is on, in id order: what a cover query looks around
     /// ([`crate::cover`]).

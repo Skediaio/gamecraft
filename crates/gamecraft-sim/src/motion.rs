@@ -352,6 +352,12 @@ impl Surroundings<'_> {
         self.solids.of_ids(&self.index.near([x, z], reach))
     }
 
+    /// The solids within `reach` of (`x`, `z`) that stand still: [`Surroundings::around`]
+    /// without the moving bodies.
+    fn around_still(&self, x: f64, z: f64, reach: f64) -> Vec<&Solid> {
+        self.solids.of_ids_still(&self.index.near([x, z], reach))
+    }
+
     /// Counts that `n` solids were looked at: the work, counted (AGENTS.md rule 18).
     fn count(&self, n: usize) {
         self.tests.set(
@@ -583,10 +589,43 @@ impl Surroundings<'_> {
         character: &Character,
         posture: &Posture,
     ) -> [f64; 2] {
+        self.push_out_where(start, feet, character, posture, false)
+    }
+
+    /// [`Surroundings::push_out`] over what stands still only: the fixed solids and the
+    /// doors, never a moving body. For a body that is down (2026-12-31, `docs/design/
+    /// death.md`, *A body that is down and a vehicle*): a vehicle's hull or a crate that
+    /// comes onto it passes over it and does not carry it along; until then the pass pushed it
+    /// out ahead of a car's hull every tick, and a game saw a man carried 70 m ahead of the
+    /// bumper. A wall or a door still pushes it, as it did. A body on its feet is pushed out
+    /// of everything, as ever.
+    pub(crate) fn push_out_of_still(
+        &self,
+        start: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> [f64; 2] {
+        self.push_out_where(start, feet, character, posture, true)
+    }
+
+    /// [`Surroundings::push_out`], over the moving bodies too unless `still_only`.
+    fn push_out_where(
+        &self,
+        start: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+        still_only: bool,
+    ) -> [f64; 2] {
         let radius = character.radius_m;
         let mut reach = radius + character.run_speed_mps * DT + PUSH_REACH_MARGIN_M;
         for _ in 0..MAX_REACHES {
-            let around = self.around(start[0], start[1], reach);
+            let around = if still_only {
+                self.around_still(start[0], start[1], reach)
+            } else {
+                self.around(start[0], start[1], reach)
+            };
             let Some(p) = self.pushed(start, &around, feet, character, posture) else {
                 break;
             };
@@ -596,25 +635,15 @@ impl Surroundings<'_> {
             }
             reach = carried + radius + PUSH_REACH_MARGIN_M;
         }
-        self.push_out_everywhere(start, feet, character, posture)
-    }
-
-    /// [`Surroundings::push_out`] over every solid: the exact result, whatever it costs.
-    fn push_out_everywhere(
-        &self,
-        start: [f64; 2],
-        feet: f64,
-        character: &Character,
-        posture: &Posture,
-    ) -> [f64; 2] {
-        self.pushed(
-            start,
-            &self.solids.all_including_bodies(),
-            feet,
-            character,
-            posture,
-        )
-        .unwrap_or(start)
+        // Over every solid, the ones that stand still or all: the exact result, whatever it
+        // costs.
+        let everywhere = if still_only {
+            self.solids.all_still()
+        } else {
+            self.solids.all_including_bodies()
+        };
+        self.pushed(start, &everywhere, feet, character, posture)
+            .unwrap_or(start)
     }
 
     /// Up to [`MAX_PUSH_ITERATIONS`] rounds of pushing the circle at `start` out of `around`,
@@ -1261,6 +1290,13 @@ impl Surroundings<'_> {
     /// solids leave the circle no room a pass alternates between them and ends on the last
     /// one's push, a place in the other, which until 2026-12-30 counted as clear (a cube
     /// sliding into a character with a wall behind it pushed it into the wall).
+    ///
+    /// A body that is down (`down`) stays where it lies: a moving body that came onto it, a
+    /// vehicle's hull or a crate, passes over it and makes room for nothing (2026-12-31,
+    /// `docs/design/death.md`, *A body that is down and a vehicle*). Until then the body was
+    /// pushed out ahead of a car's hull every tick, and so carried along: 70 m in a game,
+    /// its own step pushing it ahead of the hull as well ([`Surroundings::push_out_of_still`]).
+    /// What it rides it is carried by, as any body.
     pub(crate) fn after_bodies(
         &self,
         position: [f64; 3],
@@ -1268,11 +1304,11 @@ impl Surroundings<'_> {
         character: &Character,
         posture: &Posture,
         riding: Option<EntityId>,
+        down: bool,
     ) -> ([f64; 3], bool) {
         let [x, mut y, z] = carried;
         let (x, z) = self.clamp_horizontal(x, z);
         let mut place = [x, z];
-        let height = posture.collider_height(character);
         // The highest top of the body's parts within a step of the feet it had.
         let top = riding
             .into_iter()
@@ -1288,6 +1324,36 @@ impl Surroundings<'_> {
             let (x, z) = self.clamp_horizontal(clear[0], clear[1]);
             place = [x, z];
         }
+        let (made, feet, lifted) = if down {
+            (place, y, false)
+        } else {
+            self.out_of_moving_bodies(place, y, character, posture)
+        };
+        place = made;
+        y = feet;
+        let [x, z] = place;
+        let result = [x, y.clamp(-MAX_COORDINATE_M, MAX_COORDINATE_M), z];
+        if result.iter().all(|value| value.is_finite()) {
+            let landed = lifted && self.riding(result, character.radius_m).is_some();
+            (result, landed)
+        } else {
+            (position, false)
+        }
+    }
+
+    /// The pass of [`Surroundings::after_bodies`] over the moving bodies: the circle at
+    /// `place`, its feet at `y`, out of any that came onto it, by the push off the body where
+    /// that place is clear of every solid, else by the nearest side of the body's box, and
+    /// onto a low body where the circle may step up onto it. Where it ends, the height of its
+    /// feet, and whether it was lifted.
+    fn out_of_moving_bodies(
+        &self,
+        mut place: [f64; 2],
+        mut y: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> ([f64; 2], f64, bool) {
+        let height = posture.collider_height(character);
         let mut lifted = false;
         for _ in 0..MAX_PUSH_ITERATIONS {
             let contact = self
@@ -1337,14 +1403,7 @@ impl Surroundings<'_> {
                 place = exit;
             }
         }
-        let [x, z] = place;
-        let result = [x, y.clamp(-MAX_COORDINATE_M, MAX_COORDINATE_M), z];
-        if result.iter().all(|value| value.is_finite()) {
-            let landed = lifted && self.riding(result, character.radius_m).is_some();
-            (result, landed)
-        } else {
-            (position, false)
-        }
+        (place, y, lifted)
     }
 
     /// Whether the circle of a character at `p` (x, z), its feet at `feet`, is out of every
@@ -1639,7 +1698,15 @@ impl Surroundings<'_> {
             (x, z) = (x0, z0);
         }
         let wanted = [x, z];
-        let mut place = self.push_out(wanted, y, character, &posture);
+        // A body that is down is pushed out of what stands still only: a vehicle's hull or
+        // a crate that came onto it passes over it, and it stays where it lies
+        // ([`Surroundings::push_out_of_still`]; the pass after the bodies moved leaves it
+        // too, `Surroundings::after_bodies`). A body on its feet is pushed out of everything.
+        let mut place = if down {
+            self.push_out_of_still(wanted, y, character, &posture)
+        } else {
+            self.push_out(wanted, y, character, &posture)
+        };
         if grounded
             && wanted != [x0, z0]
             && place != wanted

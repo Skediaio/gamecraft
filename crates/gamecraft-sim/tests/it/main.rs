@@ -45,6 +45,7 @@ mod dive;
 mod doors;
 mod down_after;
 mod down_capsule;
+mod down_vehicle;
 mod drag;
 mod drive;
 mod drivetrain;
