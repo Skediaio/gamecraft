@@ -7,7 +7,7 @@ use gamecraft_automation::{
 };
 use gamecraft_project::streaming::{StreamingReport, StreamingSettings};
 use gamecraft_render::foot_ik::{ElbowGround, FootGround, under_elbow, under_feet};
-use gamecraft_render::frame_profile::{self, Drawn, FrameProfile, SHADOW_PASS, Totals};
+use gamecraft_render::frame_profile::{self, Drawn, FrameProfile, Totals};
 use gamecraft_render::held::Held;
 use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::obstruct::{self, Ahead};
@@ -783,13 +783,11 @@ impl GpuPictures {
                 ms(frame_clock),
                 0,
                 Totals::of(&gpu.renderer),
-                Drawn {
-                    instances: picture.stats.instances,
-                    triangles: picture.stats.triangles,
-                    shadow_draws: frame_profile::pass_draws(&gpu.renderer, SHADOW_PASS),
-                    calls: frame_profile::calls(&gpu.renderer),
-                    map_quads: gpu.renderer.map_counts().quads_drawn,
-                },
+                Drawn::of(
+                    &gpu.renderer,
+                    picture.stats.instances,
+                    picture.stats.triangles,
+                ),
             );
             gpu.size = (picture.width, picture.height);
         }

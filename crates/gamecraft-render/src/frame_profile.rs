@@ -124,12 +124,20 @@ pub struct Totals {
     pub map_quads_built: u64,
     /// Bytes of maps' sheets uploaded ([`crate::MapCounts::sheet_bytes`]).
     pub sheet_bytes: u64,
+    /// Tiles of the water on the ground made ([`WorldRenderer::runoff_tiles_made`]).
+    pub water_tiles: u64,
+    /// Heights of the terrain and of the roads asked to make them
+    /// ([`WorldRenderer::runoff_heights_asked`]).
+    pub water_heights: u64,
+    /// Triangles of them uploaded ([`WorldRenderer::runoff_triangles_uploaded`]).
+    pub water_triangles: u64,
 }
 
 impl Totals {
     /// The counters of `renderer` as they stand.
     pub fn of(renderer: &WorldRenderer) -> Totals {
         let map = renderer.map_counts();
+        let heights = renderer.runoff_heights_asked();
         Totals {
             rebuilds: renderer.rebuild_count(),
             ground_rebuilds: renderer.ground_rebuild_count(),
@@ -139,6 +147,9 @@ impl Totals {
             plants_generated: renderer.plants_generated(),
             map_quads_built: map.quads_built,
             sheet_bytes: map.sheet_bytes,
+            water_tiles: renderer.runoff_tiles_made(),
+            water_heights: heights.terrain.saturating_add(heights.roads),
+            water_triangles: renderer.runoff_triangles_uploaded(),
         }
     }
 
@@ -153,6 +164,9 @@ impl Totals {
             "plants_generated": self.plants_generated,
             "map_quads_built": self.map_quads_built,
             "sheet_bytes": self.sheet_bytes,
+            "water_tiles": self.water_tiles,
+            "water_heights": self.water_heights,
+            "water_triangles": self.water_triangles,
         })
     }
 }
@@ -171,6 +185,26 @@ pub struct Drawn {
     pub calls: u64,
     /// Quads of the map screen in the frame; 0 while it is closed.
     pub map_quads: u64,
+    /// Tiles of the water on the ground that waited to be made again after the frame.
+    pub water_waiting: u64,
+    /// Particles alive in the frame.
+    pub particles: u64,
+}
+
+impl Drawn {
+    /// What `renderer` drew in its last frame or picture of `instances` instances and
+    /// `triangles` triangles.
+    pub fn of(renderer: &WorldRenderer, instances: u64, triangles: u64) -> Drawn {
+        Drawn {
+            instances,
+            triangles,
+            shadow_draws: pass_draws(renderer, SHADOW_PASS),
+            calls: calls(renderer),
+            map_quads: renderer.map_counts().quads_drawn,
+            water_waiting: renderer.runoff_tiles_waiting() as u64,
+            particles: renderer.particles_alive() as u64,
+        }
+    }
 }
 
 /// The draw calls of the passes named `pass` in the frame or picture `renderer` drew last.
@@ -259,6 +293,16 @@ pub struct Work {
     pub map_quads: u64,
     /// Bytes of the map's sheet uploaded in the frame.
     pub sheet_bytes: u64,
+    /// Tiles of the water on the ground made in the frame.
+    pub water_tiles: u64,
+    /// Heights asked of the ground to make them: what a tile costs goes with it.
+    pub water_heights: u64,
+    /// Triangles of them uploaded.
+    pub water_triangles: u64,
+    /// Tiles of the water that still waited to be made again after the frame.
+    pub water_waiting: u64,
+    /// Particles alive in the frame.
+    pub particles: u64,
 }
 
 impl Work {
@@ -281,6 +325,11 @@ impl Work {
             map_quads_built: grew(after.map_quads_built, before.map_quads_built),
             map_quads: drawn.map_quads,
             sheet_bytes: grew(after.sheet_bytes, before.sheet_bytes),
+            water_tiles: grew(after.water_tiles, before.water_tiles),
+            water_heights: grew(after.water_heights, before.water_heights),
+            water_triangles: grew(after.water_triangles, before.water_triangles),
+            water_waiting: drawn.water_waiting,
+            particles: drawn.particles,
         }
     }
 
@@ -301,6 +350,11 @@ impl Work {
             map_quads_built,
             map_quads,
             sheet_bytes,
+            water_tiles,
+            water_heights,
+            water_triangles,
+            water_waiting,
+            particles,
         } = self;
         json!({
             "ticks": ticks,
@@ -317,6 +371,11 @@ impl Work {
             "map_quads_built": map_quads_built,
             "map_quads": map_quads,
             "sheet_bytes": sheet_bytes,
+            "water_tiles": water_tiles,
+            "water_heights": water_heights,
+            "water_triangles": water_triangles,
+            "water_waiting": water_waiting,
+            "particles": particles,
         })
     }
 
@@ -338,6 +397,11 @@ impl Work {
             map_quads_built: sum(self.map_quads_built, other.map_quads_built),
             map_quads: sum(self.map_quads, other.map_quads),
             sheet_bytes: sum(self.sheet_bytes, other.sheet_bytes),
+            water_tiles: sum(self.water_tiles, other.water_tiles),
+            water_heights: sum(self.water_heights, other.water_heights),
+            water_triangles: sum(self.water_triangles, other.water_triangles),
+            water_waiting: sum(self.water_waiting, other.water_waiting),
+            particles: sum(self.particles, other.particles),
         }
     }
 
@@ -358,6 +422,11 @@ impl Work {
             map_quads_built: self.map_quads_built.max(other.map_quads_built),
             map_quads: self.map_quads.max(other.map_quads),
             sheet_bytes: self.sheet_bytes.max(other.sheet_bytes),
+            water_tiles: self.water_tiles.max(other.water_tiles),
+            water_heights: self.water_heights.max(other.water_heights),
+            water_triangles: self.water_triangles.max(other.water_triangles),
+            water_waiting: self.water_waiting.max(other.water_waiting),
+            particles: self.particles.max(other.particles),
         }
     }
 
@@ -380,6 +449,11 @@ impl Work {
             "map_quads_built": each(self.map_quads_built),
             "map_quads": each(self.map_quads),
             "sheet_bytes": each(self.sheet_bytes),
+            "water_tiles": each(self.water_tiles),
+            "water_heights": each(self.water_heights),
+            "water_triangles": each(self.water_triangles),
+            "water_waiting": each(self.water_waiting),
+            "particles": each(self.particles),
         })
     }
 }
@@ -654,6 +728,9 @@ mod tests {
             plants_generated: 5 * n,
             map_quads_built: 7 * n,
             sheet_bytes: 1000 * n,
+            water_tiles: n,
+            water_heights: 200 * n,
+            water_triangles: 50 * n,
         }
     }
 
@@ -670,6 +747,8 @@ mod tests {
                 shadow_draws: 7,
                 calls: 12,
                 map_quads: 40,
+                water_waiting: 6,
+                particles: 80,
             },
         );
         assert_eq!(
@@ -689,6 +768,11 @@ mod tests {
                 map_quads_built: 21,
                 map_quads: 40,
                 sheet_bytes: 3000,
+                water_tiles: 3,
+                water_heights: 600,
+                water_triangles: 150,
+                water_waiting: 6,
+                particles: 80,
             }
         );
         // Counters that went down (a renderer made anew) grow by nothing.

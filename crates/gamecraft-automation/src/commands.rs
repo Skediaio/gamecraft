@@ -784,7 +784,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
              bounds made again and shadow caches dropped), instances, triangles (every pass), \
              shadow_draws, calls, map_quads_built (quads of the map screen worked out: none \
              while it stands still), map_quads (those in the frame), sheet_bytes (of the map's \
-             sheet uploaded)}. `sheet_images` is how many images of the map's sheet are drawn \
+             sheet uploaded), water_tiles (of the water on the ground made again), \
+             water_heights (asked of the terrain and the roads for them), water_triangles \
+             (of them uploaded), water_waiting (tiles that still wait), particles (alive)}. `sheet_images` is how many images of the map's sheet are drawn \
              (`there`) and are still being read or uploaded (`coming`: the map shows paper of \
              one colour in their place). `size` is the frame's `[width, height]`, `scene` the \
              renderer's counters since it was made, `pipelines` the graphics driver's work \

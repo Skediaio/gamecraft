@@ -2,7 +2,7 @@
 //! draws into its surface, the offscreen test into a texture; both take this path.
 
 use crate::game::Game;
-use crate::profile::{Drawn, FrameProfile, SHADOW_PASS, Stages, Totals};
+use crate::profile::{Drawn, FrameProfile, Stages, Totals};
 use gamecraft_automation::StreamingAsk;
 #[cfg(target_arch = "wasm32")]
 use gamecraft_project::streaming::StreamCost;
@@ -369,13 +369,7 @@ impl GameView {
     /// What the last frame drew, as the renderer counted it.
     fn drawn(&self) -> Drawn {
         let frame = self.renderer.frame_stats();
-        Drawn {
-            instances: frame.instances,
-            triangles: frame.triangles,
-            shadow_draws: crate::profile::pass_draws(&self.renderer, SHADOW_PASS),
-            calls: crate::profile::calls(&self.renderer),
-            map_quads: self.renderer.map_counts().quads_drawn,
-        }
+        Drawn::of(&self.renderer, frame.instances, frame.triangles)
     }
 
     /// The renderer's counters since it was made.
