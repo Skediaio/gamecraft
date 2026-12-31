@@ -13,6 +13,51 @@ needs (a game master in the window, stance, ballistics, navigation AI, vehicles)
 extensions a game turns on; a game that does not turn them on pays nothing for them
 (*Extensions*, below; `decisions.md`).
 
+### Found by comparing with a general open engine (2026-12-31)
+
+A second comparison, feature by feature, each read in our source and in the other engine's
+documentation; nothing was run or measured. In the order proposed:
+
+**First, small and felt by everybody**
+- *(planned)* **The third person's camera keeps out of walls** (M1): its boom asks for the
+  ground's height alone, so a house does not stop it. A sphere cast against what is solid.
+- *(planned)* **A gamepad in the desktop game** (M10): the code is there, the feature
+  `native-gamepad` is off in what is released and exported.
+- *(planned)* **A page on https joins a server** (M9): `wss://` is refused, and a secure page may
+  open nothing else. With it a link that invites.
+- *(planned)* **A picture of the pack's own on a particle** (M3): two generated sprites today; then
+  ribbons, and particles that stop at the ground.
+- *(planned)* **Scripts that say what they do** (M5): a trace of which rule ran, which did not and
+  why, and a `log` that is in no state hash.
+
+**Then, the look outdoors and in** (M3)
+- *(planned)* **What the renderer already has and no world can ask for**: ground cover grown on the
+  graphics card, clouds with volume, light shafts, colour grades. To decide first: whether
+  grass hides somebody from the AI, and what it costs over kilometres.
+- *(planned)* **Lamps that cast shadows**: a few of the most important ones, by a budget per
+  quality; today a torch lights the next room through the wall.
+- *(planned)* **Light that bounces indoors**: the renderer's volume of sky and room light, derived
+  per cell and never stored in the document.
+- *(planned)* **Nothing drawn behind a wall**: first counted in a town, then left out.
+
+**Then, making a game**
+- *(planned)* **Scripts beyond one expression** (M5): files in a pack, functions, lists and maps
+  with bounds, state per entity.
+- *(planned)* **More than one world in a game** (M2, M11): a rule that goes to another world with
+  what is carried over, and an export that holds them all.
+- *(planned)* **A front door** (M10): a start screen with the recent projects and templates, and
+  "keep this world" for what a game master changed. The commands stay the way to build.
+- *(planned)* **A game packed without a compiler** (M11): around the released programs.
+- *(planned)* **Movement as data** (M6): a tween of a value over ticks, in the state hash, then
+  sequences of timed commands and camera keys.
+- *(planned)* **Screens a game fills itself** (M10): lists and grids for a shop, cards, a choice in
+  a talk. Then touch, and a list of mods that a player switches on and off (M11).
+- *(planned)* **Animation for more than people** (M6): blending by one and two values, layers that
+  add, and blend shapes, which the living face needs too.
+- *(planned)* **The floor of a 2D game**: tiles that are solid, a body held in a plane.
+- *(open)* **Materials a maker writes**: a bounded graph as data; raw shader text can hang the
+  graphics card of whoever plays a mod, so that is the developer's to decide.
+
 ## Current focus
 
 **The engine's roadmap comes first** (the developer, 2026-12-04). GameCraft becomes a complete,
