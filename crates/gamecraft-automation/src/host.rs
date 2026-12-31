@@ -1185,9 +1185,10 @@ pub struct MapRequest {
     pub ruler_m: Option<[[f64; 2]; 2]>,
     /// The protractor: its centre and where its arm points, world metres.
     pub protractor_m: Option<[[f64; 2]; 2]>,
-    /// The character whose compass and font the picture takes from what it carries (the first
-    /// model mounted on its own model, its `held_view`): the readouts are written in its font,
-    /// and its compass card lies at `compass_at_m`, turned to the character's heading.
+    /// The character whose compass and font the picture takes from what it carries (the item in
+    /// its hands, its `item.held_view`, else the first model mounted on its own model:
+    /// `gamecraft_render::held_item::view_of`): the readouts are written in its font, and its
+    /// compass card lies at `compass_at_m`, turned to the character's heading.
     pub entity: Option<EntityId>,
     /// Where the compass lies on the sheet, `[x, z]` metres; `None`: no compass.
     pub compass_at_m: Option<[f64; 2]>,

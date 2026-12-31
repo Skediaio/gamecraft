@@ -18,6 +18,12 @@
 //! nothing of this reaches the simulation, the document or the state hash, and every other
 //! stowed item stays undrawn.
 //!
+//! **Its view of its own.** The item may declare a `held_view` (`docs/design/held-weapon.md`,
+//! *Held view*): [`HeldItem::mount`] carries it over onto the mount, so the window raises the
+//! item with `raise_held` and lays its compass on the map as it does a mount's view, through
+//! one resolution ([`view_of`]). A view on anything mounted on the item is not raised, as on
+//! a launcher character (*Which weapon*: the first mount alone).
+//!
 //! **Over a switch** the hands hold what `held` names: the simulation moves `held` when the
 //! switch ends, so the item put away stays in the hands until then and the item drawn
 //! replaces it at the switch's end.
@@ -26,6 +32,7 @@
 //! them, by id ([`holders`]): no walk of the world, per sync.
 
 use gamecraft_world::attachments::Attachment;
+use gamecraft_world::held_view::HeldView;
 use gamecraft_world::{Entity, EntityId, Launcher, Model, World};
 use std::borrow::Cow;
 
@@ -46,16 +53,38 @@ pub struct HeldItem<'a> {
     pub model: &'a Model,
     /// The item's launcher, when it has one: its separable parts, its top round.
     pub launcher: Option<&'a Launcher>,
+    /// The item's view of its own (`item.held_view`), when it declares one.
+    pub held_view: Option<&'a HeldView>,
 }
 
 impl HeldItem<'_> {
-    /// The item mounted on its holder's model at [`HELD_SOCKET`], with what is mounted on it.
+    /// The item mounted on its holder's model at [`HELD_SOCKET`], with what is mounted on it
+    /// and the item's view of its own ([`Self::held_view`]): the first mount, as a window and
+    /// a picture look through it.
     pub fn mount(&self) -> Attachment {
         Attachment {
             scale: self.model.scale,
             attachments: self.model.attachments.clone(),
+            held_view: self.held_view.cloned(),
             ..Attachment::new(HELD_SOCKET, &self.model.asset)
         }
+    }
+}
+
+/// The view of its own that what `character` carries declares: the one `raise_held` raises and
+/// a map's compass and readouts come from. The first model mounted on the character's model as
+/// the pictures hold it ([`in_hands`]): the item in its hands with its own `held_view`
+/// ([`HeldItem`]), else the first mount on its own model; `None` without one. A view on
+/// anything mounted deeper is not raised.
+pub fn view_of<'a>(world: &'a World, character: &'a Entity) -> Option<&'a HeldView> {
+    // Nothing is mounted on a body without a model: a capsule holds nothing up to the eye.
+    character.model()?;
+    match held_item(world, character) {
+        Some(held) => held.held_view,
+        None => character
+            .model()
+            .and_then(|m| m.attachments.first())
+            .and_then(|first| first.held_view.as_ref()),
     }
 }
 
@@ -76,11 +105,13 @@ pub fn held_item<'a>(world: &'a World, character: &'a Entity) -> Option<HeldItem
         .filter(|slot| slot.weapon_key.is_some())?;
     let id = *slot.items.first()?;
     let item = world.entity(id)?;
+    let held_view = item.item().and_then(|item| item.held_view.as_ref());
     Some(HeldItem {
         item: id,
         slot: name,
         model: item.visible_model()?,
         launcher: item.launcher(),
+        held_view,
     })
 }
 
@@ -298,6 +329,123 @@ mod tests {
         assert_eq!(again.model().unwrap().attachments.len(), 1);
         assert_eq!(holders(&world).len(), 1);
         assert!(holders(&view).is_empty());
+    }
+
+    /// A held view narrowing to `fov_deg`, as a file writes it.
+    fn view(fov_deg: f64) -> HeldView {
+        serde_json::from_value(serde_json::json!({"fov_deg": fov_deg})).unwrap()
+    }
+
+    /// The kit with a rifle whose item declares a view of its own and whose model carries a
+    /// mount with one of its own, both held in `primary`.
+    fn kit_with_views() -> (World, EntityId, EntityId) {
+        let (mut world, character, rifle, _) = kit(Some("primary"));
+        let e = world.entity_mut(rifle).unwrap();
+        e.item_mut().unwrap().held_view = Some(view(8.0));
+        e.model_mut().unwrap().attachments.push(Attachment {
+            held_view: Some(view(5.0)),
+            ..Attachment::new("top", "models/sight.glb")
+        });
+        (world, character, rifle)
+    }
+
+    #[test]
+    fn the_item_s_view_of_its_own_is_carried_by_the_mount_and_wins_over_a_mount_s() {
+        let (world, character, rifle) = kit_with_views();
+        let e = world.entity(character).unwrap();
+        let held = held_item(&world, e).unwrap();
+        assert_eq!(
+            held.held_view,
+            world
+                .entity(rifle)
+                .unwrap()
+                .item()
+                .unwrap()
+                .held_view
+                .as_ref()
+        );
+        let mount = held.mount();
+        assert_eq!(mount.held_view.as_ref().map(|v| v.fov_deg), Some(Some(8.0)));
+        // Shown in the hands: the first mount carries the item's view, not the sight's.
+        let shown = in_hands(&world, e);
+        let first = shown.model().unwrap().attachments.first().unwrap();
+        assert_eq!(first.held_view.as_ref().map(|v| v.fov_deg), Some(Some(8.0)));
+        assert_eq!(
+            first
+                .attachments
+                .first()
+                .unwrap()
+                .held_view
+                .as_ref()
+                .map(|v| v.fov_deg),
+            Some(Some(5.0)),
+            "the sight is mounted on the item with its own view, one deeper"
+        );
+        // One resolution for the window and a picture: the item's own.
+        let view = view_of(&world, e).unwrap();
+        assert_eq!(view.field_of_view_deg(70.0), 8.0);
+        // The scene's view mounts the same.
+        let scene = mounted(&world, world.without_stowed());
+        assert_eq!(
+            view_of(&scene, scene.entity(character).unwrap()).map(|v| v.field_of_view_deg(70.0)),
+            Some(8.0)
+        );
+        // The world is untouched: the item keeps its view, the character has no mount.
+        assert!(e.model().unwrap().attachments.is_empty());
+        assert!(world.is_stowed(rifle));
+    }
+
+    #[test]
+    fn without_a_view_of_its_own_a_held_item_mount_s_view_is_not_raised() {
+        // Only the sight on the item declares one: a deeper mount's is not looked through, as
+        // on a launcher character.
+        let (mut world, character, rifle, _) = kit(Some("primary"));
+        let e = world.entity_mut(rifle).unwrap();
+        e.model_mut().unwrap().attachments.push(Attachment {
+            held_view: Some(view(5.0)),
+            ..Attachment::new("top", "models/sight.glb")
+        });
+        let e = world.entity(character).unwrap();
+        assert!(held_item(&world, e).unwrap().held_view.is_none());
+        assert!(held_item(&world, e).unwrap().mount().held_view.is_none());
+        assert!(view_of(&world, e).is_none());
+        // The item's own is the one.
+        world
+            .entity_mut(rifle)
+            .unwrap()
+            .item_mut()
+            .unwrap()
+            .held_view = Some(view(8.0));
+        assert_eq!(
+            view_of(&world, world.entity(character).unwrap()).map(|v| v.fov_deg),
+            Some(Some(8.0))
+        );
+        // A launcher character looks through the first mount on its own model, as before.
+        let (mut world, character, _, _) = kit(None);
+        world
+            .entity_mut(character)
+            .unwrap()
+            .components
+            .push(Component::Launcher(Launcher::default()));
+        world
+            .entity_mut(character)
+            .unwrap()
+            .model_mut()
+            .unwrap()
+            .attachments
+            .push(Attachment {
+                held_view: Some(view(6.0)),
+                ..Attachment::new(HELD_SOCKET, "models/binoculars.glb")
+            });
+        assert_eq!(
+            view_of(&world, world.entity(character).unwrap()).map(|v| v.fov_deg),
+            Some(Some(6.0))
+        );
+        // Without a model nothing is mounted and nothing is raised.
+        let (world, character, _, _) = kit(Some("primary"));
+        let mut bare = world.entity(character).unwrap().clone();
+        let _ = bare.remove_component("model");
+        assert!(view_of(&world, &bare).is_none());
     }
 
     #[test]

@@ -48,26 +48,44 @@ impl<'a> NamedFile<'a> {
     }
 }
 
-/// The fields of a list of attachments: a model's or a weapon slot's.
-struct MountFields {
-    asset: &'static str,
+/// The images of a view of its own (`held_view`), by the field that names them wherever the
+/// view is declared: an attachment's (`model.attachments[].held_view.overlay`), an item's
+/// (`item.held_view.overlay`).
+struct ViewFields {
     overlay: &'static str,
     needle: &'static str,
     font: &'static str,
 }
 
+/// The fields of a list of attachments: a model's or a weapon slot's.
+struct MountFields {
+    asset: &'static str,
+    view: ViewFields,
+}
+
 const MODEL_MOUNTS: MountFields = MountFields {
     asset: "model.attachments[].asset",
-    overlay: "model.attachments[].held_view.overlay",
-    needle: "model.attachments[].held_view.needle.image",
-    font: "model.attachments[].held_view.font.image",
+    view: ViewFields {
+        overlay: "model.attachments[].held_view.overlay",
+        needle: "model.attachments[].held_view.needle.image",
+        font: "model.attachments[].held_view.font.image",
+    },
 };
 
 const SLOT_MOUNTS: MountFields = MountFields {
     asset: "weapons.slots[].attachments[].asset",
-    overlay: "weapons.slots[].attachments[].held_view.overlay",
-    needle: "weapons.slots[].attachments[].held_view.needle.image",
-    font: "weapons.slots[].attachments[].held_view.font.image",
+    view: ViewFields {
+        overlay: "weapons.slots[].attachments[].held_view.overlay",
+        needle: "weapons.slots[].attachments[].held_view.needle.image",
+        font: "weapons.slots[].attachments[].held_view.font.image",
+    },
+};
+
+/// The fields of an item's view of its own (`item.held_view`).
+const ITEM_VIEW: ViewFields = ViewFields {
+    overlay: "item.held_view.overlay",
+    needle: "item.held_view.needle.image",
+    font: "item.held_view.font.image",
 };
 
 /// Calls `visit` with every file of a pack's `assets/` folder that `components` (an entity's, a
@@ -113,6 +131,10 @@ pub fn visit_named<'a>(
             Component::Item(item) => {
                 if let Some(icon) = &item.icon {
                     name(Named::Icon, "item.icon", icon);
+                }
+                // Its view of its own: the same images an attachment's names.
+                if let Some(view) = &item.held_view {
+                    visit_view(view, &ITEM_VIEW, &mut name);
                 }
             }
             Component::Road(road) => {
@@ -324,6 +346,31 @@ pub fn visit_prefabs<'a>(world: &'a World, visit: &mut impl FnMut(NamedFile<'a>)
     }
 }
 
+/// The images of a view of its own: the overlay's, the card's and the font's.
+fn visit_view<'a>(
+    view: &'a HeldView,
+    fields: &ViewFields,
+    name: &mut impl FnMut(Named, &'static str, &'a str),
+) {
+    for (image, field, kind) in [
+        (view.overlay.as_deref(), fields.overlay, Named::Image),
+        (
+            view.needle.as_ref().map(|n| n.image.as_str()),
+            fields.needle,
+            Named::Image,
+        ),
+        (
+            view.font.as_ref().map(|f| f.image.as_str()),
+            fields.font,
+            Named::Font,
+        ),
+    ] {
+        if let Some(image) = image {
+            name(kind, field, image);
+        }
+    }
+}
+
 /// What a list of attachments names: their models at any depth and their views' images.
 fn visit_mounted<'a>(
     mounted: &'a [Attachment],
@@ -333,22 +380,8 @@ fn visit_mounted<'a>(
     visit_attached(mounted, &mut |asset| {
         name(Named::Model, fields.asset, asset)
     });
-    for HeldView {
-        overlay,
-        needle,
-        font,
-        ..
-    } in views_in(mounted)
-    {
-        if let Some(image) = overlay {
-            name(Named::Image, fields.overlay, image);
-        }
-        if let Some(needle) = needle {
-            name(Named::Image, fields.needle, &needle.image);
-        }
-        if let Some(font) = font {
-            name(Named::Font, fields.font, &font.image);
-        }
+    for view in views_in(mounted) {
+        visit_view(view, &fields.view, name);
     }
 }
 
@@ -490,6 +523,38 @@ mod tests {
                 (Named::Image, "ring.png".to_string()),
             ]
         );
+    }
+
+    /// An item's view of its own names its images where an attachment's do: the overlay, the
+    /// card and the font, each under `item.held_view`, beside its icon.
+    #[test]
+    fn an_item_s_view_of_its_own_names_its_images() {
+        let got = named(
+            r#"[{"type": "item", "icon": "ui/i.png", "held_view": {"zoom": 1,
+                "overlay": "ui/o.png",
+                "needle": {"image": "ui/card.png", "centre": [0.5, 0.5], "radius": 0.4,
+                           "turns_with": "heading"},
+                "font": {"image": "ui/digits.png", "chars": "0123456789"}}}]"#,
+        );
+        assert_eq!(
+            got,
+            [
+                (Named::Icon, "ui/i.png".to_string()),
+                (Named::Image, "ui/o.png".to_string()),
+                (Named::Image, "ui/card.png".to_string()),
+                (Named::Font, "ui/digits.png".to_string()),
+            ]
+        );
+        // The fields as the names of what uses an asset say them.
+        let world = World::new("Names", 1);
+        let components: Vec<Component> = serde_json::from_str(
+            r#"[{"type": "item", "held_view": {"zoom": 2, "overlay": "ring.png"}}]"#,
+        )
+        .unwrap();
+        let mut fields = Vec::new();
+        visit_named(&world, &components, &mut |file| fields.push(file.field));
+        assert_eq!(fields, ["item.held_view.overlay"]);
+        assert!(named(r#"[{"type": "item", "mass_kg": 1}]"#).is_empty());
     }
 
     #[test]

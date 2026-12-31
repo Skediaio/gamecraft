@@ -8,13 +8,22 @@ time, carried weight and the screens are later slices; a dropped item as a rigid
 
 ## Components (`gamecraft-world/src/inventory.rs`)
 
-- `item {mass_kg, volume_l, tags, stack_max, count, icon?, hold?, pickup_prompt?, starts_folded?}`:
-  what a thing is as something to carry. Mass and volume are per unit. Tags are free labels
+- `item {mass_kg, volume_l, tags, stack_max, count, icon?, hold?, pickup_prompt?, starts_folded?,
+  held_view?}`: what a thing is as something to carry. Mass and volume are per unit. Tags are free labels
   (`a-z 0-9 . _ -`, at most 32, each once). An item definition is a prefab; an instance differs by
   overrides. `starts_folded` (2026-12-06) says whether the inventory screen opens with the item's
   slots folded when the item is also a container inside one: `true`, or left out, is folded (one
   row with a count of what it holds) until a press unfolds it; `false` shows its slots from the
-  start (`design/ui.md`). Written only when set; nothing in the state hash.
+  start (`design/ui.md`). Written only when set; nothing in the state hash. `held_view`
+  (2026-12-31) is a view of its own to look through while the item is in the hands, taken from
+  a weapon slot: the same `HeldView` an attachment declares (`design/held-weapon.md`, *Held
+  view*), with the same checks under `item.held_view.*`. The mount the pictures hold the item by
+  carries it, so `raise_held` raises it and the map lays its compass with no code of their own;
+  when the item and a model mounted on it both declare one, the item's own is the one raised.
+  `inventory.spawn`'s `overrides` and `entity.set_component` give it as any component:
+  `{"type": "item", "mass_kg": 0.65, "volume_l": 0.9, "tags": ["optic"], "held_view": {"fov_deg": 8.0,
+  "overlay": "ui/binocular_reticle.png"}}` (the example of `component.list`). Written only when
+  set; nothing in the state hash.
 - `magazine {capacity, rounds?, feed, pattern?}`: ordered rounds as a run list `[{ammo, n}]`, the
   first entry fires first. `pattern` is repeated to `capacity` and written into `rounds` by
   `inventory.spawn`. Put into the `well` slot of a weapon item it is what the launcher fires from

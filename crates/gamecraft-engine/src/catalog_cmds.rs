@@ -3153,9 +3153,10 @@ type Example = fn() -> Value;
 /// More examples of a component, by kind: for one whose fields exclude one another, so
 /// that no single valid example shows them all (a launcher's `loadout` and `pattern`, a
 /// treatment's effect belongs to its kind, a prism's outline and height to its kind), one of
-/// each; and for a vehicle, whose `tracks` block makes another machine of it than the car on
-/// tyres its example shows. Listed by `component.list` as `examples`, after `example`; nothing
-/// for a component that has none.
+/// each; for a vehicle, whose `tracks` block makes another machine of it than the car on
+/// tyres its example shows; and for an item, where what is looked through and what goes off
+/// are other things than the magazine of its example. Listed by `component.list` as
+/// `examples`, after `example`; nothing for a component that has none.
 const MORE_EXAMPLES: &[(&str, &[Example])] = &[
     // A machine gun by its own numbers, with its kick, its bipod and its moving parts; and two
     // by the rounds of a pack's catalog, a `loadout` and a `pattern` excluding one another.
@@ -3179,6 +3180,30 @@ const MORE_EXAMPLES: &[(&str, &[Example])] = &[
             },
             || json!({"type": "launcher", "magazine": 30, "ammo": "ball", "loadout": [{"ammo": "tracer", "n": 3}, {"ammo": "ball", "n": 27}]}),
             || json!({"type": "launcher", "magazine": 100, "ammo": "ball", "pattern": [{"ammo": "ball", "n": 4}, {"ammo": "tracer", "n": 1}]}),
+        ],
+    ),
+    // Binoculars, which one looks through, and a charge that goes off after a throw.
+    (
+        "item",
+        &[
+            || {
+                json!({
+                    "type": "item", "mass_kg": 0.65, "volume_l": 0.9, "tags": ["optic"],
+                    "icon": "ui/icons/binoculars.png", "pickup_prompt": "Take",
+                    "held_view": {"fov_deg": 8.0, "overlay": "ui/binocular_reticle.png"},
+                })
+            },
+            || {
+                json!({
+                    "type": "item", "mass_kg": 0.4, "volume_l": 0.2, "tags": ["charge"],
+                    "fuze": {"after_s": [4.0, 5.0], "burst": {
+                        "pressure": {"charge_kg": 0.2, "end_m": 8},
+                        "fragments": {"count": 200, "mass_kg": 0.0005, "speed_mps": 900, "ballistic_coefficient": 12},
+                        "effect": "dust",
+                        "sound": {"level_db": 160},
+                    }},
+                })
+            },
         ],
     ),
     // A bucket's capacity and dump angle are not a blade's, whose kind is written: one
@@ -3367,6 +3392,25 @@ const ITEM_FIELDS: &[Field] = &[
          also a container inside one: one row with a count of what it holds, until a press \
          unfolds it (ui.act fold). true: folded; false: its slots show from the start. Left out: \
          true. Written only when set.",
+    ),
+    field(
+        "held_view",
+        "{fov_deg | zoom, overlay?, raise_s?, needle?, readouts?, font?}",
+        None,
+        "A view of its own to look through while the item is in a character's hands (taken \
+         from a weapon slot): the data an attachment's held_view takes (attachment.add), with \
+         the same checks under item.held_view. The window's raise_held raises it and its \
+         compass lies on the map (design/held-weapon.md, Held view). Left out or null: none. \
+         Written only when set.",
+    ),
+    field(
+        "fuze",
+        "{after_s: [least, most], on_drop?, burst}",
+        Some("s"),
+        "What goes off a time after the item left a hand by inventory.throw, with on_drop also \
+         by a drop: `after_s` from 0 to 3600 seconds, `burst` as burst.set_off takes it \
+         (design/burst.md). Only with stack_max 1. Left out: nothing goes off. Written only \
+         when set.",
     ),
 ];
 

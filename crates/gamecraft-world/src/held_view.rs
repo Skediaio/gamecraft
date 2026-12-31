@@ -1,10 +1,14 @@
-//! A held item's view of its own (`docs/design/held-weapon.md`, *Held view*): what an
-//! attachment declares about looking through it. The held-weapon system draws the first model
-//! mounted on a character's model relative to the eye ([`crate::held`]); that model, an item
-//! the character carries, may say that looking through it is a view of its own: how much it
-//! narrows the field of view, the image it lays over the picture, how long it takes to raise,
-//! and the compass card and readouts it shows. The models, the images and the font are the
-//! pack's content; this is their data, a field of the attachment ([`crate::Attachment`]).
+//! A held item's view of its own (`docs/design/held-weapon.md`, *Held view*): what is declared
+//! about looking through an item the character carries. The held-weapon system draws the first
+//! model mounted on a character's model relative to the eye ([`crate::held`]); that model may
+//! say that looking through it is a view of its own: how much it narrows the field of view, the
+//! image it lays over the picture, how long it takes to raise, and the compass card and
+//! readouts it shows. The models, the images and the font are the pack's content; this is
+//! their data. It is declared in two places, the same type with the same checks: a field of
+//! the attachment ([`crate::Attachment`], `model.attachments[0].held_view`) and, since
+//! 2026-12-31, a field of the item itself ([`crate::Item`], `item.held_view`), which is the
+//! one to use for a thing taken in the hand from a weapon slot: `HeldItem::mount` carries it
+//! over, so the window raises it and lays its compass on the map as a mount's.
 //!
 //! ```json
 //! "held_view": {"fov_deg": 8.0, "overlay": "ui/binocular_reticle.png", "raise_s": 0.35}
@@ -72,8 +76,9 @@ pub const MAX_FONT_CHARS: usize = 64;
 /// The mils of a full turn, as NATO's compasses count them.
 pub const MILS_PER_TURN: u32 = 6400;
 
-/// What an attachment declares about looking through it (`held_view`): validated by the world
-/// ([`crate::World::validate`]) naming the field, and read by the window and the renderer.
+/// What an attachment or an item declares about looking through it (`held_view`): validated
+/// by the world ([`crate::World::validate`]) naming the field (`model.attachments[0].held_view`,
+/// `item.held_view`), and read by the window and the renderer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeldView {
@@ -281,7 +286,7 @@ impl HeldView {
     }
 
     /// Checks everything, naming `field.held_view`'s fields in an error (`field` is the
-    /// attachment's, `model.attachments[0]`).
+    /// attachment's, `model.attachments[0]`, or the item's, `item`).
     pub(crate) fn validate(&self, ctx: Ctx, field: &str) -> Result<(), WorldError> {
         let path = |key: &str| format!("{field}.held_view.{key}");
         match (self.fov_deg, self.zoom) {
@@ -403,7 +408,8 @@ impl Readout {
 }
 
 /// The held views an entity's model declares, those of its attachments at every depth, in the
-/// order of the file: the images they show are assets of the pack, like a decal's.
+/// order of the file: the images they show are assets of the pack, like a decal's. (An item's
+/// own view is the item component's, [`crate::Item::held_view`], not among these.)
 pub fn views_of(model: &crate::Model) -> Vec<&HeldView> {
     views_in(&model.attachments)
 }

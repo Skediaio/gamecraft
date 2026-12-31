@@ -1268,3 +1268,148 @@ fn a_split_in_its_own_slot_is_the_character_s_timed_move_while_playing() {
     assert!(s.run("entity.get", &json!({"id": stack})).is_err());
     assert_eq!(count(&mut s, new), json!(3));
 }
+
+// ---- an item's view of its own (`item.held_view`, 2026-12-31) ----
+
+/// The `item` component among `components` (a list's, an entity's answer), `Null` without one.
+fn item_component(components: &Value) -> Value {
+    components
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|c| c.get("type").is_some_and(|t| t == "item"))
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
+}
+
+/// The `item` component of entity `id` as `entity.get` writes it.
+fn item_of(s: &mut Session, id: u64) -> Value {
+    let got = s.run("entity.get", &json!({"id": id})).unwrap();
+    item_component(&got["components"])
+}
+
+/// An item declares a view of its own as data, as an attachment does: on a prefab, on an
+/// instance's overrides, or set on the component. What is broken is refused naming the item's
+/// field, and nothing changes. An item without one, or with `null`, writes nothing.
+#[test]
+fn an_item_declares_a_view_of_its_own_as_data() {
+    let mut s = kit_session();
+    let view = json!({"fov_deg": 8.0, "overlay": "ui/binocular_reticle.png"});
+    // A zoom is written as 1.0: the same number the file has.
+    let compass = json!({"zoom": 1.0, "needle": {"image": "ui/compass_card.png",
+        "centre": [0.5, 0.5], "radius": 0.4, "turns_with": "heading"},
+        "readouts": [{"value": "heading_deg", "at": [0.5, 0.82]}],
+        "font": {"image": "ui/digits.png", "chars": "0123456789"}});
+    // The prefab's own: listed as given, and an instance of it has it.
+    s.run(
+        "prefab.add",
+        &json!({"id": "binoculars_a", "name": "Binoculars A", "components": [
+            {"type": "item", "mass_kg": 0.65, "volume_l": 0.9, "tags": ["optic"], "held_view": view},
+            {"type": "model", "asset": "models/binoculars.glb"}]}),
+    )
+    .unwrap();
+    let list = s.run("prefab.list", &json!({})).unwrap();
+    let prefab = list["prefabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == json!("binoculars_a"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let item = item_component(&prefab["components"]);
+    assert_eq!(item["held_view"], view, "{item}");
+    let binoculars = put(&mut s, "binoculars_a", json!("Bin"), "in");
+    let got = s.run("entity.get", &json!({"id": binoculars})).unwrap();
+    assert_eq!(got["prefab"], json!("binoculars_a"));
+    assert_eq!(item_of(&mut s, binoculars)["held_view"], view);
+    // An override replaces the prefab's component: a compass in its stead, with a view of
+    // its own that a mount's never had (a card and readouts).
+    let compass_a = s
+        .run(
+            "inventory.spawn",
+            &json!({"prefab": "binoculars_a", "into": {"container": "Bin", "slot": "in"},
+                     "overrides": [
+                {"type": "item", "mass_kg": 0.2, "volume_l": 0.2, "tags": ["optic"],
+                 "held_view": compass}]}),
+        )
+        .unwrap();
+    let compass_id = compass_a["id"].as_u64().unwrap();
+    let item = item_of(&mut s, compass_id);
+    assert_eq!(item["held_view"], compass, "{item}");
+    let text = s.document().to_json().unwrap();
+    let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains(r#""held_view":{"zoom":1.0,"needle":{"image":"ui/compass_card.png""#),
+        "the instance's view is the document's: {text}"
+    );
+    // Set on the component while the world plays; null is as none, and nothing is written.
+    s.run("sim.start", &json!({})).unwrap();
+    s.run(
+        "entity.set_component",
+        &json!({"id": compass_id, "component": {"type": "item", "mass_kg": 0.2,
+            "volume_l": 0.2, "tags": ["optic"], "held_view": null}}),
+    )
+    .unwrap();
+    let item = item_of(&mut s, compass_id);
+    assert!(item.get("held_view").is_none(), "{item}");
+    // What is broken is refused naming the item's field, with the attachment's words, and
+    // nothing changes.
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Optic", "at": [0, 0], "components": [{"type": "item", "mass_kg": 0.5,
+            "held_view": {"fov_deg": 8.0, "zoom": 2.0}}]}),
+        &["item.held_view.zoom", "exactly one"],
+    );
+    refuse(
+        &mut s,
+        "entity.add",
+        json!({"name": "Optic", "at": [0, 0], "components": [{"type": "item", "mass_kg": 0.5,
+            "held_view": {"overlay": "ui/x.png"}}]}),
+        &["item.held_view", "fov_deg"],
+    );
+    refuse(
+        &mut s,
+        "inventory.spawn",
+        json!({"prefab": "canteen_a", "into": {"container": "Bin", "slot": "in"},
+               "overrides": [{"type": "item", "mass_kg": 0.5,
+                              "held_view": {"zoom": 1, "readouts": [{"value": "grid", "at": [0.5, 0.8]}]}}]}),
+        &["unknown variant `grid`"],
+    );
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": binoculars, "component": {"type": "item", "mass_kg": 0.65,
+            "held_view": {"zoom": 1, "readouts": [{"value": "heading_deg", "at": [0.5, 0.8]}]}}}),
+        &["item.held_view.font", "readouts"],
+    );
+    let item = item_of(&mut s, binoculars);
+    assert_eq!(
+        item["held_view"], view,
+        "the refused set changed nothing: {item}"
+    );
+    // The field is documented among the item's, with the view of a thing one looks through
+    // as its example.
+    let list = s.run("component.list", &json!({})).unwrap();
+    let item = item_component(&list["components"]);
+    let field = item["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == json!("held_view"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert!(
+        field["doc"].as_str().unwrap_or("").contains("raise_held"),
+        "{field}"
+    );
+    assert!(
+        item["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.get("held_view").is_some()),
+        "{item}"
+    );
+}

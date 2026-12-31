@@ -17,9 +17,12 @@
 )]
 
 use gamecraft_math::DMat4;
+use gamecraft_project::MapSheet;
 use gamecraft_render::held_item::HELD_SOCKET;
+use gamecraft_render::map::CompassOnSheet;
 use gamecraft_render::{
-    Camera, Held, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
+    Camera, Held, HeldViewFrame, MapFrame, Picture, PictureRequest, Transform, Values,
+    WorldRenderer, card_deg_of, encode_png, headless_gpu,
 };
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::held::HeldModels;
@@ -30,7 +33,7 @@ use gamecraft_world::{
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 const BODY: &str = "models/body.glb";
@@ -496,4 +499,313 @@ fn after_the_switch_the_pistol_is_held_and_with_empty_hands_nothing() {
     assert!(muzzle.is_none());
     assert_eq!(instances(&r, &eyes(), PISTOL), 0);
     assert_eq!(instances(&r, &eyes(), RIFLE), 0);
+}
+
+// ---- an item's view of its own (`item.held_view`, 2026-12-31) ----
+
+const BINOCULARS: &str = "models/binoculars.glb";
+const OVERLAY: &str = "ui/binocular_reticle.png";
+const CARD: &str = "ui/compass_card.png";
+const DIGITS: &str = "ui/digits.png";
+const SHEET: &str = "maps/sheet.png";
+const RED: [u8; 4] = [220, 30, 30, 255];
+const CARD_GREY: [u8; 4] = [235, 232, 220, 255];
+
+/// Binoculars: a black box 12 cm wide, 5 cm tall and 12 cm deep, our own model.
+fn binoculars() -> Vec<u8> {
+    boxed([0.12, 0.05, 0.12], [0.05, 0.05, 0.06, 1.0], &[])
+}
+
+/// A PNG of `w` x `h` pixels: green everywhere but in a transparent circle of `radius` of the
+/// height about the middle, with a black border of 2 pixels (our own overlay).
+fn overlay_png(w: u32, h: u32) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let (cx, cy, r) = (f64::from(w) * 0.5, f64::from(h) * 0.5, f64::from(h) * 0.35);
+    for y in 0..h {
+        for x in 0..w {
+            let at = ((y * w + x) * 4) as usize;
+            let (dx, dy) = (f64::from(x) + 0.5 - cx, f64::from(y) + 0.5 - cy);
+            let inside = dx * dx + dy * dy <= r * r;
+            let border = x < 2 || y < 2 || x >= w - 2 || y >= h - 2;
+            px[at..at + 4].copy_from_slice(if border {
+                &[0, 0, 0, 255]
+            } else if inside {
+                &[0, 0, 0, 0]
+            } else {
+                &[0, 170, 40, 255]
+            });
+        }
+    }
+    encode_png(&px, w, h).unwrap()
+}
+
+/// A PNG of a compass card 64 pixels wide: light grey with a red north mark across its top
+/// tenth (our own image).
+fn card_png() -> Vec<u8> {
+    let side = 64u32;
+    let mut px = vec![0u8; (side * side * 4) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let dx = f64::from(x) + 0.5 - 32.0;
+            let dy = f64::from(y) + 0.5 - 32.0;
+            let at = ((y * side + x) * 4) as usize;
+            if dx * dx + dy * dy > 32.0 * 32.0 {
+                continue;
+            }
+            px[at..at + 4].copy_from_slice(if y < 6 { &RED } else { &CARD_GREY });
+        }
+    }
+    encode_png(&px, side, side).unwrap()
+}
+
+/// A PNG of a bitmap font: ten cells in a row, each a flat grey 25 times its digit.
+fn digits_png() -> Vec<u8> {
+    let (w, h) = (100u32, 10u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let grey = (x / 10) as u8 * 25;
+            px[((y * w + x) * 4) as usize..][..4].copy_from_slice(&[grey, grey, grey, 255]);
+        }
+    }
+    encode_png(&px, w, h).unwrap()
+}
+
+/// A sheet 200 x 150 pixels over a world 1000 m wide and 750 m deep, north up, a grid of
+/// 200 m squares of six figures from the south-west corner; paper.
+fn sheet() -> (Arc<MapSheet>, Vec<u8>) {
+    let sheet = serde_json::from_value(json!({
+        "name": "sheet", "image": SHEET,
+        "world_to_image": {"a": [0, 750], "a_px": [0, 150], "b": [1000, 750], "b_px": [200, 150]},
+        "grid": {"origin_m": [0, 750], "square_m": 200, "figures": 6}
+    }))
+    .unwrap();
+    let (w, h) = (200u32, 150u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for chunk in px.as_chunks_mut::<4>().0 {
+        chunk.copy_from_slice(&[222, 210, 178, 255]);
+    }
+    (Arc::new(sheet), encode_png(&px, w, h).unwrap())
+}
+
+/// A character with a model and one weapon slot, `hands`, holding an item that declares
+/// `view` on its component (`item.held_view`): the observer and the item, by id.
+fn observer(view: serde_json::Value) -> (World, gamecraft_world::HeightField, EntityId, EntityId) {
+    let (mut world, hf) = ground();
+    let observer = world
+        .add_entity(EntityDraft {
+            name: "Observer".into(),
+            components: vec![
+                character(),
+                Component::Model(Model::of(BODY)),
+                Component::Container(Container {
+                    held: Some("hands".into()),
+                    slots: vec![Slot {
+                        weapon_key: Some(1),
+                        max_count: Some(1),
+                        ..Slot::named("hands")
+                    }],
+                    ..Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let item = world
+        .add_entity(EntityDraft {
+            name: "Binoculars".into(),
+            position: [5.0, 0.0, 5.0],
+            components: vec![
+                component(json!({"type": "item", "mass_kg": 0.65, "volume_l": 0.9,
+                    "tags": ["optic"], "held_view": view})),
+                Component::Model(Model::of(BINOCULARS)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world.stow(item, observer, "hands").unwrap();
+    (world, hf, observer, item)
+}
+
+fn pixel(p: &Picture, x: u32, y: u32) -> [u8; 4] {
+    let at = ((y * p.width + x) * 4) as usize;
+    p.rgba[at..at + 4].try_into().unwrap()
+}
+
+/// Whether the pixel's colour is `rgb`'s within `tolerance` (its alpha does not count).
+fn is(p: [u8; 4], rgb: [u8; 4], tolerance: u8) -> bool {
+    (0..3).all(|k| p[k].abs_diff(rgb[k]) <= tolerance)
+}
+
+/// How many pixels the two pictures differ in, by more than 40 on a channel.
+fn changed(a: &Picture, b: &Picture) -> usize {
+    a.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .filter(|(pa, pb)| (0..3).any(|k| pa[k].abs_diff(pb[k]) > 40))
+        .count()
+}
+
+/// Binoculars taken in the hand from a weapon slot are raised through the view the item
+/// declares (`item.held_view`), as a mount's view is: the one resolution finds it in the world,
+/// the item is drawn in the hand, and the raised picture shows the overlay over the narrowed
+/// field. The still is `out/held-evidence/first-person-binoculars-item.png`.
+#[test]
+fn an_item_in_the_hand_is_raised_through_the_view_it_declares() {
+    let Some((_guard, mut r)) = setup() else {
+        return;
+    };
+    r.provide_asset(BINOCULARS, binoculars());
+    r.provide_asset(OVERLAY, overlay_png(W, H));
+    let (world, hf, observer, item) = observer(json!({"fov_deg": 8.0, "overlay": OVERLAY}));
+    // The one resolution, as the window and a picture use it: the item's own view.
+    let view = gamecraft_render::held_item::view_of(&world, world.entity(observer).unwrap())
+        .expect("the item declares a view");
+    assert_eq!(view.field_of_view_deg(70.0), 8.0);
+    assert_eq!(
+        gamecraft_render::held_item::held_item(&world, world.entity(observer).unwrap())
+            .unwrap()
+            .mount()
+            .held_view
+            .as_ref()
+            .map(|v| v.field_of_view_deg(70.0)),
+        Some(8.0),
+        "the mount carries it"
+    );
+    r.set_followed_character(Some(observer));
+    r.set_hidden_character(Some(observer));
+    r.set_held(Some(Held::settled(false)));
+    let problems = r.sync(&world, Some(&hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    let plain = picture(&mut r, eyes());
+    assert_eq!(
+        instances(&r, &eyes(), BINOCULARS),
+        1,
+        "the item is drawn in the hand"
+    );
+    assert_eq!(instances(&r, &eyes(), RIFLE), 0);
+    // Raised, as the window draws it: the field narrowed, the frame over the window.
+    r.set_held_view(Some(HeldViewFrame {
+        view: Arc::new(view.clone()),
+        raise: 1.0,
+        card_deg: 0.0,
+        values: Values::of_yaw(0.0, EYE),
+        place: Transform::window(f64::from(W), f64::from(H)),
+        overlay: true,
+    }));
+    let raised = picture(
+        &mut r,
+        Camera {
+            fov_y_deg: 8.0,
+            ..eyes()
+        },
+    );
+    save("first-person-binoculars-item.png", &raised);
+    assert!(
+        r.held_view_problem().is_none(),
+        "{:?}",
+        r.held_view_problem()
+    );
+    assert!(
+        changed(&raised, &plain) > (W * H / 2) as usize,
+        "the overlay is over the picture"
+    );
+    // The overlay's green beside the circle, the black border at the edge, the world in the circle.
+    assert!(
+        is(pixel(&raised, 40, 360), [0, 170, 40, 255], 12),
+        "{:?}",
+        pixel(&raised, 40, 360)
+    );
+    assert!(is(pixel(&raised, 1, 1), [0, 0, 0, 255], 6));
+    assert!(!is(pixel(&raised, W / 2, H / 2), [0, 170, 40, 255], 40));
+    r.set_held_view(None);
+    assert_eq!(
+        changed(&picture(&mut r, eyes()), &plain),
+        0,
+        "lowered: the picture as before"
+    );
+    // Nothing of this reached the world: the item is stowed, the holder has no mount.
+    assert!(world.is_stowed(item));
+    assert!(
+        world
+            .entity(observer)
+            .unwrap()
+            .model()
+            .unwrap()
+            .attachments
+            .is_empty()
+    );
+}
+
+/// The compass an item in the hand declares lies on the map as a mount's does: the window's
+/// map frame takes the view from the item through the same resolution, and the card's north
+/// mark is up where it was laid. The still is `out/held-evidence/map-compass-item.png`.
+#[test]
+fn the_compass_of_an_item_in_the_hand_lies_on_the_map() {
+    let Some((_guard, mut r)) = setup() else {
+        return;
+    };
+    r.provide_asset(BINOCULARS, binoculars());
+    r.provide_asset(CARD, card_png());
+    r.provide_asset(DIGITS, digits_png());
+    let (sheet, png) = sheet();
+    r.provide_asset(SHEET, png);
+    let (mut world, hf, observer, _) = observer(json!({"zoom": 1,
+        "needle": {"image": CARD, "centre": [0.5, 0.7], "radius": 0.4, "turns_with": "heading"},
+        "font": {"image": DIGITS, "chars": "0123456789", "height": 0.05}}));
+    let view = gamecraft_render::held_item::view_of(&world, world.entity(observer).unwrap())
+        .expect("the item declares a view");
+    assert!(view.needle.is_some() && view.font.is_some());
+    // The frame the window builds (`Game::map_frame`): the compass of what the character
+    // carries laid three quarters across the sheet and half way down.
+    let mut frame = MapFrame::new(sheet);
+    frame.cursor_px = None;
+    frame.font = Some(Arc::new(view.font.clone().unwrap()));
+    frame.compass = Some(CompassOnSheet {
+        view: Arc::new(view.clone()),
+        card_deg: card_deg_of(0.0),
+        values: Values::of_yaw(0.0, [500.0, 0.0, 375.0]),
+        at_m: [750.0, 375.0],
+    });
+    let size = [f64::from(W), f64::from(H)];
+    let (laid, radius) = frame.compass_card_px(size, Some((200, 150))).unwrap();
+    r.set_followed_character(None);
+    r.set_hidden_character(None);
+    r.set_held(None);
+    let problems = r.sync(&world, Some(&hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_map(Some(frame));
+    let map = picture(&mut r, eyes());
+    save("map-compass-item.png", &map);
+    assert!(r.map_problem().is_none(), "{:?}", r.map_problem());
+    // Facing north: the card's red north mark is up, its grey body below the middle.
+    let mark = pixel(
+        &map,
+        laid[0].round().clamp(0.0, f64::from(W - 1)) as u32,
+        (laid[1] - radius * 0.85)
+            .round()
+            .clamp(0.0, f64::from(H - 1)) as u32,
+    );
+    assert!(is(mark, RED, 10), "the north mark up at {laid:?}: {mark:?}");
+    let body = pixel(
+        &map,
+        laid[0].round().clamp(0.0, f64::from(W - 1)) as u32,
+        (laid[1] + radius * 0.5)
+            .round()
+            .clamp(0.0, f64::from(H - 1)) as u32,
+    );
+    assert!(is(body, CARD_GREY, 10), "the card's body down: {body:?}");
+    // Empty hands: nothing carried declares a view, and the map has no compass.
+    world
+        .entity_mut(observer)
+        .unwrap()
+        .container_mut()
+        .unwrap()
+        .held = None;
+    assert!(
+        gamecraft_render::held_item::view_of(&world, world.entity(observer).unwrap()).is_none(),
+        "out of the hands, out of the picture"
+    );
 }

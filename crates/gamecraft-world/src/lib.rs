@@ -37,7 +37,7 @@
 //! What a character carries that way is held relative to the eye in a first-person view
 //! ([`held`]): how, a model declares in its file and the host measures ([`World::set_model_holds`]).
 //! An attachment may declare a view of its own to look through ([`held_view`]): binoculars,
-//! a compass.
+//! a compass; so may an item taken in the hand from a weapon slot ([`Item::held_view`]).
 //!
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]). A `camera` component

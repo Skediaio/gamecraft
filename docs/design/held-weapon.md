@@ -942,9 +942,16 @@ say. Decisions in `decisions.md` (*A held item's view is the item's data*).
 ### The data
 
 The item is the first model mounted on the character's own model, the one this document draws
-relative to the eye (*The recipe*); its attachment declares a `held_view`
+relative to the eye (*The recipe*). Its attachment declares a `held_view`
 (`attachment.add {held_view: {...}}`, `attachment.set`, `docs/design/attachments.md`; written
-only when set, so a world without one keeps its text and its hash):
+only when set, so a world without one keeps its text and its hash). Since 2026-12-31 the item
+taken in the hand from a weapon slot declares one too, on its own component: `item.held_view`
+(`docs/design/inventory.md`, *Components*), the same type with the same checks, refused as
+`item.held_view.*`. `HeldItem::mount` carries it over onto the mount the pictures hold the item
+by, so the window raises it and the map lays its compass as a mount's, through one resolution
+(`held_item::view_of`: the item's own view, else the first mount's). When the item and a model
+mounted on it both declare one, the item's own is raised; a view on what is mounted on the item
+alone is not raised, as on a launcher character (*Which weapon*). Written only when set.
 
 ```json
 {"socket": "hands", "asset": "models/binoculars.glb", "held_view": {
@@ -1121,8 +1128,9 @@ takes the launcher and model of the slot in the hands.
 - The held item of a character with weapon slots is not lowered over a switch, nor does it
   play `holster` and `draw` clips: the renderer is told no switch progress for it (the
   simulation's `KitSwitch` is not handed over yet). The item put away is held until `held`
-  moves. Its `held_view` cannot be declared (an item's `model` has no such field), and the
-  socket is the fixed `hand_r`.
+  moves. ~~Its `held_view` cannot be declared (an item's `model` has no such field)~~: since
+  2026-12-31 it is the item's own, `item.held_view` (*Held view*). The socket is the fixed
+  `hand_r`.
 
 - A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
   versatile engine track's text drawing. `grid` as a raised view's readout waits for a way to

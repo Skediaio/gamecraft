@@ -7123,6 +7123,94 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A compass taken in the hand from a weapon slot lies on the map and writes its readouts
+/// (request 230): the map's compass and font are what the player carries, through the item's
+/// own `held_view` as through a mount's, and its images are the pack's as an attachment's are.
+#[test]
+fn the_compass_of_an_item_in_the_hand_lies_on_the_map() {
+    let (tmp, game) = game_with_a_map("compass", None);
+    drop(game);
+    for name in ["compass_card", "digits"] {
+        for ending in ["png", "png.license.json"] {
+            let from = tmp.join(format!("assets/maps/sheet.{ending}"));
+            let to = tmp.join(format!("assets/ui/{name}.{ending}"));
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+    let mut game = Game::from_project(&tmp, &play()).unwrap();
+    game.set_map_notes_dir(Some(tmp.join("notes")));
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert!(
+        frame.compass.is_none() && frame.font.is_none(),
+        "nobody carries one"
+    );
+    let surveyor = game.player().unwrap().0;
+    // The player, given a model and a weapon slot, and a compass in it whose item declares
+    // the view.
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "compass", "name": "Compass", "components": [
+            {"type": "item", "mass_kg": 0.2, "volume_l": 0.2, "tags": ["optic"], "held_view": {
+                "zoom": 1,
+                "needle": {"image": "ui/compass_card.png", "centre": [0.5, 0.5], "radius": 0.4,
+                           "turns_with": "heading"},
+                "readouts": [{"value": "heading_deg", "at": [0.5, 0.82], "format": "000"}],
+                "font": {"image": "ui/digits.png", "chars": "0123456789", "height": 0.04}}},
+            {"type": "model", "asset": "models/crate.glb"}]}),
+    );
+    for component in [
+        json!({"type": "model", "asset": "models/crate.glb"}),
+        json!({"type": "container", "held": "hands",
+            "slots": [{"name": "hands", "weapon_key": 1, "max_count": 1}]}),
+    ] {
+        execute(
+            &mut game,
+            "entity.set_component",
+            json!({"id": surveyor, "component": component}),
+        );
+    }
+    execute(
+        &mut game,
+        "inventory.spawn",
+        json!({"prefab": "compass", "into": {"container": surveyor, "slot": "hands"}}),
+    );
+    game.frame(DT);
+    assert_eq!(game.player(), Some(EntityId(surveyor)));
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    let compass = frame
+        .compass
+        .as_ref()
+        .expect("the compass of what the player carries");
+    assert_eq!(compass.view.zoom, Some(1.0));
+    assert!(compass.card_deg.is_finite());
+    assert!(frame.font.is_some(), "the readouts in its font");
+    // Its images go to the view with the pack's models, as an attachment's do.
+    let paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+    for image in ["ui/compass_card.png", "ui/digits.png"] {
+        assert!(paths.contains(&image.to_string()), "{image}: {paths:?}");
+    }
+    // Raised in the first person: the view of the item in the hand.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    if game.view() != ViewMode::FirstPerson {
+        game.key(Key::ToggleView, true);
+        game.key(Key::ToggleView, false);
+    }
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    game.key(Key::RaiseHeld, true);
+    for _ in 0..60 {
+        game.frame(DT);
+    }
+    assert_eq!(game.held_view_raised(), 1.0);
+    let raised = game.held_view_frame(480, 360).unwrap();
+    assert!(raised.view.needle.is_some());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// The marker tool in the hand, the map open and zoomed about its middle: a press puts a marker
 /// where the cursor is.
 fn typing_a_marker(game: &mut Game) {

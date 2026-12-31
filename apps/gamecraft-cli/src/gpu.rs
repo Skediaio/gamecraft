@@ -523,7 +523,7 @@ impl GpuPictures {
             .held_view
             .then(|| {
                 let entity = followed.and_then(|id| world.entity(id))?;
-                let view = raised_view_of(entity)?;
+                let view = raised_view_of(world, entity)?;
                 let values = gamecraft_render::held_view::Values::of_yaw(
                     entity.rotation_y_deg,
                     entity.position,
@@ -1163,7 +1163,7 @@ fn map_frame(map: &MapRequest, world: &World) -> Option<MapFrame> {
     let carried = map
         .entity
         .and_then(|id| world.entity(id))
-        .and_then(raised_view_of);
+        .and_then(|entity| gamecraft_render::held_item::view_of(world, entity));
     let compass = carried
         .filter(|view| view.needle.is_some())
         .zip(map.entity.and_then(|id| world.entity(id)))
@@ -1219,13 +1219,16 @@ fn held_answer(held: &Held, ahead: &Ahead) -> Option<Value> {
     Some(said)
 }
 
-/// The held view a picture is raised into: the one the first model mounted on the character's
-/// own model declares, the item the window raises with `raise_held` (`docs/design/held-weapon.md`,
-/// *Held view*); a view on any other mount is not the window's to raise, so not a picture's.
-fn raised_view_of(
-    entity: &gamecraft_world::Entity,
-) -> Option<&gamecraft_world::held_view::HeldView> {
-    entity.model()?.attachments.first()?.held_view.as_ref()
+/// The held view a picture is raised into: the one the window raises with `raise_held`
+/// (`docs/design/held-weapon.md`, *Held view*), through the one resolution
+/// [`gamecraft_render::held_item::view_of`]: the item in the character's hands (a weapon
+/// slot's, with its own `held_view`) or the first model mounted on its own model. A view on
+/// any other mount is not the window's to raise, so not a picture's.
+fn raised_view_of<'a>(
+    world: &'a World,
+    entity: &'a gamecraft_world::Entity,
+) -> Option<&'a gamecraft_world::held_view::HeldView> {
+    gamecraft_render::held_item::view_of(world, entity)
 }
 
 /// The camera a request means, in `world`.
@@ -1336,7 +1339,7 @@ mod tests {
     use gamecraft_automation::{CameraRequest, MapRequest};
     use gamecraft_world::Camera as CameraComponent;
     use gamecraft_world::attachments::Attachment;
-    use gamecraft_world::{Component, EntityDraft, Model, World};
+    use gamecraft_world::{Component, Container, EntityDraft, Item, Model, Slot, World};
 
     #[test]
     fn a_map_sheet_font_works_when_the_first_attachment_has_no_view() {
@@ -1402,7 +1405,7 @@ mod tests {
             .unwrap()
             .set_component(Component::Model(model));
         assert!(
-            raised_view_of(world.entity(scout).unwrap()).is_none(),
+            raised_view_of(&world, world.entity(scout).unwrap()).is_none(),
             "a view on the second mount is not raised"
         );
         // The same view on the first mount: looked through.
@@ -1412,8 +1415,77 @@ mod tests {
             .entity_mut(scout)
             .unwrap()
             .set_component(Component::Model(model));
-        let view = raised_view_of(world.entity(scout).unwrap()).unwrap();
+        let view = raised_view_of(&world, world.entity(scout).unwrap()).unwrap();
         assert_eq!(view.field_of_view_deg(70.0), 8.0);
+    }
+
+    /// An item taken in the hand from a weapon slot is looked through by a picture when it
+    /// declares the view itself (`item.held_view`), as the window raises it; a view on a model
+    /// mounted on the item alone is not.
+    #[test]
+    fn a_picture_looks_through_the_item_in_the_hand_by_its_own_view() {
+        let mut world = World::new("kit", 0);
+        let scout = world
+            .add_entity(EntityDraft {
+                components: vec![
+                    Component::Character(Default::default()),
+                    Component::Model(Model::of("models/soldier.glb")),
+                    Component::Container(Container {
+                        held: Some("hands".into()),
+                        slots: vec![Slot {
+                            weapon_key: Some(1),
+                            max_count: Some(1),
+                            ..Slot::named("hands")
+                        }],
+                        ..Container::default()
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        assert!(raised_view_of(&world, world.entity(scout).unwrap()).is_none());
+        let item = Item {
+            held_view: Some(serde_json::from_value(serde_json::json!({"fov_deg": 5.0})).unwrap()),
+            ..Item::default()
+        };
+        let binoculars = world
+            .add_entity(EntityDraft {
+                components: vec![
+                    Component::Item(item),
+                    Component::Model(Model {
+                        attachments: vec![Attachment {
+                            held_view: Some(
+                                serde_json::from_value(serde_json::json!({"fov_deg": 3.0}))
+                                    .unwrap(),
+                            ),
+                            ..Attachment::new("top", "models/sight.glb")
+                        }],
+                        ..Model::of("models/binoculars.glb")
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        // Lying on the ground it is not in the hands.
+        assert!(
+            raised_view_of(&world, world.entity(scout).unwrap()).is_none(),
+            "not held"
+        );
+        world.stow(binoculars, scout, "hands").unwrap();
+        let view = raised_view_of(&world, world.entity(scout).unwrap()).unwrap();
+        assert_eq!(
+            view.field_of_view_deg(70.0),
+            5.0,
+            "the item's own, not the sight's"
+        );
+        // Empty hands again.
+        world
+            .entity_mut(scout)
+            .unwrap()
+            .container_mut()
+            .unwrap()
+            .held = None;
+        assert!(raised_view_of(&world, world.entity(scout).unwrap()).is_none());
     }
 
     /// A stored camera gives the same view as the same camera given as `position`, `target`

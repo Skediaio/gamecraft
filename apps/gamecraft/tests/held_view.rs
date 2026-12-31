@@ -24,7 +24,9 @@ use gamecraft_render::Cycle;
 use gamecraft_sim::DT;
 use gamecraft_world::Focus;
 use gamecraft_world::attachments::Attachment;
-use gamecraft_world::{Component, EntityId, Launcher, Light, Model, World};
+use gamecraft_world::{
+    Component, Container, EntityDraft, EntityId, Item, Launcher, Light, Model, Slot, World,
+};
 use serde_json::{Value, json};
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
@@ -90,6 +92,14 @@ fn playing(world: World) -> Game {
 
 fn scout(game: &Game) -> EntityId {
     game.player().unwrap()
+}
+
+/// Runs `command` with `params` over the control channel, as an agent does; its result.
+fn execute(game: &mut Game, command: &str, params: Value) -> Value {
+    let line = json!({"id": 1, "method": "engine.execute", "params": {"command": command, "params": params}});
+    let reply: Value = serde_json::from_str(&game.control(&line.to_string()).unwrap()).unwrap();
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    reply["result"].clone()
 }
 
 /// The input the simulation holds for the player.
@@ -746,4 +756,126 @@ fn a_raised_view_that_magnifies_slows_the_mouse_as_a_sight_does() {
     frames(&mut game, 0.6);
     assert_eq!(game.held_view_raised(), 1.0);
     assert!(close(turned(&mut game), 12.0, 1e-9));
+}
+
+// ---- an item's view of its own (`item.held_view`, 2026-12-31) ----
+
+/// The example world with Scout unarmed (no launcher), given a soldier's model and a
+/// container whose `hands` is a weapon slot holding `Binoculars`: an item whose `item`
+/// declares `view` and whose model carries a mount declaring `mount_view` (each `None` when
+/// left out). The binoculars, by id.
+fn kit_world(view: Option<Value>, mount_view: Option<Value>) -> (World, EntityId) {
+    let mut world = unarmed_world();
+    let scout = world.find("Scout").unwrap();
+    let entity = world.entity_mut(scout).unwrap();
+    entity.set_component(Component::Model(Model::of("models/soldier.glb")));
+    let mut model = Model::of("models/binoculars.glb");
+    if let Some(mount_view) = mount_view {
+        model.attachments.push(Attachment {
+            held_view: Some(serde_json::from_value(mount_view).unwrap()),
+            ..Attachment::new("top", "models/sight.glb")
+        });
+    }
+    let item = Item {
+        held_view: view.map(|v| serde_json::from_value(v).unwrap()),
+        ..Item::default()
+    };
+    let binoculars = world
+        .add_entity(EntityDraft {
+            name: "Binoculars".into(),
+            components: vec![Component::Item(item), Component::Model(model)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .entity_mut(scout)
+        .unwrap()
+        .set_component(Component::Container(Container {
+            held: Some("hands".into()),
+            slots: vec![Slot {
+                weapon_key: Some(1),
+                max_count: Some(1),
+                ..Slot::named("hands")
+            }],
+            ..Container::default()
+        }));
+    world.stow(binoculars, scout, "hands").unwrap();
+    (world, binoculars)
+}
+
+/// Binoculars taken in the hand from a weapon slot are raised by `raise_held` through the view
+/// the item declares (`item.held_view`), as a mount's view is: the field of view eases to the
+/// item's, the frame carries the item's view, and the view lowers when the hands are emptied.
+/// The item's own view is the one raised when a mount on the item declares one too.
+#[test]
+fn an_item_in_the_hand_raises_the_view_it_declares_and_lowers_with_empty_hands() {
+    let (world, binoculars) = kit_world(Some(binoculars()), Some(json!({"fov_deg": 5.0})));
+    let mut game = playing(world);
+    let aspect = 16.0 / 9.0;
+    assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.5);
+    assert_eq!(
+        game.held_view_raised(),
+        1.0,
+        "raised from the first frame on"
+    );
+    assert_eq!(
+        game.camera(aspect).fov_y_deg,
+        8.0,
+        "the item's own field, not the sight's on it"
+    );
+    let frame = game.held_view_frame(640, 360).unwrap();
+    assert_eq!(frame.view.field_of_view_deg(70.0), 8.0);
+    assert!(frame.overlay);
+    // The item is still stowed in the world: nothing of this is the document's.
+    assert!(game.session().current_world().is_stowed(binoculars));
+    // Empty hands: the view lowers over the item's time.
+    let scout = scout(&game);
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "container",
+            "slots": [{"name": "hands", "weapon_key": 1, "max_count": 1, "items": [binoculars.0]}]}}),
+    );
+    game.frame(0.0);
+    assert!(
+        !game.held_view_asked_now(),
+        "nothing in the hands has a view"
+    );
+    frames(&mut game, 0.5);
+    assert_eq!(game.held_view_raised(), 0.0);
+    assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
+    // A compass in the hand, raised: its view never narrows the field, and its card turns.
+    let (world, _) = kit_world(Some(compass()), None);
+    let mut game = playing(world);
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.5);
+    assert_eq!(game.held_view_raised(), 1.0);
+    assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
+    turn_right(&mut game, 90.0);
+    frames(&mut game, 2.0);
+    let card = game.held_view_card_deg();
+    assert!(
+        close(card, 270.0, 0.5),
+        "the card's north mark points north: {card}"
+    );
+}
+
+/// Without a view of its own on the item, a view on a model mounted on it is not raised (a
+/// deeper mount's, as on a launcher character), and the press says so once.
+#[test]
+fn a_view_on_a_mount_of_the_item_alone_is_not_raised() {
+    let (world, _) = kit_world(None, Some(json!({"fov_deg": 5.0})));
+    let mut game = playing(world);
+    let _ = game.take_notices();
+    game.key(Key::RaiseHeld, true);
+    game.frame(0.0);
+    assert!(!game.held_view_asked_now());
+    assert!(
+        game.take_notices()
+            .iter()
+            .any(|t| t.contains("an item's or an attachment's `held_view`")),
+        "said once per press"
+    );
 }

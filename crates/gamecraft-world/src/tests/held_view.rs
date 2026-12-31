@@ -1,12 +1,13 @@
 //! A held view (`held_view`): the file format round trips and leaves a world without one as
-//! it was, and what is broken is refused naming the field.
+//! it was, and what is broken is refused naming the field. On an item as on an attachment
+//! (`item.held_view`, request 230): the same checks under the item's own name.
 
 use crate::attachments::Attachment;
 use crate::held_view::{
     BitmapFont, DEFAULT_RAISE_S, DEFAULT_SETTLE_S, DEFAULT_TEXT_FORMAT, HeldView, Readout,
     ReadoutValue, TurnsWith,
 };
-use crate::{Component, EntityDraft, Model, World};
+use crate::{Component, EntityDraft, Item, Model, World};
 use serde_json::json;
 
 /// A world holding one entity, `Rifle`, whose model carries `attachments`.
@@ -394,4 +395,71 @@ fn a_broken_held_view_is_refused_by_name() {
         "font": {"image": "ui/d.png", "chars": "0123456789-", "height": 0.03}}))])
     .validate()
     .unwrap();
+}
+
+/// A world holding one entity, `Kit`, an item with a model and the view `view` (`None`:
+/// none); the error of the world when it is refused.
+fn item_with(view: Option<serde_json::Value>) -> Result<World, String> {
+    let mut world = World::new("w", 1);
+    let mut item: Item = serde_json::from_value(json!({"mass_kg": 0.7})).unwrap();
+    item.held_view = view.map(|v| serde_json::from_value(v).unwrap());
+    world
+        .add_entity(EntityDraft {
+            name: "Kit".into(),
+            components: vec![
+                Component::Item(item),
+                Component::Model(Model::of("models/binoculars.glb")),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| e.to_string())?;
+    world.validate().map_err(|e| e.to_string())?;
+    Ok(world)
+}
+
+/// An item's view of its own (`item.held_view`): the same data as an attachment's, written
+/// only when set (an item without one is written as before the field existed), and refused
+/// under the item's name, with the attachment's words.
+#[test]
+fn an_item_declares_a_view_of_its_own_as_an_attachment_does() {
+    let object = serde_json::from_str::<serde_json::Value>(&format!("{{{COMPASS}}}")).unwrap();
+    let world = item_with(Some(object["held_view"].clone())).unwrap();
+    let document = world.to_json().unwrap();
+    assert!(
+        compact(&document).contains(&compact(COMPASS_WRITTEN)),
+        "{document}"
+    );
+    let back = World::from_json(&document).unwrap();
+    assert_eq!(back, world, "read again, the same world");
+    let view = back
+        .entity(back.find("Kit").unwrap())
+        .unwrap()
+        .item()
+        .unwrap()
+        .held_view
+        .clone()
+        .unwrap();
+    assert_eq!(view.zoom, Some(1.0));
+    assert_eq!(view.needle.unwrap().image, "ui/compass_card.png");
+    assert!(
+        !compact(&item_with(None).unwrap().to_json().unwrap()).contains("held_view"),
+        "an item without one writes none"
+    );
+    for (bad, said) in [
+        (json!({"fov_deg": 8.0, "zoom": 2.0}), "item.held_view.zoom"),
+        (json!({"overlay": "ui/x.png"}), "item.held_view.fov_deg"),
+        (json!({"zoom": 0.5}), "item.held_view.zoom"),
+        (
+            json!({"zoom": 1, "needle": {"image": "ui/card.png", "centre": [0.5, 0.5],
+                "radius": 0.6, "turns_with": "heading"}}),
+            "item.held_view.needle.radius",
+        ),
+        (
+            json!({"zoom": 1, "readouts": [{"value": "heading_deg", "at": [0.5, 0.8]}]}),
+            "item.held_view.font",
+        ),
+    ] {
+        let error = item_with(Some(bad.clone())).unwrap_err();
+        assert!(error.contains(said), "{bad}: {error}");
+    }
 }

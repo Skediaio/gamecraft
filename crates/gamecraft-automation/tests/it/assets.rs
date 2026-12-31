@@ -2639,6 +2639,12 @@ fn ways() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["images/icon.png", "models/spawned.glb"],
         ),
         (
+            "an item's view of its own",
+            json!([{"type": "item", "mass_kg": 0.5, "held_view": {"zoom": 2,
+                "overlay": "images/overlay.png"}}]),
+            vec!["images/overlay.png"],
+        ),
+        (
             "a decal",
             json!([{"type": "decal", "image": "images/decal.png", "size_m": [1, 1]}]),
             vec!["images/decal.png"],

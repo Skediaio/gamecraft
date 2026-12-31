@@ -3,9 +3,11 @@
 //! clock, how its compass card follows the character's heading, and what the renderer is told
 //! to draw. Hooks of [`Game`]; the maths is `gamecraft_render::held_view`.
 //!
-//! **Which item.** The first model mounted on the player's own model, the item the held-weapon
-//! system draws relative to the eye ([`gamecraft_render::held::carried`]), when its attachment
-//! declares a `held_view`.
+//! **Which item.** The first model mounted on the player's own model as the pictures hold it,
+//! the item the held-weapon system draws relative to the eye ([`gamecraft_render::held::carried`]):
+//! the item in its hands (a weapon slot's, with its own `item.held_view`) or the first mount
+//! on its own model, when it declares a `held_view`
+//! ([`gamecraft_render::held_item::view_of`], the one resolution a picture uses too).
 //!
 //! **When it is raised.** While the `raise_held` action is on (held by default, toggled where
 //! a controls file binds it so) and nothing else takes the view: the window looks through the
@@ -42,14 +44,13 @@ pub(super) struct Raised {
 
 impl Raised {
     /// What the item `player` carries declares, in the world shown ([`Game::display_world`]):
-    /// the view of the first model mounted on its own model; `None` without one.
+    /// the view of the first model mounted on its own model, the item in the hands with its
+    /// own `item.held_view` or the first mount ([`gamecraft_render::held_item::view_of`]);
+    /// `None` without one.
     pub(super) fn view_of(world: &World, player: Option<EntityId>) -> Option<Arc<HeldView>> {
-        // The first model mounted on the character's own model, in the order of the file; for
-        // a character with weapon slots, the item it holds, mounted first
-        // ([`gamecraft_render::held_item::in_hands`]).
-        let shown = gamecraft_render::held_item::in_hands(world, world.entity(player?)?);
-        let item = shown.model()?.attachments.first()?;
-        item.held_view.clone().map(Arc::new)
+        gamecraft_render::held_item::view_of(world, world.entity(player?)?)
+            .cloned()
+            .map(Arc::new)
     }
 
     /// Brings the raise to this frame: `view` is what the player's item declares now, `asked`
@@ -206,7 +207,7 @@ impl Game {
         if Raised::view_of(world, self.player()).is_none() {
             self.told.push(
                 "Nothing in the hands has a view of its own to raise, and there is no weapon \
-                 to lower (binoculars, a compass: an attachment's `held_view`)."
+                 to lower (binoculars, a compass: an item's or an attachment's `held_view`)."
                     .to_string(),
             );
         }

@@ -1111,6 +1111,21 @@ fn an_image_under_a_font_licence_is_refused_wherever_a_component_names_it() {
             Some("sprite.sheet"),
         ),
         (json!({"type": "item", "icon": OFL}), Some("item.icon")),
+        // An item's view of its own is as a mount's: only its font may name a font's image.
+        (
+            json!({"type": "item", "held_view": {"zoom": 2, "overlay": OFL}}),
+            Some("item.held_view.overlay"),
+        ),
+        (
+            json!({"type": "item", "held_view": {"zoom": 2, "needle": {"image": OFL,
+                "centre": [0.5, 0.5], "radius": 0.1, "turns_with": "heading"}}}),
+            Some("item.held_view.needle.image"),
+        ),
+        (
+            json!({"type": "item", "held_view": {"zoom": 2,
+                "font": {"image": OFL, "chars": "0123456789"}}}),
+            None,
+        ),
     ];
     let mut wrong = Vec::new();
     for (component, field) in cases {

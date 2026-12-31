@@ -11,6 +11,7 @@
 use crate::ammo::AmmoRun;
 use crate::burst::Fuze;
 use crate::error::{Ctx, WorldError};
+use crate::held_view::HeldView;
 use crate::limits::{MAGAZINE_MAX, MAX_TEXT_CHARS};
 use crate::{EntityId, is_asset_path};
 use serde::{Deserialize, Serialize};
@@ -170,6 +171,13 @@ pub struct Item {
     /// out, nothing does. Only for a single item: `stack_max` 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fuze: Option<Box<Fuze>>,
+    /// A view of its own to look through while the item is in the hands, the data an
+    /// attachment declares as `held_view` ([`crate::held_view`]; binoculars, a compass): the
+    /// same type, the same checks, named `item.held_view.*` in an error. Taken in the hand
+    /// from a weapon slot, the item is raised by `raise_held` and its compass lies on the map,
+    /// as a mount's view is (`docs/design/held-weapon.md`, *Held view*). `None`: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_view: Option<HeldView>,
 }
 
 impl Default for Item {
@@ -186,6 +194,7 @@ impl Default for Item {
             pickup_prompt: None,
             starts_folded: None,
             fuze: None,
+            held_view: None,
         }
     }
 }
@@ -255,6 +264,9 @@ impl Item {
                 ));
             }
             fuze.check(ctx, "item.fuze")?;
+        }
+        if let Some(view) = &self.held_view {
+            view.validate(ctx, "item")?;
         }
         Ok(())
     }
