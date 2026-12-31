@@ -22,6 +22,18 @@ use std::fmt;
 #[serde(transparent)]
 pub struct EntityId(pub u64);
 
+impl EntityId {
+    /// Nobody: the id no entity ever has (a document counts from 1). What names an entity as
+    /// its cause and has none, a sound at a point or a burst a command set off, names this;
+    /// an event writes it as `null`.
+    pub const NOBODY: EntityId = EntityId(0);
+
+    /// The id, or `None` for [`EntityId::NOBODY`].
+    pub fn somebody(self) -> Option<EntityId> {
+        (self != EntityId::NOBODY).then_some(self)
+    }
+}
+
 impl fmt::Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)

@@ -9,8 +9,8 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::DT;
-use gamecraft_sim::sound::{AUDIBLE_TICKS, ECHO_LOSS_DB, MAX_ECHO_RAYS};
-use gamecraft_world::{Footsteps, Sound};
+use gamecraft_sim::sound::{AUDIBLE_TICKS, ECHO_LOSS_DB, MAX_ECHO_RAYS, SoundKind};
+use gamecraft_world::{EntityId, Footsteps, Sound};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -415,8 +415,8 @@ fn emit_spec() -> CommandSpec {
         "sound.emit",
         "Emit Sound",
         &format!(
-            "Starts a sound at the entity `entity`: a thing that is no weapon (a bell, a \
-             chime, a door), or with `kind` \"voice\" a character's own voice (a cry, a \
+            "Starts a sound at the entity `entity`, or at the point `at` of no entity: a thing \
+             that is no weapon (a bell, a chime, a door), or with `kind` \"voice\" a character's own voice (a cry, a \
              shout, a word on the radio). `level_db` at 1 m, heard by every ear it reaches, \
              the thing's own included (a character that rings a bell hears it), travelling at \
              343 m/s as every sound does and named by `event` for the window, as \
@@ -443,9 +443,24 @@ fn emit_spec() -> CommandSpec {
                 T::Entity,
                 "The thing that sounds: the sound starts at its position, and its own ear \
                  hears it. For `kind` \"voice\": the character that speaks or cries; refused \
-                 for anything else, naming `entity`.",
+                 for anything else, naming `entity`. Give this or `at`, not both.",
+            ),
+            param(
+                "at",
+                T::Point3,
+                "The point the sound starts at, of no entity: its `heard` events have no \
+                 `target` (null). Give this or `entity`, not both; with it `height_m` is 0 \
+                 unless it is given, and `kind` can only be `signal`.",
             )
-            .required(),
+            .unit("m"),
+            param(
+                "ai_hears",
+                T::Boolean,
+                "Whether characters with a `behaviour` hear the sound and its echo. false: a \
+                 sound for the players and the window alone, which no behaviour goes looking \
+                 for.",
+            )
+            .default(json!(true)),
             param(
                 "kind",
                 T::String,
@@ -526,7 +541,7 @@ fn emit_spec() -> CommandSpec {
             )
             .default(json!(DEFAULT_REVEAL_COLOR)),
         ],
-        "{tick, entity, point, height_m, level_db, event?, echoes: [{point, normal, entity \
+        "{tick, entity (null for a sound at a point), point, height_m, level_db, event?, echoes: [{point, normal, entity \
          (null for the ground), distance_m, direction_deg, level_db}], shown_until_tick}: \
          `echoes` in the \
          order of the directions, each with where the sound met the surface, how far it is \
@@ -545,8 +560,31 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
              sim.start",
         ));
     };
-    let source = p.required_entity("entity", sim.world())?;
+    let at = p.point3("at")?;
+    let source = match (p.entity("entity", sim.world())?, at) {
+        (Some(_), Some(_)) => {
+            return Err(bad(
+                "`entity` and `at` are both given; a sound starts at an entity or at a point: \
+                 leave one out",
+            ));
+        }
+        (Some(id), None) => id,
+        (None, Some(_)) => EntityId::NOBODY,
+        (None, None) => {
+            return Err(bad(
+                "missing `entity` (the thing that sounds) or `at` (the point the sound starts \
+                 at, [x, y, z])",
+            ));
+        }
+    };
+    let ai_hears = p.bool("ai_hears")?.unwrap_or(true);
     let voice = p.str("kind")?.is_some_and(|kind| kind == "voice");
+    if voice && at.is_some() {
+        return Err(bad(
+            "`at` starts a sound of nobody, and a voice is somebody's: name the character by \
+             `entity`, or leave `kind` out",
+        ));
+    }
     if voice
         && sim
             .world()
@@ -559,7 +597,11 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
              signal",
         )));
     }
-    let height_m = p.f64("height_m")?.unwrap_or(DEFAULT_EMIT_HEIGHT_M);
+    let height_m = p.f64("height_m")?.unwrap_or(if at.is_some() {
+        0.0
+    } else {
+        DEFAULT_EMIT_HEIGHT_M
+    });
     let level_db = p
         .f64("level_db")?
         .ok_or_else(|| bad("missing `level_db` (number of decibels at 1 m)"))?;
@@ -611,19 +653,24 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         color: [color[0] as f32, color[1] as f32, color[2] as f32],
     });
     let tick = sim.tick();
-    let found = if voice {
-        sim.emit_voice(source, height_m, level_db, event, echo)
+    // Where it starts: the point given, or the entity's position, `height_m` over either.
+    let base = match at {
+        Some(at) => at,
+        None => sim.world().entity(source).map_or([0.0; 3], |e| e.position),
+    };
+    let point = [base[0], base[1] + height_m, base[2]];
+    let kind = if voice {
+        SoundKind::Voice
     } else {
-        sim.emit_sound(source, height_m, level_db, event, echo)
-    }
-    .map_err(failed)?;
+        SoundKind::Signal
+    };
+    let found = sim
+        .emit(kind, source, point, level_db, event, echo, ai_hears)
+        .map_err(failed)?;
     let mut shown_until_tick = None;
     if echo.is_some() {
         shown_until_tick = sim.reveals().map(|r| r.until_tick).max();
     }
-    let point = sim.world().entity(source).map_or([0.0; 3], |e| {
-        [e.position[0], e.position[1] + height_m, e.position[2]]
-    });
     let echoes: Vec<Value> = found
         .iter()
         .map(|found| {
@@ -642,7 +689,7 @@ fn emit(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         .collect();
     Ok(json!({
         "tick": tick,
-        "entity": source.0,
+        "entity": source.somebody().map(|e| e.0),
         "point": point,
         "height_m": height_m,
         "level_db": level_db,

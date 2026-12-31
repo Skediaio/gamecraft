@@ -667,6 +667,7 @@ mod tests {
             plate_wear: None,
             plate_failed: None,
             medium: None,
+            round: None,
         }
     }
 

@@ -726,7 +726,7 @@ picture. `wss://` is not spoken: TLS ends in a proxy in front.
 - **Events** (`NetEvent`, `SessionPacket::events`, flag 8; `NetServer::emit`, `note_shots`;
   `NetClient::take_events`): a shot (each launcher that fired in the tick, at its muzzle,
   reaching `shot_reach_m`, 2000 by default) and a sound (`sound.emit` run by a seat, at the
-  entity, reaching where its level falls to 30 dB, `audible_reach_m`) go once, in the next
+  entity or the point, reaching where its level falls to 30 dB, `audible_reach_m`) go once, in the next
   session packet, to each seat with a view point within reach. The seat whose entity it is is
   not told: its client shows its own character's shot from its own prediction. At most 32 a
   packet and 1024 waiting; more are dropped and counted.

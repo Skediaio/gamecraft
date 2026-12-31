@@ -1537,6 +1537,7 @@ pub(crate) fn fly(
             medium: waters
                 .submerged(struck.point, heights)
                 .map(|_| Medium::Water),
+            round: p.round.clone(),
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.

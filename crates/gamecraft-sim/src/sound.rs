@@ -568,7 +568,8 @@ pub struct SoundSource {
     /// What started it.
     pub kind: SoundKind,
     /// The shooter, the character that stepped, the shooter of the projectile that hit, the
-    /// shooter of the round or the character that landed for a splash.
+    /// shooter of the round or the character that landed for a splash; [`EntityId::NOBODY`]
+    /// for a sound a command started at a point.
     pub source: EntityId,
     /// Where it started, world metres.
     pub point: [f64; 3],
@@ -597,6 +598,10 @@ pub struct SoundSource {
     /// one who landed is in the water), never for a shot, a step, an impact or the splash of
     /// a round (the shooter and the stepper do not hear their own).
     pub own_hears: bool,
+    /// Whether a character with a `behaviour` hears it: `false` for a sound a command started
+    /// for the players alone (`sound.emit {ai_hears: false}`), which the host's ear and every
+    /// other character hear all the same.
+    pub ai_hears: bool,
 }
 
 /// The last tick a sound of `level_db` at 1 m that starts at the end of tick `start_tick`
@@ -932,7 +937,10 @@ pub(crate) fn heard(
         };
         // The shooter, the stepper and the one an impact came from do not hear their own; a
         // sound a command started is heard by the thing it came from too.
-        if (e.id == source.source && !source.own_hears) || e.is_down() {
+        if (e.id == source.source && !source.own_hears)
+            || (!source.ai_hears && e.behaviour().is_some())
+            || e.is_down()
+        {
             continue;
         }
         let Some(at) = field.ear(e) else {
@@ -1160,7 +1168,7 @@ pub(crate) fn echo_heard(
         let Some(e) = field.world.entity(id) else {
             continue;
         };
-        if e.is_down() {
+        if e.is_down() || (!source.ai_hears && e.behaviour().is_some()) {
             continue;
         }
         let Some(at) = field.ear(e) else {

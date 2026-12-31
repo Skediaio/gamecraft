@@ -27,6 +27,11 @@ use crate::sound::{DistanceBand, SoundKind};
 use crate::treat::{DropReason, InterruptReason, TreatKind};
 use crate::{ClipEnd, Posture, VaultKind};
 
+/// Writes the id of an event's cause: `null` for [`EntityId::NOBODY`], which no entity is.
+fn or_null<S: serde::Serializer>(id: &EntityId, to: S) -> Result<S::Ok, S::Error> {
+    id.somebody().serialize(to)
+}
+
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// something it interacts with.
 const FACING_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
@@ -173,6 +178,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The entity hit (`$target`); `None` for the terrain.
         target: Option<EntityId>,
@@ -219,6 +225,10 @@ pub enum EventKind {
         /// every hit that is not under water is the JSON it was.
         #[serde(skip_serializing_if = "Option::is_none")]
         medium: Option<Medium>,
+        /// The ammunition of the round that hit, by its id in the catalog, while its launcher
+        /// named any; left out otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        round: Option<String>,
     },
     /// A collider of the rigid body `source`, whose `body` asks for events, began touching
     /// `target`, a body, a solid or (`None`) the terrain, in this tick: where they meet most,
@@ -253,6 +263,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The character whose plate failed (`$target`).
         target: EntityId,
@@ -273,6 +284,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The entity it went through (`$target`).
         target: EntityId,
@@ -310,6 +322,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The character whose body it broke up in (`$target`).
         target: EntityId,
@@ -348,6 +361,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The character whose plate spalled (`$target`).
         target: EntityId,
@@ -380,6 +394,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The entity it bounced off (`$target`); `None` for the terrain.
         target: Option<EntityId>,
@@ -413,6 +428,7 @@ pub enum EventKind {
         /// The projectile that met it; `None` for a character landing.
         projectile: Option<u64>,
         /// The shooter of the round, or the character that landed (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The entity with the `water` component (`$target`).
         target: EntityId,
@@ -430,6 +446,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The entity with the `water` component it was spent under (`$target`).
         target: EntityId,
@@ -448,6 +465,7 @@ pub enum EventKind {
     /// that caused it, or is the character itself for a drowning or a reperfusion.
     Down {
         /// The shooter (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The entity that went down (`$target`).
         target: EntityId,
@@ -474,6 +492,7 @@ pub enum EventKind {
     /// fights on as the wound left it.
     Wounded {
         /// The shooter (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The character that will go down (`$target`).
         target: EntityId,
@@ -491,6 +510,7 @@ pub enum EventKind {
     /// none. How much it has lost is in `sim.state` while it bleeds.
     Bleeding {
         /// The shooter (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The character that bleeds (`$target`).
         target: EntityId,
@@ -614,7 +634,9 @@ pub enum EventKind {
         who: Option<EntityId>,
         /// The shooter (`$target`); for a step, the character that stepped; for a splash of a
         /// landing, the character that landed; for a signal, the thing that sounded; for a
-        /// voice, the character that spoke.
+        /// voice, the character that spoke. [`EntityId::NOBODY`] (written `null`) for a sound a
+        /// command started at a point.
+        #[serde(serialize_with = "or_null")]
         target: EntityId,
         /// Where the sound started: the muzzle, the step, the impact, the surface of the water
         /// a splash met; for a crack, the point of the round's path its shock wave came from.
@@ -1044,6 +1066,7 @@ pub enum EventKind {
     /// none. A trigger waits for it with `{"event": "died", "who"?, "target"?}`.
     Died {
         /// Who caused it (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The character that died (`$target`).
         target: EntityId,
@@ -1133,6 +1156,7 @@ pub enum EventKind {
         /// The projectile's number.
         projectile: u64,
         /// The entity whose launcher fired it (`$who`).
+        #[serde(serialize_with = "or_null")]
         shooter: EntityId,
         /// The vehicle (`$target`).
         target: EntityId,
@@ -1160,6 +1184,7 @@ pub enum EventKind {
     /// "who"?, "target"?}`.
     VehicleDisabled {
         /// The shooter whose round disabled it (`$who`).
+        #[serde(serialize_with = "or_null")]
         who: EntityId,
         /// The vehicle (`$target`).
         target: EntityId,
@@ -1396,8 +1421,13 @@ impl EventKind {
         }
     }
 
-    /// The entity that caused the event (`$who`), `None` for time and timer events.
+    /// The entity that caused the event (`$who`), `None` for time and timer events and for
+    /// what nobody caused ([`EntityId::NOBODY`]).
     pub fn who(&self) -> Option<EntityId> {
+        self.cause().and_then(EntityId::somebody)
+    }
+
+    fn cause(&self) -> Option<EntityId> {
         match self {
             EventKind::Enter { who, .. }
             | EventKind::Leave { who, .. }
@@ -1488,7 +1518,6 @@ impl EventKind {
             | EventKind::Treated { target, .. }
             | EventKind::TreatmentDropped { target, .. }
             | EventKind::TreatmentInterrupted { target, .. }
-            | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
             | EventKind::PickedUp { target, .. }
             | EventKind::PutDown { target, .. }
@@ -1504,6 +1533,8 @@ impl EventKind {
                 Some(*target)
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            // A sound at a point is nobody's.
+            EventKind::Heard { target, .. } => target.somebody(),
             EventKind::Splash { target, .. } | EventKind::Spent { target, .. } => Some(*target),
             EventKind::BodyHit { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),

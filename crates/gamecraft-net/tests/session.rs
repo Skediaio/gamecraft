@@ -1885,6 +1885,23 @@ fn a_shot_and_a_sound_reach_only_the_clients_within_their_reach() {
     assert_eq!(got[0].data["event"], "hurt.groan");
     assert!(cries(&mut peers[0]).is_empty(), "her own: not sent to her");
     assert!(cries(&mut peers[2]).is_empty(), "Cy is beyond its reach");
+
+    // A sound at a point (2026-12-31) goes the same way, of nobody: to who is near it.
+    run(&mut host, &mut peers, 121..=180, |index, now, client| {
+        if index == 3 && now == 150 {
+            client
+                .request(
+                    "sound.emit",
+                    json!({"at": [60.0, 1.0, 50.0], "level_db": 60.0}),
+                )
+                .unwrap();
+        }
+        None
+    });
+    let got = cries(&mut peers[0]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].entity, None);
+    assert_eq!(got[0].at, [60.0, 1.0, 50.0]);
 }
 
 // ---------------------------------------------------------------------------------------------

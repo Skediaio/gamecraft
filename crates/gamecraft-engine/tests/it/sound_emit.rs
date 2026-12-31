@@ -386,7 +386,13 @@ fn a_rung_bell_is_heard_by_its_ringer_and_its_echoes_come_back_by_their_way() {
 #[test]
 fn sound_emit_refuses_what_it_cannot_do_naming_the_parameter() {
     let mut s = room();
-    refuse(&mut s, "sound.emit", json!({}), &["entity"]);
+    refuse(&mut s, "sound.emit", json!({}), &["level_db"]);
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"level_db": 100}),
+        &["`entity`", "`at`"],
+    );
     refuse(
         &mut s,
         "sound.emit",
@@ -613,4 +619,78 @@ fn the_example_of_sound_emit_runs() {
     );
     assert_eq!(r["entity"], named(&s, "Crate"));
     assert!(!r["echoes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_sound_at_a_point_is_nobodys_and_keeps_from_the_ai_when_told() {
+    let mut s = room();
+    let (ringer, guest) = (named(&s, "Ringer"), named(&s, "Guest"));
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Guest", "component": {"type": "behaviour", "mode": "idle"}}),
+    );
+    let before = hash(&mut s);
+    let r = run(
+        &mut s,
+        "sound.emit",
+        json!({"at": [2.0, 1.5, 0.0], "level_db": 90, "event": "bell.ring"}),
+    );
+    assert_eq!(r["entity"], json!(null), "{r}");
+    assert_eq!(r["point"], json!([2.0, 1.5, 0.0]), "{r}");
+    assert_eq!(hash(&mut s), before, "a sound is not state");
+    let heard = hear(&mut s, 3);
+    let ears: Vec<&Value> = heard.iter().map(|e| &e["who"]).collect();
+    assert_eq!(ears.len(), 2, "{heard:?}");
+    assert!(
+        ears.contains(&&ringer) && ears.contains(&&guest),
+        "{heard:?}"
+    );
+    for e in &heard {
+        assert_eq!(e["target"], json!(null), "{e}");
+        assert_eq!(e["point"], json!([2.0, 1.5, 0.0]), "{e}");
+        assert_eq!(e["sound_event"], json!("bell.ring"), "{e}");
+    }
+    // Kept from the behaviours: the player hears it and its echo, the guest neither.
+    run(
+        &mut s,
+        "sound.emit",
+        json!({"at": [2.0, 0.5, 0.0], "height_m": 1.0, "level_db": 90, "ai_hears": false,
+               "echo_rays": 16, "echo_max_m": 10}),
+    );
+    let heard = hear(&mut s, 6);
+    assert!(heard.iter().any(|e| e["kind"] == "echo"), "{heard:?}");
+    assert!(heard.iter().any(|e| e["kind"] == "signal"), "{heard:?}");
+    assert!(heard.iter().all(|e| e["who"] == ringer), "{heard:?}");
+    // One of the two, and a voice is somebody's.
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"at": [0, 1, 0], "entity": "Ringer", "level_db": 90}),
+        &["`entity`", "`at`"],
+    );
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"level_db": 90}),
+        &["`entity`", "`at`"],
+    );
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"at": [0, 1, 0], "level_db": 90, "kind": "voice"}),
+        &["`at`", "voice"],
+    );
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"at": [0, 1], "level_db": 90}),
+        &["`at`"],
+    );
+    refuse(
+        &mut s,
+        "sound.emit",
+        json!({"at": [0, 1, 0], "level_db": 90, "ai_hears": 3}),
+        &["`ai_hears`"],
+    );
 }

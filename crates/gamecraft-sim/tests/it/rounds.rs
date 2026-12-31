@@ -1039,3 +1039,25 @@ fn switching_slots_preserves_each_magazines_round_order() {
     assert_eq!(sim.slot_magazine(shooter, 0).unwrap().shots, 3);
     assert_eq!(sim.slot_magazine(shooter, 1).unwrap().shots, 1);
 }
+
+#[test]
+fn a_hit_names_the_round_of_its_launcher_and_none_of_one_that_names_none() {
+    let mut w = range(vec![ball()]);
+    let named = gun_in(
+        &mut w,
+        Launcher {
+            ammo: Some("ball".into()),
+            ..plain()
+        },
+    );
+    let bare = gun_in(&mut w, plain());
+    for (gun, round) in [(named, Some("ball")), (bare, None)] {
+        let mut sim = Sim::new(w.clone()).unwrap();
+        sim.fire(gun, Some(0.0), Some(-30.0)).unwrap();
+        sim.step(30);
+        let hits = hits(&sim.take_events());
+        assert_eq!(hits.len(), 1, "one hit: {hits:?}");
+        let json = serde_json::to_value(&hits[0]).unwrap();
+        assert_eq!(json.get("round").and_then(|r| r.as_str()), round, "{json}");
+    }
+}

@@ -272,6 +272,12 @@ launcher's `sound_event` names its shot's). It is a **signal**, a kind of its ow
 every ear its level reaches as any sound is: the entity's own included, for a character that
 rings a bell hears it. A behaviour searches towards it unless it is its own.
 
+A sound may also start **at a point** (`at` for `entity`, 2026-12-31): the thunder over a hill,
+a far door of a house that is only a shape. It is nobody's: its `heard` events have a null
+`target`, and every behaviour that hears it searches towards it. With `ai_hears: false`, at a
+point or at an entity, no character with a `behaviour` hears the sound or its echo: a sound for
+the players and the window, which moves nobody.
+
 With `echo_rays` (0 to 256) the surfaces around it are sought, in that many directions spread
 evenly over the sphere (the golden angle turns each from the one before), each up to
 `echo_max_m` (30 m): where a ray meets the ground, a road, a shape or a collider box first,

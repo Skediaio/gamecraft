@@ -2678,15 +2678,20 @@ impl NetServer {
         self.pending_events.push(event);
     }
 
-    /// The event of a `sound.emit` that ran: at the entity, as high as it said, as far as its
+    /// The event of a `sound.emit` that ran: at the entity or the point, as high as it said, as far as its
     /// level carries ([`audible_reach_m`]).
     fn emit_sound(&mut self, now: u64, session: &gamecraft_engine::Session, params: &Value) {
         let world = session.current_world();
-        let Some(entity) = params.get("entity").and_then(|e| match e {
+        let entity = params.get("entity").and_then(|e| match e {
             Value::Number(n) => n.as_u64().and_then(|id| world.entity(EntityId(id))),
             Value::String(name) => world.entities().find(|x| x.name == *name),
             _ => None,
-        }) else {
+        });
+        // Of an entity, or at a point and nobody's.
+        let point: Option<[f64; 3]> = params
+            .get("at")
+            .and_then(|at| serde_json::from_value(at.clone()).ok());
+        let Some(mut at) = entity.map(|e| e.position).or(point) else {
             return;
         };
         let level_db = params
@@ -2697,7 +2702,6 @@ impl NetServer {
             .get("height_m")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        let mut at = entity.position;
         at[1] += if height.is_finite() { height } else { 0.0 };
         let mut data = Map::new();
         data.insert("level_db".into(), json!(level_db));
@@ -2715,7 +2719,7 @@ impl NetServer {
         self.emit(NetEvent {
             tick: now,
             kind: "sound".to_string(),
-            entity: Some(entity.id),
+            entity: entity.map(|e| e.id),
             at,
             reach_m: audible_reach_m(level_db),
             data: Value::Object(data),

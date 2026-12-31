@@ -1165,6 +1165,7 @@ fn splash_source(
             .map(|made_of| made_of.material.clone()),
         event: None,
         own_hears: landing,
+        ai_hears: true,
     })
 }
 
@@ -5123,6 +5124,7 @@ impl Sim {
             surface: None,
             event: None,
             own_hears: false,
+            ai_hears: true,
         })
     }
 
@@ -5199,43 +5201,6 @@ impl Sim {
         event: Option<&str>,
         echo: Option<sound::Echo>,
     ) -> Result<Vec<sound::Reflected>, SimError> {
-        self.start_sound(SoundKind::Signal, source, height_m, level_db, event, echo)
-    }
-
-    /// Starts the voice of the character `source`: a sound as [`Sim::emit_sound`] starts one,
-    /// in every way but the kind ([`SoundKind::Voice`]), which says it is somebody's. Its
-    /// `heard` events name the character as their `target`, a trigger may wait for them by
-    /// the kind, and a behaviour takes the voice by the side of the character it came from
-    /// ([`Sim::note_sound`]): a friend's does not move it. `NotACharacter` for an entity that
-    /// is no character: a voice is somebody's, and a thing sounds a `signal`.
-    pub fn emit_voice(
-        &mut self,
-        source: EntityId,
-        height_m: f64,
-        level_db: f64,
-        event: Option<&str>,
-        echo: Option<sound::Echo>,
-    ) -> Result<Vec<sound::Reflected>, SimError> {
-        let Some(entity) = self.world.entity(source) else {
-            return Err(SimError::NoEntity(source));
-        };
-        if entity.character().is_none() {
-            return Err(SimError::NotACharacter(source));
-        }
-        self.start_sound(SoundKind::Voice, source, height_m, level_db, event, echo)
-    }
-
-    /// What [`Sim::emit_sound`] and [`Sim::emit_voice`] start, with the kind that tells them
-    /// apart.
-    fn start_sound(
-        &mut self,
-        kind: SoundKind,
-        source: EntityId,
-        height_m: f64,
-        level_db: f64,
-        event: Option<&str>,
-        echo: Option<sound::Echo>,
-    ) -> Result<Vec<sound::Reflected>, SimError> {
         let Some(entity) = self.world.entity(source) else {
             return Err(SimError::NoEntity(source));
         };
@@ -5247,9 +5212,48 @@ impl Sim {
         }
         let at = entity.position;
         let point = [at[0], at[1] + height_m, at[2]];
+        self.emit(
+            SoundKind::Signal,
+            source,
+            point,
+            level_db,
+            event,
+            echo,
+            true,
+        )
+    }
+
+    /// Starts a sound a command asks for, at the world point `point`: a `kind` of
+    /// [`SoundKind::Signal`] or [`SoundKind::Voice`], as [`Sim::emit_sound`] starts one.
+    ///
+    /// `source` is whose it is: its `heard` events name it as their `target`, a trigger may
+    /// wait for it, and a behaviour does not go looking for its own.
+    /// [`EntityId::NOBODY`]: a sound at a point, of nobody. A voice says it is somebody's, and
+    /// a behaviour takes it by the side of the character it came from ([`Sim::note_sound`]):
+    /// a friend's does not move it. `NotACharacter` for a voice of an entity that is no
+    /// character. With `ai_hears` false no character with a `behaviour` hears it nor its
+    /// echo, so none goes looking for it: a sound for the players and the host's ear.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit(
+        &mut self,
+        kind: SoundKind,
+        source: EntityId,
+        point: [f64; 3],
+        level_db: f64,
+        event: Option<&str>,
+        echo: Option<sound::Echo>,
+        ai_hears: bool,
+    ) -> Result<Vec<sound::Reflected>, SimError> {
+        let entity = self.world.entity(source);
+        if entity.is_none() && source != EntityId::NOBODY {
+            return Err(SimError::NoEntity(source));
+        }
+        if kind == SoundKind::Voice && entity.is_none_or(|e| e.character().is_none()) {
+            return Err(SimError::NotACharacter(source));
+        }
         if !point.iter().all(|c| c.is_finite()) {
             return Err(SimError::BadInput(format!(
-                "the position of entity {source} is not a finite point"
+                "the sound starts at {point:?}; it must be a point of three finite numbers"
             )));
         }
         if !(level_db.is_finite() && (0.0..=200.0).contains(&level_db)) {
@@ -5282,6 +5286,7 @@ impl Sim {
             surface: None,
             event: event.map(str::to_owned),
             own_hears: true,
+            ai_hears,
         };
         started.until_tick = sound::audible_until(level_db, &settings, self.tick);
         self.recent.push(started.clone());
@@ -7447,6 +7452,7 @@ impl Sim {
                 surface,
                 event: None,
                 own_hears: false,
+                ai_hears: true,
             });
         }
         out
@@ -7488,6 +7494,7 @@ impl Sim {
                     surface: None,
                     event: None,
                     own_hears: false,
+                    ai_hears: true,
                 }),
                 // A round's splash sounds where it met the surface of the water, before the
                 // impact of what it hit further on: as its event is said before that.
