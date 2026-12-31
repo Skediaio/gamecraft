@@ -2719,15 +2719,19 @@ impl Runoff {
         }
     }
 
-    /// The water surface at the point `x`, `z`, metres, where water or soak stands: the
-    /// layer's cell where it holds one, else the sheet's.
+    /// The water surface at the point `x`, `z`, metres, where water stands: the layer's cell
+    /// where it holds one, else the sheet's. `None` over a cell without water, soaked or not:
+    /// its ground is the mean of a square, and no water stands at it. The sheet holds every
+    /// cell of the terrain, dry ones too.
     fn level_at(&self, x: f64, z: f64) -> Option<f64> {
-        match self.cell_at(x, z) {
-            Some(live) => Some(live.ground_m + live.volume_m3 / self.area),
-            None => self
-                .sheet_cell_at(x, z)
-                .map(|(sheet, live)| live.ground_m + live.volume_m3 / sheet.area),
-        }
+        let (live, area) = match self.cell_at(x, z) {
+            Some(live) => (live, self.area),
+            None => {
+                let (sheet, live) = self.sheet_cell_at(x, z)?;
+                (live, sheet.area)
+            }
+        };
+        (live.volume_m3 > 0.0).then(|| live.ground_m + live.volume_m3 / area)
     }
 
     fn cell_at(&self, x: f64, z: f64) -> Option<&Live> {

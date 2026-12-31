@@ -791,3 +791,50 @@ fn a_sheet_is_dry_exactly_while_none_of_its_cells_holds_anything() {
     }
     assert!(dried, "{} cells still hold", layer.sheet_len());
 }
+
+/// On a slope the ground of a cell of the sheet, the mean of its square, lies over the feet of
+/// whoever stands on its lower half. A dry cell has no water to stand in there: forty
+/// characters on dry ground read none, wade in none and float in none while one cell of the
+/// map, 700 m away, holds a puddle. Until 2026-12-31 they did. Whoever stands in the puddle
+/// reads it.
+#[test]
+fn a_dry_cell_of_the_sheet_is_no_water_to_stand_in() {
+    let (mut world, field) = ground(1024.0, 129, |x, z| -0.12 * x - 0.04 * z, 0.0);
+    let stand = |world: &mut World, x: f64, z: f64| {
+        world
+            .add_entity(EntityDraft {
+                position: [x, field.height_at(x, z).unwrap(), z],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap()
+    };
+    let dry: Vec<_> = (0..40u32)
+        .map(|i| {
+            let (column, row) = (f64::from(i % 8), f64::from(i / 8));
+            stand(&mut world, column * 1.3 - 5.0, row * 1.7)
+        })
+        .collect();
+    // In the puddle's cell, which begins at (480, 480).
+    let wet = stand(&mut world, 482.0, 484.0);
+    world.runoff = Some(gamecraft_world::Runoff {
+        sheet_cell_m: Some(8.0),
+        sheet: vec![gamecraft_world::RunoffCell {
+            cell: [60, 60],
+            depth_m: 0.3,
+            wetness: 1.0,
+        }],
+        ..gamecraft_world::Runoff::default()
+    });
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    assert!(sim.runoff().sheet_len() > 0, "the puddle stands");
+    let read: Vec<f64> = dry.iter().filter_map(|id| sim.water_depth(*id)).collect();
+    let deepest = read.iter().copied().fold(0.0, f64::max);
+    assert!(
+        read.is_empty(),
+        "{} of 40 on dry ground read water, up to {deepest:.3} m deep",
+        read.len()
+    );
+    assert!(sim.water_depth(wet).is_some_and(|depth| depth > 0.0));
+}

@@ -445,7 +445,9 @@ A **tyre** on the terrain reads the cell under its wheel (`gamecraft-sim`, `phys
 
 A **character** wades in runoff water as it wades in a pond: the depth rule of `water.md`,
 *Wading* (its full speed to 0.5 m, slower to 1.5 m, refused or swum beyond), by the deeper of
-the water under its feet. A wet ground does not make it slip, as nothing does: a character has
+the water under its feet. A cell without water, soaked or not, has no level to stand in: its
+ground is a mean, and lies over the feet of whoever stands on its low side (until 2026-12-31
+a dry cell of the sheet read as water there). A wet ground does not make it slip, as nothing does: a character has
 no inertia. It does not splash in runoff, and a round does not fly through it (*Open*).
 
 ### How much a soaked ground gives way
