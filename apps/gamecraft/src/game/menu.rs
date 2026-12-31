@@ -220,13 +220,14 @@ impl Game {
 
     /// Characters typed while a text field of the menu is focused: appended to its value
     /// within its `max_chars` (a control character is not text: a platform hands Enter and
-    /// Tab over as text too), as `ui.act` with `type`, the whole value; whether the field took
-    /// them. Nothing is sent and nothing is written to the world: the value is the session's.
+    /// Tab over as text too, [`crate::keys::typed`]), as `ui.act` with `type`, the whole
+    /// value; whether the field took them. Nothing is sent and nothing is written to the
+    /// world: the value is the session's.
     pub(super) fn menu_text(&mut self, text: &str) -> bool {
         let Some(item) = self.menu_focus().map(str::to_string) else {
             return false;
         };
-        let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+        let typed: String = crate::keys::typed(text).collect();
         if typed.is_empty() {
             return true;
         }

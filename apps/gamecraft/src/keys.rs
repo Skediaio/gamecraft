@@ -210,6 +210,13 @@ pub fn input_of(code: KeyCode) -> Option<Input> {
     })
 }
 
+/// What a key types as text, character by character: a control character is not text (a
+/// platform hands Enter and Tab over as text too, with the key's own event). The one filter
+/// of every text typed in the window: a menu's field, a marker on the map.
+pub fn typed(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| !c.is_control())
+}
+
 /// What the window does with a key event: the key of physical code `physical_key` went down
 /// (`pressed`) or up, as [`input_of`] names it and the controls' map binds it; a repeat of a
 /// held key (`repeat`) does nothing. `text` is what the key types, for a search that is open

@@ -229,18 +229,14 @@ impl Game {
         }
     }
 
-    /// Keeps the notes where they are kept. What cannot be written is told once.
+    /// Keeps the notes where they are kept. A stroke or marker that breaks a rule of the
+    /// file is left out and named (`MapNotes::to_text`): one refused never takes the others
+    /// with it. What cannot be written is told once.
     fn save_notes(&mut self) {
         let Some(key) = self.map.notes_key.clone() else {
             return;
         };
-        let text = match self.map.notes.to_text() {
-            Ok(text) => text,
-            Err(why) => {
-                self.error(format!("the notes of the map are not kept: {why}"));
-                return;
-            }
-        };
+        let (text, left_out) = self.map.notes.to_text();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.notes_file(&key) {
             let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| {
@@ -262,6 +258,12 @@ impl Game {
         if let Err(e) = crate::web::local_storage_set(&format!("gamecraft.maps.{key}"), &text) {
             self.error(format!(
                 "the notes of the map are kept for this session only: {e}"
+            ));
+        }
+        if !left_out.is_empty() {
+            self.error(format!(
+                "the notes of the map are kept without what the file refuses: {}",
+                left_out.join("; ")
             ));
         }
     }
@@ -566,7 +568,10 @@ impl Game {
     }
 
     /// A key went down while a marker is typed: Enter puts the marker, Backspace erases its
-    /// last character. The controls see the key all the same (Esc must still fire).
+    /// last character. The controls see the key all the same (Esc must still fire). A platform
+    /// hands Enter over as text too, with its key event ([`crate::keys::key_event`]):
+    /// the text comes first and is not text ([`map_text`](Self::map_text)), so Enter ends
+    /// the typing and never goes into it.
     pub(super) fn map_key(&mut self, input: Input, pressed: bool) {
         if !self.map_typing() || !pressed {
             return;
@@ -586,12 +591,15 @@ impl Game {
         }
     }
 
-    /// Characters typed while a marker is typed: its text, up to the cap.
+    /// Characters typed while a marker is typed: its text, up to the cap. A control character
+    /// is not text ([`crate::keys::typed`]): Enter, handed over as `\r` with its key, ends the
+    /// typing through the key and stays out of the text, as it does in a menu's field. Before
+    /// (request 231) it went in, and the notes were refused whole at the close.
     pub(super) fn map_text(&mut self, text: &str) -> bool {
         let Some(marker) = self.map.marker_in_hand.as_mut() else {
             return false;
         };
-        for c in text.chars() {
+        for c in crate::keys::typed(text) {
             if marker.text.chars().count() >= MAX_MARKER_TEXT_CHARS {
                 break;
             }

@@ -7123,6 +7123,111 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The marker tool in the hand, the map open and zoomed about its middle: a press puts a marker
+/// where the cursor is.
+fn typing_a_marker(game: &mut Game) {
+    for _ in 0..5 {
+        if game.map_tool() == gamecraft_render::Tool::Marker {
+            break;
+        }
+        game.key(Key::MapTool, true);
+        game.key(Key::MapTool, false);
+    }
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Marker);
+    game.cursor(300.0, 200.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    assert!(game.map_typing());
+}
+
+/// The text of the one file of the notes folder.
+fn notes_text(tmp: &std::path::Path) -> String {
+    let files: Vec<_> = std::fs::read_dir(tmp.join("notes/maps")).unwrap().collect();
+    assert_eq!(files.len(), 1, "a file per sheet");
+    std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap()
+}
+
+/// Enter ends a marker's typing (request 231). A platform hands Enter over as text too (X11
+/// and Windows give `\r` with the key), and the window takes the text first: that character is
+/// not text, as for a menu's field, so the marker is put as typed and the notes are kept.
+/// Before, the Enter went into the text and the file was refused whole at the close: the
+/// marker and every line drawn after it were gone at the next start.
+#[test]
+fn enter_handed_over_as_text_ends_a_marker_and_the_notes_are_kept() {
+    let (tmp, mut game) = game_with_a_map("enter", None);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    game.cursor(240.0, 180.0, 480.0, 360.0);
+    game.wheel(true);
+    typing_a_marker(&mut game);
+    game.text("wadi");
+    // What the window does with the Enter key: its text, then the key itself.
+    let enter = PhysicalKey::Code(KeyCode::Enter);
+    let _ = crate::keys::key_event(&mut game, &enter, true, false, Some("\r"));
+    let _ = crate::keys::key_event(&mut game, &enter, false, false, None);
+    assert!(!game.map_typing(), "Enter put the marker");
+    assert_eq!(
+        game.map_frame(480, 360, &mut sheet_pixels)
+            .unwrap()
+            .notes
+            .markers[0]
+            .text,
+        "wadi",
+        "as typed: the Enter handed over as text is not text"
+    );
+    // Any control character handed over as text is not text (Tab): the marker stays empty,
+    // and Esc drops it.
+    typing_a_marker(&mut game);
+    game.text("\t");
+    assert_eq!(
+        game.map_frame(480, 360, &mut sheet_pixels)
+            .unwrap()
+            .marker_in_hand
+            .as_ref()
+            .map(|m| m.text.as_str()),
+        Some("")
+    );
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_typing());
+    assert!(game.map_open(), "Esc dropped the marker, the map stays");
+    // A line after the marker.
+    for _ in 0..5 {
+        if game.map_tool() == gamecraft_render::Tool::Pencil {
+            break;
+        }
+        game.key(Key::MapTool, true);
+        game.key(Key::MapTool, false);
+    }
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Pencil);
+    game.cursor(100.0, 100.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.cursor(150.0, 120.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, false);
+    let _ = game.take_notices();
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_open());
+    let told = game.take_notices();
+    assert!(
+        !told.iter().any(|n| n.contains("not kept")),
+        "the notes are kept: {told:?}"
+    );
+    // The file is written to be read by people too (a space after each colon).
+    let kept = notes_text(&tmp).replace(' ', "");
+    assert!(kept.contains(r#""text":"wadi""#), "{kept}");
+    assert!(kept.contains("\"strokes\""), "the line too: {kept}");
+    // Read back at the next opening: the marker as typed, and the line.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(frame.notes.markers.len(), 1);
+    assert_eq!(frame.notes.markers[0].text, "wadi");
+    assert_eq!(frame.notes.strokes.len(), 1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn without_a_sheet_the_map_key_says_so_and_the_tools_wait() {
     let mut game = Game::new(example_world());

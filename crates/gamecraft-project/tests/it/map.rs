@@ -429,15 +429,20 @@ fn notes_are_strokes_and_markers_with_short_text() {
     assert_eq!(notes.markers[0].text, "bridge");
     assert_eq!(notes.markers[0].at, [100.0, -50.0]);
     // Written with a stable order and read back the same; empty notes are two empty lists.
-    let written = notes.to_text().unwrap();
+    let (written, left_out) = notes.to_text();
+    assert!(left_out.is_empty(), "{left_out:?}");
     assert!(
         written.starts_with("{\n  \"gamecraft_map_notes\": 1"),
         "{written}"
     );
     assert_eq!(MapNotes::parse(&written).unwrap(), notes);
     assert_eq!(
-        MapNotes::default().to_text().unwrap(),
-        "{\n  \"gamecraft_map_notes\": 1,\n  \"strokes\": [],\n  \"markers\": []\n}\n"
+        MapNotes::default().to_text(),
+        (
+            "{\n  \"gamecraft_map_notes\": 1,\n  \"strokes\": [],\n  \"markers\": []\n}\n"
+                .to_string(),
+            Vec::<String>::new()
+        )
     );
     // The limits, each refusal naming its field.
     let point = |x: i32| json!([x, x]);
@@ -500,6 +505,76 @@ fn notes_are_strokes_and_markers_with_short_text() {
         points: vec![[0.0, f64::NAN], [1.0, 1.0]],
     });
     assert!(notes.validate().unwrap_err().contains("strokes[0][0]"));
+}
+
+/// One mark that is refused never takes the others with it (request 231): the notes are
+/// written with every stroke and marker that keeps the rules, and each that breaks one is left
+/// out and named. Before, the first refusal kept the whole file from being written, so a marker
+/// with a control character took every line drawn after it along.
+#[test]
+fn one_refused_mark_never_takes_the_others_with_it() {
+    use gamecraft_project::{MAX_MARKERS, Marker, Stroke};
+    let mut notes = MapNotes::new();
+    notes.strokes.push(Stroke {
+        points: vec![[10.0, 20.0], [11.0, 21.0]],
+    });
+    notes.strokes.push(Stroke {
+        points: vec![[0.0, 0.0]],
+    });
+    notes.markers.push(Marker {
+        at: [100.0, -50.0],
+        text: "bridge".into(),
+    });
+    notes.markers.push(Marker {
+        at: [1.0, 2.0],
+        text: "wadi\r".into(),
+    });
+    notes.markers.push(Marker {
+        at: [3.0, 4.0],
+        text: String::new(),
+    });
+    notes.markers.push(Marker {
+        at: [5.0, 6.0],
+        text: "ford".into(),
+    });
+    assert!(notes.validate().is_err());
+    let (text, left_out) = notes.to_text();
+    assert_eq!(
+        left_out,
+        [
+            "strokes[1] has 1 points; a stroke has 2 to 256",
+            "markers[1].text has a control character; it must be text in one line",
+            "markers[2].text is 0 characters; it must be 1 to 32",
+        ]
+    );
+    let kept = MapNotes::parse(&text).unwrap();
+    assert_eq!(kept.strokes.len(), 1);
+    assert_eq!(kept.strokes[0].points, [[10.0, 20.0], [11.0, 21.0]]);
+    let texts: Vec<&str> = kept.markers.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["bridge", "ford"], "in the order of the notes");
+    // A list past its cap keeps its first entries; the cap is named once.
+    let mut many = MapNotes::new();
+    for i in 0..(MAX_MARKERS + 2) {
+        many.markers.push(Marker {
+            at: [i as f64, 0.0],
+            text: format!("m{i}"),
+        });
+    }
+    let (text, left_out) = many.to_text();
+    assert_eq!(
+        left_out,
+        [format!(
+            "markers holds {}; a sheet's notes hold at most {MAX_MARKERS} markers",
+            MAX_MARKERS + 2
+        )]
+    );
+    let kept = MapNotes::parse(&text).unwrap();
+    assert_eq!(kept.markers.len(), MAX_MARKERS);
+    assert_eq!(kept.markers[0].text, "m0");
+    assert_eq!(
+        kept.markers.last().map(|m| m.text.as_str()),
+        Some(format!("m{}", MAX_MARKERS - 1).as_str())
+    );
 }
 
 #[test]

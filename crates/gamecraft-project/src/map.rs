@@ -1123,83 +1123,154 @@ impl MapNotes {
     /// caps, a stroke of two finite points or more, a marker at a finite point with a text of
     /// 1 to [`MAX_MARKER_TEXT_CHARS`] characters and no control character.
     pub fn validate(&self) -> Result<(), String> {
+        match self.problems().first() {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// Every rule of [`MapNotes::validate`] these notes break, each naming what breaks it,
+    /// in the order of the file: the lists past their caps, then each stroke and marker that
+    /// is not one ([`stroke_problem`], [`marker_problem`]).
+    fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
         if self.strokes.len() > MAX_STROKES {
-            return Err(format!(
+            out.push(format!(
                 "strokes holds {}; a sheet's notes hold at most {MAX_STROKES} strokes",
                 self.strokes.len()
             ));
         }
         for (i, stroke) in self.strokes.iter().enumerate() {
-            let n = stroke.points.len();
-            if !(2..=MAX_STROKE_POINTS).contains(&n) {
-                return Err(format!(
-                    "strokes[{i}] has {n} points; a stroke has 2 to {MAX_STROKE_POINTS}"
-                ));
-            }
-            for (j, point) in stroke.points.iter().enumerate() {
-                if !point.iter().all(|v| v.is_finite()) {
-                    return Err(format!("strokes[{i}][{j}] must contain finite numbers"));
-                }
-            }
+            out.extend(stroke_problem(i, stroke));
         }
         if self.markers.len() > MAX_MARKERS {
-            return Err(format!(
+            out.push(format!(
                 "markers holds {}; a sheet's notes hold at most {MAX_MARKERS} markers",
                 self.markers.len()
             ));
         }
         for (i, marker) in self.markers.iter().enumerate() {
-            if !marker.at.iter().all(|v| v.is_finite()) {
-                return Err(format!("markers[{i}].at must contain finite numbers"));
-            }
-            let chars = marker.text.chars().count();
-            if chars == 0 || chars > MAX_MARKER_TEXT_CHARS {
-                return Err(format!(
-                    "markers[{i}].text is {chars} characters; it must be 1 to \
-                     {MAX_MARKER_TEXT_CHARS}"
-                ));
-            }
-            if marker.text.chars().any(char::is_control) {
-                return Err(format!(
-                    "markers[{i}].text has a control character; it must be text in one line"
-                ));
-            }
+            out.extend(marker_problem(i, marker));
         }
-        Ok(())
+        out
     }
 
     /// The notes as the text of their file: the version, then each stroke on one line of its
-    /// own and each marker on one line, in a stable order, a newline at the end.
-    pub fn to_text(&self) -> Result<String, String> {
-        self.validate()?;
+    /// own and each marker on one line, in a stable order, a newline at the end. A stroke or
+    /// marker that breaks a rule of [`MapNotes::parse`] is left out, and so is one past the
+    /// cap of its list; the second says each that was, by name, in the order of the file.
+    /// One refused never takes the others with it: what keeps the rules is written.
+    pub fn to_text(&self) -> (String, Vec<String>) {
+        let mut left_out = Vec::new();
         let mut out = format!(
             "{{\n  \"gamecraft_map_notes\": {}",
             self.gamecraft_map_notes
         );
         out.push_str(",\n  \"strokes\": [");
-        for (i, stroke) in self.strokes.iter().enumerate() {
-            out.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            out.push_str(&points_line(&stroke.points)?);
+        if self.strokes.len() > MAX_STROKES {
+            left_out.push(format!(
+                "strokes holds {}; a sheet's notes hold at most {MAX_STROKES} strokes",
+                self.strokes.len()
+            ));
         }
-        if !self.strokes.is_empty() {
+        let mut kept = 0usize;
+        for (i, stroke) in self.strokes.iter().enumerate() {
+            if i >= MAX_STROKES {
+                break;
+            }
+            let line = match stroke_problem(i, stroke) {
+                Some(why) => Err(why),
+                None => points_line(&stroke.points),
+            };
+            match line {
+                Ok(line) => {
+                    out.push_str(if kept == 0 { "\n    " } else { ",\n    " });
+                    out.push_str(&line);
+                    kept += 1;
+                }
+                Err(why) => left_out.push(why),
+            }
+        }
+        if kept > 0 {
             out.push_str("\n  ");
         }
         out.push_str("],\n  \"markers\": [");
-        for (i, marker) in self.markers.iter().enumerate() {
-            out.push_str(if i == 0 { "\n    " } else { ",\n    " });
-            let text = serde_json::to_string(&marker.text)
-                .map_err(|e| format!("markers[{i}].text cannot be written: {e}"))?;
-            out.push_str(&format!(
-                "{{\"at\": {}, \"text\": {text}}}",
-                point_line(&marker.at)?
+        if self.markers.len() > MAX_MARKERS {
+            left_out.push(format!(
+                "markers holds {}; a sheet's notes hold at most {MAX_MARKERS} markers",
+                self.markers.len()
             ));
         }
-        if !self.markers.is_empty() {
+        let mut kept = 0usize;
+        for (i, marker) in self.markers.iter().enumerate() {
+            if i >= MAX_MARKERS {
+                break;
+            }
+            let line = match marker_problem(i, marker) {
+                Some(why) => Err(why),
+                None => marker_line(i, marker),
+            };
+            match line {
+                Ok(line) => {
+                    out.push_str(if kept == 0 { "\n    " } else { ",\n    " });
+                    out.push_str(&line);
+                    kept += 1;
+                }
+                Err(why) => left_out.push(why),
+            }
+        }
+        if kept > 0 {
             out.push_str("\n  ");
         }
         out.push_str("]\n}\n");
-        Ok(out)
+        (out, left_out)
     }
+}
+
+/// Why stroke `i` of notes is not one, as [`MapNotes::parse`] refuses it: 2 to
+/// [`MAX_STROKE_POINTS`] finite points.
+fn stroke_problem(i: usize, stroke: &Stroke) -> Option<String> {
+    let n = stroke.points.len();
+    if !(2..=MAX_STROKE_POINTS).contains(&n) {
+        return Some(format!(
+            "strokes[{i}] has {n} points; a stroke has 2 to {MAX_STROKE_POINTS}"
+        ));
+    }
+    stroke
+        .points
+        .iter()
+        .enumerate()
+        .find(|(_, point)| !point.iter().all(|v| v.is_finite()))
+        .map(|(j, _)| format!("strokes[{i}][{j}] must contain finite numbers"))
+}
+
+/// Why marker `i` of notes is not one, as [`MapNotes::parse`] refuses it: at a finite point,
+/// with a text of 1 to [`MAX_MARKER_TEXT_CHARS`] characters and no control character.
+fn marker_problem(i: usize, marker: &Marker) -> Option<String> {
+    if !marker.at.iter().all(|v| v.is_finite()) {
+        return Some(format!("markers[{i}].at must contain finite numbers"));
+    }
+    let chars = marker.text.chars().count();
+    if chars == 0 || chars > MAX_MARKER_TEXT_CHARS {
+        return Some(format!(
+            "markers[{i}].text is {chars} characters; it must be 1 to {MAX_MARKER_TEXT_CHARS}"
+        ));
+    }
+    marker
+        .text
+        .chars()
+        .any(char::is_control)
+        .then(|| format!("markers[{i}].text has a control character; it must be text in one line"))
+}
+
+/// One marker on one line of the notes' file: `{"at": [x, z], "text": "..."}`.
+fn marker_line(i: usize, marker: &Marker) -> Result<String, String> {
+    let text = serde_json::to_string(&marker.text)
+        .map_err(|e| format!("markers[{i}].text cannot be written: {e}"))?;
+    Ok(format!(
+        "{{\"at\": {}, \"text\": {text}}}",
+        point_line(&marker.at)?
+    ))
 }
 
 /// `[[x, z], [x, z]]` on one line: the numbers as JSON writes them.
