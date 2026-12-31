@@ -22,8 +22,9 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
     steps: &[],
 };
 
-/// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 27] = [
+/// The keys a `world.json` may hold, in the order they are written. Every section of the world
+/// document is one of them or a file of the project's own: `keys_tests` compares the two.
+pub(crate) const WORLD_KEYS: [&str; 28] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -51,6 +52,7 @@ pub(crate) const WORLD_KEYS: [&str; 27] = [
     "sides",
     "soils",
     "soil",
+    "runoff",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -345,6 +347,15 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     if let Some(soil) = world.soil.as_ref().filter(|s| !s.is_empty()) {
         map.insert("soil".into(), to(serde_json::to_value(soil))?);
     }
+    // The water that runs over the terrain (`runoff`, `docs/design/run-water.md`): the layer's
+    // numbers and the water standing on the ground where nobody plays, written only where the
+    // world says something of it, so a world without keeps its file (a document writes none
+    // for the empty layer either: `Runoff::is_default`). Until 2026-12-31 a project's
+    // world.json had no key for it: a pack's file with one was refused, and what `runoff.set`
+    // set and a kept run left were lost when a world became a project.
+    if let Some(runoff) = world.runoff.as_ref().filter(|r| !r.is_default()) {
+        map.insert("runoff".into(), to(serde_json::to_value(runoff))?);
+    }
     Ok(map)
 }
 
@@ -538,6 +549,88 @@ mod camera_target_tests {
             target(&named),
             Value::String("Courier".into()),
             "a name in the document is kept as it is"
+        );
+    }
+}
+
+#[cfg(test)]
+mod keys_tests {
+    use super::{PROJECT_KEYS, WORLD_KEYS};
+    use gamecraft_world::Document;
+    use std::collections::BTreeSet;
+
+    /// The keys a `.gamecraft` document has at its top level, as serde names them when the
+    /// document refuses a key it does not have: `deny_unknown_fields` lists every field it
+    /// knows, whichever of them a file writes.
+    fn document_keys() -> BTreeSet<String> {
+        let said = serde_json::from_value::<Document>(serde_json::json!({"no such key": 0}))
+            .expect_err("a document refuses a key it does not have")
+            .to_string();
+        let listed = said
+            .strip_prefix("unknown field `no such key`, expected ")
+            .unwrap_or_else(|| panic!("serde's sentence for an unknown key changed: {said}"));
+        let listed = listed.strip_prefix("one of ").unwrap_or(listed);
+        listed
+            .split(", ")
+            .map(|name| name.trim_matches('`').to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_section_of_the_document_is_kept_by_a_project() {
+        // What a project keeps in files of its own or writes itself, never in a `world.json`:
+        // the version key (a `world.json` has `gamecraft_world`), the prefabs
+        // (`prefabs/<id>.json`), the entities (the layers, in one file or in cells), and the
+        // two the layered document is given (`resolve::world_document`): `next_entity_id`,
+        // from its layers, and `derived_children`, left at `false` because a layer holds every
+        // child in full.
+        const KEPT_BY_THE_PROJECT: [&str; 5] = [
+            "gamecraft",
+            "prefabs",
+            "entities",
+            "next_entity_id",
+            "derived_children",
+        ];
+        let document = document_keys();
+        for key in ["gamecraft", "name", "entities", "physics"] {
+            assert!(
+                document.contains(key),
+                "the document's keys were not read aright: {document:?}"
+            );
+        }
+        // A section of the document that no `world.json` may hold is refused in a pack's file
+        // by name, and a save drops it (`world_fields` writes what `WORLD_KEYS` lists).
+        let lost: Vec<&str> = document
+            .iter()
+            .map(String::as_str)
+            .filter(|key| !WORLD_KEYS.contains(key) && !KEPT_BY_THE_PROJECT.contains(key))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "sections of the document that no world.json may hold, so a pack's file with one \
+             is refused and a save drops them: {lost:?}; add each to WORLD_KEYS and to \
+             `world_fields`"
+        );
+        // And a key a `world.json` may hold that the document does not have would be read from
+        // a pack and never reach the world.
+        let unknown: Vec<&str> = WORLD_KEYS
+            .iter()
+            .copied()
+            .filter(|key| {
+                !document.contains(*key) && !PROJECT_KEYS.contains(key) && *key != "gamecraft_world"
+            })
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "keys of a world.json that are neither the document's, the project's own nor its \
+             version: {unknown:?}"
+        );
+        // The list is the order the file is written in (`pretty_ordered`): no key twice.
+        let once: BTreeSet<&str> = WORLD_KEYS.iter().copied().collect();
+        assert_eq!(
+            once.len(),
+            WORLD_KEYS.len(),
+            "a key listed twice in WORLD_KEYS"
         );
     }
 }
