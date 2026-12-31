@@ -115,6 +115,7 @@ mod river;
 mod river_bed;
 mod roads;
 mod roof_edge;
+mod round_cost;
 mod rounds;
 mod runoff;
 mod runoff_cost;

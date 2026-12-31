@@ -48,7 +48,7 @@ use std::f64::consts::FRAC_PI_2;
 use gamecraft_math::{Portable, Rng, deg_to_rad};
 use gamecraft_world::{EntityId, Material};
 
-use crate::combat::{Cast, Field, Projectile, cone_offset, impact};
+use crate::combat::{Cast, Field, FlightTests, Projectile, cone_offset, impact};
 use crate::events::EventKind;
 use crate::ray;
 use crate::vehicle_damage::{self, ZoneHit};
@@ -319,7 +319,7 @@ pub(crate) fn segment<'c>(
     end: [f64; 3],
     end_velocity: [f64; 3],
     near: &mut Vec<EntityId>,
-    tests: &mut u64,
+    tests: &mut FlightTests,
     events: &mut Vec<EventKind>,
     wounds: &mut Vec<Wound>,
     zone_hits: &mut Vec<ZoneHit>,

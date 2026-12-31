@@ -433,6 +433,93 @@ fn zoned_soldiers_are_hit_the_same_through_the_cells_and_by_the_walk() {
     assert_eq!(cells_hashes, walk_hashes, "the same hash every tick");
 }
 
+/// The oracle with what a character has besides its body: a third of the crowd wears a shape
+/// (a box around it that its capsule does not fill), which moves with it and is found
+/// everywhere, among walls that stand still. The rounds that ask a character only when its
+/// box is on their way give the walk's events, to the bit, and its hash every tick; and they
+/// ask few, where the walk asks every one.
+#[test]
+fn what_the_crowd_wears_is_hit_the_same_and_only_asked_when_it_is_near() {
+    let run = |lookup: CharacterLookup| {
+        let mut world = crowd(300, 11, true, false);
+        let mut rng = Rng::new(12);
+        let crowd: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+        let boxed = |size: [f64; 3]| {
+            Component::Shape(gamecraft_world::Shape {
+                size,
+                ..gamecraft_world::Shape::default()
+            })
+        };
+        for id in crowd.iter().step_by(3) {
+            world
+                .entity_mut(*id)
+                .unwrap()
+                .components
+                .push(boxed([1.4, 2.0, 1.4]));
+        }
+        for _ in 0..100 {
+            world
+                .add_entity(EntityDraft {
+                    name: "wall".into(),
+                    position: [
+                        rng.range(-CROWD_HALF_M, CROWD_HALF_M),
+                        0.0,
+                        rng.range(-CROWD_HALF_M, CROWD_HALF_M),
+                    ],
+                    rotation_y_deg: rng.range(0.0, 360.0),
+                    components: vec![boxed([4.0, 2.5, 0.3])],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let guns = add_guns(&mut world, ROUNDS, gun);
+        let mut sim = Sim::new(world).unwrap();
+        sim.set_character_lookup(lookup);
+        for id in crowd.iter().step_by(2) {
+            let input = Input {
+                forward: 1.0,
+                yaw_deg: rng.range(0.0, 360.0),
+                ..Input::default()
+            };
+            sim.set_input(*id, input).unwrap();
+        }
+        sim.step(12);
+        sim.take_events();
+        fire(&mut sim, &guns, 13, true);
+        let before = sim.round_entity_tests();
+        let mut substeps = 0;
+        let mut told = (Vec::new(), Vec::new());
+        for _ in 0..90 {
+            substeps += sim.projectiles().len() as u64 * u64::from(PROJECTILE_SUBSTEPS);
+            let (events, hashes) = play(&mut sim, 1);
+            told.0.extend(events);
+            told.1.extend(hashes);
+        }
+        (told, crowd, sim.round_entity_tests() - before, substeps)
+    };
+    let (cells, crowd, asked, substeps) = run(CharacterLookup::Cells);
+    let (walk, _, all, _) = run(CharacterLookup::Walk);
+    // A hit on what a character wears stops short of its body: the normal of a box's side.
+    let hits = cells.0.iter().filter(|e| e.contains(" hit ")).count();
+    let worn = crowd
+        .iter()
+        .step_by(3)
+        .filter(|id| {
+            let on = format!("Some({id:?})");
+            cells.0.iter().any(|e| e.contains(&on))
+        })
+        .count();
+    assert!(
+        hits > 100 && worn > 10,
+        "{hits} hits, {worn} on what is worn"
+    );
+    assert_eq!(cells, walk, "the same events and hashes");
+    println!("{asked} entities asked in {substeps} substeps, {all} by the walk");
+    // A round flies fewer substeps in its last tick than the eight counted for it.
+    assert!(all > substeps * 50, "the walk asks everybody: {all}");
+    assert!(asked < substeps, "{asked} asked in {substeps} substeps");
+}
+
 /// A character's round leaves from its eyes, inside its own capsule: for the first
 /// `SELF_HIT_GRACE_S` the shooter is left out, either way (the walk skipped it; the cells
 /// offer it, and the hit leaves it out). A bystander beside the line of fire is looked at.

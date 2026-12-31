@@ -1501,8 +1501,9 @@ pub fn strike_in<'w>(
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Strike<'w>> {
     strike_in_solids(
-        world, heights, index, None, origin, dir, max_m, skip, &no_plants,
+        world, heights, index, None, None, origin, dir, max_m, skip, &no_plants,
     )
+    .0
 }
 
 /// [`strike_in`] with the plants `plants` says hit too: for a plant entity, `plants` gives
@@ -1523,27 +1524,31 @@ pub fn strike_in_with_plants<'w>(
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> Option<Strike<'w>> {
     strike_in_solids(
-        world, heights, index, None, origin, dir, max_m, skip, plants,
+        world, heights, index, None, None, origin, dir, max_m, skip, plants,
     )
+    .0
 }
 
 /// [`strike_in_with_plants`] through the placed meshes of the running world (`solids`,
 /// [`Solids::placed_meshes_of`]): the same strike, and a model's mesh is cut through the
 /// triangles the simulation keeps placed instead of being placed again. `None` where the
-/// caller has none, as [`strike_in_with_plants`].
+/// caller has none, as [`strike_in_with_plants`]. With `standing`, the index as it is asked
+/// in one tick ([`SpatialIndex::standing_for_rounds`]), what is found everywhere is asked by
+/// its box: the same strike. And what was looked at.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn strike_in_solids<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
+    standing: Option<Standing<'_>>,
     solids: Option<&'w Solids>,
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
-) -> Option<Strike<'w>> {
-    let (found, _) = cast_among_indexed(
+) -> (Option<Strike<'w>>, Looked) {
+    cast_among_indexed(
         world,
         heights,
         index,
@@ -1553,11 +1558,10 @@ pub(crate) fn strike_in_solids<'w>(
         &Rules {
             skip: &skip,
             plants,
-            standing: None,
+            standing,
             solids,
         },
-    );
-    found
+    )
 }
 
 /// [`cast_counted`] with the entities `rules` names skipped and the plants `rules` says hit,

@@ -1717,6 +1717,9 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// How many entities the substeps of projectiles were held against so far: a count of the
+    /// work of the flight ([`Sim::round_entity_tests`]).
+    round_entity_tests: u64,
     /// How many rigid bodies' poses the steps have written into their entities so far
     /// ([`TickWork::poses_written`]).
     poses_written: u64,
@@ -2330,6 +2333,7 @@ impl Sim {
             team_entities: Derived::default(),
             solid_tests: 0,
             character_tests: 0,
+            round_entity_tests: 0,
             poses_written: 0,
             actuator_commands: 0,
             cover_work: cover::CoverWork::ZERO,
@@ -4455,6 +4459,7 @@ impl Sim {
             world: &self.world,
             heights: self.heights.as_deref(),
             index: &self.index,
+            standing: None,
             characters: &self.characters,
             bodies: &self.bodies,
             // Only a round in flight meets the zones: nothing is met while a shot is made.
@@ -4581,6 +4586,14 @@ impl Sim {
     /// near its segment, by the walk every character.
     pub fn character_tests(&self) -> u64 {
         self.character_tests
+    }
+
+    /// How many entities the substeps of projectiles have been held against for their
+    /// surfaces so far (AGENTS.md rule 18): those of the cells a segment crosses whose box it
+    /// meets, and of what is found everywhere the same. A character that is only a body is
+    /// none of them ([`Sim::character_tests`] counts those).
+    pub fn round_entity_tests(&self) -> u64 {
+        self.round_entity_tests
     }
 
     /// The work of the last tick stepped ([`TickWork`]): the solids the characters' steps
@@ -6133,7 +6146,13 @@ impl Sim {
         };
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
-        let mut tests = 0u64;
+        // The entities found everywhere, once for every round of the tick: those a round may
+        // meet, by their boxes. The walk asks each of every ray, as it asks every character.
+        let everywhere = match self.character_lookup {
+            CharacterLookup::Walk => None,
+            CharacterLookup::Cells => Some(self.index.standing_for_rounds(&self.world)),
+        };
+        let mut tests = combat::FlightTests::default();
         // The vehicles with hit zones, once for every round of the tick.
         let zoned: Vec<EntityId> = self.physics.zoned().collect();
         // Who lies on the ground for every round of the tick.
@@ -6158,6 +6177,10 @@ impl Sim {
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
+                everywhere.as_deref().map(|everywhere| index::Standing {
+                    index: &self.index,
+                    everywhere,
+                }),
                 &self.plants,
                 &self.characters,
                 &down,
@@ -6243,7 +6266,8 @@ impl Sim {
             }
         }
         self.projectiles = flying;
-        self.character_tests = self.character_tests.saturating_add(tests);
+        self.character_tests = self.character_tests.saturating_add(tests.characters);
+        self.round_entity_tests = self.round_entity_tests.saturating_add(tests.entities);
         self.cracks = stretches;
         events
     }
@@ -7641,6 +7665,7 @@ impl Sim {
             &self.world,
             self.heights.as_deref(),
             Some(&self.index),
+            None,
             Some(&self.solids),
             origin,
             [0.0, -1.0, 0.0],
@@ -7648,6 +7673,7 @@ impl Sim {
             |other| other == id,
             &|_| None,
         )
+        .0
         .and_then(|struck| struck.material.map(str::to_owned))
     }
 

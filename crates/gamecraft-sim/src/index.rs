@@ -997,11 +997,35 @@ impl SpatialIndex {
     /// The members found everywhere, each with its box: for a character the one around it as it
     /// stands in `world` now, so for the lines of sight of one moment, in which nothing moves.
     pub(crate) fn standing_everywhere(&self, world: &World) -> Vec<(EntityId, Reach)> {
+        self.standing_where(world, |_| true)
+    }
+
+    /// [`SpatialIndex::standing_everywhere`] for the rounds of one tick, without the
+    /// characters no ray of theirs can stop at: one with no shape, no model, no plant and no
+    /// road has nothing a cast meets ([`crate::ray::strike_in_solids`]), and its body is found
+    /// another way ([`crate::cells`]). Every substep of every round used to look at each of
+    /// them. A round changes neither where a character stands nor what it is made of, so the
+    /// boxes hold for the whole flight of the tick.
+    pub(crate) fn standing_for_rounds(&self, world: &World) -> Vec<(EntityId, Reach)> {
+        self.standing_where(world, |e| {
+            e.character().is_none()
+                || e.shape().is_some()
+                || e.model().is_some()
+                || e.plant().is_some()
+                || e.road().is_some()
+        })
+    }
+
+    fn standing_where(
+        &self,
+        world: &World,
+        keep: impl Fn(&Entity) -> bool,
+    ) -> Vec<(EntityId, Reach)> {
         self.everywhere()
             .filter_map(|id| {
                 let slot = *self.by_entity.get(&id)?;
                 let kept = self.members.get(slot as usize)?.as_ref()?.reach;
-                let e = world.entity(id)?;
+                let e = world.entity(id).filter(|e| keep(e))?;
                 let reach = if e.character().is_some() && e.road().is_none() {
                     Reach::around(world, e, parts_box(&self.plants, world, e))
                 } else {

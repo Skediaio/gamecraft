@@ -2412,6 +2412,7 @@ mod tests {
                 world: &world,
                 heights: None,
                 index: &index,
+                standing: None,
                 characters: &[],
                 bodies: &no_bodies,
                 zoned: &zoned,

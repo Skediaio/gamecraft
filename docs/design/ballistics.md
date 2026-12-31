@@ -2332,6 +2332,14 @@ is the source of what a helmet and a plate cover.
   build server); with the cells it is 0.08 capsules per substep and 2.6 ms per tick
   (`Sim::character_tests` counts them). What still walks the characters once per tick, not per
   substep: hearing (once per shot) and a character with a behaviour looking for an enemy.
+- **What a substep's ray is held against besides the ground.** The spatial index gives the
+  entities of the cells it crosses whose box it meets, and everything it finds everywhere,
+  characters among them. Those have no surface unless they have a shape or a model, yet until
+  2026-12-31 every ray of every substep looked at each. Now the list of what is found everywhere
+  is made once for the rounds of a tick, without the characters that are only a body and with
+  the box of every other (`SpatialIndex::standing_for_rounds`): the same strike, and
+  `Sim::round_entity_tests` counts the entities asked. `Walk` asks each again, and the oracle
+  compares the two over a crowd that wears shapes among walls.
 
 ## As built: the sight (2026-11-29)
 

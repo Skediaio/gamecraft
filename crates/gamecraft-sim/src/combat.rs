@@ -97,7 +97,7 @@ use crate::bleed::Bleeding;
 use crate::cells::CharacterCells;
 use crate::felling::trunk_of;
 use crate::incapacity::{self, Downed};
-use crate::index::SpatialIndex;
+use crate::index::{SpatialIndex, Standing};
 use crate::penetrate;
 use crate::ray::{self, Strike};
 use crate::vegetation::PlantSpecies;
@@ -792,6 +792,9 @@ pub(crate) struct Field<'a> {
     pub(crate) world: &'a World,
     pub(crate) heights: Option<&'a HeightField>,
     pub(crate) index: &'a SpatialIndex,
+    /// The index with the boxes of what it finds everywhere, made once for the rounds of a
+    /// tick ([`SpatialIndex::standing_for_rounds`]); `None` asks each of those of every ray.
+    pub(crate) standing: Option<Standing<'a>>,
     /// The characters of the running world, in id order.
     pub(crate) characters: &'a [EntityId],
     /// The bodies of those characters: where each posture puts its eyes and its hit volume.
@@ -958,6 +961,15 @@ pub(crate) fn try_fire(
     }))
 }
 
+/// What the substeps of projectiles tested (AGENTS.md rule 18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FlightTests {
+    /// The capsules of characters.
+    pub(crate) characters: u64,
+    /// The entities a ray was held against for their surfaces.
+    pub(crate) entities: u64,
+}
+
 /// How the substep of a projectile finds the characters its segment may hit.
 #[derive(Clone, Copy)]
 pub(crate) enum Cast<'a> {
@@ -1034,14 +1046,15 @@ pub(crate) fn impact<'f, 'c>(
     len: f64,
     skip: Option<EntityId>,
     near: &mut Vec<EntityId>,
-    tests: &mut u64,
+    tests: &mut FlightTests,
 ) -> Option<Strike<'f>> {
     let world = field.world;
     let left_out = |id: EntityId| Some(id) == skip || field.zoned.contains(&id);
-    let mut best = ray::strike_in_solids(
+    let (mut best, looked) = ray::strike_in_solids(
         world,
         field.heights,
         Some(field.index),
+        field.standing,
         Some(field.solids),
         from,
         dir,
@@ -1049,6 +1062,9 @@ pub(crate) fn impact<'f, 'c>(
         left_out,
         &|e| standing_trunk(e, field.plants),
     );
+    tests.entities = tests
+        .entities
+        .saturating_add(u64::try_from(looked.tested).unwrap_or(u64::MAX));
     // The characters' capsules, in id order, each the capsule of the posture its body has
     // when this substep tests it: a round that broke a leg earlier in this tick has put the
     // body on the ground already, and it is hit where it lies. The walk over every character
@@ -1066,7 +1082,7 @@ pub(crate) fn impact<'f, 'c>(
         if left_out(id) {
             return;
         }
-        *tests = tests.saturating_add(1);
+        tests.characters = tests.characters.saturating_add(1);
         let (a, b, radius) =
             field
                 .posture(id)
@@ -1300,6 +1316,7 @@ pub(crate) fn fly(
     world: &mut World,
     heights: Option<&HeightField>,
     index: &SpatialIndex,
+    standing: Option<Standing<'_>>,
     plants: &BTreeMap<String, PlantSpecies>,
     characters: &[EntityId],
     down: &[EntityId],
@@ -1314,7 +1331,7 @@ pub(crate) fn fly(
     downs: &mut BTreeMap<EntityId, Downed>,
     waters: &Waters,
     cast: &Cast<'_>,
-    tests: &mut u64,
+    tests: &mut FlightTests,
     tick: u64,
     p: &mut Projectile,
 ) -> (Vec<EventKind>, bool) {
@@ -1441,6 +1458,7 @@ pub(crate) fn fly(
                     world,
                     heights,
                     index,
+                    standing,
                     characters,
                     bodies: &*bodies,
                     zoned,
@@ -1799,7 +1817,7 @@ fn bleed_wounds(
 #[cfg(test)]
 /// The cells of a tick against the walk over every character, through `impact` itself.
 mod cells_tests {
-    use super::{Cast, Field, impact};
+    use super::{Cast, Field, FlightTests, impact};
     use crate::cells::CharacterCells;
     use crate::index::SpatialIndex;
     use crate::vegetation::PlantSpecies;
@@ -1978,6 +1996,7 @@ mod cells_tests {
                         world: &world,
                         heights: None,
                         index: &index,
+                        standing: None,
                         characters: &characters,
                         bodies: &bodies,
                         zoned: &zoned,
@@ -1987,7 +2006,8 @@ mod cells_tests {
                         down: &down,
                         solids: &crate::solid::Solids::default(),
                     };
-                    let (mut cells_tests, mut walk_tests) = (0u64, 0u64);
+                    let (mut cells_tests, mut walk_tests) =
+                        (FlightTests::default(), FlightTests::default());
                     let hit = impact(
                         &field,
                         &Cast::Cells(&cells),
@@ -2012,6 +2032,7 @@ mod cells_tests {
                         hit, walked,
                         "from {from:?} along {dir:?} for {len} m (round {round})"
                     );
+                    let (cells_tests, walk_tests) = (cells_tests.characters, walk_tests.characters);
                     assert_eq!(
                         walk_tests,
                         characters.len() as u64 - u64::from(skip.is_some()),
