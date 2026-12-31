@@ -144,6 +144,28 @@ pub fn records(command: &str, scope: crate::Scope) -> bool {
     scope == crate::Scope::World || RECORDED_PLAY_COMMANDS.contains(&command)
 }
 
+thread_local! {
+    /// Entries of journals the walks over them looked at on this thread ([`entries_walked`]).
+    static ENTRIES_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` entries a walk over the entries of a journal looked at ([`entries_walked`]).
+pub(crate) fn walked(n: usize) {
+    ENTRIES_WALKED.with(|count| count.set(count.get().saturating_add(n as u64)));
+}
+
+/// How many entries of journals were walked over on this thread since it started: every
+/// entry a walk in this crate looks at counts once, whether it counts the reads of a file
+/// (`Journal::count_reads`), writes one ([`Journal::to_json`]), selects entries
+/// ([`Journal::select`]), replays them (`Journal::replay_entries`) or checks the history a
+/// save resumes from (`sim.load`). A measure for tests that assert a command costs work in
+/// proportion to what it does and not to how long the run went on (AGENTS.md rule 18): the
+/// count of reads is kept running ([`Journal::record_reads`]), so the 200,000th command of a
+/// run walks none. It never affects a journal and is not part of any state.
+pub fn entries_walked() -> u64 {
+    ENTRIES_WALKED.with(std::cell::Cell::get)
+}
+
 /// One recorded command.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -554,14 +576,15 @@ impl Journal {
     /// and its own.
     /// How many reads of records this journal keeps: those of its start and of its entries
     /// together ([`MAX_JOURNAL_READS`]). Kept running as entries and reads are added, so it
-    /// costs the same at the 1,000th command as at the 200,000th; a file is counted once,
-    /// as it is read.
+    /// costs the same at the 1,000th command as at the 200,000th ([`entries_walked`] counts
+    /// what the commands walk); a file is counted once, as it is read.
     pub fn record_reads(&self) -> usize {
         self.reads_count
     }
 
     /// Counts the reads the file brought, once ([`Journal::record_reads`]).
     pub(crate) fn count_reads(&mut self) {
+        walked(self.entries.len());
         self.reads_count = self.start_reads.len().saturating_add(
             self.entries
                 .iter()
@@ -746,6 +769,7 @@ impl Journal {
             out.push_str(&format!("\"start_reads\": {reads},\n"));
         }
         out.push_str("\"entries\": [");
+        walked(self.entries.len());
         for (i, entry) in self.entries.iter().enumerate() {
             let v = serde_json::to_value(entry).map_err(|e| e.to_string())?;
             out.push_str(if i == 0 { "\n" } else { ",\n" });
@@ -889,6 +913,7 @@ impl Journal {
         });
         let mut total = 0usize;
         let mut out = Vec::new();
+        walked(self.entries.len());
         for (index, entry) in matching {
             total += 1;
             if out.len() < limit
@@ -961,6 +986,7 @@ impl Journal {
         let mut divergence: Option<Divergence> = None;
         let (mut entries_run, mut hashes_checked) = (0usize, 0usize);
         for (index, entry) in self.entries.iter().enumerate().skip(skip) {
+            walked(1);
             let tick = current_tick(&session);
             if let Some(limit) = to_tick
                 && (tick >= limit || entry.tick >= limit)

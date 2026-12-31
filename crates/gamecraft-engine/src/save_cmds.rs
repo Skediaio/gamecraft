@@ -239,6 +239,7 @@ fn validate_history(
 ) -> Result<(), CommandError> {
     let mut tick = 0;
     for (index, entry) in prefix.entries.iter().enumerate() {
+        crate::journal::walked(1);
         let Some(spec) = session.spec(&entry.command) else {
             return Err(invalid(format!(
                 "journal entry {index} has an unknown command"

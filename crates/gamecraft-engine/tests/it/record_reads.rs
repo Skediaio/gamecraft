@@ -14,9 +14,20 @@
 
 use crate::common;
 use gamecraft_engine::Session;
+use gamecraft_engine::journal::{Journal, entries_walked};
 use gamecraft_world::VarValue;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// The reads `journal` keeps, counted by walking them: those of its start and of its entries.
+fn walked(journal: &Journal) -> usize {
+    journal
+        .entries
+        .iter()
+        .map(|entry| entry.reads.len())
+        .sum::<usize>()
+        + journal.start_reads.len()
+}
 
 fn run(s: &mut Session, command: &str, params: Value) -> Value {
     s.run(command, &params)
@@ -450,38 +461,51 @@ fn a_write_in_the_middle_of_a_command_keeps_what_was_read_before_it() {
 #[test]
 fn the_count_of_reads_is_kept_running_not_walked() {
     // `Journal::record_reads` is the running count: equal to the walk at every command, and
-    // taken in the same time at the 1,000th and at the 200,000th command.
+    // costing the same at the 1,000th and at the 200,000th command. Counted, never timed
+    // (AGENTS.md rule 18): the entries of the journal the commands walk (`entries_walked`).
+    // The clock said 141 us against 60 ms for these on a loaded machine (2026-12-31): the
+    // machine's load, not the journal's work.
     let mut s = ticking(100.0);
     run(&mut s, "sim.start", json!({}));
     run(&mut s, "sim.step", json!({"ticks": 1}));
     let journal = s.journal().unwrap();
-    let walked = journal
-        .entries
-        .iter()
-        .map(|entry| entry.reads.len())
-        .sum::<usize>()
-        + journal.start_reads.len();
-    assert_eq!(journal.record_reads(), walked);
-    // A walk of 200,000 entries at every command is the fault: time the 200,000th.
+    assert_eq!(journal.record_reads(), walked(journal));
+    // A walk of 200,000 entries at every command is the fault: count the 200,000th.
     let mut s = ticking(100.0);
     s.set_journal_cap(1_000_000);
     run(&mut s, "sim.start", json!({}));
-    let began = std::time::Instant::now();
+    let before = entries_walked();
     for _ in 0..1_000 {
         run(&mut s, "var.set", json!({"name": "n", "value": 1}));
     }
-    let thousand = began.elapsed();
-    let began = std::time::Instant::now();
+    let thousand = entries_walked() - before;
+    let before = entries_walked();
     for _ in 0..199_000 {
         run(&mut s, "var.set", json!({"name": "n", "value": 1}));
     }
-    let two_hundred_thousand = began.elapsed() / 199_000;
-    println!(
-        "the 1,000th command: {thousand:?}; one of the last 199,000: {two_hundred_thousand:?}"
-    );
+    let two_hundred_thousand = entries_walked() - before;
+    let journal = s.journal().unwrap();
     assert!(
-        two_hundred_thousand.as_secs_f64() < 2.0 * thousand.as_secs_f64() / 1000.0,
-        "a command at 200,000 entries takes {two_hundred_thousand:?}, the thousandth {thousand:?}"
+        !journal.truncated,
+        "the journal was cut short at {} entries",
+        journal.entries.len()
+    );
+    assert_eq!(journal.entries.len(), 200_000, "one entry a command");
+    println!(
+        "the journal holds {} entries and {} reads; the first thousand commands walked \
+         {thousand} entries of it, the last 199,000 {two_hundred_thousand}",
+        journal.entries.len(),
+        journal.record_reads()
+    );
+    // Equal to the walk at the 200,000th command too.
+    assert_eq!(journal.record_reads(), walked(journal));
+    // Per command, at most twice what a command of the first thousand walked: none is none.
+    assert!(
+        u128::from(two_hundred_thousand) * 1_000 <= u128::from(thousand) * 2 * 199_000,
+        "a command at 200,000 entries walks {:.3} entries of the journal, one of the first \
+         thousand {:.3}",
+        two_hundred_thousand as f64 / 199_000.0,
+        thousand as f64 / 1_000.0
     );
 }
 
