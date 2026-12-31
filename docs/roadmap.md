@@ -1873,7 +1873,11 @@ drawn unclothed. In this order:
 1. *(planned)* The recipe, the shapes of body and face, inheritance and seeded variants, drawn
    on the canonical skeleton with every clip, socket and piece of gear that exists.
 2. *(planned)* Skin and eyes.
-3. *(planned)* Hair and beards: cards first, strands later.
+3. *(planned)* Hair and beards of every kind and style (the developer, 2026-12-31: "much better,
+   all kinds and styles"): a style is data (length by zone, parting, hairline, density, curl from
+   straight to coily, clumps, volume, colours, grey), grown on the skin so that it fits every
+   head: loose, tied, braided, cropped, shaved, beards. Cards first, strands near by; later it
+   moves, blows and lies flat under a helmet.
 4. *(planned)* Clothes that follow every body, and the editor's screen.
 5. *(planned)* A face that moves (below).
 
@@ -1915,6 +1919,13 @@ one set of face units (CC0, made for the topology we use), and data that says wh
   movement: a muscle swells as its joint bends, soft parts follow a step late and settle.
   Age shows below the neck as well: thinner, looser skin, hands first. The shirt and trousers
   follow every such shape; what they cover has no skin at all.
+
+- (h) *(planned)* **Wounds, cuts and scars** (the developer, the same day). The simulation already
+  knows which part was hit, by what and how it bleeds, and marks already stay on a moving
+  body; they get the look of skin: graze, cut, burn, bruise, bullet wound, blood that runs down
+  and dries, blood through the cloth, a bandage where one was put. A wound that was treated
+  closes over the days of the world into a scab and a scar; a recipe may also start with a scar.
+  How much is shown is a setting of the game (none, little, all), and never changes a hash.
 
 Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
 simulation's.
