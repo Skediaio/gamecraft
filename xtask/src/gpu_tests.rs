@@ -126,7 +126,10 @@ const GPU: &[Gpu] = &[
     // engine, headless, two whole builds of a 128 m road and three pictures of 640x480 from
     // above.
     gpu("gamecraft-render", "compacted_track", 150),
-    gpu("gamecraft-render", "collapse_fall", 40),
+    // An estimate until its first gate reports: 40 for the six moments, and since 2026-12-31 two
+    // renderers more made for stills (40 s), their syncs with models uploaded (30 s) and three
+    // pictures of 960x540.
+    gpu("gamecraft-render", "collapse_fall", 113),
     gpu("gamecraft-render", "collapse_picture", 110),
     // An estimate until its first gate reports: one renderer made for stills (20 s), three
     // syncs with the mannequin uploaded (25 s) and nine pictures of 960x540 (40 s each).

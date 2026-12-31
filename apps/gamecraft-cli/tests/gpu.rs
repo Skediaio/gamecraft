@@ -1917,6 +1917,53 @@ fn attachment_posed_says_where_the_hand_is_low_ready_aimed_and_turned() {
     for (name, socket) in crate_reply["sockets"].as_object().unwrap() {
         assert_eq!(socket["posed"], socket["rest"], "{name}");
     }
+    // A body that has fallen: its head is at the head end of the box the simulation laid, its
+    // hips by the middle (until 2026-12-31 every socket was half the box's length towards the
+    // feet, the head at the hips).
+    s.ok(
+        "entity.add",
+        json!({"name": "Faller", "at": [-4, 0], "components": [
+            {"type": "character", "collapse": {}},
+            {"type": "health", "max": 100, "current": 100},
+            {"type": "model", "asset": "mannequin.glb"}]}),
+    );
+    s.ok("sim.step", json!({"ticks": 1}));
+    s.ok(
+        "entity.set_component",
+        json!({"id": "Faller", "component": {"type": "health", "max": 100, "current": 0}}),
+    );
+    s.ok("sim.step", json!({"ticks": 150}));
+    let fallen = s.ok("collapse.inspect", json!({"entity": "Faller"}))["fallen"].clone();
+    let numbers = |at: &Value| -> Vec<f64> {
+        at.as_array()
+            .unwrap_or_else(|| panic!("{fallen}"))
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    };
+    let (middle, turn, size) = (
+        glam::DVec3::from_slice(&numbers(&fallen["at"])),
+        glam::DQuat::from_slice(&numbers(&fallen["rotation"])),
+        numbers(&fallen["size"]),
+    );
+    let posed = s.ok(
+        "attachment.posed",
+        json!({"entity": "Faller", "sockets": ["head", "hip_l"]}),
+    );
+    let along = |name: &str| {
+        let (at, _) = frame_of(&posed["sockets"][name], "posed");
+        (turn.inverse() * (glam::DVec3::from_array(at) - middle)).y
+    };
+    let (head, hip) = (along("head"), along("hip_l"));
+    println!("fallen: the head {head:.3} m, the hip {hip:.3} m along a box of {size:?}");
+    assert!(
+        head > 0.3 * size[1] && head < 0.5 * size[1] + 0.1,
+        "the head is {head} m from the middle of its box of {size:?}"
+    );
+    assert!(
+        hip.abs() < 0.2 * size[1],
+        "the hip is {hip} m from the middle of its box of {size:?}"
+    );
     assert!(s.finish());
 }
 

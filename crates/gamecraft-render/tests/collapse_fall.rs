@@ -3,7 +3,10 @@
 //! helmet worn, and a `collapse` block, downed by a round through a real simulation. Six
 //! pictures along the fall, from its side: as it stood and was hit, as its knees give, as it is
 //! on its way, as it lands, as it settles and at rest. The weapon and the gear follow the body
-//! (the card: a look, not a design). The stills are `fall-moment-*.png`, under
+//! (the card: a look, not a design), and since 2026-12-31 it is measured: what it wears, holds
+//! and has on its back is drawn where the joints of its own palette are, within a millimetre,
+//! while it falls, at rest, dragged, in a seat, getting up and as the viewer's own body. The
+//! stills are `fall-moment-*.png` and `fall-gear-*.png`, under
 //! `GAMECRAFT_OUT_DIR/fall-picture/` when a folder is named. A GPU; the test skips without an
 //! adapter and fails with `GAMECRAFT_REQUIRE_GPU=1`.
 #![allow(
@@ -20,12 +23,14 @@ use std::path::PathBuf;
 use common::soldier::{self, BODY};
 use gamecraft_render::collapse_pose::{Fall, OUTSIDE_OK_M};
 use gamecraft_render::downpose::Life;
+use gamecraft_render::pose::Skeleton;
 use gamecraft_render::rig::BodyMotion;
+use gamecraft_render::seated::Seat;
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer};
 use gamecraft_sim::collapse::FallStage;
 use gamecraft_sim::{DT, Sim};
 use gamecraft_world::{Component, EntityDraft, EntityId, Health, Launcher, Model, World};
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 
 /// How far a joint may be out of the record's box at rest, metres: the card's oracle.
 const OK_M: f32 = OUTSIDE_OK_M;
@@ -141,16 +146,23 @@ fn side() -> Camera {
     }
 }
 
+/// The mannequin's skeleton, as the renderer reads it.
+fn mannequin() -> Skeleton {
+    gamecraft_render::model::parse(
+        &soldier::read("examples/characters/mannequin.glb"),
+        &|_: &str| None,
+    )
+    .expect("the mannequin reads")
+    .rig
+    .expect("a rig")
+    .skeleton
+}
+
 /// How far the worst canonical joint of the soldier is out of its box, read from the palette.
 fn worst_out(r: &WorldRenderer, who: EntityId) -> (f32, String) {
     let palette = r.character_palette(who).expect("the body is posed");
     let fall = r.character_fall(who).expect("it has fallen");
-    let data = gamecraft_render::model::parse(
-        &soldier::read("examples/characters/mannequin.glb"),
-        &|_: &str| None,
-    )
-    .expect("the mannequin reads");
-    let sk = data.rig.expect("a rig").skeleton;
+    let sk = mannequin();
     let rest = sk.rig.rest_space();
     let half = fall.size * 0.5;
     let mut worst = (-1.0f32, String::new());
@@ -272,4 +284,296 @@ fn one_fall_in_six_moments_with_a_weapon_and_gear() {
     );
     let (out, worst) = worst_out(&r, who);
     assert!(out <= OK_M, "at rest {worst} is {out} m out of its box");
+}
+
+/// The rifle on the soldier's back: the example weapon under a name of its own.
+const SLUNG: &str = "models/slung-weapon.glb";
+/// How far a thing on the body may be drawn from the joint it is on, metres.
+const ON_JOINT_M: f32 = 0.001;
+
+/// The soldier of [`falling_soldier`] with a second rifle on its back, and a renderer that has
+/// it.
+fn laden(
+    adapter: &soldier::Adapter,
+) -> (WorldRenderer, World, gamecraft_world::HeightField, EntityId) {
+    let mut r = soldier::gear_renderer(adapter);
+    let weapon = soldier::read("examples/models/example-weapon.glb");
+    r.provide_asset(SLUNG, weapon.clone());
+    let (mut world, hf, who) = falling_soldier();
+    let mut sockets = world.all_model_sockets().clone();
+    sockets.extend(soldier::sockets_of(&[(SLUNG, &weapon)]));
+    world.set_model_sockets(sockets);
+    let mut slung = soldier::slot("hand_r");
+    slung.name = "slung".into();
+    slung.model = Some(SLUNG.into());
+    world
+        .entity_mut(who)
+        .unwrap()
+        .set_component(Component::Weapons(gamecraft_world::Weapons {
+            slots: vec![soldier::slot("hand_r"), slung],
+            active: 0,
+        }));
+    (r, world, hf, who)
+}
+
+/// A socket's own frame at rest, in the model of `asset`.
+fn socket_at_rest(world: &World, asset: &str, name: &str) -> (Mat4, Option<String>) {
+    let socket = &world.model_sockets(asset).expect("the model is measured")[name];
+    (
+        Mat4::from_rotation_translation(
+            Quat::from_array(socket.rotation.map(|v| v as f32)),
+            Vec3::from(socket.position.map(|v| v as f32)),
+        ),
+        socket.joint.clone(),
+    )
+}
+
+/// The instance the list draws the body of `who` with: its first skinned item's.
+fn body_instance(r: &WorldRenderer, who: EntityId) -> Mat4 {
+    r.character_item_instances(who)
+        .expect("the soldier is drawn")
+        .into_iter()
+        .find(|(skinned, _)| *skinned)
+        .expect("its body is skinned")
+        .1
+}
+
+/// Where the socket `name` of the body is as the body is **drawn**: the instance the list has
+/// it at, the palette it was given, and the socket's place at rest. Nothing of the renderer's
+/// own answer to where a socket is.
+fn socket_as_drawn(
+    r: &WorldRenderer,
+    world: &World,
+    sk: &Skeleton,
+    who: EntityId,
+    name: &str,
+) -> Mat4 {
+    let (rest, joint) = socket_at_rest(world, BODY, name);
+    let joint = sk
+        .joint(&joint.expect("the socket is on a joint"))
+        .expect("the mannequin has the joint");
+    let palette = r
+        .character_palette_of(who, BODY)
+        .expect("the body is posed");
+    body_instance(r, who) * palette[joint] * rest
+}
+
+/// How far two frames are apart, metres: the furthest of the origin and of a point half a
+/// metre along each axis, so a turn counts too.
+fn apart(a: Mat4, b: Mat4) -> f32 {
+    [Vec3::ZERO, 0.5 * Vec3::X, 0.5 * Vec3::Y, 0.5 * Vec3::Z]
+        .into_iter()
+        .map(|p| (a.transform_point3(p) - b.transform_point3(p)).length())
+        .fold(0.0, f32::max)
+}
+
+/// Everything on the soldier against its drawn body, what is off by more than a millimetre
+/// added to `off`: the helmet, the rifle in its right hand by its grip and the one on its
+/// back, each as it was drawn; the sockets as `attachment.posed` answers them
+/// ([`WorldRenderer::socket_frame_of`]); the joints as they are read back. The viewer's own
+/// body has no head and no chest in its palette and wears no helmet: its hand and its hip.
+fn check_gear(
+    r: &WorldRenderer,
+    world: &World,
+    who: EntityId,
+    viewer: bool,
+    what: &str,
+    off: &mut Vec<String>,
+) {
+    let sk = mannequin();
+    let drawn_at = |name: &str| socket_as_drawn(r, world, &sk, who, name);
+    let mut say = |thing: &str, by: f32| {
+        println!("{what}: {thing} is {by:.6} m off the drawn body");
+        if by.is_nan() || by > ON_JOINT_M {
+            off.push(format!("{what}: {thing} is {by} m off the drawn body"));
+        }
+    };
+    let rigid: Vec<Mat4> = r
+        .character_item_instances(who)
+        .expect("the soldier is drawn")
+        .into_iter()
+        .filter(|(skinned, _)| !skinned)
+        .map(|(_, at)| at)
+        .collect();
+    // The nearest rigid item to a place: which item is which is not said.
+    let nearest = |wanted: Mat4| {
+        rigid
+            .iter()
+            .map(|at| apart(*at, wanted))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let (grip, _) = socket_at_rest(world, soldier::WEAPON, "grip_r");
+    say(
+        "the rifle in its hand",
+        nearest(drawn_at("hand_r") * grip.inverse()),
+    );
+    let sockets: &[&str] = if viewer {
+        &["hand_r", "hip_l"]
+    } else {
+        say(
+            "the helmet",
+            r.worn_frame_of(who, 1)
+                .map_or(f32::NAN, |at| apart(at, drawn_at("head"))),
+        );
+        say("the rifle on its back", nearest(drawn_at("back")));
+        &["hand_r", "hip_l", "head", "back"]
+    };
+    for name in sockets {
+        say(
+            &format!("the socket `{name}`"),
+            r.socket_frame_of(who, name)
+                .map_or(f32::NAN, |at| apart(at, drawn_at(name))),
+        );
+    }
+    let joints = r.character_joints_in_world(who).expect("the body is posed");
+    let pelvis = sk.joint("pelvis").expect("a pelvis");
+    let rest = sk.rig.rest_space()[sk.joints[pelvis].node];
+    let palette = r
+        .character_palette_of(who, BODY)
+        .expect("the body is posed");
+    say(
+        "the pelvis read back",
+        apart(
+            joints[pelvis],
+            body_instance(r, who) * palette[pelvis] * rest,
+        ),
+    );
+}
+
+/// The soldier downed by a round, `after` ticks on.
+fn downed_for(world: World, who: EntityId, after: u64) -> Sim {
+    let mut world = world;
+    let gun = gun(&mut world, who, 30.0);
+    let mut sim = Sim::new(world).unwrap();
+    sim.step(1);
+    sim.fire(gun, Some(210.0), Some(0.0)).unwrap();
+    sim.step(1);
+    let since = sim.fallen(who).expect("it fell").since_tick;
+    while sim.tick() < since + after {
+        sim.step(1);
+    }
+    sim
+}
+
+/// Between the release that let a body in a seat slump and 2026-12-31 the helmet of a body
+/// that fell was drawn at its hips and its rifle at its feet, from the first tick of the fall:
+/// the body in the box of its fall, what is on its joints in the frame of a model without a
+/// skeleton, half its length further on.
+#[test]
+fn what_a_falling_body_wears_holds_and_carries_stays_on_it() {
+    let Some((_guard, adapter)) = soldier::gpu() else {
+        return;
+    };
+    let (mut r, world, hf, who) = laden(&adapter);
+    let mut sim = downed_for(world, who, 1);
+    let since = sim.fallen(who).expect("it fell").since_tick;
+    let mut off = Vec::new();
+    for after in [1, 30, 150] {
+        while sim.tick() < since + after {
+            sim.step(1);
+        }
+        let world = sim.world().clone();
+        r.sync(&world, Some(&hf));
+        r.set_bodies(BTreeMap::from([(who, motion(&sim, who))]));
+        still(
+            &mut r,
+            side(),
+            clock(&sim),
+            &format!("fall-gear-tick-{after:03}.png"),
+        );
+        check_gear(&r, &world, who, false, &format!("tick {after}"), &mut off);
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// The same on a body that fell and is dragged, on one that slumps in a seat, on the viewer's
+/// own, and on one that gets up again: its helmet leaves the place it lay in, not another.
+#[test]
+fn gear_stays_on_a_fallen_body_dragged_seated_seen_through_and_getting_up() {
+    let Some((_guard, adapter)) = soldier::gpu() else {
+        return;
+    };
+    let (mut r, world, hf, who) = laden(&adapter);
+    let sim = downed_for(world, who, 150);
+    let world = sim.world().clone();
+    let fell = motion(&sim, who);
+    let t = clock(&sim);
+    let mut off = Vec::new();
+    r.sync(&world, Some(&hf));
+    let pose = |r: &mut WorldRenderer, body: BodyMotion, time_s: f64| {
+        r.set_bodies(BTreeMap::from([(who, body)]));
+        r.advance(side(), time_s).unwrap();
+    };
+
+    // Dragged: the simulation moves the box and turns it.
+    let fall = fell.fall.expect("it fell");
+    let moved = Fall {
+        centre: fall.centre + Vec3::new(0.4, 0.0, 0.3),
+        turn: Quat::from_rotation_y(0.35) * fall.turn,
+        ..fall
+    };
+    let dragged = BodyMotion {
+        dragged: true,
+        fall: Some(moved),
+        ..fell
+    };
+    pose(&mut r, dragged, t);
+    check_gear(&r, &world, who, false, "dragged", &mut off);
+    // Dragged without a record of a fall: on its back, as before.
+    let no_record = BodyMotion {
+        fall: None,
+        dragged: true,
+        ..fell
+    };
+    pose(&mut r, no_record, t);
+    check_gear(&r, &world, who, false, "dragged, no record", &mut off);
+
+    // In a seat, whatever record it carries: upright at the seat, slumped.
+    let seated = BodyMotion {
+        seat: Seat::Lap,
+        ..fell
+    };
+    pose(&mut r, seated, t);
+    check_gear(&r, &world, who, false, "in a seat", &mut off);
+    let up = body_instance(&r, who).y_axis.truncate();
+    assert!((up - Vec3::Y).length() < 1e-6, "upright in its seat: {up}");
+
+    // The viewer's own body, fallen.
+    r.set_hidden_character(Some(who));
+    r.sync(&world, Some(&hf));
+    pose(&mut r, fell, t);
+    check_gear(&r, &world, who, true, "the viewer's own", &mut off);
+    r.set_hidden_character(None);
+    r.sync(&world, Some(&hf));
+
+    // Down and alive, then up again: over the get-up everything stays on the body, and the
+    // helmet starts from where it lay.
+    let alive = BodyMotion {
+        life: Life::DownAlive,
+        ..fell
+    };
+    pose(&mut r, alive, t);
+    check_gear(&r, &world, who, false, "down and alive", &mut off);
+    let lay = r.worn_frame_of(who, 1).expect("the helmet is drawn");
+    let mut risen = world.clone();
+    risen.entity_mut(who).unwrap().set_component(health(100.0));
+    r.sync(&risen, Some(&hf));
+    let rises = BodyMotion {
+        life: Life::GettingUp { since_s: t },
+        ..soldier::body(1.0, false, 0.0)
+    };
+    for after_s in [0.0, 0.4, 0.8, 2.0] {
+        pose(&mut r, rises, t + after_s);
+        let what = format!("getting up for {after_s} s");
+        check_gear(&r, &risen, who, false, &what, &mut off);
+        if after_s == 0.0 {
+            let now = r.worn_frame_of(who, 1).expect("the helmet is drawn");
+            let jump = (now.w_axis - lay.w_axis).truncate().length();
+            println!("the helmet jumps {jump:.4} m as the body gets up");
+            if jump > 0.05 {
+                off.push(format!("the helmet jumps {jump} m as the body gets up"));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
 }

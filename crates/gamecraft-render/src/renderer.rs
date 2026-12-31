@@ -1854,7 +1854,7 @@ enum PlacedFor {
     /// it.
     Fall(collapse_pose::Fall),
     /// Down in its seat, and upright there: not in a box and not lying on its side from the
-    /// seat's base, as the document alone would have it ([`drawn_in`]).
+    /// seat's base, as the document alone would have it ([`unfallen_instance`]).
     Seat,
 }
 
@@ -1900,7 +1900,7 @@ struct CharacterGroup {
     /// instance; else every part of it is where its instance puts it (a stand-in, or a skin
     /// the engine cannot pose). A character that has fallen is drawn in the box of its fall
     /// either way: posed, the box alone; whole, the model in the box, its feet at the sole
-    /// end ([`character_pose_in`]).
+    /// end ([`Self::instance_of`]).
     on_rig: bool,
     /// Per character, by its place among the ids: the fit and the posed globals its body was
     /// drawn with when it was posed this frame, for what is mounted on its bone sockets.
@@ -1911,6 +1911,13 @@ struct CharacterGroup {
 }
 
 impl CharacterGroup {
+    /// The instance the group draws the character `e` with, from what it draws: posed on a
+    /// skeleton of the engine's (its own rig, or gear on the wearer's) in the box of a fall
+    /// alone ([`posed_instance`]), anything else as a whole ([`whole_instance`]).
+    fn instance_of(&self, e: &Entity, motion: Option<&BodyMotion>) -> Mat4 {
+        instance_by(self.on_rig || self.on_skeleton)(e, self.body, motion)
+    }
+
     /// The palette the last frame gave the body of the character `entity` (worn or own),
     /// when the group has the character.
     fn last_of(&self, entity: EntityId) -> Option<&[Mat4]> {
@@ -2003,18 +2010,12 @@ impl CharacterGroup {
             // A character that has fallen is drawn in the box of its fall
             // (`docs/design/death.md`, *The picture*).
             // In a seat the body stands where the seat has it, down or not: no box, no
-            // lying on its side (`drawn_in`).
+            // lying on its side ([`unfallen_instance`]).
             // The body drawn by its own rig, and the gear on its skeleton, which stands in the
-            // wearer's frame: both take the box of a fall ([`drawn_in`]). A rigid item on a
-            // socket keeps the entity's pose and is placed on its socket below.
-            let own = |e: &Entity| {
-                drawn_as(
-                    e,
-                    self.body,
-                    bodies.get(&e.id),
-                    self.on_rig || self.on_skeleton,
-                )
-            };
+            // wearer's frame: both take the box of a fall. A rigid item stands here by its
+            // socket's place at rest, on the wearer as a whole; one on a joint of a posed body
+            // is moved onto the joint when the body is posed ([`WorldRenderer::skin`]).
+            let own = |e: &Entity| self.instance_of(e, bodies.get(&e.id));
             let pose = if self.on_skeleton || first_person_slot {
                 // Gear on the skeleton stands in the wearer's frame, whatever it is mounted on.
                 Some(own(e))
@@ -2274,15 +2275,17 @@ fn slot_chain(
 /// Where a character item draws a source: the entity's own model standing at its position and
 /// turned to its facing (lying when it is down), an attachment on that frame, or the model of a
 /// slot of its `weapons` at its socket; `None` for a slot that is nowhere ([`mount_pose`]).
+/// `posed` when the source's model is posed on a skeleton of the engine's ([`instance_by`]).
 fn source_pose(
     world: &World,
     s: &Source<'_>,
     body: Body,
     hands: &BTreeMap<EntityId, Hands>,
     motion: Option<&BodyMotion>,
+    posed: bool,
 ) -> Option<Mat4> {
     mount_pose(world, s.entity, &s.mount, hands, || {
-        drawn_in(s.entity, body, motion)
+        instance_by(posed)(s.entity, body, motion)
     })
 }
 
@@ -2793,51 +2796,6 @@ fn motion_of(world: Option<&World>, id: EntityId, body: BodyMotion) -> Motion {
     };
     e.character()
         .map_or(Motion::default(), |c| body.motion(c, e.rotation_y_deg))
-}
-
-/// [`drawn_in`] for a character that has fallen (`docs/design/death.md`, *The picture*):
-/// what it is drawn in is the box the simulation laid for it ([`collapse_pose::Fall`]), and
-/// a model without the engine's skeleton turns as a whole with the box, its feet at the
-/// box's sole end and no taller than the box is long. What is posed on a skeleton is given
-/// the box alone as its instance ([`Self::skin`]). A body in a seat (`seated`) is drawn
-/// upright where the seat has it, down or not: one that goes down in a seat slumps in it
-/// ([`crate::seated::Skeleton::slumps`]; since 2026-12-28: until then it lay on its side from
-/// the seat's base, through the wall of the car).
-fn character_pose_in(
-    e: &Entity,
-    body: Body,
-    fall: Option<collapse_pose::Fall>,
-    seated: bool,
-    dragged: bool,
-    normal: Option<[f64; 3]>,
-) -> Mat4 {
-    let (scale, radius_m) = match body {
-        Body::Capsule { radius_m } => (1.0, radius_m),
-        Body::Model { size } => (
-            size * e.model().map_or(1.0, |m| m.scale) * e.scale.middle(),
-            e.character().map_or(0.0, |c| c.radius_m),
-        ),
-    };
-    if !seated {
-        if let Some(fall) = fall.filter(|_| e.is_down()) {
-            return fall.instance()
-                * fall.whole(
-                    Vec3::splat(scale as f32),
-                    e.character().map_or(0.0, |c| c.height_m) as f32,
-                );
-        }
-        if e.is_down() {
-            // A body dragged by its shoulders lies on its back under its holder's hands,
-            // its head towards the holder, its pelvis and its heels on the ground
-            // (`crate::drag`): not on its side as one that fell, whose upper shoulder and
-            // heel hang in the air.
-            if dragged {
-                return lying_back(e.position, e.rotation_y_deg, scale, normal);
-            }
-            return lying(e.position, e.rotation_y_deg, radius_m, scale);
-        }
-    }
-    placement_of(e, [scale; 3])
 }
 
 /// The palette of a body drawn as the viewer's own in the first person: the skin of the head
@@ -3825,6 +3783,10 @@ pub struct WorldRenderer {
     /// Where the last frame or picture put each socket of a posed body's model, by entity
     /// and socket ([`WorldRenderer::socket_frame_of`]).
     socket_frames: BTreeMap<(EntityId, String), Mat4>,
+    /// Where the last frame or picture drew each rigid item that follows a joint of a posed
+    /// body, by its group and its place in the group's list: the lists have it at its socket's
+    /// place at rest again after the draw ([`WorldRenderer::character_item_instances`]).
+    bone_drawn: BTreeMap<(usize, usize), Mat4>,
     /// The parts each launcher's model holds at a state, by entity
     /// ([`Self::set_held_parts`]).
     held_parts: BTreeMap<EntityId, Vec<parts::HeldPart>>,
@@ -4811,6 +4773,7 @@ impl WorldRenderer {
             holds: BTreeMap::new(),
             gear: BTreeMap::new(),
             socket_frames: BTreeMap::new(),
+            bone_drawn: BTreeMap::new(),
             held_parts: BTreeMap::new(),
             held_separable: Vec::new(),
             loose: Vec::new(),
@@ -6968,8 +6931,10 @@ impl WorldRenderer {
                     let Some(e) = world.entity(id) else {
                         continue;
                     };
+                    // By the sockets' places at rest, as the list has it: an optic's group is
+                    // posed by no skeleton, so on a body that fell it lies with the whole of it.
                     if let Some(frame) = mount_pose(world, e, mount, hands, || {
-                        drawn_in(e, group.body, self.bodies.get(&id))
+                        group.instance_of(e, self.bodies.get(&id))
                     }) {
                         frames.push((id, frame, false));
                     }
@@ -7786,9 +7751,9 @@ impl WorldRenderer {
 
     /// The bodies of [`Self::bodies`] that `world` shows down and that are drawn otherwise
     /// than the document alone places them, each with the place it is drawn in
-    /// ([`PlacedFor`]): the rule of [`drawn_in`] the other way round. A body that is not down
+    /// ([`PlacedFor`]): the rule of [`fall_of`] the other way round. A body that is not down
     /// is where the document has it whatever record it carries (a fall is drawn for a body that
-    /// is down, [`character_pose_in`]); one that is down without a record lies on its side
+    /// is down); one that is down without a record lies on its side
     /// where it went down, as the document alone draws it.
     fn placements_in(&self, world: &World) -> BTreeMap<EntityId, PlacedFor> {
         self.bodies
@@ -8196,36 +8161,45 @@ impl WorldRenderer {
     /// The instance each item of the character `entity` was drawn with in the last frame or
     /// picture: one per item of its groups, as `(skinned, the instance)`. A body skinned on
     /// the canonical skeleton and a garment on that skeleton stand in the wearer's frame
-    /// ([`drawn_in`], the list of its group); a rigid item on a joint's socket stands where
-    /// the last posing put that socket ([`Self::socket_frame_of`]: the wearer's frame turned
-    /// with the bone, as [`Self::skin`] gives the item), except what the viewer holds in the
-    /// first person, which is where the list has it ([`Self::place_held`]: the held frame,
-    /// never the hand's socket, which is on the weapon and not under it). `None` before the
-    /// first frame or for a character that draws nothing.
+    /// ([`posed_instance`], the list of its group); a rigid item on a joint's socket stands
+    /// where the last posing put it, the very matrix [`Self::skin`] gave the item (a weapon in
+    /// the right hand by its grip); anything else, and what the viewer holds in the first
+    /// person ([`Self::place_held`]), where the list has it. An item the list leaves out, a
+    /// helmet the viewer does not see on itself, is said at its socket
+    /// ([`Self::socket_frame_of`]). `None` before the first frame or for a character that draws
+    /// nothing.
     pub fn character_item_instances(&self, entity: EntityId) -> Option<Vec<(bool, Mat4)>> {
+        let world = self.last_world.as_ref();
         let mut out = Vec::new();
         for (gi, g) in self.built.characters.iter().enumerate() {
-            let Some(at) = g.ids.iter().position(|&id| id == entity) else {
-                continue;
-            };
-            for item in &g.items {
-                let mount = g.mounts.get(at)?;
+            // A group has a character once per mount of its model: two rifles of one asset, in
+            // the hands and on the back, are two entries.
+            for (at, (_, mount)) in g
+                .ids
+                .iter()
+                .zip(&g.mounts)
+                .enumerate()
+                .filter(|(_, (id, _))| **id == entity)
+            {
                 let listed = g.listed_at(at);
-                let held = listed.is_some_and(|listed| self.held_groups.contains(&(gi, listed)));
-                let socket = (!held)
-                    .then(|| {
-                        self.last_world
-                            .as_ref()
-                            .and_then(|w| Some((w, w.entity(entity)?)))
-                            .and_then(|(w, e)| mount_socket(w, e, mount, &self.hands))
-                            .map(|(socket, _)| socket)
-                    })
-                    .flatten();
-                let instance = match (item.skin.is_some(), socket) {
-                    (false, Some(socket)) => self.socket_frames.get(&(entity, socket)).copied()?,
-                    _ => g.instances.get(at).copied()?,
+                let placed = listed.and_then(|listed| g.instances.get(listed));
+                let on_joint = listed.and_then(|listed| self.bone_drawn.get(&(gi, listed)));
+                let at_socket = || {
+                    let w = world.filter(|_| listed.is_none())?;
+                    let (socket, _) = mount_socket(w, w.entity(entity)?, mount, &self.hands)?;
+                    self.socket_frames.get(&(entity, socket))
                 };
-                out.push((item.skin.is_some(), instance));
+                for item in &g.items {
+                    let skinned = item.skin.is_some();
+                    let instance = if skinned {
+                        placed
+                    } else {
+                        on_joint.or(placed).or_else(at_socket)
+                    };
+                    if let Some(instance) = instance {
+                        out.push((skinned, *instance));
+                    }
+                }
             }
         }
         (!out.is_empty()).then_some(out)
@@ -8258,15 +8232,7 @@ impl WorldRenderer {
         let at = group.ids.iter().position(|&id| id == entity)?;
         let (fit, globals) = group.posed.get(at)?.as_ref()?;
         let e = self.last_world.as_ref()?.entity(entity)?;
-        let motion = self.bodies.get(&entity);
-        let own = character_pose_in(
-            e,
-            group.body,
-            motion.and_then(|b| b.fall),
-            motion.is_some_and(|b| b.seat.is_seated()),
-            motion.is_some_and(|b| b.dragged),
-            motion.and_then(|b| b.dragged_normal),
-        );
+        let own = posed_instance(e, group.body, self.bodies.get(&entity));
         Some(globals.iter().map(|g| own * *fit * *g).collect())
     }
 
@@ -8345,7 +8311,7 @@ impl WorldRenderer {
         if e.is_down() || !e.orientation().is_upright() {
             return None;
         }
-        let own = drawn_in(e, group.body, self.bodies.get(&entity));
+        let own = posed_instance(e, group.body, self.bodies.get(&entity));
         Some(
             rig.skeleton
                 .roles
@@ -8498,6 +8464,7 @@ impl WorldRenderer {
             dragging,
             gear,
             socket_frames,
+            bone_drawn,
             ..
         } = self;
         let mut characters = std::mem::take(&mut built.characters);
@@ -8554,7 +8521,7 @@ impl WorldRenderer {
                 // ([`crate::collapse_pose`]): the instance of everything on it is the box.
                 let fall = body.fall;
                 let group_body = group.body;
-                let instance = |e: &Entity| drawn_in(e, group_body, Some(&body));
+                let instance = |e: &Entity| posed_instance(e, group_body, Some(&body));
                 let water = crate::swim::WaterPose::of(
                     body.swimming,
                     body.under_water,
@@ -9000,7 +8967,7 @@ impl WorldRenderer {
                             // world undone by the entity's frame and by the fit (the entity
                             // as well: a body away from the origin, or turned, would else pose
                             // for a weapon as far off again).
-                            let own = drawn_in(e, group.body, Some(&body)).as_dmat4();
+                            let own = posed_instance(e, group.body, Some(&body)).as_dmat4();
                             let weapon = ((own * drawn.fit.as_dmat4()).inverse() * frame).as_mat4();
                             let viewer = Some(own.inverse().transform_point3(view_eye));
                             // Down as its view drew the weapon (lowered on a toggle, or by a
@@ -9089,7 +9056,7 @@ impl WorldRenderer {
                             if crate::pose::lying(&globals, hips) > 0.0 {
                                 let at = crate::pose::matrix(&globals, arm.lower)
                                     .transform_point3(Vec3::ZERO);
-                                let own = drawn_in(entity, group.body, Some(&body));
+                                let own = posed_instance(entity, group.body, Some(&body));
                                 elbows_now.insert(*id, (own * drawn.fit).transform_point3(at));
                                 wrists_now.insert(
                                     *id,
@@ -9160,9 +9127,7 @@ impl WorldRenderer {
                             lying.insert(
                                 *id,
                                 downpose::Lying {
-                                    instance: character_pose_in(
-                                        e, group.body, None, true, false, None,
-                                    ),
+                                    instance: posed_instance(e, group.body, Some(&body)),
                                     fit: drawn.fit,
                                     pose: drawn.pose.clone(),
                                 },
@@ -9199,7 +9164,7 @@ impl WorldRenderer {
                             lying.insert(
                                 *id,
                                 downpose::Lying {
-                                    instance: drawn_in(e, group.body, Some(&body)),
+                                    instance: posed_instance(e, group.body, Some(&body)),
                                     fit: drawn.fit,
                                     pose: drawn.pose.clone(),
                                 },
@@ -9465,7 +9430,7 @@ impl WorldRenderer {
         // The sockets of every posed body, as the animation and the weapon pose put them
         // ([`WorldRenderer::socket_frame_of`]): the entity's frame, the body's fit, how far
         // the socket's joint moved from its rest, and the socket's own frame in the model; a
-        // socket under no joint of the body keeps the entity's frame.
+        // socket under no joint of the body keeps the frame of the body as a whole.
         socket_frames.clear();
         for group in characters.iter() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
@@ -9487,7 +9452,10 @@ impl WorldRenderer {
                 let Some(model) = e.model() else {
                     continue;
                 };
-                let own = drawn_in(e, group.body, bodies.get(id));
+                let own = posed_instance(e, group.body, bodies.get(id));
+                // A socket under no joint has a place at rest only: on the body as a whole, as
+                // the list has what is mounted there.
+                let whole = whole_instance(e, group.body, bodies.get(id));
                 for (name, socket) in sockets
                     .and_then(|s| s.get(&model.asset))
                     .into_iter()
@@ -9507,7 +9475,7 @@ impl WorldRenderer {
                     });
                     let frame = match moved {
                         Some(moved) => (own * fit * moved).as_dmat4() * rel,
-                        None => own.as_dmat4() * rel,
+                        None => whole.as_dmat4() * rel,
                     };
                     socket_frames.insert((*id, name.clone()), frame.as_mat4());
                 }
@@ -9655,7 +9623,7 @@ impl WorldRenderer {
                                     .map(|p| (wearer.body, p.0))
                             })
                     {
-                        let own = drawn_in(e, body, bodies.get(id));
+                        let own = posed_instance(e, body, bodies.get(id));
                         holds_now.insert(
                             *id,
                             HeldPose {
@@ -9729,7 +9697,9 @@ impl WorldRenderer {
                 } else {
                     0.0
                 };
-                let own = drawn_in(e, group.body, bodies.get(id));
+                // The wearer's instance and body, not the item's own group's: the item is placed
+                // by the wearer's pose.
+                let own = posed_instance(e, worn.0.body, bodies.get(id));
                 // What is held in the right hand is held by its grip: the weapon's
                 // `socket_grip_r`, when it has one, is in the fist.
                 let grip_inv = if joint == hold::RIGHT_HAND {
@@ -9777,6 +9747,10 @@ impl WorldRenderer {
                 bone_frames.push((group_index, listed, frame));
             }
         }
+        *bone_drawn = bone_frames
+            .iter()
+            .map(|(group, listed, frame)| ((*group, *listed), *frame))
+            .collect();
         let mut restore = Vec::new();
         for (group, listed, frame) in bone_frames {
             if let Some(instance) = characters
@@ -15567,47 +15541,92 @@ pub(crate) fn placement_of(e: &Entity, scale: [f64; 3]) -> Mat4 {
     .as_mat4()
 }
 
-/// The frame the character `e` is drawn in, as the body `motion` the host handed over has
-/// it: the box of its fall when it has fallen (what is posed on a skeleton, and everything
-/// on it, is given the box alone as its instance), a body in a seat upright at its seat, down
-/// or not, and else where a character item draws it. **The one function that knows a seat**
-/// for an instance: a helmet, a socket, a held model and the mounted frame of a body that
-/// slumps in its seat are where the body is, not lying beside the car (review 2 of the
-/// slump, 2026-12-28). `motion` is what the host handed over for it; `None` is a body on
-/// its feet.
-fn drawn_in(e: &Entity, body: Body, motion: Option<&BodyMotion>) -> Mat4 {
-    drawn_as(e, body, motion, false)
+/// Which of the two instances a character item takes: `posed` on a skeleton of the engine's, or
+/// drawn as a whole.
+fn instance_by(posed: bool) -> fn(&Entity, Body, Option<&BodyMotion>) -> Mat4 {
+    if posed {
+        posed_instance
+    } else {
+        whole_instance
+    }
 }
 
-/// [`drawn_in`] for a body posed on a skeleton of the engine's, or gear on that skeleton
-/// (`posed`): what is posed takes the box of a fall alone as its instance, never the model
-/// turned as a whole in it ([`collapse_pose::Fall::whole`] is for a model without the
-/// engine's skeleton).
-fn drawn_as(e: &Entity, body: Body, motion: Option<&BodyMotion>, posed: bool) -> Mat4 {
-    let fall = motion.and_then(|m| m.fall);
-    if posed {
-        if let Some(fall) =
-            fall.filter(|_| !motion.is_some_and(|m| m.seat.is_seated()) && e.is_down())
-        {
-            return fall.instance();
-        }
-        return character_pose_in(
-            e,
-            body,
-            None,
-            motion.is_some_and(|m| m.seat.is_seated()),
-            motion.is_some_and(|m| m.dragged),
-            motion.and_then(|m| m.dragged_normal),
-        );
+/// The instance of what is **posed on a skeleton** of the engine's: a body drawn by its own rig,
+/// the gear skinned on that skeleton, and everything placed by a joint of the pose (its
+/// sockets, a rigid item on one, what its hands hold, its elbows, the picture it gets up
+/// from). One that has fallen stands in the box of its fall alone (`docs/design/death.md`,
+/// *The picture*): its fit puts the pose in the box's own coordinates. `motion` is what the
+/// host handed over for the body; `None` is one the host says nothing of.
+///
+/// What is **not** posed takes [`whole_instance`], and a group of characters says which of the
+/// two its items take ([`CharacterGroup::instance_of`]). There is no third function and no
+/// flag: until 2026-12-31 one function served both and gave the second where nothing else was
+/// asked for, so the helmet and the rifle of a body that fell were drawn half its length off.
+fn posed_instance(e: &Entity, body: Body, motion: Option<&BodyMotion>) -> Mat4 {
+    match fall_of(e, motion) {
+        Some(fall) => fall.instance(),
+        None => unfallen_instance(e, body, motion),
     }
-    character_pose_in(
-        e,
-        body,
-        fall,
-        motion.is_some_and(|m| m.seat.is_seated()),
-        motion.is_some_and(|m| m.dragged),
-        motion.and_then(|m| m.dragged_normal),
-    )
+}
+
+/// The instance of a character drawn **as a whole**, by no skeleton of the engine's: a capsule,
+/// a stand-in, a model the engine cannot pose, and what stands on such a body or on a posed one
+/// by a place at rest (a socket under no joint). One that has fallen turns with the box of its
+/// fall as one piece, its feet at the box's sole end and no taller than the box is long
+/// ([`collapse_pose::Fall::whole`]), so a rigid item on it stays where it sits on the model.
+/// Never for a matrix that a joint, a fit or a palette is multiplied with: that is
+/// [`posed_instance`].
+fn whole_instance(e: &Entity, body: Body, motion: Option<&BodyMotion>) -> Mat4 {
+    match fall_of(e, motion) {
+        Some(fall) => {
+            let (scale, _) = drawn_size(e, body);
+            fall.instance()
+                * fall.whole(
+                    Vec3::splat(scale as f32),
+                    e.character().map_or(0.0, |c| c.height_m) as f32,
+                )
+        }
+        None => unfallen_instance(e, body, motion),
+    }
+}
+
+/// The fall the character `e` is drawn in: the record the host handed over, for one that is
+/// down. Not for a body in a seat, which slumps there and never falls
+/// ([`crate::seated::Skeleton::slumps`]).
+fn fall_of(e: &Entity, motion: Option<&BodyMotion>) -> Option<collapse_pose::Fall> {
+    motion
+        .filter(|m| !m.seat.is_seated())
+        .and_then(|m| m.fall)
+        .filter(|_| e.is_down())
+}
+
+/// Where a character that has no fall is drawn, posed or not. A body in a seat stands upright
+/// where the seat has it, down or not: one that goes down in a seat slumps in it (since
+/// 2026-12-28: until then it lay on its side from the seat's base, through the wall of the
+/// car), and its helmet, its sockets and what it holds are where it is (review 2 of the slump).
+/// One dragged by its shoulders lies on its back under its holder's hands, its head towards the
+/// holder, its pelvis and its heels on the ground ([`crate::drag`]): not on its side as one
+/// that is down for any other reason, whose upper shoulder and heel hang in the air.
+fn unfallen_instance(e: &Entity, body: Body, motion: Option<&BodyMotion>) -> Mat4 {
+    let (scale, radius_m) = drawn_size(e, body);
+    if e.is_down() && !motion.is_some_and(|m| m.seat.is_seated()) {
+        return match motion.filter(|m| m.dragged) {
+            Some(m) => lying_back(e.position, e.rotation_y_deg, scale, m.dragged_normal),
+            None => lying(e.position, e.rotation_y_deg, radius_m, scale),
+        };
+    }
+    placement_of(e, [scale; 3])
+}
+
+/// The scale a character item draws `e` at, and the radius its body lies on, metres.
+fn drawn_size(e: &Entity, body: Body) -> (f64, f64) {
+    match body {
+        Body::Capsule { radius_m } => (1.0, radius_m),
+        Body::Model { size } => (
+            size * e.model().map_or(1.0, |m| m.scale) * e.scale.middle(),
+            e.character().map_or(0.0, |c| c.radius_m),
+        ),
+    }
 }
 
 /// A downed character's transform: the body, scaled by `scale`, lies on its side, its feet at
@@ -16870,15 +16889,16 @@ impl Scene<'_> {
                     // Gear on the skeleton stands in the wearer's frame; anything else on
                     // its socket.
                     let on_skeleton = m.wearable;
+                    let on_rig = m.rig.is_some();
                     let instances: Vec<Mat4> = characters
                         .iter()
                         .map(|s| {
                             let motion = self.bodies.get(&s.entity.id);
                             if on_skeleton {
-                                drawn_in(s.entity, body, motion)
+                                posed_instance(s.entity, body, motion)
                             } else {
-                                source_pose(world, s, body, &BTreeMap::new(), motion)
-                                    .unwrap_or_else(|| drawn_in(s.entity, body, motion))
+                                source_pose(world, s, body, &BTreeMap::new(), motion, on_rig)
+                                    .unwrap_or_else(|| instance_by(on_rig)(s.entity, body, motion))
                             }
                         })
                         .collect();
@@ -16960,7 +16980,7 @@ impl Scene<'_> {
                         as_move: false,
                         last: Vec::new(),
                         on_skeleton,
-                        on_rig: m.rig.is_some(),
+                        on_rig,
                         posed: vec![None; count],
                         skin_levels: Vec::new(),
                     });
@@ -16986,8 +17006,8 @@ impl Scene<'_> {
                 .iter()
                 .map(|s| {
                     let motion = self.bodies.get(&s.entity.id);
-                    source_pose(world, s, body, &BTreeMap::new(), motion)
-                        .unwrap_or_else(|| drawn_in(s.entity, body, motion))
+                    source_pose(world, s, body, &BTreeMap::new(), motion, false)
+                        .unwrap_or_else(|| whole_instance(s.entity, body, motion))
                 })
                 .collect();
             let item = self.add_item(&[(units.cube, material)], &instances);
@@ -17272,7 +17292,7 @@ impl Scene<'_> {
                 .entry(key)
                 .or_insert_with(|| (c.clone(), Vec::new(), Vec::new()));
             ids.push(e.id);
-            instances.push(drawn_in(
+            instances.push(whole_instance(
                 e,
                 Body::Capsule {
                     radius_m: c.radius_m,
@@ -18843,9 +18863,9 @@ mod tests {
         e.rotation_y_deg = 30.0;
         let e = world.entity(id).unwrap();
         // The model's scale times the entity's, as a model without a character is placed.
-        let drawn = drawn_in(e, Body::Model { size: 1.0 }, None);
+        let drawn = whole_instance(e, Body::Model { size: 1.0 }, None);
         assert_eq!(drawn, placement([4.0, 1.0, -2.0], 30.0, [3.0; 3]));
-        let stand_in = drawn_in(
+        let stand_in = whole_instance(
             e,
             Body::Model {
                 size: MISSING_MODEL_SIZE_M,
@@ -18857,7 +18877,7 @@ mod tests {
             placement([4.0, 1.0, -2.0], 30.0, [MISSING_MODEL_SIZE_M * 3.0; 3])
         );
         // The capsule is not scaled, as before.
-        let capsule = drawn_in(e, Body::Capsule { radius_m: 0.3 }, None);
+        let capsule = whole_instance(e, Body::Capsule { radius_m: 0.3 }, None);
         assert_eq!(capsule, placement([4.0, 1.0, -2.0], 30.0, [1.0; 3]));
         // Down: lying on its side, scaled, its side on the ground.
         world
@@ -18874,10 +18894,10 @@ mod tests {
         let e = world.entity(id).unwrap();
         let radius = Character::default().radius_m;
         assert_eq!(
-            drawn_in(e, Body::Model { size: 1.0 }, None),
+            whole_instance(e, Body::Model { size: 1.0 }, None),
             lying([4.0, 1.0, -2.0], 30.0, radius, 3.0)
         );
-        let up = drawn_in(e, Body::Model { size: 1.0 }, None).transform_vector3(Vec3::Y);
+        let up = whole_instance(e, Body::Model { size: 1.0 }, None).transform_vector3(Vec3::Y);
         assert!(up.y.abs() < 1e-5, "the model's up lies flat: {up}");
     }
 
@@ -18950,6 +18970,125 @@ mod tests {
         }
     }
 
+    /// Which instance a body that fell is drawn with, and all that stands on it: the box of its
+    /// fall alone for what is posed on a skeleton, the model turned as a whole in the box for
+    /// what is not, by the group and not by the caller; a seat, a drag and a body without a
+    /// record as before, the same for both.
+    #[test]
+    fn a_group_draws_a_fallen_body_by_what_poses_it() {
+        let (mut world, id) = world_with(vec![
+            Component::Character(Character::default()),
+            crate_model(1.0),
+            Component::Health(gamecraft_world::Health {
+                max: 100.0,
+                current: 0.0,
+                armor: 0.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
+                incapacitation: None,
+            }),
+        ]);
+        world.entity_mut(id).unwrap().model_mut().unwrap().wears =
+            vec![gamecraft_world::gear::Worn {
+                mount: "socket_head".into(),
+                ..gamecraft_world::gear::Worn::of("gear/helmet.glb")
+            }];
+        world.set_model_sockets(BTreeMap::from([(
+            "models/crate.glb".into(),
+            BTreeMap::from([(
+                "head".into(),
+                gamecraft_world::Socket {
+                    position: [0.0, 0.7, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    joint: None,
+                    local: Default::default(),
+                    hides: Vec::new(),
+                    covers: Vec::new(),
+                },
+            )]),
+        )]));
+        let e = world.entity(id).unwrap();
+        let fall = collapse_pose::Fall {
+            clip: None,
+            since_tick: 0,
+            down_s: 1.0,
+            own: true,
+            slump: false,
+            head_deg: 180.0,
+            lies: gamecraft_world::LiesOn::Supine,
+            resting: true,
+            began_prone: false,
+            began_in: [0.6, 1.8, 0.3],
+            centre: Vec3::new(3.0, 0.15, -2.0),
+            turn: glam::Quat::from_rotation_x(core::f32::consts::FRAC_PI_2),
+            size: Vec3::new(0.6, 1.8, 0.3),
+        };
+        let fell = BodyMotion {
+            fall: Some(fall),
+            ..BodyMotion::default()
+        };
+        let mut plain = group(&[id], &[&[]], &[Mat4::IDENTITY]);
+        let whole = plain.instance_of(e, Some(&fell));
+        assert_eq!(whole, whole_instance(e, plain.body, Some(&fell)));
+        // The model's feet are at the sole end of the box, on its axis.
+        let feet = whole.transform_point3(Vec3::ZERO);
+        let sole = fall.instance().transform_point3(Vec3::new(0.0, -0.9, 0.0));
+        assert!((feet - sole).length() < 1e-5, "{feet} against {sole}");
+        // A rigid item on that model stays where it sits on it: the list has it there, and no
+        // pose moves it.
+        let hands = BTreeMap::new();
+        let helmet = mount_pose(&world, e, &Mount::Worn(0), &hands, || whole).unwrap();
+        let on_the_model = whole.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+        let drawn = helmet.transform_point3(Vec3::ZERO);
+        assert!(
+            (drawn - on_the_model).length() < 1e-5,
+            "{drawn} against {on_the_model}"
+        );
+        // A body posed by its own rig, and gear on the skeleton: the box alone.
+        plain.on_rig = true;
+        assert_eq!(plain.instance_of(e, Some(&fell)), fall.instance());
+        plain.on_rig = false;
+        plain.on_skeleton = true;
+        assert_eq!(plain.instance_of(e, Some(&fell)), fall.instance());
+        // In a seat, up in the document's place whatever the record says; dragged without a
+        // record, on its back; without either, on its side: the same, posed or whole.
+        let radius = Character::default().radius_m;
+        let normal = Some([0.0, 1.0, 0.0]);
+        for (motion, wanted) in [
+            (
+                BodyMotion {
+                    seat: crate::seated::Seat::Lap,
+                    ..fell
+                },
+                placement_of(e, [e.scale.middle(); 3]),
+            ),
+            (
+                BodyMotion {
+                    dragged: true,
+                    dragged_normal: normal,
+                    ..BodyMotion::default()
+                },
+                lying_back(e.position, e.rotation_y_deg, e.scale.middle(), normal),
+            ),
+            (
+                BodyMotion::default(),
+                lying(e.position, e.rotation_y_deg, radius, e.scale.middle()),
+            ),
+        ] {
+            assert_eq!(posed_instance(e, plain.body, Some(&motion)), wanted);
+            assert_eq!(whole_instance(e, plain.body, Some(&motion)), wanted);
+        }
+        // Dragged with a record, the box is where the drag has it.
+        let dragged = BodyMotion {
+            dragged: true,
+            ..fell
+        };
+        assert_eq!(
+            posed_instance(e, plain.body, Some(&dragged)),
+            fall.instance()
+        );
+    }
+
     #[test]
     fn slot_sources_follow_the_switch_and_leave_unmounted_slots_out() {
         use gamecraft_world::{Launcher, Socket, WeaponSlot, Weapons};
@@ -18989,7 +19128,7 @@ mod tests {
         let first = Mount::Slot(0, Vec::new());
         let second = Mount::Slot(1, Vec::new());
         let empty = BTreeMap::new();
-        let own = || drawn_in(e, Body::Model { size: 1.0 }, None);
+        let own = || whole_instance(e, Body::Model { size: 1.0 }, None);
         assert!(mount_pose(&world, e, &first, &empty, own).is_some());
         assert!(mount_pose(&world, e, &second, &empty, own).is_none());
         let switched = BTreeMap::from([(id, Hands::on_document(1))]);
@@ -19140,7 +19279,7 @@ mod tests {
         let body = Body::Model { size: 1.0 };
         let poses: Vec<Mat4> = ids
             .iter()
-            .map(|id| drawn_in(world.entity(*id).unwrap(), body, None))
+            .map(|id| whole_instance(world.entity(*id).unwrap(), body, None))
             .collect();
         assert_ne!(poses[0], poses[1], "they stand apart");
         let mut bodies = group(&ids, &[&[], &[], &[]], &poses);

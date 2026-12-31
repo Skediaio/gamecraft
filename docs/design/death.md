@@ -457,7 +457,11 @@ left side at its position no longer: it follows the record.
   A model without a known skeleton is turned as a whole with the box.
 - **The instance of everything on a fallen body is the box** (`Fall::instance`): the body's, the
   gear on its skeleton's and what its sockets place. The palette is the fit times the pose, in the
-  box's coordinates. Placed again from the bodies of a picture (`place_fallen`) when a box moved,
+  box's coordinates. One function says so (`posed_instance`), for the lists and for all that a
+  joint of the pose is multiplied with; what no skeleton of the engine's poses takes another
+  (`whole_instance`): a model turned as a whole in the box, its feet at the sole end, and a rigid
+  item on it stays where it sits on that model, as does one on a socket under no joint. (From
+  2026-12-29 until 2026-12-31 the joints took the second: a helmet lay at the hips.) Placed again from the bodies of a picture (`place_fallen`) when a box moved,
   and only then: a host coming fresh, or one that hands the bodies over after the sync, draws the
   body in one frame and not in two; a picture in which no box moved makes no list again, and a
   body on its feet, one up in its seat and one that lies by the document's word alone never make
