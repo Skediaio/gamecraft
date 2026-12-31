@@ -47,6 +47,7 @@ mod ai_cmds;
 mod aim_cmds;
 mod ambience_cmds;
 mod anim_cmds;
+mod arrivals;
 mod attachment_cmds;
 mod audio_cmds;
 mod body_cmds;

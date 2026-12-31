@@ -222,9 +222,15 @@
 //! second with how many bodies fall, settle and rest: the choice and the settling at their
 //! caps, and what a fallen body costs a tick on each side under `cargo xtask wasm-hash --time`.
 //!
+//! What arrives (`arrivals`, 2026-12-31; `docs/design/scenarios.md`, *What arrives*): a crate
+//! placed while the world plays is filled by a trigger on its `spawned` event in the next tick,
+//! and a script answers its own markers until the chain of rules ends; the hash before and after
+//! that tick and at the end, and every `spawned` event.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
+mod arrivals_scene;
 mod physics_scene;
 mod rollback_scene;
 mod save_resume;
@@ -729,6 +735,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "tracked-turn",
         run: scenarios::tracked_turn,
+    },
+    Scenario {
+        name: "arrivals",
+        run: arrivals_scene::scenario,
     },
 ];
 

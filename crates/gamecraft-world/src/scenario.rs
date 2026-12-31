@@ -985,6 +985,23 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Something entered the running world: a command of the game master, a trigger or a
+    /// script placed an entity, a prefab or an item. Not what the world holds when the
+    /// simulation starts: a `start` trigger is for that. `target` is what was placed, once for
+    /// a prefab instance (its root); `who` the character it was placed for, when the command
+    /// named one (`docs/design/scenarios.md`, *What arrives*).
+    Spawned {
+        /// Only what carries this tag: one of its `tags` component or of its `item`. The bare
+        /// tag, without `tag:`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// Only instances of this prefab. The bare id, without `prefab:`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefab: Option<String>,
+        /// Only what was placed for this character, or for characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
 }
 
 impl When {
@@ -1056,6 +1073,7 @@ impl When {
             When::ItemThrown { .. } => "item_thrown",
             When::ItemLanded { .. } => "item_landed",
             When::InventoryFailed { .. } => "inventory_failed",
+            When::Spawned { .. } => "spawned",
         }
     }
 
@@ -1120,6 +1138,7 @@ impl When {
                 | When::ItemThrown { .. }
                 | When::ItemLanded { .. }
                 | When::InventoryFailed { .. }
+                | When::Spawned { .. }
         )
     }
 
@@ -1316,6 +1335,24 @@ impl When {
                         format!("{reason:?}"),
                         "a reason as the refusals name it, such as \"out_of_reach\"",
                     ));
+                }
+            }
+            When::Spawned { tag, prefab, who } => {
+                for (name, prefix, value) in
+                    [("tag", TAG_PREFIX, tag), ("prefab", PREFAB_PREFIX, prefab)]
+                {
+                    let Some(value) = value else { continue };
+                    ctx.id(field(name), value)?;
+                    if let Some(bare) = value.strip_prefix(prefix) {
+                        return Err(ctx.invalid(
+                            field(name),
+                            format!("{value:?}"),
+                            format!("the {name} itself, without `{prefix}`: {bare:?}"),
+                        ));
+                    }
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
                 }
             }
             When::Weapon { who, from, to } => {

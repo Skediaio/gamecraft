@@ -114,6 +114,19 @@ pub(crate) fn rule_commands() -> String {
 pub(crate) const WHO: &str = "$who";
 /// The placeholder for the entity the event was about.
 pub(crate) const TARGET: &str = "$target";
+/// The key of the entity in a parameter that names a slot, `{container, slot}`.
+const CONTAINER: &str = "container";
+
+/// The container of a parameter that names a slot, `{container, slot}` (`into` of an
+/// `inventory.spawn`, `to` of an `inventory.move`): the one place below the top level where
+/// [`WHO`] and [`TARGET`] stand for an entity. `None` for any other value.
+pub(crate) fn slot_container(value: &Value) -> Option<&Value> {
+    let slot = value.as_object()?;
+    slot.keys()
+        .all(|key| matches!(key.as_str(), CONTAINER | "slot"))
+        .then(|| slot.get(CONTAINER))
+        .flatten()
+}
 /// The placeholder for the words of a `report` event, by key: the whole `text` of a
 /// `message.show` in a trigger on that event ([`crate::report_cmds`]).
 pub(crate) const REPORT: &str = "$report";
@@ -379,6 +392,9 @@ pub(crate) struct PlayLog {
     /// were raised with their words by key and without a `text` (resolved when listed, in the
     /// language in use: `ai.reports`). Never hashed.
     pub(crate) reports: Vec<Value>,
+    /// How many rules in a row led to the command that runs now: 0 outside a rule
+    /// ([`crate::arrivals`]).
+    pub(crate) rule_depth: usize,
 }
 
 /// How long the launchers' shots are kept for a picture: the kick of a shot is over in half a
@@ -475,6 +491,7 @@ impl Happening {
             | (Happening::Sim(EventKind::PlantFelled { .. }), When::PlantFelled { .. })
             | (Happening::Sim(EventKind::TrunkLanded { .. }), When::TrunkLanded { .. })
             | (Happening::Sim(EventKind::CameToFloor { .. }), When::CameToFloor { .. })
+            | (Happening::Sim(EventKind::Spawned { .. }), When::Spawned { .. })
             | (Happening::Sim(EventKind::EntityBroken { .. }), When::EntityBroken { .. })
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
@@ -597,8 +614,14 @@ pub(crate) fn happen(
     happening: Happening,
 ) -> Result<(), CommandError> {
     session.require_nested("triggers fired")?;
+    // What a rule placed is answered as deep as that rule was, though a tick lies between: a
+    // rule that places things whenever things are placed ends where every chain of rules does.
+    let depth = match &happening {
+        Happening::Sim(EventKind::Spawned { depth, .. }) => *depth,
+        _ => 0,
+    };
     let mut chain = Vec::new();
-    run_triggers(session, tick, &happening, 0, &mut chain);
+    run_triggers(session, tick, &happening, depth, &mut chain);
     Ok(())
 }
 
@@ -869,7 +892,7 @@ pub(crate) fn run_script(
         if steps.is_empty() {
             return Ok(Vec::new());
         }
-        action_transaction(session, |session| run_script_steps(session, &steps))
+        action_transaction(session, |session| run_script_steps(session, &steps, depth))
             .map_err(ScriptError::Runtime)
     });
     match outcome {
@@ -937,7 +960,7 @@ fn record_script(
     push_fired(play, fired);
 }
 
-fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String> {
+fn run_script_steps(session: &mut Session, steps: &[Step], depth: usize) -> Result<(), String> {
     for (index, step) in steps.iter().enumerate() {
         let command = crate::spec::excerpt(&step.command);
         match session.spec(&step.command).map(|spec| spec.scope) {
@@ -953,7 +976,7 @@ fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String>
             }
         }
         session
-            .run(&step.command, &step.params)
+            .run_as_rule(depth, &step.command, &step.params)
             .map_err(|why| format!("step {}: {why}", index + 1))?;
     }
     Ok(())
@@ -1223,6 +1246,11 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
                 && passes(world, *actor, by.as_ref(), "who")?)
             .then_some((*actor, Some(*target))));
         }
+        (When::Spawned { tag, prefab, who }, EventKind::Spawned { .. }) => {
+            let wanted = crate::arrivals::wanted(world, subject, tag.as_deref(), prefab.as_deref());
+            return Ok((wanted && passes(world, kind.who(), who.as_ref(), "who")?)
+                .then_some((kind.who(), subject)));
+        }
         _ => {}
     }
     // An `action` or `lamp` event waits for its turn: on, off, or both.
@@ -1308,7 +1336,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
 /// `params` with every top-level parameter that is exactly `$who` or `$target` replaced by
 /// that entity's id (as a string, which every entity parameter takes), and one that is
 /// exactly `$report` by the report's words as a text by key (`{key, args}`, which the `text`
-/// of a `message.show` takes).
+/// of a `message.show` takes). The container of a slot may be `$who` or `$target` too
+/// ([`slot_container`]).
 fn substitute(
     params: &Value,
     who: Option<EntityId>,
@@ -1319,20 +1348,34 @@ fn substitute(
     let Value::Object(map) = params else {
         return Ok(params.clone());
     };
+    // The entity a value that is exactly `$who` or `$target` stands for.
+    let party = |value: &Value| {
+        let (name, party) = match value.as_str() {
+            Some(WHO) => (WHO, who),
+            Some(TARGET) => (TARGET, target),
+            _ => return Ok(None),
+        };
+        party
+            .map(|id| Some(json!(id.0.to_string())))
+            .ok_or_else(|| format!("`{name}` has no value for a `{event}` event"))
+    };
     let mut out = Map::new();
     for (key, value) in map {
+        if let Some(id) = party(value)? {
+            out.insert(key.clone(), id);
+            continue;
+        }
+        if let Some(container) = slot_container(value)
+            && let Some(id) = party(container)?
+        {
+            let mut slot = value.clone();
+            if let Some(object) = slot.as_object_mut() {
+                object.insert(CONTAINER.to_owned(), id);
+            }
+            out.insert(key.clone(), slot);
+            continue;
+        }
         let replaced = match value.as_str() {
-            Some(WHO) => json!(
-                who.ok_or_else(|| format!("`{WHO}` has no value for a `{event}` event"))?
-                    .0
-                    .to_string()
-            ),
-            Some(TARGET) => json!(
-                target
-                    .ok_or_else(|| format!("`{TARGET}` has no value for a `{event}` event"))?
-                    .0
-                    .to_string()
-            ),
             Some(REPORT) => {
                 let report = report
                     .ok_or_else(|| format!("`{REPORT}` has no value for a `{event}` event"))?;
@@ -1588,7 +1631,7 @@ impl Firing {
             params = fill_message(session, &trigger.id, pass.tick, params, who, target);
         }
         session
-            .run(&step.command, &params)
+            .run_as_rule(pass.depth, &step.command, &params)
             .map_err(|e| format!("{at}: {e}"))?;
         Ok(())
     }

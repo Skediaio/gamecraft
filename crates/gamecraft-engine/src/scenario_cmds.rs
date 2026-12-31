@@ -407,7 +407,11 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     character that cut it), {\"event\": \"trunk_landed\", \"target\"?} (the trunk of the felled plant \
     `target` came to rest; nobody's doing) and {\"event\": \"entity_broken\", \"target\"?, \"who\"?} \
     (an entity broke: `target` what broke, by its id or the name it had; `who` the character that \
-    broke it: design/physics.md, *Felling and breaking*). `zone`, `target` and `who` \
+    broke it: design/physics.md, *Felling and breaking*) and {\"event\": \"spawned\", \"tag\"?, \
+    \"prefab\"?, \"who\"?} (a command, a trigger or a script placed an entity, a prefab or an item \
+    in the running world, not what stands there at the start: `tag` one it carries, `prefab` the \
+    id it was made from, `who` the character it was placed for; answered after the next tick: \
+    design/scenarios.md, *What arrives*). `zone`, `target` and `who` \
     are entity ids or names, or \"tag:<tag>\" (a `target` of entity_broken is never a tag)";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
@@ -417,11 +421,11 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     \"params\"?}], at most 64; world commands, message.show and timer.start and timer.stop. Where a \
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
-    that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
+    that takes an entity, and the `container` of one that names a slot, may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
     for hit, down, heard, splash, vault, picked_up, put_down, thrown, body_taken, \
     body_released, door_opened, \
     door_closed, door_unlocked, door_locked_refused, task_started, task_done, lamp, plant_felled, \
-    trunk_landed and entity_broken the \
+    trunk_landed, entity_broken and spawned the \
     event's `target`; for item_moved, item_picked, \
     item_dropped, item_thrown, item_landed and inventory_failed the item). A `fall`, `action`, \
     `weapon` or `clip_ended` event has `$who` only; a `trunk_landed` event has `$target` only.";
@@ -563,7 +567,10 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             if crate::expr::expression(value).is_some() {
                 continue;
             }
-            let placeholder = match value.as_str() {
+            // The container of a slot may be an entity of the event, like an entity parameter.
+            let container = crate::triggers::slot_container(value)
+                .filter(|container| matches!(container.as_str(), Some(WHO | TARGET)));
+            let placeholder = match container.unwrap_or(value).as_str() {
                 Some(WHO) => WHO,
                 Some(TARGET) => TARGET,
                 Some(REPORT) => REPORT,
@@ -573,7 +580,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
                             "the whole value of the `text` of a `message.show` in a trigger on \
                              a `report` event"
                         } else {
-                            "the whole value of an entity parameter (such as `id`)"
+                            "the whole value of an entity parameter (such as `id`), or as the \
+                             `container` of a slot (such as `into`)"
                         };
                         return Err(bad(format!(
                             "{at}: `{p}` inside `{}` is not replaced; `{p}` stands only as \
@@ -601,7 +609,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
                 }
                 continue;
             }
-            let is_entity = spec.param(key).is_some_and(|p| p.ty == T::Entity);
+            let is_entity =
+                container.is_some() || spec.param(key).is_some_and(|p| p.ty == T::Entity);
             if !is_entity {
                 let ty = spec.param(key).map_or("any value", |p| p.ty.describe());
                 return Err(bad(format!(

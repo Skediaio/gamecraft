@@ -152,7 +152,7 @@ const TERRAIN_BAND_ROWS: usize = 128;
 pub type Hashes = Vec<(String, String)>;
 
 /// Runs one command, its error as a sentence that names the scenario's step.
-fn run(session: &mut Session, command: &str, params: &Value) -> Result<Value, String> {
+pub(crate) fn run(session: &mut Session, command: &str, params: &Value) -> Result<Value, String> {
     let answer = session
         .run(command, params)
         .map_err(|e| format!("`{command}` with {params} failed: {e}"))?;

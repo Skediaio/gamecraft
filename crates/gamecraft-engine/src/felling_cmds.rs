@@ -187,7 +187,7 @@ fn nearest_plant(edit: &Edit<'_>, at: [f64; 3], reach_m: f64) -> Result<EntityId
 
 /// The character `who` names, for the event of what the command does; `None` when left out
 /// (the game master does it). Refused, naming `who`, for an entity that is no character.
-fn cutter(p: &Params<'_>, edit: &Edit<'_>) -> Result<Option<EntityId>, CommandError> {
+pub(crate) fn cutter(p: &Params<'_>, edit: &Edit<'_>) -> Result<Option<EntityId>, CommandError> {
     let Some(who) = p.entity_named("who", &edit.world)? else {
         return Ok(None);
     };

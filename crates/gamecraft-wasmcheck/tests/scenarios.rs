@@ -181,6 +181,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "dig-coarse",
             "save-site",
             "tracked-turn",
+            "arrivals",
         ]
     );
 }
@@ -5986,6 +5987,32 @@ fn the_drag_body_scenario_hashes_as_pinned() {
             ("casualty released", "fccde88d7bb8f9d8"),
             ("tick 300", "92e2ef8b977be251"),
             ("bodies at the end", "a11ec68a745a756d"),
+        ],
+        "{got:?}"
+    );
+}
+
+/// The hashes of `arrivals` (`docs/design/scenarios.md`, *What arrives*): the tick at which the
+/// crate is placed, the one that answers it, the end, how many things arrived (the crate, its
+/// grenade, the trigger's marker and one marker of each deeper answer of the script) and the text
+/// of their events. Pinned natively on 2026-12-31; compared with wasm by `cargo xtask
+/// wasm-hash`.
+#[test]
+fn the_arrivals_scenario_hashes_as_pinned() {
+    let o = outcome("arrivals");
+    let got: Vec<(&str, &str)> = o
+        .hashes
+        .iter()
+        .map(|(l, h)| (l.as_str(), h.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("tick 30", "eea8dd8c8fa90342"),
+            ("tick 31", "a9fbe787754658e1"),
+            ("tick 90", "680b534518f482e9"),
+            ("arrivals", "34"),
+            ("what was said of them", "407bb2d6feb59b3e"),
         ],
         "{got:?}"
     );

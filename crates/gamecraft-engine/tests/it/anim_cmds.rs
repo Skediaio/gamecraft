@@ -712,8 +712,12 @@ fn a_character_that_goes_down_stops_playing_and_a_removed_one_is_forgotten() {
         json!({"entity": dancer, "clip": "dance", "loop": true}),
     );
     ok(&mut s, "entity.remove", json!({"id": dancer}));
+    // That it was placed is the only thing said of it.
     let step = ok(&mut s, "sim.step", json!({"ticks": 1}));
-    assert!(step["events"].as_array().unwrap().is_empty(), "{step}");
+    let events = step["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{step}");
+    assert_eq!(events[0]["event"], "spawned", "{step}");
+    assert_eq!(events[0]["target"], json!(dancer), "{step}");
     assert_eq!(
         ok(&mut s, "anim.playing", json!({})),
         json!({"playing": []})

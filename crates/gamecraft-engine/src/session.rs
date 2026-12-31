@@ -108,6 +108,11 @@ pub struct Edit<'a> {
     /// Events of the running world the command raises even when it fails
     /// ([`Edit::raise_even_when_failed`]).
     raise: Vec<gamecraft_sim::EventKind>,
+    /// What the command placed in the running world, to say once it is there
+    /// ([`Edit::arrived`]).
+    pub(crate) arrival: Option<gamecraft_sim::EventKind>,
+    /// How many rules in a row led to the command: 0 outside a rule.
+    pub(crate) rule_depth: usize,
 }
 
 impl Edit<'_> {
@@ -1662,7 +1667,7 @@ impl Session {
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.
-        let (result, mut world, built, after, raise) = {
+        let (result, mut world, built, after, raise, arrival) = {
             let mut edit = Edit {
                 world: self.current_world().clone(),
                 before: self.current_world(),
@@ -1675,6 +1680,8 @@ impl Session {
                 session: self,
                 plants: Arc::clone(&self.plants),
                 raise: Vec::new(),
+                arrival: None,
+                rule_depth: self.play.rule_depth,
             };
             let result = f(&mut edit, params);
             let raise = std::mem::take(&mut edit.raise);
@@ -1682,6 +1689,7 @@ impl Session {
                 world,
                 built,
                 after,
+                arrival,
                 before: _,
                 ground: _,
                 playing: _,
@@ -1690,8 +1698,9 @@ impl Session {
                 session: _,
                 plants: _,
                 raise: _,
+                rule_depth: _,
             } = edit;
-            (result, world, built, after, raise)
+            (result, world, built, after, raise, arrival)
         };
         // What the handler wants the triggers to hear, whatever came of the command.
         for kind in raise {
@@ -1725,6 +1734,9 @@ impl Session {
                     self.play.pending_vars.extend(changed);
                     // An effect may have been added, changed or taken off.
                     self.play.standing_dirty = true;
+                }
+                if let Some(arrival) = arrival {
+                    sim.raise(arrival);
                 }
             }
             None => {

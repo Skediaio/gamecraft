@@ -461,6 +461,13 @@ fn spawn_spec() -> CommandSpec {
                  lacks), at most one of each type, as in the file format.",
             )
             .default(json!([])),
+            param(
+                "name",
+                T::String,
+                "The item's name; the prefab's name when left out. `inventory.throw` and every \
+                 other command take an item by its name when no other entity has the same.",
+            ),
+            crate::arrivals::who_param(),
         ],
         "{id, inside: null | {container, slot, index}, position}",
         json!({"prefab": "mag_a_30", "into": {"container": "Locker", "slot": "box"}}),
@@ -577,11 +584,13 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         check_ammo(&edit.world, &magazine)?;
     }
+    let who = crate::felling_cmds::cutter(&p, edit)?;
     let spawned = edit
         .world
         .spawn_prefab(
             id,
             Spawn {
+                name: p.str("name")?.map(str::to_owned),
                 position,
                 overrides,
                 ..Spawn::default()
@@ -598,6 +607,7 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         }
         None => Value::Null,
     };
+    edit.arrived(spawned.id, Vec::new(), who)?;
     Ok(json!({"id": spawned.id.0, "inside": inside, "position": position}))
 }
 

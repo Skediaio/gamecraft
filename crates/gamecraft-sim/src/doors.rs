@@ -390,6 +390,16 @@ impl Sim {
         self.push_event(self.tick, kind);
     }
 
+    /// How many things placed since the last tick by a rule nested in a rule wait to be said
+    /// ([`EventKind::Spawned`], a `depth` above 1): what a host bounds the answers to arrivals
+    /// by.
+    pub fn answered_arrivals(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event.kind, EventKind::Spawned { depth, .. } if depth > 1))
+            .count()
+    }
+
     /// Notes that `who` (a character, or the game master: `None`) set the swing of door `id`
     /// under way: the event when the panel arrives names them. For the engine's `door.open`
     /// and `door.close`, which set the component's `open` themselves.

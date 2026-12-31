@@ -321,6 +321,7 @@ fn add_spec() -> CommandSpec {
             param("scale", T::Scale, &scale_param_doc()).default(json!(1)),
             span_param(),
             layer_param("The layer it belongs to."),
+            crate::arrivals::who_param(),
             param(
                 "components",
                 T::Array,
@@ -401,6 +402,7 @@ pub(crate) fn scale_param_doc() -> String {
 }
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let who = crate::felling_cmds::cutter(&p, edit)?;
     let components = components_of(&p)?;
     let parent = p.entity_named("parent", &edit.world)?;
     let (position, orientation, scale, span) = if parent.is_some() {
@@ -482,6 +484,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         None => edit.world.add_entity(draft),
     }
     .map_err(|e| bad(e.to_string()))?;
+    edit.arrived(id, Vec::new(), who)?;
     // Where it stands in the world (with a parent, its place in the parent's frame placed).
     let position = edit.world.entity(id).map_or(position, |e| e.position);
     let mut out = Map::new();

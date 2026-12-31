@@ -1252,6 +1252,40 @@ pub enum EventKind {
         /// the floor).
         position: [f64; 3],
     },
+    /// Something entered the running world: `target` was placed by a command of the game
+    /// master, a trigger or a script (`entity.add`, `prefab.spawn`, `inventory.spawn`; the
+    /// engine raises it, [`crate::Sim::raise`]). Once for a prefab instance, about its root,
+    /// with the `children` that stand directly below it; never for what the world holds when
+    /// the simulation starts. The event's tick is the one the thing was placed at; it is handed
+    /// out with the events of the next tick, from the queue that a copy of the simulation
+    /// keeps. A trigger waits for it with `{"event": "spawned", "tag"?, "prefab"?, "who"?}`.
+    Spawned {
+        /// What was placed (`$target`): an entity, or the root of a prefab instance.
+        target: EntityId,
+        /// The prefab it is an instance of; absent for a plain entity.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefab: Option<String>,
+        /// The entities directly below the root of the instance, in the prefab's order;
+        /// absent without any.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        children: Vec<EntityId>,
+        /// The character it was placed for (`$who`), as the command named it; absent for the
+        /// game master.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        who: Option<EntityId>,
+        /// How many rules in a row led to it: 0 (and absent) for a command from outside, one
+        /// more than the rule that placed it otherwise. What answers it runs that deep, so a
+        /// rule that places things whenever things are placed ends at the depth every chain of
+        /// rules ends at.
+        #[serde(skip_serializing_if = "is_zero")]
+        depth: usize,
+    },
+}
+
+// serde hands a field to `skip_serializing_if` by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a round did at the armour of a zone of a vehicle.
@@ -1358,6 +1392,7 @@ impl EventKind {
             EventKind::TrunkLanded { .. } => "trunk_landed",
             EventKind::EntityBroken { .. } => "entity_broken",
             EventKind::CameToFloor { .. } => "came_to_floor",
+            EventKind::Spawned { .. } => "spawned",
         }
     }
 
@@ -1432,6 +1467,8 @@ impl EventKind {
             EventKind::TrunkLanded { .. } => None,
             // A plant cut or an entity broken: the character that did, when one did.
             EventKind::PlantFelled { who, .. } | EventKind::EntityBroken { who, .. } => *who,
+            // Something placed: the character it was placed for, when one was named.
+            EventKind::Spawned { who, .. } => *who,
             // A body that passed the floor of the world: nobody's doing.
             EventKind::CameToFloor { .. } => None,
         }
@@ -1492,7 +1529,8 @@ impl EventKind {
             | EventKind::PlantFelled { target, .. }
             | EventKind::TrunkLanded { target, .. }
             | EventKind::EntityBroken { target, .. }
-            | EventKind::CameToFloor { target, .. } => Some(*target),
+            | EventKind::CameToFloor { target, .. }
+            | EventKind::Spawned { target, .. } => Some(*target),
             EventKind::VehicleHit { target, .. }
             | EventKind::VehicleDisabled { target, .. }
             | EventKind::VehicleTyreFlat { target, .. } => Some(*target),

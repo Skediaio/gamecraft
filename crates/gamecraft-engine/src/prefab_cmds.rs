@@ -371,6 +371,7 @@ fn spawn_spec() -> CommandSpec {
                  changes. Not with `span`.",
             )
             .default(json!(false)),
+            crate::arrivals::who_param(),
         ],
         "{id, children: [ids], position, span?}: with `span`, what it placed, as entity.add \
          says",
@@ -447,10 +448,12 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         position = found.position;
         spawn.position = position;
     }
+    let who = crate::felling_cmds::cutter(&p, edit)?;
     let spawned = edit
         .world
         .spawn_prefab(id, spawn)
         .map_err(|e| bad(e.to_string()))?;
+    edit.arrived(spawned.id, spawned.children.clone(), who)?;
     let mut out = Map::new();
     out.insert("id".into(), json!(spawned.id.0));
     out.insert(

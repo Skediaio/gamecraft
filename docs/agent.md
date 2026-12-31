@@ -969,7 +969,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `max_speed_mps` 50 waits for a body that falls in and not for a round; the splash is a sound
   too in a world with `sound` settings: `design/sound.md`, *The splash*), and `plant_felled`,
   `trunk_landed` and `entity_broken` (a plant was cut down and its trunk is going to fall, the
-  trunk came to rest, an entity broke into pieces: `design/physics.md`, *Felling and breaking*);
+  trunk came to rest, an entity broke into pieces: `design/physics.md`, *Felling and breaking*),
+  and `spawned` (a command, a trigger or a script placed something in the running world: filter
+  with a bare `tag` or `prefab`, and fill the crate that arrives with `inventory.spawn` into
+  `{container: "$target", slot}`: `design/scenarios.md`, *What arrives*);
   `who` and `target`
   filter by entity or `"tag:<tag>"` (never a tag for what broke: it is gone when the event
   comes). "When the last enemy is down": a trigger on `{"event": "down",

@@ -1317,3 +1317,41 @@ fn felling_and_breaking_triggers_are_about_the_plant_or_what_broke_and_who_did_i
     );
     assert!(said.contains("unknown field `who`"), "{said}");
 }
+
+#[test]
+fn a_spawned_trigger_filters_by_a_bare_tag_a_bare_prefab_and_who() {
+    let world = |when: &str| {
+        format!(r#"{{"gamecraft": 1, "triggers": [{{"id": "t", "when": {when}, "do": []}}]}}"#)
+    };
+    for when in [
+        r#"{"event": "spawned"}"#,
+        r#"{"event": "spawned", "tag": "arsenal", "prefab": "crate_a", "who": "tag:player"}"#,
+    ] {
+        let read = World::from_json(&world(when)).unwrap().triggers[0]
+            .when
+            .clone();
+        assert_eq!(read.event(), "spawned");
+        assert!(read.has_who() && read.has_target());
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::from_str::<serde_json::Value>(when).unwrap()
+        );
+    }
+    for (when, needles) in [
+        (r#"{"event": "spawned", "tag": " "}"#, ["when.tag", "empty"]),
+        (
+            r#"{"event": "spawned", "tag": "tag:arsenal"}"#,
+            ["when.tag", "without `tag:`"],
+        ),
+        (
+            r#"{"event": "spawned", "prefab": "prefab:crate_a"}"#,
+            ["when.prefab", "without `prefab:`"],
+        ),
+        (r#"{"event": "spawned", "who": ""}"#, ["when.who", "empty"]),
+    ] {
+        let said = err(&world(when));
+        for needle in needles {
+            assert!(said.contains(needle), "{said}");
+        }
+    }
+}

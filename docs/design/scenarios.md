@@ -243,6 +243,51 @@ same hash.
 `sim.step` answers with the events of the steps it ran and the triggers that fired, so an agent
 that plays or directs sees what happened without polling.
 
+## What arrives
+
+Since 2026-12-31 a rule can wait for a thing that enters the running world: `{"event":
+"spawned", "tag"?, "prefab"?, "who"?}`. `tag` and `prefab` are bare names (`"crate"`, not
+`"tag:crate"`): only what carries the tag, only an instance of that prefab. `$target` is what
+arrived; `$who` is the character it was placed for, when the command named one with its `who`,
+and only then can a filter on `who` match.
+
+- **What says it.** The commands whose work is to place something: `entity.add`,
+  `prefab.spawn` and `inventory.spawn`, run by a game master, a trigger or a script alike, a
+  `start` rule's too. One event a placing: an instance of a prefab is its root, and `children`
+  of the event lists the entities directly below it (`entity.get` goes on from there).
+- **What does not.** Whatever stands in the world when it starts: a `start` trigger is for
+  that. Nor the many of `entity.scatter`, `sprites.fill` and `road.add`, a stack that is split,
+  a magazine that is dropped, the trunk of a felled tree and the pieces of what broke, which
+  have events of their own.
+- **When.** The rules answer after the next tick of the simulation, so a crate placed between
+  two ticks is filled when that step's answer comes; the event's `tick` is the tick the thing
+  was placed at. The event waits in the simulation until then. That is what makes it the same
+  everywhere: a server, a peer that steps a tick again, a replay and a save made in between
+  carry it with the rest, and a rule that fails takes back the events of what it had placed.
+  A peer that joins late replays what happened and is told of nothing twice. What was removed
+  again before the tick is said, and answered by nobody.
+- **It ends.** A rule may place things in answer to `spawned`, and so answer itself. Such a
+  chain runs a tick for each link and ends where every chain of rules does, 32 deep, with the
+  same error. And what rules that answer rules place is at most 1024 things a tick, so a rule
+  that places two for each one is refused, with a sentence, before it fills the world. Give
+  `when` a `tag` or a `prefab` that what the rule places does not have.
+
+A crate that comes with its things is a rule:
+
+```json
+{"id": "fill", "once": false, "when": {"event": "spawned", "prefab": "crate"}, "do": [
+  {"command": "inventory.spawn", "params": {"prefab": "grenade", "name": "Grenade 1",
+    "into": {"container": "$target", "slot": "inside"}}}]}
+```
+
+`$who` and `$target` may stand as the `container` of such a slot in every trigger that has them.
+Give each thing a `name`: `inventory.throw`, as every command, takes an item by its name only
+when no other entity has it, and instances of one prefab all have the prefab's. Two crates
+filled by one rule hold two of each name; give the items of a second crate others, or name the
+item by its id (`inventory.get`). A prefab cannot carry its items itself: the slots of a
+container hold entities of the running world, and the children of a prefab are parts of it,
+never items in its slots.
+
 ## The game master
 
 The game master is whoever sends world commands to a running world. What makes it practical
