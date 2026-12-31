@@ -1875,7 +1875,29 @@ drawn unclothed. In this order:
 2. *(planned)* Skin and eyes.
 3. *(planned)* Hair and beards: cards first, strands later.
 4. *(planned)* Clothes that follow every body, and the editor's screen.
-5. *(planned)* A face that moves: blinking, looks, speech.
+5. *(planned)* A face that moves (below).
+
+**A face that lives** (the developer, 2026-12-31: expressions, speech, tan, sunburn). One body,
+one set of face units (CC0, made for the topology we use), and data that says who moves them:
+
+- (a) *(planned)* **By itself**: blinking, eyes that look at what the character looks at, breath.
+- (b) *(planned)* **Expressions**: pain, fear, anger, effort, relief, tiredness, as named mixes of
+  face units with a strength. The simulation's state drives them (stress, a wound, being out of
+  breath), a script or a game master may set one; wrinkles come with the fold that makes them.
+- (c) *(planned)* **Speech**: a voice line carries mouth shapes with their times, made ahead from
+  sound and text by a tool, never guessed while playing; without them the jaw follows the
+  loudness. A shout and a radio word move the face too. Needs teeth, gums and a tongue, which
+  the body has not yet.
+- (d) *(planned)* **Skin as two amounts, pigment and blood** (with step 2), so that states are
+  values and not textures: tan is pigment, with pale skin where the clothes were; sunburn is
+  blood, on what faces up (nose, forehead, ears, neck), and later peels; blushing, effort, cold
+  and loss of blood are the same second value. Freckles, scars, sweat, dirt and stubble lie on
+  top. How much a sunburn shows depends on the pigment, so every skin colour is right.
+- (e) *(open)* Tan and sunburn that grow from the hours in the sun while a world plays, beside the
+  recipe's own values: a mechanism any game may leave off.
+
+Expressions and speech are drawn and change no state hash; what a wound or stress is stays the
+simulation's.
 
 **Realism first** (the developer, 2026-12-30, on the first pictures: "more realistic"): the look
 of a head (skin, eyes, brows, lashes, hair) is worked out from now on beside step 1, not after
