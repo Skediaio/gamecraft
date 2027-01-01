@@ -8,6 +8,23 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-31: a burst is pressure and fragments at a point, and its fragments are rounds
+
+- **Fragments are rounds**, under one cap of 1,024 in the air. What finds no room is not thrown,
+  and the event says how many.
+- **A burst goes off after the rounds of its tick;** its fragments fly from the next.
+- **Pressure goes through no solid.** No reflection, and no build-up in a room.
+
+Why: one path for everything that flies and hits (armour, bodies, materials, replays), and a
+bounded tick. `design/burst.md` says which limits are published and which are chosen.
+
+### 2026-12-31: the water layer's work at a sync is bounded in heights and triangles too
+
+The work is bounded in heights asked and triangles made, beside cells and tiles. A tile is made
+again only when something drawn reads what moved, and roads are laid out once a tile.
+
+Why: cells and tiles alone did not say what a shower on a town costs a frame.
+
 ### 2026-12-31: what enters a running world is an event of the next tick, and a pack gives the materials of its models
 
 - **`spawned` is raised by the commands that place something** (`entity.add`, `prefab.spawn`, `inventory.spawn`), once for a prefab instance, never for what the world holds at the start. It waits in the simulation's queue and is answered after the next tick: whatever copies, rolls back, replays or saves the simulation carries it, and nothing else has to know.

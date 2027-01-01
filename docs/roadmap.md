@@ -1953,6 +1953,13 @@ downs the character is computed where the rate changes and goes through the same
   the cells give the walk's hit wherever a body falls while rounds fly; the last line of
   *Open* in `design/ballistics.md` is closed (*As built: the cells cover the whole tick*).
 
+- **Bursts**, slice 1, done 2026-12-31 (`design/burst.md`): something goes off at a point by
+  pressure and by fragments: `burst.set_off`, a `fuze` on an item (a thrown grenade), and
+  `burst`, `arm_m` and `impact` on a round. A hit names its round (`hit.round`), and
+  `sound.emit` takes a point of no entity. **Open:** slices 2 and 3 of the design; the full
+  queue of 1,024 fragments costs more than a tick; a window that is a client shows the bursts
+  a server sends.
+
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
 elevation of the zero, behaviours and `query.aim` told about it.
